@@ -3,10 +3,13 @@ import {
 	AHEAD_KM,
 	BACK_KM,
 	bandPoints,
-	deltaBehind,
-	deltaLabel,
+	endLabels,
+	formatDistance,
+	formatDuration,
+	gapKm,
+	lagLabel,
+	lagSeconds,
 	ownPoints,
-	predictedPoints,
 	qualityAt,
 	qualityIsFallback,
 	qualityLabel,
@@ -109,66 +112,101 @@ describe('ownPoints', () => {
 	});
 });
 
-describe('predictedPoints', () => {
-	const state = {
-		cumM: [0, 1000, 1500, 2000, 4000],
-		predictedKmh: [null, null, 70, 80, null] as (number | null)[],
-		predictionFromKm: 1.5
-	};
-	it('reads the predicted speed from the prediction start up to the window end', () => {
-		expect(predictedPoints(state, 1.2, 2.2)).toEqual([
-			{ km: 1.5, kmh: 70 },
-			{ km: 2, kmh: 80 }
-		]);
-	});
-	it('is empty without a prediction', () => {
-		expect(predictedPoints({ ...state, predictionFromKm: null }, 1.2, 2.2)).toEqual([]);
+describe('formatDuration', () => {
+	it('uses seconds under a minute and minutes after, rounded before the unit is chosen', () => {
+		expect(formatDuration(45)).toBe('45 s');
+		expect(formatDuration(59.6)).toBe('1 min');
+		expect(formatDuration(60)).toBe('1 min');
+		expect(formatDuration(150)).toBe('2.5 min');
+		expect(formatDuration(65)).toBe('1 min');
+		expect(formatDuration(14 * 60 + 20)).toBe('14 min');
+		expect(formatDuration(-3)).toBe('0 s');
 	});
 });
 
-describe('deltaBehind', () => {
-	const cells = cellsFrom(history(0, 3, USUAL_60), SPEED_EDGES);
-
-	it('is positive when the drive was slower than usual', () => {
-		expect(deltaBehind(drive(40, 0, 2), cells, 2)!).toBeGreaterThan(3);
-	});
-
-	it('is negative when the drive was faster than usual', () => {
-		expect(deltaBehind(drive(90, 0, 2), cells, 2)!).toBeLessThan(-3);
-	});
-
-	it('is null, not zero, where there is no history', () => {
-		expect(deltaBehind(drive(60, 0, 2), [], 2)).toBeNull();
-		const far = cellsFrom(history(10, 12, USUAL_60), SPEED_EDGES);
-		expect(deltaBehind(drive(60, 0, 2), far, 2)).toBeNull();
-	});
-
-	it('is null with too little trail to judge', () => {
-		expect(deltaBehind(drive(60, 0, 0.05), cells, 0.05)).toBeNull();
-		expect(deltaBehind([], cells, 2)).toBeNull();
+describe('formatDistance', () => {
+	it('words metres under a km and km after', () => {
+		expect(formatDistance(0.5)).toBe('500 m');
+		expect(formatDistance(0.23)).toBe('230 m');
+		expect(formatDistance(1)).toBe('1 km');
+		expect(formatDistance(1.5)).toBe('1.5 km');
 	});
 });
 
-describe('deltaLabel', () => {
-	it('names the sign, rounds to seconds and calls under 1 s as usual', () => {
-		expect(deltaLabel(4.2)).toBe('+4 s vs usual');
-		expect(deltaLabel(-2.4)).toBe('-2 s vs usual');
-		expect(deltaLabel(0.6)).toBe('as usual');
-		expect(deltaLabel(-0.9)).toBe('as usual');
-		expect(deltaLabel(null)).toBeNull();
+describe('endLabels', () => {
+	const cells = cellsFrom(history(0, 4, USUAL_60), SPEED_EDGES);
+
+	it('gives distance and time on both ends (the speed bins make 60 km/h read 59 s)', () => {
+		const l = endLabels(drive(60, 0, 2), cells, 2);
+		expect(l.right).toBe('1 km · 59 s');
+		expect(l.left).toBe('500 m · 30 s ago');
+		expect('mid' in l).toBe(false);
+	});
+
+	it('leaves the usual time out where history covers too little of the road ahead', () => {
+		expect(endLabels(drive(60, 0, 2), [], 2).right).toBe('1 km');
+		const short = cellsFrom(history(0, 2.3, USUAL_60), SPEED_EDGES);
+		expect(endLabels(drive(60, 0, 2), short, 2).right).toBe('1 km');
+	});
+
+	it('prices a hole in the history on the covered part, scaled to the whole', () => {
+		const holey = cellsFrom([...history(0, 2.2, USUAL_60), ...history(2.6, 4, USUAL_60)], SPEED_EDGES);
+		expect(endLabels(drive(60, 0, 2), holey, 2).right).toBe('1 km · 59 s');
+	});
+
+	it('labels the distance the trail covers when it does not reach 500 m back', () => {
+		expect(endLabels(drive(60, 0, 0.3), cells, 0.3).left).toBe('300 m · 18 s ago');
+	});
+
+	it('drops the time from the back label while the device stands', () => {
+		expect(endLabels(drive(60, 0, 2), cells, 2, true).left).toBe('500 m');
+		expect(endLabels(drive(60, 0, 2), cells, 2, false).left).toBe('500 m · 30 s ago');
+	});
+
+	it('has no back label with an empty or tiny trail, and never a time it cannot give', () => {
+		expect(endLabels([], cells, 0).left).toBeNull();
+		expect(endLabels(drive(60, 0, 0.02), cells, 0.02).left).toBeNull();
+		const still = [fix(0, 0, 0), fix(0.3, 0, 0)];
+		expect(endLabels(still, cells, 0.3).left).toBe('300 m');
+	});
+});
+
+describe('lag', () => {
+	const trail = [fix(0, 50, 1_000_000)];
+
+	it('is wall clock minus the newest fix, clamped at zero', () => {
+		expect(lagSeconds(trail, 1_012_000)).toBe(12);
+		expect(lagSeconds(trail, 990_000)).toBe(0);
+		expect(lagSeconds([], 1)).toBeNull();
+	});
+
+	it('shows nothing under 5 s, seconds to 90 s, minutes after', () => {
+		expect(lagLabel(null)).toBeNull();
+		expect(lagLabel(4.9)).toBeNull();
+		expect(lagLabel(5)).toBe('5 s old');
+		expect(lagLabel(12)).toBe('12 s old');
+		expect(lagLabel(90)).toBe('90 s old');
+		expect(lagLabel(120)).toBe('2 min old');
+	});
+
+	it('walks the gap at the current speed, from 5 s, capped at the window end', () => {
+		expect(gapKm(4, 60)).toBe(0);
+		expect(gapKm(30, 60)).toBeCloseTo(0.5);
+		expect(gapKm(600, 60)).toBe(AHEAD_KM);
+		expect(gapKm(30, 0)).toBe(0);
+		expect(gapKm(null, 60)).toBe(0);
 	});
 });
 
 describe('speedAxis', () => {
-	it('zooms to the values shown with padding and tidy ticks, not to zero', () => {
+	it('zooms to the values shown with padding and a tidy step, not to zero', () => {
 		const a = speedAxis([100, 108, 115]);
 		expect(a.lo).toBeGreaterThan(80);
 		expect(a.lo).toBeLessThanOrEqual(97);
 		expect(a.hi).toBeGreaterThanOrEqual(118);
 		expect(a.hi).toBeLessThan(140);
-		expect(a.ticks[0]).toBe(a.lo);
-		expect(a.ticks[a.ticks.length - 1]).toBe(a.hi);
-		expect(a.ticks.every((t) => t % 5 === 0)).toBe(true);
+		expect(a.lo % 5).toBe(0);
+		expect(a.hi % 5).toBe(0);
 	});
 
 	it('widens a degenerate span around the value', () => {
@@ -226,24 +264,22 @@ describe('qualityLabel', () => {
 });
 
 describe('routeStrip', () => {
-	const base = { edges: SPEED_EDGES, cumM: [], predictedKmh: [], predictionFromKm: null };
+	const base = { edges: SPEED_EDGES };
 
-	it('draws the own line with no history and leaves delta and quality out', () => {
+	it('draws the own line with no history and leaves quality out', () => {
 		const s = routeStrip({ ...base, trail: drive(60, 0, 2), positions: [], positionKm: 2 }, []);
 		expect(s.band).toEqual([]);
 		expect(s.own.length).toBeGreaterThan(10);
-		expect(s.deltaS).toBeNull();
 		expect(s.quality).toBeNull();
 		expect(s.lo).toBeLessThan(60);
 		expect(s.hi).toBeGreaterThan(60);
 	});
 
-	it('adds bands, delta, quality and an axis that spans everything shown', () => {
+	it('adds bands, quality and an axis that spans everything shown', () => {
 		const positions = history(0, 4, SPREAD);
 		const cells = cellsFrom(positions, SPEED_EDGES);
 		const s = routeStrip({ ...base, trail: drive(40, 0, 2), positions, positionKm: 2 }, cells);
 		expect(s.band.length).toBe(1);
-		expect(s.deltaS!).toBeGreaterThan(0);
 		expect(s.quality?.n).toBe(50);
 		expect(s.lo).toBeLessThanOrEqual(Math.min(...s.band[0].map((p) => p.p05)));
 		expect(s.hi).toBeGreaterThanOrEqual(Math.max(...s.band[0].map((p) => p.p95)));

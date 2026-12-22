@@ -9,7 +9,6 @@ import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
 import {
 	cellIndexAt,
 	MIN_PIECE_COVER,
-	PIECE_M,
 	timeAtKm,
 	usualOver,
 	valueAtCdf,
@@ -26,8 +25,6 @@ export const stripStats = (fix: { t: number }) => ({
 	hour_fallback: true
 });
 
-/** Time lost under this many seconds reads "as usual". */
-const AS_USUAL_S = 1;
 /** Cells closer than this are one run, km; route-stats leaves holes where nothing was driven. */
 const RUN_GAP_KM = 1e-4;
 
@@ -52,15 +49,11 @@ export interface StripGeometry {
 	/** Runs of the usual speed, each unbroken by a hole in the history. */
 	band: BandPoint[][];
 	own: KmPoint[];
-	predicted: KmPoint[];
 	/** The speed axis, km/h: zoomed to the values shown (speedAxis). */
 	lo: number;
 	hi: number;
-	ticks: number[];
 	/** How well the history under the device stands; null where there is none. */
 	quality: Quality | null;
-	/** Seconds lost (+) or won (-) against the usual over the stretch behind; null without history. */
-	deltaS: number | null;
 }
 
 export function windowKm(positionKm: number): { fromKm: number; nowKm: number; toKm: number } {
@@ -106,59 +99,15 @@ export function ownPoints(trail: FlyByState['trail'], fromKm: number, nowKm: num
 		.map((f) => ({ km: f.km, kmh: f.kmh }));
 }
 
-/**
- * predict-path's speed along the corridor, from where the prediction starts to
- * the window's end. `predictedKmh[i]` is the speed leaving vertex i, null on the
- * trail, so it is read at the vertex's own axis position.
- */
-export function predictedPoints(
-	state: Pick<FlyByState, 'cumM' | 'predictedKmh' | 'predictionFromKm'>,
-	nowKm: number,
-	toKm: number
-): KmPoint[] {
-	if (state.predictionFromKm === null) return [];
-	const start = Math.max(state.predictionFromKm, nowKm);
-	const out: KmPoint[] = [];
-	state.predictedKmh.forEach((kmh, i) => {
-		const km = state.cumM[i] / 1000;
-		if (kmh !== null && km >= start && km <= toKm) out.push({ km, kmh });
-	});
-	return out;
-}
-
-/**
- * Seconds this drive took over the stretch behind, less the usual for it; null
- * where history covers too little of the stretch or the trail too little to say.
- * The stretch is cut at the trail's start, so a drive just begun is judged on
- * what it has.
- */
-export function deltaBehind(
-	trail: FlyByState['trail'],
-	cells: readonly Cell[],
-	nowKm: number
-): number | null {
-	if (!trail.length) return null;
-	const from = Math.max(nowKm - BACK_KM, trail[0].km);
-	const len = nowKm - from;
-	if (!(len >= PIECE_M / 1000)) return null;
-	const t0 = timeAtKm(trail, from);
-	const t1 = timeAtKm(trail, nowKm);
-	if (t0 === null || t1 === null) return null;
-	const usual = usualOver(cells, from, nowKm);
-	if (usual.coveredKm < len * MIN_PIECE_COVER) return null;
-	// Priced on the covered part, scaled to the whole stretch, as Live delta's open piece.
-	return (t1 - t0) / 1000 - (usual.s / usual.coveredKm) * len;
-}
-
 /** Padding around the shown values, at least this many km/h: a flat line still gets a visible span. */
 const MIN_PAD_KMH = 3;
 
 /**
  * The speed axis zoomed to the values shown: their span plus a little padding,
- * rounded out to a tidy step. Every multiple of the step inside it is a tick.
+ * rounded out to a tidy step.
  */
-export function speedAxis(values: readonly number[]): { lo: number; hi: number; ticks: number[] } {
-	if (!values.length) return { lo: 0, hi: 20, ticks: [0, 10, 20] };
+export function speedAxis(values: readonly number[]): { lo: number; hi: number } {
+	if (!values.length) return { lo: 0, hi: 20 };
 	const min = Math.min(...values);
 	const max = Math.max(...values);
 	const pad = Math.max(MIN_PAD_KMH, 0.1 * (max - min));
@@ -166,9 +115,7 @@ export function speedAxis(values: readonly number[]): { lo: number; hi: number; 
 	const step = span <= 12 ? 2 : span <= 30 ? 5 : span <= 60 ? 10 : span <= 120 ? 20 : 50;
 	const lo = Math.max(0, Math.floor((min - pad) / step) * step);
 	const hi = Math.ceil((max + pad) / step) * step;
-	const ticks: number[] = [];
-	for (let v = lo; v <= hi; v += step) ticks.push(v);
-	return { lo, hi, ticks };
+	return { lo, hi };
 }
 
 export interface Quality {
@@ -201,7 +148,7 @@ export function qualityAt(
 	return { n: cells[i].n, tier, hourUtc };
 }
 
-/** "2.4k · 14h UTC", "310 · nearby cells"; short, it shares a line with the delta. */
+/** "2.4k pts · 14h UTC", "310 pts · nearby cells"; the dot's tooltip. */
 export function qualityLabel(q: Quality | null): string | null {
 	if (!q) return null;
 	const n =
@@ -223,38 +170,110 @@ export function qualityLabel(q: Quality | null): string | null {
 export const qualityIsFallback = (q: Quality | null): boolean => q?.tier === 'neighbours';
 
 export function routeStrip(
-	state: Pick<
-		FlyByState,
-		'trail' | 'positionKm' | 'cumM' | 'predictedKmh' | 'predictionFromKm' | 'edges' | 'positions'
-	>,
+	state: Pick<FlyByState, 'trail' | 'positionKm' | 'edges' | 'positions'>,
 	cells: readonly Cell[]
 ): StripGeometry {
 	const { fromKm, nowKm, toKm } = windowKm(state.positionKm);
 	const band = bandPoints(cells, state.edges, fromKm, toKm);
 	const own = ownPoints(state.trail, fromKm, nowKm);
-	const predicted = predictedPoints(state, nowKm, toKm);
-	const shown = [
-		...band.flat().flatMap((p) => [p.p05, p.p50, p.p95]),
-		...own.map((p) => p.kmh),
-		...predicted.map((p) => p.kmh)
-	];
+	const shown = [...band.flat().flatMap((p) => [p.p05, p.p50, p.p95]), ...own.map((p) => p.kmh)];
 	return {
 		fromKm,
 		nowKm,
 		toKm,
 		band,
 		own,
-		predicted,
 		...speedAxis(shown),
-		quality: qualityAt(state.positions, cells, nowKm, lastHourUtc(state.trail)),
-		deltaS: deltaBehind(state.trail, cells, nowKm)
+		quality: qualityAt(state.positions, cells, nowKm, lastHourUtc(state.trail))
 	};
 }
 
-/** "+4 s vs usual" (lost), "-2 s vs usual" (won), "as usual"; null when there is no delta. */
-export function deltaLabel(deltaS: number | null): string | null {
-	if (deltaS === null) return null;
-	if (Math.abs(deltaS) < AS_USUAL_S) return 'as usual';
-	const s = Math.round(deltaS);
-	return `${s > 0 ? '+' : '-'}${Math.abs(s)} s vs usual`;
+/**
+ * "45 s" under a minute, then minutes: "1 min", "2.5 min" (halves), whole from
+ * 10 min on. Rounded before the unit is picked, so 59.6 s reads "1 min".
+ */
+export function formatDuration(seconds: number): string {
+	const s = Math.round(Math.max(0, seconds));
+	if (s < 60) return `${s} s`;
+	const m = s / 60;
+	const r = m < 10 ? Math.round(m * 2) / 2 : Math.round(m);
+	return `${r} min`;
+}
+
+/** "500 m" under a km (to 10 m), "1 km", "1.5 km". */
+export function formatDistance(km: number): string {
+	if (km < 1) return `${Math.round(km * 100) * 10} m`;
+	return `${Math.round(km * 10) / 10} km`;
+}
+
+/** A trail shorter than this leaves the back label empty, km. */
+const MIN_BACK_LABEL_KM = 0.05;
+
+export interface EndLabels {
+	left: string | null;
+	right: string;
+}
+
+/**
+ * The strip's two end captions, each as distance and time. Right: the window's
+ * distance ahead and the usual time over it, priced on the part of it history
+ * covers and scaled to the whole, as Live delta prices an open piece; below
+ * MIN_PIECE_COVER the time is left out. Left: the distance the trail covers
+ * behind (up to BACK_KM) and how long ago the device was there; never a time
+ * the trail cannot give, and no time while `standing`, which would only grow.
+ */
+export function endLabels(
+	trail: FlyByState['trail'],
+	cells: readonly Cell[],
+	nowKm: number,
+	standing = false
+): EndLabels {
+	const usual = usualOver(cells, nowKm, nowKm + AHEAD_KM);
+	const usualS =
+		usual.coveredKm >= AHEAD_KM * MIN_PIECE_COVER && usual.coveredKm > 0
+			? (usual.s / usual.coveredKm) * AHEAD_KM
+			: null;
+	const right =
+		usualS === null
+			? formatDistance(AHEAD_KM)
+			: `${formatDistance(AHEAD_KM)} · ${formatDuration(usualS)}`;
+
+	let left: string | null = null;
+	if (trail.length) {
+		const from = Math.max(nowKm - BACK_KM, trail[0].km);
+		const len = nowKm - from;
+		if (len >= MIN_BACK_LABEL_KM) {
+			const t0 = timeAtKm(trail, from);
+			const ago = t0 === null ? null : (trail[trail.length - 1].t - t0) / 1000;
+			left =
+				!standing && ago !== null && ago > 0
+					? `${formatDistance(len)} · ${formatDuration(ago)} ago`
+					: formatDistance(len);
+		}
+	}
+	return { left, right };
+}
+
+/** Under this many seconds the feed counts as live and nothing is shown. */
+export const LAG_SHOW_S = 5;
+
+/** Seconds from the newest fix to the wall clock; 0 when the clock is behind the fix; null without a fix. */
+export function lagSeconds(trail: FlyByState['trail'], nowMs: number): number | null {
+	if (!trail.length) return null;
+	return Math.max(0, (nowMs - trail[trail.length - 1].t) / 1000);
+}
+
+/** "12 s old", "2 min old"; null while the feed is live. */
+export function lagLabel(lagS: number | null): string | null {
+	if (lagS === null || lagS < LAG_SHOW_S) return null;
+	return lagS > 90 ? `${Math.round(lagS / 60)} min old` : `${Math.round(lagS)} s old`;
+}
+
+/**
+ * How far the device has probably gone since its newest fix: speed times lag,
+ * capped at the window's end. Zero while the feed is live.
+ */
+export function gapKm(lagS: number | null, kmh: number): number {
+	if (lagS === null || lagS < LAG_SHOW_S || !(kmh > 0)) return 0;
+	return Math.min(AHEAD_KM, (kmh * lagS) / 3600);
 }
