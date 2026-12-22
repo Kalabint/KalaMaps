@@ -15,9 +15,10 @@
  * corridor). The line, not the fixes: at speed two fixes straddle an anchor with
  * neither near it. A traversal is a pass at anchor 0 followed by passes at later
  * anchors in order, each step within STEP_FACTOR of today's time for it,
- * covering MIN_COVER of the anchors the record could show and the latest one.
- * When today's drive began at a departure, a past trip is timed from its own
- * departure too, not from when it was first seen at anchor 0.
+ * covering MIN_COVER of the anchors the record could show, MIN_SEEN of all of
+ * them, and the latest one. When today's drive began at a departure, a past trip
+ * is timed from its own departure too, not from when it was first seen at
+ * anchor 0.
  *
  * Grooves are found in the traversals' start minutes and today's start falls
  * into the nearest one; it is not a band centred on today, which would move
@@ -46,6 +47,8 @@ export const STEP_FACTOR = 3;
 export const STEP_MIN_S = 120;
 /** Share of the observable anchors a traversal must pass. */
 export const MIN_COVER = 0.8;
+/** Share of all anchors it must pass, gaps or not: a path mostly unrecorded has no identity. */
+export const MIN_SEEN = 0.5;
 /** Half-width of a groove in the minute-of-hour fold, seconds. */
 export const GROOVE_HALF_S = 4 * 60;
 /** Traversals a groove needs to count as established. */
@@ -133,10 +136,15 @@ export interface PassRow {
  * a fix left out would join its neighbours by a line never driven.
  */
 export function passRows(anchors: readonly Anchor[], fixes: readonly RecordFix[]): PassRow[] {
-	const at = anchors.map((a, i) => {
-		const kx = M_PER_DEG * Math.cos((a.lat * Math.PI) / 180);
-		return { ...a, i, kx, padLon: MATCH_M / kx, padLat: MATCH_M / M_PER_DEG };
-	});
+	const padLat = MATCH_M / M_PER_DEG;
+	// Sorted by latitude: a line then visits only the anchors in its band.
+	const at = anchors
+		.map((a, i) => {
+			const kx = M_PER_DEG * Math.cos((a.lat * Math.PI) / 180);
+			return { ...a, i, kx, padLon: MATCH_M / kx };
+		})
+		.sort((a, b) => a.lat - b.lat);
+	const lats = at.map((a) => a.lat);
 	const out: PassRow[] = [];
 	for (let k = 1; k < fixes.length; k++) {
 		const p = fixes[k - 1];
@@ -148,9 +156,10 @@ export function passRows(anchors: readonly Anchor[], fixes: readonly RecordFix[]
 		const south = Math.min(p.lat, q.lat);
 		const north = Math.max(p.lat, q.lat);
 		let h: number | null = null;
-		for (const a of at) {
+		for (let j = above(lats, south - padLat, itself); j < at.length; j++) {
+			const a = at[j];
 			// The box first: nearly every line is nowhere near nearly every anchor.
-			if (a.lat < south - a.padLat || a.lat > north + a.padLat) continue;
+			if (a.lat > north + padLat) break;
 			if (a.lon < west - a.padLon || a.lon > east + a.padLon) continue;
 			const sx = (q.lon - p.lon) * a.kx;
 			const sy = (q.lat - p.lat) * M_PER_DEG;
@@ -246,20 +255,40 @@ function unobserved(
 }
 
 /**
- * When a trip that stood between `a` and `b` set off: its first moving fix after
- * the last standing one, at the latest `b`. `a` when it did not stand.
+ * When a trip that stood between `a` and `b` within ANCHOR_M of `at` set off:
+ * its first moving fix after the last such standing one, at the latest `b`. `a`
+ * when it did not stand there. A stand further on (`b` can be far off when
+ * anchors were missed) is a stop on the way, not the departure.
  */
-function departureAfter(record: readonly RecordFix[], a: number, b: number): number {
+function departureAfter(record: readonly RecordFix[], at: Anchor, a: number, b: number): number {
 	let stood = false;
 	let k = above(record, a, fixT);
 	let go = b;
 	for (; k < record.length && record[k].t < b; k++) {
-		if (record[k].kmh < PASS_MIN_KMH) {
+		const f = record[k];
+		if (f.kmh >= PASS_MIN_KMH) {
+			if (stood && go === b) go = f.t;
+		} else if (haversineM(at.lon, at.lat, f.lon, f.lat) <= ANCHOR_M) {
 			stood = true;
 			go = b;
-		} else if (stood && go === b) go = record[k].t;
+		}
 	}
 	return stood ? go : a;
+}
+
+/** Longest a traversal may take from anchor `from` to the next one it passes, `to`, seconds. */
+function stepLimitS(anchors: readonly Anchor[], from: number, to: number): number {
+	return Math.max(STEP_FACTOR * ((anchors[to].t - anchors[from].t) / 1000), STEP_MIN_S);
+}
+
+/**
+ * Longest a whole traversal can take, seconds: every anchor passed, each step at
+ * its limit. A missed anchor's one wider step is never more than the two it spans.
+ */
+export function spanLimitS(anchors: readonly Anchor[]): number {
+	let s = 0;
+	for (let i = 1; i < anchors.length; i++) s += stepLimitS(anchors, i - 1, i);
+	return s;
 }
 
 /**
@@ -267,8 +296,8 @@ function departureAfter(record: readonly RecordFix[], a: number, b: number): num
  * next pass at each later anchor after the last one reached, within
  * STEP_FACTOR × today's seconds since that anchor (at least STEP_MIN_S): a
  * missed anchor widens the next step instead of breaking the chain. Kept when
- * it reaches the last anchor and passes MIN_COVER of those not lost to a gap in
- * `record`. `departed` (today's drive began at a departure) times a trip that
+ * it reaches the last anchor, passes MIN_COVER of those not lost to a gap in
+ * `record`, and MIN_SEEN of all of them. `departed` (today's drive began at a departure) times a trip that
  * stood before its next anchor from when it set off, so that two waits of
  * different length before the same departure are not two start times.
  */
@@ -288,17 +317,17 @@ export function traversals(
 		for (let i = 1; i < n; i++) {
 			const lst = passes[i] ?? [];
 			const j = above(lst, cur, itself);
-			const lim = Math.max(STEP_FACTOR * ((anchors[i].t - anchors[lastI].t) / 1000), STEP_MIN_S);
-			if (j < lst.length && (lst[j] - cur) / 1000 <= lim) {
+			if (j < lst.length && (lst[j] - cur) / 1000 <= stepLimitS(anchors, lastI, i)) {
 				cur = lst[j];
 				lastI = i;
 				el.push((cur - t0) / 1000);
 			} else el.push(null);
 		}
 		const hit = el.filter((e) => e !== null).length;
-		if (el[n - 1] === null || hit < MIN_COVER * (n - unobserved(el, t0, record))) continue;
+		if (el[n - 1] === null || hit < MIN_SEEN * n) continue;
+		if (hit < MIN_COVER * (n - unobserved(el, t0, record))) continue;
 		const next = el.findIndex((e, i) => i > 0 && e !== null);
-		const start = departed ? departureAfter(record, t0, t0 + el[next]! * 1000) : t0;
+		const start = departed ? departureAfter(record, anchors[0], t0, t0 + el[next]! * 1000) : t0;
 		// Two passes of anchor 0 during one wait set off once.
 		if (out.length && out[out.length - 1].start === start) continue;
 		const waited = (start - t0) / 1000;

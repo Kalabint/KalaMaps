@@ -22,11 +22,15 @@ import {
 	MATCH_M,
 	MAX_SEG_S,
 	MIN_GROOVE_N,
+	MIN_SEEN,
+	spanLimitS,
+	STEP_MIN_S,
 	type Anchor,
 	type Fix,
 	type PassRow,
 	type RecordFix
 } from '$lib/utils/liveGroove';
+import { spansOf } from '$lib/server/storage/groove';
 
 /** Metres per degree of latitude; longitude at 47° scaled by cos. */
 const LAT0 = 47;
@@ -180,6 +184,46 @@ describe('departure timing', () => {
 		expect(traversals(anchors, passes, record, false)).toEqual([
 			{ start, el: [0, 100, 120, 140, 160, 180] }
 		]);
+	});
+});
+
+describe('departure timing with anchors missed', () => {
+	const anchors = anchorsAt(at(6, 36), 6);
+	const start = at(6, 36, 0, -7);
+	// Anchors 1 to 3 missed: the next one hit is 800 m on.
+	const passes = passTimes(passRows(start, [0, null, null, null, 80, 100]), 6);
+	/** 1 Hz over 100 s along the path, standing from `from` to `to` s at `m` metres. */
+	const record = (m: number, from: number, to: number) =>
+		Array.from({ length: 101 }, (_, s) =>
+			s >= from && s <= to ? rec(start, s, m, 0) : rec(start, s, s * 10)
+		).filter((f) => f.t <= start + 5_000 || f.t >= start + 45_000);
+	const starts = (r: RecordFix[]) =>
+		traversals(anchors, passes, r, true).map((t) => t.start - start);
+
+	it('keeps the anchor-0 pass when the trip stood further on', () => {
+		expect(starts(record(600, 60, 75))).toEqual([0]);
+	});
+
+	it('retimes a stand at the start however far the next hit is', () => {
+		const stand = Array.from({ length: 101 }, (_, s) =>
+			s >= 1 && s <= 3 ? rec(start, s, 5, 0) : rec(start, s, s * 10)
+		).filter((f) => f.t <= start + 5_000 || f.t >= start + 45_000);
+		expect(starts(stand)).toEqual([4_000]);
+	});
+});
+
+describe('the floor on anchors seen', () => {
+	const anchors = anchorsAt(at(6, 36), 6);
+	const start = at(6, 36, 0, -7);
+	// Nothing recorded between the ends: every missed anchor is excused.
+	const holed = [rec(start, 0, 0), rec(start, 100, 5 * ANCHOR_M)];
+	const tr = (el: (number | null)[]) =>
+		traversals(anchors, passTimes(passRows(start, el), 6), holed);
+
+	it('drops a trip that passed under MIN_SEEN of the anchors, gaps or not', () => {
+		expect(tr([0, null, null, null, null, 100])).toEqual([]);
+		expect(MIN_SEEN * 6).toBe(3);
+		expect(tr([0, 20, null, null, null, 100])).toHaveLength(1);
 	});
 });
 
@@ -404,6 +448,33 @@ describe('grooveFor', () => {
 	it('returns no tracks without a groove', () => {
 		const late = scene(at(6, 50));
 		expect(grooveFor(late.anchors, late.rows).tracks).toEqual([]);
+	});
+});
+
+describe('spanLimitS', () => {
+	it('sums the step limits of traversals over the anchors', () => {
+		expect(spanLimitS(anchorsAt(0, 6, 20))).toBe(5 * STEP_MIN_S);
+		expect(spanLimitS(anchorsAt(0, 3, 100))).toBe(600);
+	});
+});
+
+describe('spansOf', () => {
+	const s = (...v: number[]) => v.map((x) => x * 1000);
+	const pad = MAX_SEG_S * 1000;
+
+	it('reads from the latest visit of anchor 0 to each visit of the last', () => {
+		expect(spansOf(s(100, 5000, 5010), s(5600, 5605), 720)).toEqual([
+			[5000_000 - pad, 5605_000 + pad]
+		]);
+	});
+
+	it('drops a visit of the last anchor with no start within the limit', () => {
+		expect(spansOf(s(100), s(2000), 720)).toEqual([]);
+		expect(spansOf(s(5000), s(2000), 720)).toEqual([]);
+	});
+
+	it('merges overlapping spans', () => {
+		expect(spansOf(s(0), s(100, 710), 720)).toEqual([[-pad, 710_000 + pad]]);
 	});
 });
 
