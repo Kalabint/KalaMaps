@@ -218,7 +218,7 @@
 	}
 
 	.account-username {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-size: 12px;
 		white-space: nowrap;
 	}

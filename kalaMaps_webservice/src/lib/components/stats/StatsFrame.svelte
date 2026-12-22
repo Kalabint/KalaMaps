@@ -304,7 +304,7 @@
 		flex-direction: column;
 		gap: 2px;
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	:is(.sf-bar, .sf-panel) :global(.fld select) {
 		min-width: 190px;

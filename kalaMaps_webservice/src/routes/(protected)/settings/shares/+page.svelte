@@ -576,7 +576,7 @@
 	}
 
 	.empty {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-style: italic;
 	}
 
@@ -600,7 +600,7 @@
 	.quick {
 		margin: 0.5rem 0 0;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.quick button {
 		margin-left: 0.35rem;
@@ -617,11 +617,11 @@
 		flex-direction: column;
 		gap: 0.25rem;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.fld > label {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	/* ===== Device choice: the Devices page's search, with a list under it ===== */
@@ -646,7 +646,7 @@
 	}
 	.dev-search .material-icons {
 		font-size: 18px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.fld .dev-search input {
 		flex: 1;
@@ -659,7 +659,7 @@
 		color: var(--km-text-strong);
 	}
 	.dev-search input::placeholder {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dev-list {
 		position: absolute;
@@ -696,15 +696,15 @@
 	.dev-list .opt-uid {
 		font-family: var(--km-mono, ui-monospace, monospace);
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dev-list .opt-server {
 		margin-left: auto;
 		font-size: 0.78rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dev-list .opt-none {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		cursor: default;
 	}
 
@@ -794,7 +794,7 @@
 
 	.hint {
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		margin: 0.5rem 0 0;
 	}
 
@@ -819,7 +819,7 @@
 		gap: 1rem;
 		margin-bottom: 0.75rem;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.only-active {
@@ -876,7 +876,7 @@
 
 	.expired-row td,
 	.revoked-row td {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.dev-name {
@@ -889,13 +889,13 @@
 		margin-right: 0.35rem;
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 0.78rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.dev-server {
 		display: block;
 		font-size: 0.78rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.dev-problem {
@@ -912,7 +912,7 @@
 		white-space: nowrap;
 	}
 	.win-to {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.eternal {
@@ -961,7 +961,7 @@
 		flex-direction: column;
 		gap: 0.15rem;
 		font-size: 0.68rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.window-edit label em {
 		font-style: normal;
@@ -1024,7 +1024,7 @@
 	}
 
 	.tag.protected {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		background: var(--km-grey-15);
 	}
 
@@ -1040,7 +1040,7 @@
 	}
 
 	.nolink {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-size: 0.8rem;
 	}
 

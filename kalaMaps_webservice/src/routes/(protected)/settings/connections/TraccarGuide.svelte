@@ -281,7 +281,7 @@
 		display: flex;
 		align-items: center;
 		gap: 0.45rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.steps li.now,
 	.steps li.done {

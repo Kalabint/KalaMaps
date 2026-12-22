@@ -244,7 +244,7 @@
 	.int {
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		overflow-wrap: anywhere;
 	}
 	h5 + .int {
@@ -301,7 +301,7 @@
 		border-top: 1px solid var(--km-divider);
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	@keyframes flow-run {

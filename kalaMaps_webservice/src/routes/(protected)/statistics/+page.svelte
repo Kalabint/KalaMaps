@@ -1208,7 +1208,7 @@
 		font-size: 12px;
 	}
 	.err {
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 	}
 	.spinner {
 		width: 14px;

@@ -674,7 +674,7 @@
 		letter-spacing: 0.6px;
 	}
 	.muted {
-		color: var(--km-text-8f);
+		color: var(--km-text-faint);
 		font-size: 12.5px;
 	}
 	.hint {
@@ -713,7 +713,7 @@
 		font-size: 12.5px;
 	}
 	.tile b {
-		color: var(--km-text-bright);
+		color: var(--km-text-strong);
 		font-size: 24px;
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
@@ -732,11 +732,11 @@
 		font-size: 13px;
 	}
 	.tile .age {
-		color: var(--km-text-8f);
+		color: var(--km-text-faint);
 		font-size: 12px;
 	}
 	.tile.alert b {
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 	}
 
 	.engine {
@@ -787,7 +787,7 @@
 		stroke-width: 1;
 	}
 	.tick {
-		fill: var(--km-text-dim);
+		fill: var(--km-text-muted);
 		font-size: 11px;
 		font-variant-numeric: tabular-nums;
 	}
@@ -817,7 +817,7 @@
 	}
 	th {
 		padding: 0 10px 6px 0;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-size: 11.5px;
 		font-weight: 600;
 		text-align: left;

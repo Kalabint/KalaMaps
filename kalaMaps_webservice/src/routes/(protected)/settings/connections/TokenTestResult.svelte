@@ -46,7 +46,7 @@
 	}
 	.msg.err {
 		background: var(--km-wash-bad);
-		color: var(--km-danger-soft-2);
+		color: var(--km-danger-soft-vivid);
 	}
 	.msg.ok {
 		background: var(--km-wash-good);

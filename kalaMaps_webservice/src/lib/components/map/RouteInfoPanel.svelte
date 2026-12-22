@@ -432,7 +432,7 @@
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.07em;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	/* Compact profile indicator shown in header when settings collapsed */
@@ -444,7 +444,7 @@
 		border: 1px solid var(--km-wash-gblue-40);
 		border-radius: 5px;
 		cursor: pointer;
-		color: var(--km-blue-mid);
+		color: var(--km-focus);
 		padding: 3px 5px;
 		line-height: 1;
 		flex-shrink: 0;
@@ -461,7 +461,7 @@
 		width: 7px;
 		height: 7px;
 		border-radius: 50%;
-		background: var(--km-blue-mid);
+		background: var(--km-focus);
 		border: 1px solid var(--km-glass);
 	}
 
@@ -515,7 +515,7 @@
 		transition: color 0.15s;
 	}
 	.close-btn:hover {
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 	}
 	.close-btn .material-icons {
 		font-size: 16px;
@@ -544,7 +544,7 @@
 
 	.chip-icon {
 		font-size: 16px;
-		color: var(--km-blue-mid);
+		color: var(--km-focus);
 	}
 
 	.chip-time {
@@ -568,7 +568,7 @@
 			background 0.15s;
 	}
 	.chip-clear-btn:hover {
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 		background: var(--km-tint-05);
 	}
 	.chip-clear-btn .material-icons {
@@ -592,7 +592,7 @@
 		background: var(--km-tint-05);
 		border: 1px solid var(--km-tint-10);
 		border-radius: 6px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		cursor: pointer;
 		font-family: inherit;
 		font-size: 10px;
@@ -616,7 +616,7 @@
 	.profile-btn.active {
 		background: var(--km-wash-gblue-25);
 		border-color: var(--km-wash-gblue-60);
-		color: var(--km-blue-mid);
+		color: var(--km-focus);
 	}
 	.profile-btn:disabled {
 		opacity: 0.35;
@@ -632,7 +632,7 @@
 
 	.row-label {
 		font-size: 12px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.toggle-btn {
@@ -662,7 +662,7 @@
 		width: 16px;
 		height: 16px;
 		border-radius: 50%;
-		background: var(--km-thumb);
+		background: var(--km-on-accent);
 		box-shadow: 0 1px 3px var(--km-shadow-40);
 		transition: transform 0.2s;
 	}
@@ -759,7 +759,7 @@
 	}
 	.conf-badge.high {
 		background: var(--km-wash-conf-high);
-		color: var(--km-ok-soft);
+		color: var(--km-ok-up);
 	}
 	.conf-badge.med {
 		background: var(--km-wash-conf-med);
@@ -767,7 +767,7 @@
 	}
 	.conf-badge.low {
 		background: var(--km-wash-conf-low);
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 	}
 
 	/* ── Endpoint section ───────────────────────────────────────────────────── */
@@ -801,7 +801,7 @@
 		color: var(--km-cta);
 	}
 	.ep-end {
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 	}
 
 	.ep-connector {
@@ -844,7 +844,7 @@
 		color: var(--km-text-5);
 	}
 	.ep-edit-btn.active {
-		color: var(--km-blue-mid);
+		color: var(--km-focus);
 	}
 
 	/* ── Map-click hint ─────────────────────────────────────────────────────── */
@@ -858,7 +858,7 @@
 		border: 1px solid var(--km-wash-gblue-30);
 		border-radius: 6px;
 		font-size: 11px;
-		color: var(--km-blue-mid);
+		color: var(--km-focus);
 		animation: pulse-border 1.5s ease-in-out infinite;
 	}
 

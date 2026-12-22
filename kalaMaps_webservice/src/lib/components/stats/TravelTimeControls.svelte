@@ -44,7 +44,7 @@
 	}
 	.fld > span {
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.fld strong {
 		color: var(--km-text);
@@ -85,6 +85,6 @@
 		color: var(--km-text-faint-3);
 	}
 	.status-error {
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 	}
 </style>

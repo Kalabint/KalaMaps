@@ -164,10 +164,10 @@
 		margin-top: 5px;
 		font-size: 11px;
 		font-weight: 500;
-		color: var(--km-ok-soft); /* green = faster */
+		color: var(--km-ok-up); /* green = faster */
 	}
 
 	.speed-hint.slow {
-		color: var(--km-danger-text); /* red = slower */
+		color: var(--km-danger); /* red = slower */
 	}
 </style>

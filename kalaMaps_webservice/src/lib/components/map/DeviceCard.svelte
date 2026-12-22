@@ -343,7 +343,7 @@
 	th {
 		width: 38%;
 		font-weight: 400;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	td {
 		overflow-wrap: anywhere;
@@ -352,7 +352,7 @@
 		margin: 0;
 		padding: 8px 12px;
 		font-size: 13px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dc-foot {
 		display: flex;

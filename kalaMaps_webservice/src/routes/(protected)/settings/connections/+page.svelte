@@ -601,7 +601,7 @@
 	}
 	.empty {
 		margin: 0;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-style: italic;
 		font-size: 13px;
 	}
@@ -630,7 +630,7 @@
 	.slug {
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dot {
 		width: 9px;
@@ -662,7 +662,7 @@
 		font-size: 13px;
 	}
 	.uses .off {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	/* With internal names the tags below say the same. */
 	:global(.settings-shell.show-internals) .uses {
@@ -677,7 +677,7 @@
 		font-size: 10.5px;
 		padding: 2px 8px;
 		border-radius: 9px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		background: var(--km-surface-raised);
 	}
 	.tag.on {
@@ -685,7 +685,7 @@
 		background: var(--km-wash-leaf-14);
 	}
 	.tag.key {
-		color: var(--km-blue-pale);
+		color: var(--km-link);
 		background: var(--km-wash-blue-15);
 	}
 	.status {
@@ -744,7 +744,7 @@
 	}
 	.token-test .hint {
 		font-size: 0.75rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.advanced {
 		padding: 10px 16px;

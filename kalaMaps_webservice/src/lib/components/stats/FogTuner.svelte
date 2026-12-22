@@ -68,7 +68,7 @@
 		font-size: 12px;
 	}
 	.ft-title {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-size: 11px;
 		text-transform: uppercase;
 		letter-spacing: 0.04em;

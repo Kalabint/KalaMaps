@@ -38,7 +38,7 @@
 
 <style>
 	.err {
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 		font-size: 12px;
 	}
 	.spinner {

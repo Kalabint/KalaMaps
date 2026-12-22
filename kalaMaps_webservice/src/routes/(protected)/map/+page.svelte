@@ -583,7 +583,7 @@
 	:global(.deck-tooltip) {
 		font-family: Arial, sans-serif;
 		font-size: 12px;
-		background: var(--km-glass-black-80);
+		background: var(--km-glass-black);
 		color: var(--km-text-strong);
 		padding: 5px 8px;
 		border-radius: 4px;

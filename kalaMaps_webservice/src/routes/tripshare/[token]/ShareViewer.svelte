@@ -1610,7 +1610,7 @@
 	}
 	.chip .lbl {
 		font-size: 10px;
-		color: var(--km-glass-text-55);
+		color: var(--km-glass-text-50);
 		white-space: nowrap;
 	}
 
@@ -1624,7 +1624,7 @@
 	}
 	.window {
 		font-size: 11px;
-		color: var(--km-glass-text-45);
+		color: var(--km-glass-text-50);
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
 	}
@@ -1728,7 +1728,7 @@
 		border: none;
 		border-radius: 8px;
 		background: var(--km-glass-share);
-		color: var(--km-glass-text-92);
+		color: var(--km-glass-text-95);
 		box-shadow: 0 2px 8px var(--km-shadow-40);
 		backdrop-filter: blur(10px);
 		-webkit-backdrop-filter: blur(10px);
@@ -1759,11 +1759,11 @@
 		padding: 8px 10px 6px;
 		box-sizing: border-box;
 		border-radius: 10px;
-		background: var(--km-glass-share-87);
+		background: var(--km-glass-share);
 		box-shadow: 0 6px 20px var(--km-shadow-45);
 		backdrop-filter: blur(10px);
 		-webkit-backdrop-filter: blur(10px);
-		color: var(--km-glass-text-92);
+		color: var(--km-glass-text-95);
 	}
 	.graphhead {
 		display: flex;
@@ -1862,7 +1862,7 @@
 		stroke-linejoin: round;
 	}
 	.gcursor {
-		stroke: var(--km-glass-text-55);
+		stroke: var(--km-glass-text-50);
 		stroke-width: 1;
 		stroke-dasharray: 3 3;
 	}
@@ -1894,7 +1894,7 @@
 		padding: 12px 18px;
 		border-radius: 12px;
 		background: var(--km-glass-share);
-		color: var(--km-glass-text-92);
+		color: var(--km-glass-text-95);
 		font:
 			600 14px/1.2 -apple-system,
 			BlinkMacSystemFont,
@@ -1984,7 +1984,7 @@
 		margin-left: -8px;
 		transform: translateY(-50%);
 		border-radius: 50%;
-		background: var(--km-thumb);
+		background: var(--km-on-accent);
 		border: 2px solid var(--km-wash-track-95);
 		box-shadow: 0 1px 4px var(--km-shadow-50);
 		pointer-events: none;
@@ -2054,7 +2054,7 @@
 		font-size: 11px;
 		font-weight: 700;
 		letter-spacing: 0.04em;
-		background: var(--km-glass-share-87);
+		background: var(--km-glass-share);
 		color: var(--km-text-strong);
 		box-shadow: 0 1px 6px var(--km-shadow-45);
 		backdrop-filter: blur(6px);
@@ -2072,7 +2072,7 @@
 	}
 	.tl-livebtn:disabled {
 		cursor: default;
-		color: var(--km-glass-text-55);
+		color: var(--km-glass-text-50);
 	}
 
 	/* Follow toggle: icon-only, so a fourth control fits the bar. Box model, height and

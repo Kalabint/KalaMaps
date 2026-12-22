@@ -1248,7 +1248,7 @@
 	.lp-name {
 		font-size: 14px;
 		font-weight: 500;
-		color: var(--km-text-e5);
+		color: var(--km-text);
 	}
 	.lp-row.on .material-icons {
 		color: var(--km-primary);

@@ -87,7 +87,7 @@
 				const x2 = Math.floor(((d + 1) / 7) * w) - 1;
 				ctx.fillStyle =
 					d === day
-						? colour('--km-blue-cursor')
+						? colour('--km-accent-hover')
 						: cached
 							? colour('--km-blue-fill')
 							: colour('--km-track');
@@ -299,7 +299,7 @@
 	}
 	.fld > span {
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.fhint {
 		font-size: 12px;

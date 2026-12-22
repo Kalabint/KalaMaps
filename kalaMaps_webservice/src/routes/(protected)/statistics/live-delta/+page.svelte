@@ -764,7 +764,7 @@
 	}
 	.fhint {
 		font-size: 12px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	@media (max-width: 1023px) {
 		.cp-head {
@@ -796,7 +796,7 @@
 	}
 	.num .k {
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		text-transform: uppercase;
 		letter-spacing: 0.03em;
 	}
@@ -816,7 +816,7 @@
 		color: var(--km-text-5);
 	}
 	.num .v.lost {
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 	}
 	.num .v.gained {
 		color: var(--km-ok-up);
@@ -833,7 +833,7 @@
 		align-items: center;
 		gap: 4px;
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.legend .sw {
 		display: inline-block;
@@ -841,6 +841,8 @@
 		height: 10px;
 		border-radius: 2px;
 		margin-left: 6px;
+		/* a swatch stands for a colour on the map and can be faint on a bright panel */
+		outline: 1px solid var(--km-line-swatch);
 	}
 	.legend .lead {
 		margin-left: 10px;
@@ -855,7 +857,7 @@
 		color: var(--km-text-faint-2);
 	}
 	.err {
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 	}
 	@media (max-width: 1023px) {
 		.ld-nums {

@@ -49,7 +49,7 @@
 	.fold-line .material-icons {
 		flex: 0 0 auto;
 		font-size: 18px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.fl-text {
 		flex: 1 1 auto;

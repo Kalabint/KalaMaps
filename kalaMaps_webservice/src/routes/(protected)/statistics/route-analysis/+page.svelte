@@ -958,8 +958,8 @@
 			ctx.rect(mL, mT, plotW, plotH);
 			ctx.clip();
 			for (const [w, c] of [
-				[4, colour('--km-chart-halo-70')],
-				[2, colour('--km-chart-own')]
+				[4, colour('--km-chart-halo')],
+				[2, colour('--km-text-strong')]
 			] as const) {
 				ctx.lineWidth = w;
 				ctx.strokeStyle = c;
@@ -979,7 +979,7 @@
 			ctx.rect(mL, mT, plotW, plotH);
 			ctx.clip();
 			const ny = y(foldAt(clockMs, kind));
-			ctx.strokeStyle = colour('--km-chart-guide-80');
+			ctx.strokeStyle = colour('--km-chart-guide-85');
 			ctx.lineWidth = 1;
 			ctx.setLineDash([4, 4]);
 			ctx.beginPath();
@@ -988,7 +988,7 @@
 			ctx.stroke();
 			ctx.setLineDash([]);
 			const nx = x(Math.min(toPolyKm($fly.positionKm), routeKm));
-			ctx.fillStyle = colour('--km-chart-own');
+			ctx.fillStyle = colour('--km-text-strong');
 			ctx.strokeStyle = colour('--km-chart-own-halo');
 			ctx.lineWidth = 2;
 			ctx.beginPath();
@@ -999,7 +999,7 @@
 			const d = new Date(clockMs);
 			const label = `now ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 			ctx.font = '10px sans-serif';
-			ctx.fillStyle = colour('--km-chart-own');
+			ctx.fillStyle = colour('--km-text-strong');
 			ctx.textAlign = 'right';
 			ctx.textBaseline = ny - mT < 14 ? 'top' : 'bottom';
 			ctx.fillText(label, mL + plotW - 4, ny + (ny - mT < 14 ? 3 : -3));
@@ -1022,7 +1022,7 @@
 				ctx.stroke();
 				ctx.setLineDash([]);
 			}
-			ctx.fillStyle = colour('--km-chart-own');
+			ctx.fillStyle = colour('--km-text-strong');
 			ctx.font = '10px sans-serif';
 			ctx.textAlign = gx > mL + plotW - 40 ? 'right' : 'left';
 			ctx.textBaseline = 'top';
@@ -1533,6 +1533,6 @@
 
 	.status-error {
 		font-size: 12px;
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 	}
 </style>

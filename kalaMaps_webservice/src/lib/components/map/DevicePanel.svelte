@@ -323,7 +323,7 @@
 					<div class="px-3 py-2 flex items-start gap-3">
 						<input
 							type="checkbox"
-							class="form-checkbox h-5 w-5 mt-0.5 shrink-0 text-primary-600 rounded border-[color:var(--km-text-d4)] focus:ring-primary-500"
+							class="form-checkbox h-5 w-5 mt-0.5 shrink-0 text-primary-600 rounded border-[color:var(--km-text-2)] focus:ring-primary-500"
 							checked={selected}
 							on:change={() => selectedDevices.toggle(getDeviceRef(device))}
 							on:click|stopPropagation
@@ -446,7 +446,7 @@
 	.first-run {
 		padding: 1.25rem 1rem;
 		text-align: center;
-		color: var(--km-text-d4);
+		color: var(--km-text-2);
 	}
 	.first-run p {
 		margin: 0 0 0.75rem;
@@ -609,7 +609,7 @@
 
 	/* Base text colours */
 	.device-name {
-		color: var(--km-text-bright); /* near white */
+		color: var(--km-text-strong); /* near white */
 	}
 
 	.device-meta {
@@ -629,7 +629,7 @@
 		color: var(--km-ok-up); /* green-400 */
 	}
 	.status.offline {
-		color: var(--km-danger-text); /* red-400 */
+		color: var(--km-danger); /* red-400 */
 	}
 	.status.unknown {
 		color: var(--km-text-cool-dim); /* neutral-400 — status unknown, or no timestamp to judge */
@@ -679,7 +679,7 @@
 		color: var(--km-amber);
 	}
 	.power.low {
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 	}
 
 	/* The charging bolt sits ON the fill, so it needs the row background's contrast. */

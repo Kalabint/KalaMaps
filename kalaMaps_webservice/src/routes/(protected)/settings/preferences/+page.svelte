@@ -365,7 +365,7 @@
 
 	.pw-result {
 		font-size: 12px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.pw-result.bad {

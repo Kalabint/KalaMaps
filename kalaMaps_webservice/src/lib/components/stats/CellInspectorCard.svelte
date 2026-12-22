@@ -135,7 +135,7 @@
 		font-size: 11px;
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
-		color: var(--km-blue-ice);
+		color: var(--km-link);
 	}
 	.pinned .card-title {
 		color: var(--km-warn-gold);
@@ -170,7 +170,7 @@
 		gap: 2px 8px;
 	}
 	.k {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.v {
 		text-align: right;
@@ -186,7 +186,7 @@
 		stroke-width: 1;
 	}
 	.north {
-		fill: var(--km-text-dim);
+		fill: var(--km-text-muted);
 		font-size: 8px;
 		text-anchor: middle;
 	}
@@ -202,7 +202,7 @@
 		align-items: center;
 		margin-top: 4px;
 		font-size: 10px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.swatch-row {
 		display: inline-flex;

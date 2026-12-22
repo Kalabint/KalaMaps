@@ -153,7 +153,7 @@
 		gap: 6px;
 		margin-top: 6px;
 		font-size: 12px;
-		color: var(--km-warn-bright);
+		color: var(--km-warn-text);
 	}
 	.pr-warn-sum {
 		padding: 0;
@@ -244,7 +244,7 @@
 	}
 
 	.pr-grid span {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-size: 11px;
 	}
 
@@ -254,6 +254,6 @@
 
 	.pr-error {
 		margin: 0;
-		color: var(--km-danger-pale-2);
+		color: var(--km-danger-pale);
 	}
 </style>

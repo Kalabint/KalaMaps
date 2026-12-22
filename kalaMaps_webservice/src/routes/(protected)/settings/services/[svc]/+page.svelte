@@ -648,7 +648,7 @@
 									/></td
 								>
 								<td
-									><span class="mono" style="font-size:11.5px;color:var(--km-text-dim)"
+									><span class="mono" style="font-size:11.5px;color:var(--km-text-muted)"
 										>{serves(t)}</span
 									></td
 								>

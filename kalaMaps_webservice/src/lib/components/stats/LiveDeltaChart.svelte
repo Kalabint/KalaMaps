@@ -58,6 +58,7 @@
 		type TrailFix
 	} from '$lib/utils/liveDelta';
 	import { wheelPixels } from '$lib/utils/wheel';
+	import { cssColour, themeVersion } from '$lib/theme';
 	import type { Playback } from '$lib/utils/flybyPlayback';
 
 	let {
@@ -296,22 +297,36 @@
 		return out;
 	});
 
-	/** Density 0..1 → colour: dark blue, cyan, yellow, near white, as an SDR waterfall. */
+	/** Where the density scale's steps sit, 0..1; theme.css colours them per mode. */
+	const DENSITY_STEPS = [
+		[0, '--km-density-none'],
+		[0.3, '--km-density-low'],
+		[0.45, '--km-density-mid'],
+		[0.75, '--km-density-high'],
+		[1, '--km-density-peak']
+	] as const;
+
+	/** The steps as numbers, read again when the mode changes. */
+	const densityStops = $derived.by(() => {
+		void $themeVersion;
+		let read: number[][] | null = null;
+		return () =>
+			(read ??= DENSITY_STEPS.map(([at, name]) => {
+				const [r = 0, g = 0, b = 0, a = 1] = (cssColour(name).match(/[\d.]+/g) ?? []).map(Number);
+				return [at, r, g, b, a];
+			}));
+	});
+
+	/** Density 0..1 → colour, as an SDR waterfall: linear between the steps around it. */
 	function spectrumColor(t: number): string {
-		const stops: [number, number, number, number, number][] = [
-			[0, 15, 23, 42, 0],
-			[0.3, 30, 58, 138, 0.7],
-			[0.45, 8, 145, 178, 1],
-			[0.75, 250, 204, 21, 1],
-			[1, 254, 249, 195, 1]
-		];
+		const stops = densityStops();
 		let k = 1;
 		while (k < stops.length - 1 && stops[k][0] < t) k++;
 		const [t0, r0, g0, b0, a0] = stops[k - 1];
 		const [t1, r1, g1, b1, a1] = stops[k];
 		const f = Math.min(1, Math.max(0, (t - t0) / (t1 - t0)));
 		const m = (u: number, v: number) => u + (v - u) * f;
-		// theme-lint: data colour (river density scale)
+		// theme-lint: data colour (river density scale, mixed from the tokens)
 		return `rgba(${Math.round(m(r0, r1))},${Math.round(m(g0, g1))},${Math.round(m(b0, b1))},${m(a0, a1).toFixed(2)})`;
 	}
 
@@ -796,7 +811,7 @@
 		margin-bottom: 2px;
 	}
 	.ldc-read .k {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	svg {
 		display: block;
@@ -862,7 +877,7 @@
 	}
 	.own {
 		fill: none;
-		stroke: var(--km-chart-own);
+		stroke: var(--km-text-strong);
 		stroke-width: 1.6;
 	}
 	.zero {
@@ -878,24 +893,24 @@
 		shape-rendering: crispEdges;
 	}
 	.centre {
-		stroke: var(--km-glass-text-45);
+		stroke: var(--km-glass-text-50);
 		stroke-width: 1;
 		stroke-dasharray: 2 3;
 	}
 	.today-case {
 		fill: none;
-		stroke: var(--km-chart-halo-75);
+		stroke: var(--km-chart-halo);
 		stroke-width: 3.6;
 		stroke-linecap: round;
 	}
 	.today {
 		fill: none;
-		stroke: var(--km-chart-own);
+		stroke: var(--km-text-strong);
 		stroke-width: 1.8;
 		stroke-linecap: round;
 	}
 	.today.late {
-		stroke: var(--km-danger-text);
+		stroke: var(--km-danger);
 	}
 	.today.early {
 		stroke: var(--km-ok-up);
@@ -920,13 +935,13 @@
 		stroke-dasharray: 4 3;
 	}
 	.now {
-		stroke: var(--km-chart-own);
+		stroke: var(--km-text-strong);
 		stroke-width: 1;
 		stroke-dasharray: 3 3;
 	}
 	.dot {
-		fill: var(--km-chart-own);
-		stroke: var(--km-chart-halo-80);
+		fill: var(--km-text-strong);
+		stroke: var(--km-chart-halo);
 		stroke-width: 1.2;
 	}
 	.hover {

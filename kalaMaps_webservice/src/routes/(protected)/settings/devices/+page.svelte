@@ -648,14 +648,14 @@
 					{/each}
 					{#if data.devices.length > 0 && shown.length === 0}
 						<tr
-							><td colspan={4} style="color:var(--km-text-dim)"
+							><td colspan={4} style="color:var(--km-text-muted)"
 								>No device matches “{query.trim()}”.</td
 							></tr
 						>
 					{/if}
 					{#if data.devices.length === 0}
 						<tr
-							><td colspan={4} style="color:var(--km-text-dim)"
+							><td colspan={4} style="color:var(--km-text-muted)"
 								>No devices yet.
 								{#if data.isAdmin}
 									<a href="/settings/connections?guide=1">Connect Traccar</a>, run Sync under
@@ -753,7 +753,7 @@
 	}
 	.dev-search .material-icons {
 		font-size: 18px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dev-search input {
 		flex: 1;
@@ -773,7 +773,7 @@
 		gap: 0.5rem 1.25rem;
 		margin-bottom: 0.75rem;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.bulk-group {
 		display: inline-flex;
@@ -811,7 +811,7 @@
 		margin-left: 0.6rem;
 		font-family: var(--km-mono, ui-monospace, monospace);
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		white-space: normal;
 	}
 	.dtable tbody td:first-child {
@@ -828,14 +828,14 @@
 		font-size: 11px;
 		line-height: 12px;
 		white-space: nowrap;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-variant-numeric: tabular-nums;
 	}
 	/* To the loader's "Fetch positions", with this device chosen. */
 	.dev-load {
 		margin-left: 0.4rem;
 		vertical-align: -3px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		text-decoration: none;
 	}
 	/* The pencil is a button with the look of the link beside it. */
@@ -906,7 +906,7 @@
 	.deleted-help {
 		margin: 0 0 10px;
 		font-size: 12px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.deleted-list {
 		margin: 0;
@@ -926,7 +926,7 @@
 		border-bottom: none;
 	}
 	.del-when {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.del-state.removing {
 		color: var(--km-warn-dot);
@@ -958,7 +958,7 @@
 		color: var(--km-text-strong);
 	}
 	.dev-search input::placeholder {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	/* Coverage: a 3-state segmented control (All / Window / Off) — one click each,
 	   no native <select> popup (which rendered white-on-white). */
@@ -970,7 +970,7 @@
 		padding: 0.5rem 0.5rem 0.3rem;
 		font-size: 0.78rem;
 		font-weight: 600;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		border-bottom: 1px solid var(--km-border);
 	}
 	.server-row .material-icons {
@@ -1001,7 +1001,7 @@
 		border: 0;
 		border-left: 1px solid var(--km-border);
 		background: var(--km-surface-raised);
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		padding: 0.25rem 0.6rem;
 		font-size: 0.8rem;
 		line-height: 1.2;

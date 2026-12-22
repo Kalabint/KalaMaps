@@ -381,7 +381,7 @@
 			ctx.fillText(text, tx, ty);
 		}
 
-		ctx.strokeStyle = colour('--km-chart-own');
+		ctx.strokeStyle = colour('--km-text-strong');
 		ctx.lineWidth = 2;
 		ctx.beginPath();
 		let drawn = false;
@@ -403,11 +403,11 @@
 		// cannot hide it, a label.
 		const g = ctx;
 		const speedDot = (km: number, kmh: number) => {
-			g.fillStyle = colour('--km-chart-own');
+			g.fillStyle = colour('--km-text-strong');
 			g.beginPath();
 			g.arc(X(km), Y(kmh), 4.5, 0, Math.PI * 2);
 			g.fill();
-			g.strokeStyle = colour('--km-chart-halo-80');
+			g.strokeStyle = colour('--km-chart-halo');
 			g.lineWidth = 1.2;
 			g.stroke();
 			const label = `${Math.round(kmh)} km/h`;
@@ -415,9 +415,9 @@
 			const lw = g.measureText(label).width + 8;
 			const lx = X(km) + 8 + lw > px + pw ? X(km) - 8 - lw : X(km) + 8;
 			const ly = Math.max(py, Math.min(py + ph - 16, Y(kmh) - 8));
-			g.fillStyle = colour('--km-chart-plate-80');
+			g.fillStyle = colour('--km-chart-plate');
 			g.fillRect(lx, ly, lw, 16);
-			g.fillStyle = colour('--km-chart-own');
+			g.fillStyle = colour('--km-text-strong');
 			g.textAlign = 'left';
 			g.textBaseline = 'middle';
 			g.fillText(label, lx + 4, ly + 8);
@@ -426,7 +426,7 @@
 		if (hasCursor) {
 			speedDot(shownKm, shownKmh);
 
-			ctx.strokeStyle = colour('--km-chart-guide-90');
+			ctx.strokeStyle = colour('--km-chart-guide-85');
 			ctx.lineWidth = 1;
 			ctx.beginPath();
 			ctx.moveTo(nx, py);
@@ -497,7 +497,7 @@
 		];
 		// The device's speed before the corridor's p50: on a collision it is the one kept.
 		const ownKmh = hasCursor ? shownKmh : (hoverKmh ?? 0);
-		if (ownKmh > 0) marks.push({ v: ownKmh, c: colour('--km-chart-own'), w: true });
+		if (ownKmh > 0) marks.push({ v: ownKmh, c: colour('--km-text-strong'), w: true });
 		if (hereP50 != null) marks.push({ v: hereP50, c: colour('--km-chart-usual'), w: true });
 
 		// Earlier in the list wins a collision: 0 and topKmh are the scale and must stay.

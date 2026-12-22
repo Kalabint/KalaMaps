@@ -95,7 +95,7 @@
 	letter-spacing: -0.2px;
 }
 .ch h3 .dim {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	font-weight: 400;
 }
 .ch-sub {
@@ -133,14 +133,14 @@
 }
 .blk-head .src {
 	font-size: 11px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .blk-head .rhs {
 	display: flex;
 	align-items: center;
 	gap: 12px;
 	font-size: 11.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .reset-link {
 	display: inline-flex;
@@ -150,7 +150,7 @@
 	border: 1px solid var(--km-border);
 	border-radius: var(--km-r-xs);
 	background: transparent;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	font-family: inherit;
 	font-size: 11.5px;
 	font-weight: 600;
@@ -210,7 +210,7 @@
 }
 .set-info .desc {
 	font-size: 12px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	line-height: 1.5;
 }
 .set-ctl {
@@ -221,13 +221,13 @@
 }
 .set-ctl .state {
 	font-size: 11px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	display: flex;
 	align-items: center;
 	gap: 8px;
 }
 .set-ctl .state .override {
-	color: var(--km-blue-info);
+	color: var(--km-focus);
 }
 .set-ctl .state .revert {
 	color: var(--km-text-muted);
@@ -261,7 +261,7 @@
 }
 .set-ctl .unit {
 	font-size: 11px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 
 /* Toggle */
@@ -307,7 +307,7 @@
 }
 .settings-shell .toggle input:checked + .track + .thumb {
 	transform: translateX(17px);
-	background: var(--km-thumb);
+	background: var(--km-on-accent);
 }
 .settings-shell .toggle.sm {
 	transform: scale(0.82);
@@ -385,7 +385,7 @@
 .trow-x {
 	background: transparent;
 	border: none;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	cursor: pointer;
 	display: inline-flex;
 	align-items: center;
@@ -444,18 +444,18 @@
 	flex-shrink: 0;
 }
 .pill-queued {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	background: var(--km-tint-05);
 }
 .pill-queued .dot {
-	background: var(--km-text-dim);
+	background: var(--km-text-muted);
 }
 .pill-running {
-	color: var(--km-blue-info);
+	color: var(--km-focus);
 	background: var(--km-wash-blue-15);
 }
 .pill-running .dot {
-	background: var(--km-blue-info);
+	background: var(--km-focus);
 	animation: km-pulse 1.5s infinite;
 }
 .pill-done {
@@ -520,7 +520,7 @@
 .job-id {
 	font-family: ui-monospace, Menlo, monospace;
 	font-size: 12px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .job-kind {
 	font-family: ui-monospace, Menlo, monospace;
@@ -546,7 +546,7 @@
 	gap: 16px;
 	margin-top: 9px;
 	font-size: 11.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	flex-wrap: wrap;
 }
 .job-meta .worker {
@@ -619,7 +619,7 @@
 }
 .act-desc {
 	font-size: 12px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	margin-top: 5px;
 	line-height: 1.45;
 }
@@ -683,7 +683,7 @@
 	outline: none;
 }
 .paramctl::placeholder {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .act-ctl {
 	display: flex;
@@ -698,7 +698,7 @@
 	align-items: center;
 	gap: 7px;
 	font-size: 11.5px;
-	color: var(--km-blue-pale);
+	color: var(--km-link);
 	font-family: ui-monospace, Menlo, monospace;
 }
 .run-now .dot {
@@ -709,11 +709,11 @@
 	animation: km-pulse-b 1.6s infinite;
 }
 .run-now.other {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .run-now .for,
 .job-line .for {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	font-family: inherit;
 }
 .run-now .for::before,
@@ -723,15 +723,15 @@
 .job-line {
 	font-size: 11.5px;
 	font-family: ui-monospace, Menlo, monospace;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	text-align: right;
 }
 .job-line.done {
-	color: var(--km-ok-pale-3);
+	color: var(--km-ok-pale-muted);
 }
 .job-line.failed,
 .job-note {
-	color: var(--km-danger-pale-3);
+	color: var(--km-danger-pale);
 }
 .job-note {
 	font-size: 11.5px;
@@ -762,7 +762,7 @@
 	border-radius: 0;
 	background: var(--km-surface-sunk);
 	border: none;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	font-family: ui-monospace, Menlo, monospace;
 	font-size: 12px;
 	font-weight: 600;
@@ -846,7 +846,7 @@
 	gap: 8px;
 	font-size: 12px;
 	line-height: 1.5;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	background: var(--km-tint-05);
 	border: 1px solid var(--km-divider-soft);
 	border-radius: var(--km-r-sm);
@@ -912,7 +912,7 @@
 	color: var(--km-text-strong);
 }
 .envval.masked {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	letter-spacing: 1px;
 }
 .activepill {
@@ -933,10 +933,10 @@
 	color: var(--km-ok-text);
 }
 .activepill.off .dot {
-	background: var(--km-text-dim);
+	background: var(--km-text-muted);
 }
 .activepill.off {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 
 /* Device policy */
@@ -960,7 +960,7 @@
 }
 .defcard-top .src {
 	font-size: 11px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .defgrid {
 	display: grid;
@@ -981,7 +981,7 @@
 .defgate-name .tbl {
 	font-family: ui-monospace, Menlo, monospace;
 	font-size: 10.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	font-weight: 400;
 	display: block;
 	margin-top: 3px;
@@ -997,7 +997,7 @@
 	align-items: center;
 	justify-content: space-between;
 	font-size: 11.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .mini-badge {
 	font-size: 10px;
@@ -1010,11 +1010,11 @@
 	background: var(--km-wash-leaf-14);
 }
 .mini-badge.off {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	background: var(--km-surface-raised);
 }
 .mini-badge.opt {
-	color: var(--km-blue-pale);
+	color: var(--km-link);
 	background: var(--km-wash-blue-15);
 }
 .gate-th {
@@ -1028,7 +1028,7 @@
 .gate-th .gdef {
 	display: block;
 	font-size: 9.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	font-weight: 400;
 	text-transform: none;
 	letter-spacing: 0;
@@ -1055,7 +1055,7 @@
 	font-size: 15px;
 }
 .lockbtn.open {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .lockbtn.open:hover {
 	background: var(--km-surface-raised);
@@ -1075,7 +1075,7 @@
 .dev-id {
 	font-family: ui-monospace, Menlo, monospace;
 	font-size: 10.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	margin-left: 8px;
 }
 .settings-shell .legend {
@@ -1084,7 +1084,7 @@
 	flex-wrap: wrap;
 	margin-top: 16px;
 	font-size: 11.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .settings-shell .legend-item {
 	display: inline-flex;
@@ -1195,5 +1195,5 @@
 .act-info .ikey {
 	font-family: var(--km-mono, ui-monospace, monospace);
 	font-size: 11px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }

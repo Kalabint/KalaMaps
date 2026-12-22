@@ -352,7 +352,7 @@
 		font-size: 12px;
 	}
 	.err {
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 	}
 	.sel {
 		padding: 10px 14px;

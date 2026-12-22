@@ -131,7 +131,7 @@
 		border-top: 1px solid var(--km-border-field);
 	}
 	.lh-title {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-size: 11px;
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
@@ -156,11 +156,11 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.zt-h {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-size: 11px;
 	}
 	.zt-z {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		text-align: right;
 	}
 	.zt-z.cur {

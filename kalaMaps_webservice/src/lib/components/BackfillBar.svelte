@@ -100,7 +100,7 @@
 		color: var(--km-ok-deep);
 	}
 	.bf-sep {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		opacity: 0.5;
 		margin: 0 0.15rem;
 	}

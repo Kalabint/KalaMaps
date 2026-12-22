@@ -109,7 +109,7 @@
 <style>
 	.hero {
 		background: linear-gradient(160deg, var(--km-surface-hero) 0%, var(--km-surface-sunk) 45%);
-		border-color: var(--km-blue-border-dim);
+		border-color: var(--km-blue-border);
 	}
 	.hero-top {
 		display: flex;
@@ -161,7 +161,7 @@
 		min-width: 78px;
 		padding: 7px 10px;
 		background: var(--km-inset);
-		border: 1px solid var(--km-blue-border-2);
+		border: 1px solid var(--km-blue-border);
 		border-radius: 8px;
 	}
 	.mini span {

@@ -99,7 +99,7 @@
 	}
 	.err {
 		padding: 0 12px;
-		color: var(--km-danger-text);
+		color: var(--km-danger);
 	}
 	.sum {
 		display: flex;

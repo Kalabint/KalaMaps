@@ -510,7 +510,7 @@
 	{#if data.env.length}
 		<div class="blk internal">
 			<div class="blk-head"><div class="lhs"><h4>Environment</h4></div></div>
-			<div class="src" style="font-size:11px;color:var(--km-text-dim);margin:-6px 0 12px;">
+			<div class="src" style="font-size:11px;color:var(--km-text-muted);margin:-6px 0 12px;">
 				status/config · class 1 · read-only
 			</div>
 			<div class="tscroll">
@@ -542,13 +542,13 @@
 <style>
 	.stub {
 		padding: 16px 4px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-size: 13px;
 	}
 	.build {
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 11.5px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		background: var(--km-surface-sunk);
 		border: 1px solid var(--km-border);
 		padding: 2px 8px;
@@ -561,7 +561,7 @@
 		flex-wrap: wrap;
 	}
 	.dim {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.nowrap {
 		white-space: nowrap;
@@ -602,11 +602,11 @@
 		margin-left: 6px;
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.st-sub {
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		margin-top: 2px;
 	}
 	.st-table td.num {
@@ -614,7 +614,7 @@
 	}
 	/* System disk meter: grey, or Turbo red with a tinted track from DISK_WARN_PCT. */
 	.st-disk {
-		--st-disk: var(--km-text-dim);
+		--st-disk: var(--km-text-muted);
 		--st-disk-track: var(--km-surface-sunk);
 		margin-top: 18px;
 		display: flex;

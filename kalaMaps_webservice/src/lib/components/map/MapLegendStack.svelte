@@ -73,7 +73,7 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		font-size: 10px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.lg-bar {
 		height: 8px;
