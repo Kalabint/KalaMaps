@@ -134,3 +134,17 @@ describe('pulseWidgets pref', () => {
 		expect(normalizeUserPrefs({ pulseWidgets: 'records' }).pulseWidgets).toBeNull();
 	});
 });
+
+describe('theme pref', () => {
+	it('accepts the three modes, rejects anything else', () => {
+		const ok = USER_PREFS_GUARDS.theme;
+		for (const v of ['dark', 'auto', 'bright']) expect(ok(v)).toBe(true);
+		for (const v of ['light', 'skeleton', '', null, undefined, 1]) expect(ok(v)).toBe(false);
+	});
+
+	it('defaults to dark, also over an unknown stored value', () => {
+		expect(normalizeUserPrefs({}).theme).toBe('dark');
+		expect(normalizeUserPrefs({ theme: 'light' }).theme).toBe('dark');
+		expect(normalizeUserPrefs({ theme: 'bright' }).theme).toBe('bright');
+	});
+});

@@ -1,7 +1,8 @@
-import type { Handle, HandleServerError, RequestEvent } from '@sveltejs/kit';
+import type { Handle, HandleServerError, RequestEvent, ResolveOptions } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { logger } from '$lib/logger';
+import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 import { SESSION_COOKIE, cookieOptions, validateSession } from '$lib/server/security/session';
 import { isCrossSiteForm } from '$lib/server/security/csrfGuard';
 import { redactToken } from '$lib/server/security/redactToken';
@@ -85,11 +86,22 @@ const csrf: Handle = async ({ event, resolve }) => {
 	return resolve(event);
 };
 
+/**
+ * Fills app.html's `data-theme` from the user's preference. locals.user is read when
+ * the page renders; without one (public routes) the default applies.
+ */
+function themed(event: RequestEvent): ResolveOptions {
+	return {
+		transformPageChunk: ({ html }) =>
+			html.replace('%km.theme%', event.locals.user?.prefs.theme ?? USER_PREFS_DEFAULTS.theme)
+	};
+}
+
 const auth: Handle = async ({ event, resolve }) => {
 	const { url, cookies } = event;
 
 	if (isPublicRoute(url.pathname)) {
-		return resolve(event);
+		return resolve(event, themed(event));
 	}
 
 	const sessionToken = cookies.get(SESSION_COOKIE);
@@ -132,7 +144,7 @@ const auth: Handle = async ({ event, resolve }) => {
 		path: url.pathname
 	});
 
-	return resolve(event);
+	return resolve(event, themed(event));
 };
 
 /**
