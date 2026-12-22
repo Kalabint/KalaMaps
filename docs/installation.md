@@ -28,9 +28,9 @@ cp .env.template .env
 Edit the copy:
 
 - `KM_ADMIN_USERNAME` / `KM_ADMIN_PASSWORD`: **required.** Seeds the initial admin account, once, when `km_users` is empty. Without it there is no account to log in with.
-- `KM_REGISTRATION`: allow self-registration of non-admin accounts on the login page (default `false`).
+- `KM_REGISTRATION`: allow self-registration of non-admin accounts on the login page (default `false`). The Self-registration setting overrides it once saved.
 - `POSTGRES_PASSWORD` (and the other `POSTGRES_*` vars): change from the template default.
-- `TRACCAR_URL`: where your Traccar's web API listens. The template default `http://traccar_server:8082` resolves only when a Traccar container of that name shares the `kalamaps_backend` network; otherwise set your own Traccar's host and port.
+- `TRACCAR_URL`: the Traccar REST base, used only for the device import at a login through environment-configured `OIDC_*`; a connection registered in step 5 carries its own address. The template default `http://traccar_server:8082` resolves only when a Traccar container of that name shares the `kalamaps_backend` network; otherwise set your own Traccar's host and port.
 - `NODE_ENV`: no longer affects cookies (plain-HTTP access works with either value); see the [environment rule](deployment.md#environment).
 - `OIDC_*`: **optional**, only needed if you want Traccar as an OIDC identity provider next to local login. See [Identity & Access](design/identity-and-access.md).
 

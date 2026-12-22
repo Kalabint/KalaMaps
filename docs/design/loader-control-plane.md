@@ -36,8 +36,8 @@ Traccar.
   once, populating `km_devices` / `km_device_access`. Admin sets per-device
   consent. The *only* place device metadata is pulled, admin-initiated.
 - **Data plane: loader (continuous).** Reads `km_connections` (which Traccar +
-  credential) and `km_devices` (which devices); its *only* Traccar call is
-  `/api/positions`. Writes `km_positions`.
+  credential) and `km_devices` (which devices); its Traccar calls are
+  `/api/positions` and the `reports/summary` earliest probe. Writes `km_positions`.
 - **Read plane: webservice (per request).** Every position read intersects
   `km_device_access`, so a user sees only their granted devices regardless of
   the loader's broad ingestion scope.
@@ -63,8 +63,8 @@ v1.)
 **Allow − block, deny-overrides.** Effective access is computed:
 
 - **Traccar-logged-in user:** their Traccar grant list is **priority-1, the base
-  allow-set** (`tc_user_device`), synced **per login *and* on a server-manager
-  schedule** (so a revocation does not wait on the revoked user re-logging in).
+  allow-set** (`tc_user_device`), synced **per login *and* by the admin's connection Sync** (so a revocation does not
+  wait on the revoked user re-logging in; a scheduled re-sync is not built).
   KalaMaps can only **subtract** via *blocks*; it never adds → `⊆ Traccar` holds
   by construction. **`sub → Traccar user` is a direct mapping** (Traccar is the
   IdP, so the OIDC `sub` *is* the Traccar user id); a non-Traccar IdP would break
@@ -80,12 +80,12 @@ KalaMaps-owned and **never clobbered**. No live per-request Traccar check.
 
 **Threat-model assumption (recorded, not a bug):** the aggregate/derived
 endpoints (`h3-cells`, `fuposta`, `reachability`, `predict-path`, `route-eta`)
-are device-agnostic and do not intersect `km_device_access`; the SvelteKit proxy
-gates *login*, not per-device access. So **any logged-in account sees all-device
-aggregates**; fine while every account is trusted; it returns the day a
-restricted user (granted only their own device) exists. Per-device authz cannot
-fix device-agnostic aggregates; that needs a separate privacy-unit decision,
-out of this phase.
+are device-agnostic and do not intersect `km_device_access`; they are gated by
+`requireStatsAccess` (admin, or at least one device grant). So **any account
+holding a grant sees all-device aggregates**; fine while every account is
+trusted; it returns the day a restricted user (granted only their own device)
+exists. Per-device authz cannot fix device-agnostic aggregates; that needs a
+separate privacy-unit decision, out of this phase.
 
 ## Loader I/O contract
 
@@ -93,12 +93,12 @@ out of this phase.
 
 | From | What | Notes |
 | --- | --- | --- |
-| `km_connections` | `api_url`, `internal_base`, `service_token`, `enabled` per data-source row | which Traccar + credential; idle until an `enabled` data-source row exists (the gate, no `loader.enabled`) |
+| `km_connections` | `api_url`, `internal_base`, `service_token`, `enabled` per data-source row | which Traccar + credential; idle until an `enabled` data-source row or a push unit exists (the gate, no `loader.enabled`; push units: [OsmAnd ingest](osmand-ingest.html)) |
 | `km_settings` (`loader.*`) | `tick_seconds`; `coverage_window_days` (default 180, window length for now-window devices, applied when a device is next set to Window); `retention_days` (default 365) + `retention_enabled` (opt-in now-all cap) | runtime knobs |
 | `km_devices` | the device list for an enabled connection | loader READS it; never calls `/api/devices` |
 | `km_jobs` (`loader.fetch`) | `{device_ids?, from?, to?, full_history?}` (whole history starts at `earliest_fixtime`); `progress` `{pct, device}` per fetched page; cancel takes effect between pages | discrete backfills; the manual way to pick up supplements weeks back |
 | `km_loader_state` (own) + `km_positions` | `backfill_at` / `despiked_*` / `earliest_fixtime` / `grow_floor`; backward edge = `MIN(km_positions.fixtime)` | the cursor, see below |
-| Traccar REST | `/api/positions?deviceId=&from=&to=` | the *only* Traccar call the loader makes |
+| Traccar REST | `/api/positions?deviceId=&from=&to=` | the data call; the earliest-history probe is `reports/summary` (see the decision appendix) |
 | tick clock | steady cadence | n/a |
 
 ### Outputs
@@ -160,8 +160,8 @@ No value conversion. `speed` in knots, `fixtime` naive **UTC** (the DB stores
 naive UTC under a UTC session). The loader **pins
 `SET TIME ZONE 'UTC'` at connect** (the despike's `EXTRACT(EPOCH FROM fixtime)`
 on a naive column depends on the session tz; do not rely on the server
-default). `geom` from lon/lat is the only thing computed at the door, so
-`km_positions → km_pruned → consumers` is byte-faithful.
+default). Nothing is computed at the door (`geom` is built by the pruner at the
+`km_pruned` insert), so `km_positions → km_pruned → consumers` is byte-faithful.
 
 ### Despike (in the loader, in place)
 
@@ -173,7 +173,7 @@ ceiling). Flags `is_spike = true`, keeps the row (audit/evidence); consumers rea
 ### Control flow
 
 Each tick: claim a `loader.fetch` job first → run to completion (cooperative
-`cancel_requested` between batches) → loop. Else steady-state: per device in
+`cancel_requested` between batches) → one pump pass → loop. Else steady-state: per device in
 `km_devices` for each enabled connection → fetch since `max(fixtime)` → upsert →
 despike the queue. **Per-device fetch is isolated** (one unreachable connection
 must not abort the whole tick) with **backoff** on Traccar errors. On startup,
@@ -190,12 +190,12 @@ priority).
 
 ### Indexes (perf is part of the contract)
 
-- `(deviceid, fixtime)`: resume `max()` + despike fixtime filter.
-- `(deviceid, id)`: the despike id frontier `max(id) WHERE is_spike IS NOT NULL`
-  and gap-detection `max(id)`.
-- partial `(deviceid, fixtime) WHERE is_spike IS NULL`: keeps the work-queue
-  scan to *pending* rows.
-- `(deviceid, id) WHERE is_spike = false`: consumer clean-row reads.
+- `km_positions_fix_idx (server_id, deviceid, fixtime)`: resume `max()` + despike
+  fixtime filter.
+- the primary key `(server_id, deviceid, id)`: the despike id frontier and
+  gap-detection `max(id)`, consumer clean-row reads.
+- `km_positions_pending_idx (server_id, deviceid, id) WHERE is_spike IS NULL`:
+  keeps the work-queue scan to *pending* rows.
 
 ## Multi-server keying: committed now, done fully
 
@@ -221,7 +221,7 @@ the tables it defines.
 | --- | --- | --- |
 | `km_connections` | server-manager UI | external systems, Traccar data-source + OIDC IdP, **roles by nullable column** (data-source: `api_url`/`internal_base`/`service_token`; IdP: `oidc_issuer`/`oidc_client_id`/`oidc_client_secret`/`oidc_enabled`). Traccar fills both halves, Authentik only the IdP half |
 | `km_settings` | webservice UI | **internal** runtime toggles (`loader.*`/`pruner.*`/…) |
-| `km_devices` | server-manager (sync) + user (consent) | device registry `(server_id, device_id)`; Traccar fields refreshed on sync, consent flags + `seeded_at` KalaMaps-owned and never clobbered |
+| `km_devices` | server-manager (sync) + user (consent) | device registry `(server_id, device_id)`; Traccar fields refreshed on sync, consent flags KalaMaps-owned and never clobbered |
 | `km_device_access` | sync (allow) / admin (block) | **one table, `kind = allow \| block`**, PK `(server_id, user_id, device_id, kind)`; effective = `allow − block` (both stored; a stale allow + live block is the intended deny-override) |
 | `km_users` / `km_sessions` / `km_audit` | webservice | identity |
 | `km_positions` | loader | raw positions + `is_spike`; the coverage-windowed rolling raw buffer (`loader.coverage_window_days`, default 180; now-all capped by `loader.retention_days` when `retention_enabled`) |
@@ -229,7 +229,7 @@ the tables it defines.
 | `km_pruned` | pruner | pruned visual archive (**precious, never auto-dropped**; only `pruner.rebuild` deletes it) |
 | `km_pruner_state` | pruner | pruner cursor + machine state |
 | `km_tiers` | webservice UI | LOD pyramid |
-| `km_jobs` | shared | **a log**: append-only discrete runs with `server_id`, `device_id`, `service`, `from`, `to`, `status`, `result`, `params` jsonb |
+| `km_jobs` | shared | **a log**: discrete runs with `kind`, `params` jsonb (`device_ids`, `from`, `to`), `status`, `progress`, `result`, `worker`, `requested_by` |
 
 **Retired:** `km_data_available` NOTIFY. **`km_loader_state` and `km_workers`
 KEPT** (the plan to drop `km_loader_state` was overturned by the derive-rework).
@@ -262,9 +262,8 @@ pass, which archives it first.
 `km_positions` below the new coverage start, but **only the raw buffer**. `km_pruned` (archive, never
 trimmed), `km_h3_stats`, and any later derived output are left intact: they are compact
 derived layers that carry full history cheaply, so there is no reason to drop them
-when the raw buffer shrinks. The UI **warns** on the shrink and the reap is
-deferred a **configurable grace** (a few minutes) as an undo window, on top of the
-archive-reconstruction gate, so it is doubly safe. If the operator also wants the
+when the raw buffer shrinks. The UI **warns** on the shrink; the reap runs on the loader's next tick,
+gated by the archive check (the undo-window grace decided here is not built). If the operator also wants the
 aggregates trimmed to the window, that is an explicit reingest (h3) or reprune,
 **never automatic**. `off` is the same: the device leaves the loader
 loop, its raw buffer reaps after the grace, the archive + aggregates persist, and
@@ -279,7 +278,7 @@ container (only an exited one), and a GIL/lock-wedged process can't serve
 `/health` anyway; the exact wedge it targets is the one it can't report. So:
 
 - **`km_workers` stays the liveness source**: the loop writes a `(name,
-  last_seen)` heartbeat each tick (one cheap UPDATE; 3 rows). The System page
+  last_seen)` heartbeat each tick (one cheap UPDATE). The System page
   reads it in one query (unchanged), marking a worker dead at `now − last_seen >
   3 × tick`. Robust because it's *out-of-process*.
 - **Single-process worker:** the loop is PID 1, so a crash exits the container →
@@ -314,8 +313,8 @@ container (only an exited one), and a GIL/lock-wedged process can't serve
 | --- | --- |
 | **Built & current** | loader verbatim/UTC/despike core; `km_positions` schema; settings registry; compose service |
 | **Built (reworked 2026-07)** | env token → `km_connections` (DONE); NOTIFY removed; `km_loader_state` **kept** but re-shaped by the derive-rework (`backfill_at` + despike edge + `real_low` + `grow_floor`; backward edge derived); separate `status_api`+gunicorn → single-process + `km_workers` heartbeat + `/health`; `loader.enabled` → connection gate; `deviceid` → `bigint`; **`server_id` full composite keys across the four tables** (DONE); **`km_device_access` one-table allow/block** (DONE, `kalamapsDb.ts`); **per-device-parallel catch-up** (persistent spawn pool `KM_LOADER_WORKERS` default cpu−2, per-device interleave, priority tier via `km_devices.priority` + `catch_up_target`) |
-| **Decided, unbuilt** | server-manager UI; OIDC-config-from-DB (cache-bust); `km_devices` sync + `seeded_at`; authz chokepoint + guard test; scheduled grant re-sync; the test suites above |
-| **Resolved** | authz: allow−block, deny-overrides, per-login **+ scheduled** sync, direct `sub→Traccar-user`, blocks non-admin-only; keep `km_workers`; keep `km_loader_state` (derive-rework: `backfill_at` forward cursor + stored despike edge + `real_low` cache, backward edge derived from `MIN(km_positions.fixtime)`); `server_id` committed now; secrets plaintext (secure later); aggregate-endpoint exposure accepted (trusted-accounts assumption) |
+| **Decided, unbuilt** | scheduled grant re-sync; the shrink grace |
+| **Resolved** | authz: allow−block, deny-overrides, per-login sync (a scheduled one is not built), direct `sub→Traccar-user`, blocks non-admin-only; keep `km_workers`; keep `km_loader_state` (derive-rework: `backfill_at` forward cursor + stored despike edge + `real_low` cache, backward edge derived from `MIN(km_positions.fixtime)`); `server_id` committed now; secrets plaintext (secure later); aggregate-endpoint exposure accepted (trusted-accounts assumption) |
 | **Deferred** | secret encryption (AES later); multi-IdP selection UI; RLS for read-plane authz; the aggregate privacy-unit decision |
 
 ## Decision appendix (salvaged from pipeline-coordination.md, retired 2026-07-10)

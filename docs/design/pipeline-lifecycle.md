@@ -59,8 +59,9 @@ Phase 2.
    on a partial archive (hierarchy above). Once km_pruned is complete, it
    segments it.
 
-Backlog is **demand-steered**: a device's bootstrap is triggered when its
-user logs in (process the backlog that matters, not every device eagerly).
+Backlog is **demand-steered**: new devices arrive disabled, and a device's
+bootstrap starts when an admin sets its coverage (process the backlog that
+matters, not every device eagerly).
 
 Full-history bootstrap is the path that produces an archive older than the
 buffer: those rows are pruned into `km_pruned` (which is never trimmed) and

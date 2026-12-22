@@ -32,7 +32,7 @@ The Python services (`kalamaps_loader`, `kalamaps_pruner`, `kalamaps_fuposta`) p
 
 Every service logs through one `x-logging` anchor in `docker-compose.yml`: json-file, `max-size` 400m x `max-file` 5, so at most 2 GB per container. Docker's default is unbounded, and a per-row warning can fill the host disk. Normal days log under 0.5 MB per service, but such a flood writes about 1 GB a day; 100 MB would keep only its last 2-3 hours, 2 GB keeps about two days of it. The cap applies only to containers created after the change (`docker compose up -d` recreates them). Recreating a container deletes its old log, so save it first if it matters: `docker logs --timestamps <container> > file 2>&1`.
 
-Gotcha: fuposta's `:5000` has no authentication (it holds no token and checks nothing). Never publish it to the host, and do not attach untrusted containers to `kalamaps_network`; anything that can reach it bypasses the webservice's session and grant checks.
+Gotcha: fuposta's `:5000` has no authentication (it holds no token and checks nothing). Anything that can reach it, every container on `kalamaps_network` included, bypasses the webservice's session and grant checks.
 
 Traccar runs as a separate stack (its own compose); KalaMaps connects to it over the
 network via the connections registered in `km_connections`.
@@ -107,7 +107,7 @@ This rebuilds every image, Postgres included, and each service brings the databa
 
 Each service keeps the steps that convert an older database in one file: `kalaMaps_webservice/src/lib/server/storage/migrations.ts`, `loader/migrations.sql`, `pruner/migrations.sql`, `future_position_stats/migrations.sql`. It runs before that service's schema, which describes only the current shape. A step is deleted once every deployment has started on a build that contains it and no backup older than that build is still to be restored.
 
-- Its tables, columns, indexes and functions. A column is added only when the catalog lacks it (a plain `ADD COLUMN IF NOT EXISTS` takes an `ACCESS EXCLUSIVE` lock even when the column exists, and every reader of the table queues behind it while it waits). The schema step waits at most 5 s for a lock, rolls back and tries again, so a restart during a long read does not hold up the map.
+- Its tables, columns, indexes and functions. A column is added only when the catalog lacks it (a plain `ADD COLUMN IF NOT EXISTS` takes an `ACCESS EXCLUSIVE` lock even when the column exists, and every reader of the table queues behind it while it waits). In the loader, pruner and fuposta the schema step waits at most 5 s for a lock, rolls back and tries again, so a restart during a long read does not hold up the map.
 - The extensions: a rebuilt Postgres image brings new extension files, but the database keeps the version it was created with until `ALTER EXTENSION ... UPDATE`. fuposta updates `h3` and `tdigest`, the loader PostGIS (`postgis_extensions_upgrade()`), each a no-op when current. If the image is too old for the code, fuposta stops with `h3 x in the database, 4.2.3 needed: rebuild the postgis image` instead of a missing-function error.
 
 The webservice adds its own columns at start. `km_share_tokens.server_id` (the connection a share link belongs to) arrives this way; existing links get the connection filled in while exactly one connection is enabled. Otherwise they stay without one, are served only while a single connection is enabled, and Settings → Share links marks them; create such a link again to bind it to its device's server.

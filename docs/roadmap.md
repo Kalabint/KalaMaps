@@ -12,8 +12,7 @@ nav_order: 9
 - Connection Sync, provisions users and device grants from the Traccar roster
 - Interactive WebGL map (MapLibre GL + DeckGL) with live WebSocket updates
 - Vector tile endpoint (MVT, dynamic density) and historical track rendering
-- Data-plane services live, `kalamaps_loader` (REST ingestion, the only Traccar
-  client) + `kalamaps_pruner`: continuous per-device pump, parallel catch-up,
+- Data-plane services live, `kalamaps_loader` (REST ingestion) + `kalamaps_pruner`: continuous per-device pump, parallel catch-up,
   fair scheduler, eviction tombstones
 - Worker adoption of the control-plane DB face (`km_workers`/`km_jobs`:
   heartbeats, job claim, settings snapshot)

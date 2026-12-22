@@ -26,7 +26,7 @@ npm install
 npm run dev        # Dev server on port 5173 with hot reload
 ```
 
-The dev server proxies API requests to the running Docker stack, so you need the stack running alongside:
+The dev server runs the server routes itself and needs the stack's database: set `POSTGRES_HOST=localhost` and `POSTGRES_PORT=5446` (plus the other `POSTGRES_*` values) in `kalaMaps_webservice/.env`. Only `/ws/traccar` is proxied, to a built server on `localhost:3005`. Run the stack alongside:
 
 ```bash
 docker compose up -d   # from repo root
@@ -55,7 +55,7 @@ npm test
 ### Browser smoke test (running stack)
 
 ```bash
-# once, on a stack without data: two synthetic devices (the pruner picks them up within a minute)
+# once, on a stack without data: two synthetic devices (the pruner picks them up on its next tick)
 docker compose exec -T kalamaps_postgis psql -U kalamaps_user -d kalamaps_db \
   < kalaMaps_webservice/tests/ui/smoke_seed.sql
 
@@ -69,7 +69,7 @@ It opens the map, Replay, Statistics and the device settings with a session mint
 
 ```bash
 bash kalaMaps_webservice/tests/shell/basic_setup_tests.sh    # Test users + OIDC flow + health
-bash kalaMaps_webservice/tests/shell/test_oidc_flow.sh       # OIDC flow (8 tests)
+bash kalaMaps_webservice/tests/shell/test_oidc_flow.sh       # OIDC flow
 bash kalaMaps_webservice/tests/shell/test_oidc_security.sh   # Security tests
 bash kalaMaps_webservice/tests/shell/test_mvt_filtering.sh   # MVT filtering/security tests
 ```
@@ -85,9 +85,9 @@ src/
 │   └── (protected)/            # All auth-gated routes
 │       ├── +layout.server.ts   # Session validation
 │       ├── map/                # Main map page
-│       ├── statistics/         # Stats hub: route-analysis, drives, vehicle
+│       ├── statistics/         # Stats hub: route-analysis, drives, live-delta, vehicle
 │       ├── trip-replay/        # Historical trip playback (page)
-│       ├── settings/           # Connections, devices, users, services, system
+│       ├── settings/           # Connections, devices, users, services, system, preferences, shares
 │       └── api/
 │           ├── v1/mvt/         # Vector tile endpoint
 │           ├── devices/        # Device list
@@ -101,7 +101,7 @@ src/
 │   ├── components/
 │   │   ├── map/                # MapShell, DeckGLOverlay, panels, gauges
 │   │   ├── stats/              # Stats tool menu, sheet, route charts
-│   │   ├── SidebarLayout.svelte / Sidebar.svelte
+│   │   ├── SidebarLayout.svelte / NavRail.svelte
 │   │   └── TopBar.svelte / BottomMenu.svelte
 │   ├── notices/                # Session/connection notice banner
 │   ├── server/
@@ -112,7 +112,7 @@ src/
 │   │   ├── fupostaProxy.ts     # Proxy to the Python service
 │   │   └── connections.ts, devices.ts, users.ts, jobs.ts, …  # Flat domain modules
 │   ├── shared/                 # Client/server-shared code (cookies, units, relay resolution)
-│   ├── stores/                 # Svelte stores (devices, viewState, ui, search, h3Heatmap)
+│   ├── stores/                 # Svelte stores (devices, viewState, ui, h3HeatmapStore)
 │   ├── utils/
 │   │   ├── viewport/ViewportManager.ts  # Map movement state machine
 │   │   ├── follow/             # Follow-camera engine

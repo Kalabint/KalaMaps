@@ -5,7 +5,7 @@ nav_order: 7
 
 # Troubleshooting
 
-## "Invalid state - possible CSRF attack" on login
+## "Invalid login session" on OIDC login
 
 **Cause:** the browser did not return the `oidc_state` cookie on the callback, typically because the login started on a different host name than the one in `OIDC_REDIRECT_URI` (cookies are bound to the host).
 
@@ -57,9 +57,9 @@ No restart is needed. With OIDC configured through the environment, change `OIDC
    docker compose logs --tail 20 kalamaps_loader kalamaps_pruner
    ```
 
-2. **Time window**: the default time window is 14 days. If all data is older, extend the range in the date panel (or via `t_start` in the URL).
+2. **Time window**: the default time window is the last year. If all data is older, extend the range in the date panel.
 
-3. **Device authorisation**: verify the logged-in user owns the device in Traccar.
+3. **Device authorisation**: verify the logged-in user has a grant for the device (`km_device_access`).
 
 ## PostGIS init errors / missing tables
 
@@ -93,5 +93,6 @@ H3 stats are built from `km_pruned`: if the loader/pruner haven't filled it yet,
 If `docker compose restart` doesn't pick up changes, rebuild:
 
 ```bash
-docker compose up -d --build --no-cache kalamaps_webservice
+docker compose build --no-cache kalamaps_webservice
+docker compose up -d kalamaps_webservice
 ```

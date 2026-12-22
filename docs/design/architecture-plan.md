@@ -143,7 +143,7 @@ available, go ahead"). Rationale and protocol: the
 ## Rollout (non-destructive)
 
 1. Create `kalamaps_db` + schema. **DB likely already exists**: the webservice
-   bootstraps it for the app leg (`appDb.ts`: `CREATE DATABASE IF NOT EXISTS` +
+   bootstraps it for the app leg (`kalamapsDb.ts`: `CREATE DATABASE` when absent +
    idempotent `CREATE TABLE IF NOT EXISTS`). The pruner service follows the same
    idempotent pattern and coexists; it owns only its
    own tables, never drops the DB.

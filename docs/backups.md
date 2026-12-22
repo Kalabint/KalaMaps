@@ -15,10 +15,10 @@ The tooling lives in `backup_tool/`:
 
 `pg_dump -Fc` (custom format, `-Z0` piped through pigz/gzip) on `kalamaps_db`. Table **data** matching `EXCLUDE_PATTERN` (`km_h3%`, resolved case-insensitively against `pg_tables` at backup time) is excluded; the schemas stay in the dump so a restore boots clean.
 
-- **Excluded data (derived)**: `km_h3_agg`, `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_h3_stats`: rebuilt from `km_pruned` by the fuposta ingestor.
+- **Excluded data (derived)**: `km_h3_agg`, `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_h3_stats` and the ingestor queue tables (`km_h3_todo*`, `km_h3_prep`): rebuilt from `km_pruned` by the fuposta ingestor.
 - **Kept (core)**: `km_positions` (the raw archive; Traccar is NOT part of this stack, so there is no re-pull source) and `km_pruned` (the keep-everything LOD archive), the loader/pruner cursor state, and every config/auth table.
 
-The dump is gzip-verified, chmod 600 (it carries password hashes and service tokens), and chowned back to the invoking host user.
+The dump is gzip-verified (unencrypted only), chmod 600 (it carries password hashes and service tokens), and chowned back to the invoking host user.
 
 ## Create a backup
 
@@ -26,7 +26,7 @@ The dump is gzip-verified, chmod 600 (it carries password hashes and service tok
 backup_tool/backup_handler.sh
 ```
 
-Writes `backup/kalamaps_db_<timestamp>.sql.gz` (the host `./backup` dir is mounted into the container at `/backup`). If the exclude-pattern resolution fails, the backup aborts rather than silently dumping everything.
+Writes `backup/kalamaps_db_<timestamp>.sql.gz` (`.sql.gz.gpg` with `ENCRYPT=true`; the host `./backup` dir is mounted into the container at `/backup`). If the exclude-pattern resolution fails, the backup aborts rather than silently dumping everything.
 
 ## Restore
 

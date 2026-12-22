@@ -25,7 +25,7 @@ The trade: heavy buys per-device drill-down and the exact 168-bin week-hour
 view for the price of the fine head `km_h3_stats` (per server / device /
 time_bin[168] / direction rows). Light skips the fine head entirely (smaller
 and cheaper) and week-hour consumers degrade to hour-of-day (`/api/h3-cells`
-`collapse=none` silently serves `day`; predict-path's week-hour tiers fall
+`collapse=none` silently serves `day`; `/api/query`'s week-hour tiers fall
 back in `stats.py`). The consumer-facing tables are identical in both modes;
 only the injection point moves.
 
@@ -67,8 +67,9 @@ not per-resolution `_r2/_r4/…` tables. They exist because read-time rollup of
 a country-zoom viewport measured ~1–2 s, too slow for the map; res 12 and the
 day view read `km_h3_agg` directly (expression indexes on
 `(hour_of_day, parent)` cover res 8/10). `km_h3_build_prerolls()` is a
-one-shot full rebuild of the rollups from `km_h3_agg`, used only for cold
-starts and post-rebuild refresh; live chunks keep them current.
+full rebuild of the rollups from `km_h3_agg`, used for cold
+starts and by the ingestor's start-up reconcile when the rollup sums no longer equal
+`km_h3_agg` (a restored dump, say); live chunks keep them current.
 
 ## Consumers
 
@@ -77,15 +78,16 @@ derived from the fine head in heavy):
 
 | consumer | reads |
 |---|---|
-| map tiles `/api/h3-cells` | low-zoom all-view: `km_h3_agg_all`; dir: `km_h3_agg_by_dir`; day / res-12: `km_h3_agg` |
+| map tiles `/api/h3-cells` | low-zoom all-view: `km_h3_agg_all`; day / res-12: `km_h3_agg` |
+| cell inspector `/api/h3-cell-dir` | res 10: `km_h3_agg_by_dir`; res 12: `km_h3_agg` |
 | route-eta · `/api/query` | `km_h3_agg`, exact res-12 cell (+ neighbours) |
 | route-stats (speed mode) | `km_h3_agg` t-digests over the route's cells |
 | speed-lookup (reachability flood) | `km_h3_agg_all` res 10/8 · `km_h3_agg_by_dir` res 10 |
 | status freshness | the h3 cursors in `system_cursors` (`last_fixtime`) |
 
 Heavy-only (read `km_h3_stats`; degrade in light): the week-hour map view
-(`collapse=none`) and predict-path's exact week-hour tiers. The full
-source-selection matrix is in [Data Flow](../dataflow.md#h3-cells-endpoint).
+(`collapse=none`) and `/api/query`'s exact week-hour tiers. The full
+source-selection matrix is in [Data Flow](../dataflow.html#h3-cells-endpoint).
 
 ## Switch (`do_mode_switch`, ingestor.py)
 
@@ -97,7 +99,7 @@ must always move together, which shapes both directions:
   cursor without truncating the agg would double-count. Instant; the heatmap
   never blinks.
 - **light → heavy**: truncate ALL derived tables (`km_h3_stats`, `km_h3_agg`,
-  `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_device_hour_cells`) + delete the `h3`
+  `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_device_hour_cells`, and the cell-queue tables) + delete the `h3`
   cursors; the live
   loop re-ingests from `km_pruned` in heavy mode. The fine head needs full
   history and everything folds from the same cursor, so the agg cannot keep
