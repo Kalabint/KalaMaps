@@ -177,7 +177,7 @@
 		root.addEventListener('click', (ev) => {
 			ev.stopPropagation();
 			const key = deviceRefKey({ serverId: e.serverId, deviceId: e.deviceId });
-			selectDevice(key);
+			selectDevice(key, window.location.pathname);
 		});
 		const marker = new maplibregl.Marker({ element: root, anchor: 'center' })
 			.setLngLat(e.coordinates as [number, number])

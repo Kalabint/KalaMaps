@@ -133,7 +133,7 @@
 
 	/** Follows the row's own (server, id): the same id on two servers is two devices. */
 	function toggleFollow(key: string) {
-		selectDevice(key);
+		selectDevice(key, window.location.pathname);
 	}
 	const rowClick = (d: Dev) =>
 		onpick ? onpick(getDeviceRef(d)) : toggleFollow(deviceRefKey(getDeviceRef(d)));

@@ -58,7 +58,7 @@ describe('device card across a navigation', () => {
 
 	it('a click on the followed device opens it again on the new page', () => {
 		navigate('/map', '/statistics/route-analysis?device=1:7');
-		selectDevice('1:7');
+		selectDevice('1:7', '/statistics/route-analysis');
 		expect(get(cardOpen)).toBe(true);
 		expect(get(followDevice)).toBe('1:7');
 	});

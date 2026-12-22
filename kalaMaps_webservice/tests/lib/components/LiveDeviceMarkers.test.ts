@@ -52,6 +52,8 @@ const entry = (serverId: string, name: string, x: number): IconEntry => ({
 });
 
 beforeEach(() => {
+	// The card opens on a first click only on /map, which these clicks assume.
+	window.history.replaceState({}, '', '/map');
 	document.body.innerHTML = '';
 	followDevice.set(null);
 	iconLayer_data.set([]);

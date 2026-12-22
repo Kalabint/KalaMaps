@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { followDevice } from '$lib/stores/shared';
 import { get, writable } from 'svelte/store';
-import { createCardOpen, clickAction } from '$lib/stores/cardDismissed';
+import { createCardOpen, clickAction, selectDevice, cardOpen, isMapPath } from '$lib/stores/cardDismissed';
 
 function setup() {
 	const follow = writable<string | null>(null);
@@ -74,5 +75,56 @@ describe('clickAction', () => {
 
 	it('clears the follow when the followed device card is open', () => {
 		expect(clickAction('1:7', '1:7', true)).toBe('unfollow');
+	});
+});
+
+describe('clickAction off the map', () => {
+	it('follows a device that is not followed, without the card', () => {
+		expect(clickAction(null, '1:7', false, false)).toBe('followOnly');
+		expect(clickAction('1:8', '1:7', true, false)).toBe('followOnly');
+	});
+
+	it('shows the card on a second click and unfollows with it open, as on the map', () => {
+		expect(clickAction('1:7', '1:7', false, false)).toBe('show');
+		expect(clickAction('1:7', '1:7', true, false)).toBe('unfollow');
+	});
+});
+
+describe('isMapPath', () => {
+	it('is /map and below it only', () => {
+		expect(isMapPath('/map')).toBe(true);
+		expect(isMapPath('/map/x')).toBe(true);
+		expect(isMapPath('/mapping')).toBe(false);
+		expect(isMapPath('/statistics/route-analysis')).toBe(false);
+	});
+});
+
+describe('selectDevice by page', () => {
+	beforeEach(() => {
+		followDevice.set(null);
+		cardOpen.close();
+	});
+
+	it('on /map a first click follows and opens the card', () => {
+		selectDevice('1:7', '/map');
+		expect(get(followDevice)).toBe('1:7');
+		expect(get(cardOpen)).toBe(true);
+	});
+
+	it('elsewhere a first click only follows; the second opens the card; the third unfollows', () => {
+		selectDevice('1:7', '/statistics/route-analysis');
+		expect(get(followDevice)).toBe('1:7');
+		expect(get(cardOpen)).toBe(false);
+		selectDevice('1:7', '/statistics/route-analysis');
+		expect(get(cardOpen)).toBe(true);
+		selectDevice('1:7', '/statistics/route-analysis');
+		expect(get(followDevice)).toBeNull();
+	});
+
+	it('elsewhere, switching to another device follows it with the card closed', () => {
+		selectDevice('1:7', '/map');
+		selectDevice('1:8', '/statistics/live-delta');
+		expect(get(followDevice)).toBe('1:8');
+		expect(get(cardOpen)).toBe(false);
 	});
 });
