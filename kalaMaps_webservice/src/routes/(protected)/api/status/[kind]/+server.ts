@@ -1,6 +1,7 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { getUserDeviceRefs } from '$lib/server/devices';
 import { requireAdmin } from '$lib/server/security/permissions';
+import { withDevicePoints } from '$lib/server/devicePoints';
 import {
 	workerStatus,
 	tableStatus,
@@ -12,7 +13,7 @@ import {
 
 // GET-only, all kinds read-only and visible to any logged-in user (the hooks-level
 // auth already gated this route to a valid session; config is the exception):
-//   progress — per-device backfill, scoped to the caller's granted devices
+//   progress — per-device backfill and stored positions, scoped to the caller's granted devices
 //   workers / tables / health / pipeline — system liveness (counts only, no secrets)
 //   config — admin only: the env list (DB user/host, Traccar URL); envStatus() REDACTS
 //     SECRET/PASSWORD/TOKEN/KEY to ••••••••. No UI fetches it; the System page gets
@@ -28,7 +29,7 @@ export async function GET(event: RequestEvent) {
 		const deviceIds = user.isAdmin
 			? null
 			: (await getUserDeviceRefs(user.id)).map((r) => r.deviceId);
-		return json(await backfillProgress(deviceIds));
+		return json(await withDevicePoints(await backfillProgress(deviceIds)));
 	}
 	switch (event.params.kind) {
 		case 'health':
