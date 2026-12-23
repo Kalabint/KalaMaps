@@ -43,12 +43,15 @@ export class TileFadeExtension extends LayerExtension {
 	override draw(this: any): void {
 		const fade: Fade | null = this.props.tileFade;
 		let alpha = 1;
-		if (fade) {
-			fade.begin();
+		if (fade) fade.begin();
+		// This runs before every draw: once the fade is over and nothing is leaving,
+		// alpha stays 1 without reading the clock, which is slow on some machines.
+		if (fade && (!fade.settled || fade.gone)) {
 			const now = performance.now();
 			const age = fade.start ? now - fade.start : 0;
 			let moving = !fade.start || age < FADE.ms + TAIL_MS;
 			alpha = fadeAlpha(age);
+			fade.settled = !moving;
 			if (fade.gone) {
 				// Leaving: full until FADE.ms before `gone`, then down to 0 at it.
 				alpha *= fadeAlpha(fade.gone - now);
@@ -65,6 +68,8 @@ export interface Fade {
 	start: number;
 	/** When content that is leaving is gone: it fades out over the FADE.ms before. 0 = it stays. */
 	gone: number;
+	/** A draw has found the fade-in over, its tail included. */
+	settled: boolean;
 	queued: boolean;
 	begin: () => void;
 	/** Runs the fade again from alpha 0, on the same object the tile's sublayers already hold. */
@@ -80,6 +85,7 @@ export function newFade(onStart?: (start: number) => void): Fade {
 	const fade: Fade = {
 		start: 0,
 		gone: 0,
+		settled: false,
 		queued: false,
 		begin() {
 			if (fade.queued) return;
@@ -92,6 +98,7 @@ export function newFade(onStart?: (start: number) => void): Fade {
 		restart(next) {
 			fade.start = 0;
 			fade.gone = 0;
+			fade.settled = false;
 			fade.queued = false;
 			started = next;
 		}
@@ -233,16 +240,22 @@ export class FadeMVTLayer extends MVTLayer<any> {
 	}
 	override filterSubLayer(params: any): boolean {
 		const { tile, tileFade } = params.layer.props;
-		const now = performance.now();
+		// Run before each draw of every sublayer: the clock is read only for a tile
+		// that has content underneath or is held.
 		// Content the tile has replaced, known by its fade no longer being the tile's own
 		// (deck draws clones, so the instances in tile.under are not the ones asked about).
 		if (tile.under && tileFade !== tile.fade) {
-			return now < tile.underUntil && super.filterSubLayer(params);
+			return performance.now() < tile.underUntil && super.filterSubLayer(params);
 		}
-		// This runs before each draw of the sublayer. A tile drawn only because it is held
-		// fades out towards heldUntil; one shown in its own right does not.
+		// A tile drawn only because it is held fades out towards heldUntil; one shown
+		// in its own right does not.
 		const shown = super.filterSubLayer(params);
 		if (tileFade) tileFade.gone = shown ? 0 : (tile.heldUntil ?? 0);
-		return shown || now < (tile.heldUntil ?? 0);
+		// A hold found to be over is noted: a cached tile out of view is asked about on
+		// every draw from then on. A new hold has another heldUntil.
+		if (shown || !tile.heldUntil || tile.heldUntil === tile.holdOver) return shown;
+		const held = performance.now() < tile.heldUntil;
+		if (!held) tile.holdOver = tile.heldUntil;
+		return held;
 	}
 }
