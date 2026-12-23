@@ -7,7 +7,7 @@ import { get } from 'svelte/store';
 vi.mock('maplibre-gl', () => {
 	class Marker {
 		el: HTMLElement;
-		ll: [number, number] = [0, 0];
+		ll: [number, number] | undefined;
 		constructor(o: { element: HTMLElement }) {
 			this.el = o.element;
 		}
@@ -16,7 +16,7 @@ vi.mock('maplibre-gl', () => {
 			return this;
 		}
 		getLngLat() {
-			return { lng: this.ll[0], lat: this.ll[1] };
+			return this.ll && { lng: this.ll[0], lat: this.ll[1] };
 		}
 		addTo() {
 			document.body.append(this.el);
@@ -26,7 +26,22 @@ vi.mock('maplibre-gl', () => {
 			this.el.remove();
 		}
 	}
-	class LngLatBounds {}
+	class LngLatBounds {
+		all: [number, number][] = [];
+		extend(ll: [number, number]) {
+			this.all.push(ll);
+		}
+		isEmpty() {
+			return !this.all.length;
+		}
+		toArray() {
+			const [x, y] = [0, 1].map((i) => this.all.map((ll) => ll[i]));
+			return [
+				[Math.min(...x), Math.min(...y)],
+				[Math.max(...x), Math.max(...y)]
+			];
+		}
+	}
 	return { default: { Marker, LngLatBounds } };
 });
 
@@ -34,11 +49,33 @@ import LiveDeviceMarkers from '$lib/components/map/LiveDeviceMarkers.svelte';
 import { followDevice, iconLayer_data, LiveData, type IconEntry } from '$lib/stores/shared';
 
 const map = {
-	project: ({ lng }: { lng: number }) => ({ x: lng * 1000, y: 0 }),
+	project: ([lng]: [number, number]) => ({ x: lng * 1000, y: 0 }),
 	getZoom: () => 18,
+	getCenter: () => ({ lng: 0, lat: 0 }),
+	transform: { width: 3000, height: 600 },
 	on() {},
 	off() {}
 };
+/** `map` over other ground: x is where longitude 0 stands on screen, px. */
+function movable(pxPerDegree: number, zoom: number) {
+	const moved = new Set<() => void>();
+	let x0 = 0;
+	return {
+		...map,
+		project: ([lng]: [number, number]) => ({ x: x0 + lng * pxPerDegree, y: 0 }),
+		getZoom: () => zoom,
+		on: (type: string, fn: () => void) => type === 'move' && moved.add(fn),
+		off: (_: string, fn: () => void) => moved.delete(fn),
+		panTo(x: number) {
+			x0 = x;
+			for (const fn of moved) fn();
+		}
+	};
+}
+const names = () =>
+	[...document.querySelectorAll<HTMLElement>('.ldm:not(.ldm-group)')].map(
+		(m) => m.querySelector('.ldm-name')!.textContent
+	);
 const entry = (serverId: string, name: string, x: number): IconEntry => ({
 	coordinates: [x, 0],
 	icon: 'marker',
@@ -97,15 +134,98 @@ describe('LiveDeviceMarkers', () => {
 	});
 
 	it('groups close markers of two servers under ref keys without joining bare ids', async () => {
-		const zoomedOut = { ...map, getZoom: () => 5, project: ({ lng }: { lng: number }) => ({ x: lng, y: 0 }) };
+		const zoomedOut = movable(1, 5);
 		render(LiveDeviceMarkers, { map: zoomedOut as never });
 		iconLayer_data.set([entry('trc', 'A', 1), entry('osm', 'B', 2)]);
 		await tick();
 		const group = document.querySelector('.ldm-group');
 		expect(group?.textContent).toBe('2');
 		expect(group?.getAttribute('title')).toBe('B\nA');
-		expect(
-			[...document.querySelectorAll<HTMLElement>('.ldm:not(.ldm-group)')].map((m) => m.style.display)
-		).toEqual(['none', 'none']);
+		expect(names()).toEqual([]);
+	});
+
+	it('keeps only what is in view on the map, and brings the rest in on a pan', async () => {
+		const m = movable(1000, 18);
+		render(LiveDeviceMarkers, { map: m as never });
+		iconLayer_data.set([entry('trc', 'near', 1), entry('osm', 'far', 20)]);
+		await tick();
+		expect(names()).toEqual(['near']);
+		m.panTo(-19000);
+		await vi.waitFor(() => expect(names()).toEqual(['far']));
+		m.panTo(0);
+		await vi.waitFor(() => expect(names()).toEqual(['near']));
+	});
+
+	it('keeps a device whose name still reaches into the view', async () => {
+		const m = movable(1000, 18);
+		render(LiveDeviceMarkers, { map: m as never });
+		iconLayer_data.set([entry('trc', 'edge', -0.1), entry('osm', 'gone', -0.2)]);
+		await tick();
+		expect(names()).toEqual(['edge']);
+	});
+
+	it('places no group outside the view', async () => {
+		const m = movable(1, 5);
+		render(LiveDeviceMarkers, { map: m as never });
+		iconLayer_data.set([entry('trc', 'A', 1), entry('osm', 'B', 2)]);
+		await tick();
+		expect(document.querySelectorAll('.ldm-group')).toHaveLength(1);
+		m.panTo(-5000);
+		await vi.waitFor(() => expect(document.querySelectorAll('.ldm')).toHaveLength(0));
+	});
+
+	it('shows a device in the world copy that is in view', async () => {
+		const m = { ...movable(1000, 18), getCenter: () => ({ lng: 361, lat: 0 }) };
+		m.panTo(-360000);
+		render(LiveDeviceMarkers, { map: m as never });
+		iconLayer_data.set([entry('trc', 'A', 1)]);
+		await tick();
+		expect(names()).toEqual(['A']);
+	});
+
+	it('zooms to the devices of a group, which are not on the map', async () => {
+		const fitBounds = vi.fn();
+		render(LiveDeviceMarkers, { map: movable(1, 5) as never, viewport: { fitBounds } as never });
+		iconLayer_data.set([entry('trc', 'A', 1), entry('osm', 'B', 2)]);
+		await tick();
+		document.querySelector<HTMLElement>('.ldm-group')!.click();
+		expect(fitBounds.mock.calls[0][0]).toEqual([
+			[1, 0],
+			[2, 0]
+		]);
+	});
+
+	it('takes a removed device off the map', async () => {
+		render(LiveDeviceMarkers, { map: map as never });
+		iconLayer_data.set([entry('trc', 'A', 1), entry('osm', 'B', 2)]);
+		await tick();
+		iconLayer_data.set([entry('osm', 'B', 2)]);
+		await tick();
+		expect(names()).toEqual(['B']);
+	});
+
+	it('changes nothing on the page when an update brings nothing new', async () => {
+		render(LiveDeviceMarkers, { map: movable(100, 5) as never });
+		const entries = () => [entry('trc', 'A', 1), entry('osm', 'B', 1.1), entry('osm2', 'C', 5)];
+		iconLayer_data.set(entries());
+		await tick();
+		expect(document.querySelectorAll('.ldm')).toHaveLength(2);
+		const changes: MutationRecord[] = [];
+		const seen = new MutationObserver((list) => changes.push(...list));
+		seen.observe(document.body, {
+			subtree: true,
+			childList: true,
+			attributes: true,
+			characterData: true
+		});
+		iconLayer_data.set(entries());
+		await tick();
+		changes.push(...seen.takeRecords());
+		expect(changes).toEqual([]);
+		iconLayer_data.set([...entries().slice(0, 2), entry('osm2', 'D', 5)]);
+		await tick();
+		changes.push(...seen.takeRecords());
+		expect(changes.length).toBeGreaterThan(0);
+		seen.disconnect();
 	});
 });

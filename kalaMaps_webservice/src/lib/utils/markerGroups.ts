@@ -5,6 +5,9 @@ export interface ScreenPoint<Id extends number | string = number> {
 	y: number;
 }
 
+/** Kept: localeCompare with options builds one for every pair, in every frame of a zoom. */
+const byNumber = new Intl.Collator('en', { numeric: true });
+
 /**
  * Greedy screen-space groups: in id order, each ungrouped point takes every
  * other ungrouped point within `px` of it. Points in `alone` are never grouped.
@@ -20,7 +23,7 @@ export function groupPoints<Id extends number | string>(
 	const sorted = [...points].sort((a, b) =>
 		typeof a.id === 'number' && typeof b.id === 'number'
 			? a.id - b.id
-			: String(a.id).localeCompare(String(b.id), 'en', { numeric: true })
+			: byNumber.compare(String(a.id), String(b.id))
 	);
 	const taken = new Set<Id>();
 	const out: Id[][] = [];
