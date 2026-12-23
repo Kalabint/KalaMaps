@@ -36,6 +36,8 @@ export const WHEEL_ZOOM = 0.0015;
 /** Steps of the km axis, and how far apart its labels stay at least. */
 export const TICK_STEPS_KM = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
 export const TICK_MIN_PX = 44;
+/** The speeds marked across the plot, km/h: the Swiss limits in town, outside and on motorways. */
+export const SPEED_MARKS_KMH = [50, 80, 120];
 
 /** A followed span scaled by `f` (<1 zooms in), no wider than the route. */
 export function zoomedSpan(spanKm: number, f: number, routeKm: number): number {
