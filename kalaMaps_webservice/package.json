@@ -65,7 +65,6 @@
 		"date-fns": "^4.4.0",
 		"dotenv": "^16.6.1",
 		"h3-js": "^4.5.0",
-		"justgage": "^1.7.0",
 		"maplibre-gl": "^3.6.2",
 		"material-icons": "^1.13.14",
 		"pg": "^8.14.1",
