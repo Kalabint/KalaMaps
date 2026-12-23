@@ -18,6 +18,7 @@
 		FOLLOW_SPAN_KM,
 		MIN_SPAN_KM,
 		SPEED_EDGES,
+		SPEED_MARKS_KMH,
 		TICK_MIN_PX,
 		TICK_STEPS_KM,
 		WHEEL_ZOOM,
@@ -74,7 +75,8 @@
 	export let onpick: ((km: number, start: boolean) => void) | null = null;
 
 	const ML = 46;
-	const MR = 14;
+	/** Holds the numbers of SPEED_MARKS_KMH. */
+	const MR = 26;
 	const MT = 40;
 	const MB = 26;
 	const BAND_H = 22;
@@ -250,6 +252,24 @@
 		if (hasCursor) {
 			ctx.fillStyle = colour('--km-chart-shade');
 			ctx.fillRect(px, py, nx - px, ph);
+		}
+
+		// The marked speeds, under every other line. Their numbers stand at the right
+		// end: the left axis is for the speeds that move, and the two would collide.
+		ctx.strokeStyle = colour('--km-chart-guide-25');
+		ctx.fillStyle = colour('--km-chart-axis-label');
+		ctx.lineWidth = 1;
+		ctx.font = '10px system-ui, sans-serif';
+		ctx.textAlign = 'left';
+		ctx.textBaseline = 'middle';
+		for (const v of SPEED_MARKS_KMH) {
+			if (v >= topKmh) continue;
+			const y = Math.round(Y(v)) + 0.5;
+			ctx.beginPath();
+			ctx.moveTo(px, y);
+			ctx.lineTo(px + pw + 3, y);
+			ctx.stroke();
+			ctx.fillText(String(v), px + pw + 5, y);
 		}
 
 		// Section band: the one being travelled is lit, its neighbours are stubs.
