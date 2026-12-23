@@ -54,6 +54,7 @@
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import { driveSeries, nearestIndex } from '$lib/components/stats/DriveChart.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
+	import { RPM_HOLD_MS } from '$lib/utils/rpmDial';
 	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
 	import type { SessionUser } from '$lib/types';
 
@@ -455,7 +456,8 @@
 	 * Fetches the engine series of each play window once per load. A sample speaks for
 	 * the playhead within five median sample spacings: the pruned series is about 1 s
 	 * apart (p99 6 s), so that bridges the odd missing fix, while a stop's long gap
-	 * or the stretch between marked drives reads as no data.
+	 * or the stretch between marked drives reads as no data. Never less than the RPM
+	 * dial's hold, so that a shorter gap does not blink the dial.
 	 */
 	async function loadEngine(
 		ref: DeviceRef,
@@ -475,7 +477,7 @@
 			t,
 			rpm,
 			ignition: parts.flatMap((p) => p?.ignition ?? p?.t?.map(() => null) ?? []),
-			within: 5 * median
+			within: Math.max(5 * median, RPM_HOLD_MS)
 		};
 	}
 
@@ -702,7 +704,10 @@
 	$: gaugeSpeed = currentPos ? Math.round(currentPos.speed) : null;
 	$: engineI = engine ? nearestIndex(engine.t, playheadTs, engine.within) : -1;
 	$: gaugeRpm = engine && engineI >= 0 ? engine.rpm[engineI] : null;
-	$: gaugeIgnition = engine && engineI >= 0 ? engine.ignition[engineI] === 1 : null;
+	// Not sent stays null: unknown is not off (rpmDial).
+	$: ignitionAt = engine && engineI >= 0 ? engine.ignition[engineI] : null;
+	$: gaugeIgnition = ignitionAt === null ? null : ignitionAt === 1;
+	$: gaugeTime = engine && engineI >= 0 ? engine.t[engineI] : null;
 
 	// Haversine over the stable base — the fallback when the odometer is absent. Over
 	// the base, not `positions`, so a viewport patch never re-runs this O(N) loop.
@@ -978,7 +983,7 @@
 		{#if map}
 			<DeckGLOverlay {map} layerConfigs={deckLayerConfigs} on:featureClick={onPathClick} />
 		{/if}
-		<VehicleGauges speed={gaugeSpeed} rpm={gaugeRpm} ignition={gaugeIgnition} />
+		<VehicleGauges speed={gaugeSpeed} time={gaugeTime} rpm={gaugeRpm} ignition={gaugeIgnition} />
 		{#if fupostaOpen}
 			<FuturePositionStats replayPos={fupostaPos} on:hide={() => (fupostaOpen = false)} />
 		{/if}

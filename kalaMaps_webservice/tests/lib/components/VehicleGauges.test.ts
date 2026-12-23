@@ -34,7 +34,7 @@ function dial(root: Element, id: 'speed-gauge' | 'rpm-gauge') {
 const shown = (root: Element, id: string) => !el(root, `#${id}`).classList.contains('away');
 
 async function replay(speed: number, rpm: number | null = null) {
-	const view = render(VehicleGauges, { speed, rpm, ignition: true });
+	const view = render(VehicleGauges, { speed, time: 0, rpm, ignition: true });
 	await tick();
 	return view;
 }
@@ -139,7 +139,7 @@ describe('VehicleGauges visibility', () => {
 		expect(shown(container, 'rpm-gauge')).toBe(true);
 		expect(dial(container, 'rpm-gauge')!.text).toBe('800');
 
-		await rerender({ rpm: null });
+		await rerender({ time: 11_000, rpm: null });
 		expect(shown(container, 'rpm-gauge')).toBe(false);
 
 		await rerender({ rpm: 900 });
@@ -158,7 +158,13 @@ describe('VehicleGauges visibility', () => {
 
 		followDevice.set('7');
 		LiveData.set({
-			positions: { 7: { speed: 10, attributes: { ignition: true, io36: 3500 } } }
+			positions: {
+				7: {
+					speed: 10,
+					fixTime: '2026-01-01T12:00:00Z',
+					attributes: { ignition: true, io36: 3500 }
+				}
+			}
 		} as never);
 		await tick();
 		expect(el(container, '.gauges').classList.contains('hidden')).toBe(false);
@@ -170,5 +176,67 @@ describe('VehicleGauges visibility', () => {
 		await tick();
 		expect(dial(container, 'speed-gauge')).toBeNull();
 		expect(dial(container, 'rpm-gauge')).toBeNull();
+	});
+
+	it('holds the replay dial by the samples own times, without an ignition', async () => {
+		const { container, rerender } = render(VehicleGauges, { speed: 50, time: 100_000, rpm: 1200 });
+		await tick();
+		expect(shown(container, 'rpm-gauge')).toBe(true);
+
+		await rerender({ time: 105_000, rpm: null });
+		expect(shown(container, 'rpm-gauge')).toBe(true);
+		expect(dial(container, 'rpm-gauge')!.text).toBe('1200');
+
+		// back in the replay is not a late row
+		await rerender({ time: 96_000, rpm: 700 });
+		expect(dial(container, 'rpm-gauge')!.text).toBe('700');
+
+		// no sample at the playhead
+		await rerender({ time: null, rpm: null });
+		expect(shown(container, 'rpm-gauge')).toBe(false);
+		await rerender({ time: 97_000 });
+		expect(shown(container, 'rpm-gauge')).toBe(false);
+	});
+
+	it('shows no rpm with a speed alone', async () => {
+		const { container } = render(VehicleGauges, { speed: 50 });
+		await tick();
+		expect(dial(container, 'speed-gauge')!.text).toBe('50 km/h');
+		expect(shown(container, 'rpm-gauge')).toBe(false);
+	});
+
+	it('holds the live dial by fix time, ignores a late row and starts anew per device', async () => {
+		const at = (s: number, attributes: object) => ({
+			speed: 0,
+			fixTime: new Date(Date.UTC(2026, 0, 1, 12, 0, s)).toISOString(),
+			attributes
+		});
+		const send = async (positions: object) => {
+			LiveData.set({ positions } as never);
+			await tick();
+		};
+		const { container } = render(VehicleGauges);
+		followDevice.set('7');
+		await send({ 7: at(20, { rpm: 1100 }) });
+		expect(shown(container, 'rpm-gauge')).toBe(true);
+		expect(dial(container, 'rpm-gauge')!.text).toBe('1100');
+
+		await send({ 7: at(25, {}) });
+		expect(shown(container, 'rpm-gauge')).toBe(true);
+
+		await send({ 7: at(19, { ignition: false }) });
+		expect(shown(container, 'rpm-gauge')).toBe(true);
+
+		// an older fix time and no rpm: nothing carried over, and not ignored as late
+		followDevice.set('8');
+		await send({ 8: at(5, { ignition: true }) });
+		expect(shown(container, 'rpm-gauge')).toBe(false);
+		await send({ 8: at(6, { rpm: 900 }) });
+		expect(dial(container, 'rpm-gauge')!.text).toBe('900');
+
+		// followed, but no position yet
+		followDevice.set('9');
+		await tick();
+		expect(shown(container, 'rpm-gauge')).toBe(false);
 	});
 });

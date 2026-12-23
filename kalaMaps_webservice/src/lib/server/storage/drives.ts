@@ -13,6 +13,7 @@
  * comes back cut at the pad edge; `cut` marks it.
  */
 
+import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
 import { kmQueryLong } from './kalamapsDb';
 import { queryPulseTrips, TRIP_GAP_S, type PulseTrip } from './pulse';
 
@@ -74,10 +75,10 @@ export async function queryDrives(
 
 /** Engine channels a drive chart can draw, in display order; ignition is a boolean attribute, served as 1/0. */
 export const SERIES_KEYS = [
-	['rpm', 'io36'],
-	['coolant', 'io32'],
-	['throttle', 'io41'],
-	['load', 'io31'],
+	['rpm', ...ENGINE_ATTRS.rpm],
+	['coolant', ...ENGINE_ATTRS.coolant],
+	['throttle', ...ENGINE_ATTRS.throttle],
+	['load', ...ENGINE_ATTRS.load],
 	['fuelRate', 'io60'],
 	['volts', 'power'],
 	['ignition', 'ignition']
@@ -95,10 +96,11 @@ export async function queryDriveSeries(
 	from: Date,
 	to: Date
 ): Promise<Partial<Record<'t' | SeriesKey, (number | null)[]>>> {
-	const cols = SERIES_KEYS.map(
-		([k, a]) =>
-			`CASE a->>'${a}' WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE (a->>'${a}')::float8 END::float8 AS "${k}"`
-	).join(', ');
+	const cols = SERIES_KEYS.map(([k, ...attrs]) => {
+		const reads = attrs.map((a) => `a->>'${a}'`);
+		const v = reads.length > 1 ? `COALESCE(${reads.join(', ')})` : reads[0];
+		return `CASE ${v} WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE (${v})::float8 END::float8 AS "${k}"`;
+	}).join(', ');
 	const r = await kmQueryLong<Record<string, number | null>>(
 		`SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t,
 		        round((COALESCE(speed, 0) * 1.852)::numeric, 1)::float8 AS kmh, ${cols}
