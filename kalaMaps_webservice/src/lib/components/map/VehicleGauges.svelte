@@ -4,12 +4,16 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
 	import { followDevice, LiveData } from '$lib/stores/shared';
+	import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
+	import { RPM_DIAL_START, rpmDialStep, type RpmSample } from '$lib/utils/rpmDial';
 	import Dial from './Dial.svelte';
 
 	// Optional prop: when set, drives the gauge directly (replay mode).
 	// When null/undefined the component falls back to the live-tracking stores.
 	export let speed: number | null = null;
-	// Replay mode's engine state at the playhead (null: no sample there).
+	// Replay mode's engine sample at the playhead: its own fix time (epoch ms; null:
+	// no sample there), and what it sent (null: not sent).
+	export let time: number | null = null;
 	export let rpm: number | null = null;
 	export let ignition: boolean | null = null;
 
@@ -27,6 +31,9 @@
 	let speedShown: number | null = null;
 	let rpmShown: number | null = null;
 	let canShowRpm = false;
+	let dial = RPM_DIAL_START;
+	/** Whose samples `dial` holds: the replay's, or one followed device's. */
+	let dialSource: string | null = null;
 
 	// Update RPM-gauge visibility depending on screen width
 	function updateDisplayConditions() {
@@ -64,10 +71,13 @@
 		{ color: '#ff0000', lo: 5500, hi: 6000 } // Redline
 	];
 
-	// The one RPM rule, live and replay: only with the screen wide enough, the ignition on and a reading.
-	function applyRpm(wide: boolean, ignitionOn: boolean, rpmVal: number | null) {
-		canShowRpm = wide && ignitionOn && rpmVal !== null;
-		if (canShowRpm) rpmShown = rpmVal;
+	// The RPM rule is rpmDial's; the screen width only decides what is drawn.
+	function applyRpm(source: string | null, sample: RpmSample | null, wide: boolean) {
+		if (source !== dialSource) dial = RPM_DIAL_START;
+		dialSource = source;
+		if (sample) dial = rpmDialStep(dial, sample, source !== 'replay');
+		canShowRpm = wide && dial.show;
+		if (dial.show) rpmShown = dial.rpm;
 	}
 
 	// --- Main Reactive Logic Block -----------------------------------------------
@@ -75,22 +85,29 @@
 		if (speed !== null) {
 			// Replay mode: drive gauge directly from prop
 			speedShown = Math.round(speed);
-			applyRpm(rpmShouldDisplay, Boolean(ignition), rpm);
+			const sample = time === null ? null : { t: time, rpm, ignition };
+			applyRpm(sample && 'replay', sample, rpmShouldDisplay);
 		} else if (followDeviceValue && liveDataValue) {
 			// Live tracking mode: read from stores
 			const latestPosition = liveDataValue.positions?.[followDeviceValue];
 
+			let sample: RpmSample | null = null;
 			if (latestPosition) {
 				speedShown = Math.round((latestPosition.speed || 0) * KNOTS_TO_KMH);
 
-				const ignition = Boolean(latestPosition.attributes?.ignition);
-				const rpmRaw = latestPosition.attributes?.io36 ?? latestPosition.attributes?.rpm;
-				const rpmVal = typeof rpmRaw === 'number' ? rpmRaw : null;
-				applyRpm(rpmShouldDisplay, ignition, rpmVal);
+				const attrs = latestPosition.attributes;
+				const [io, name] = ENGINE_ATTRS.rpm;
+				const rpmRaw = attrs?.[io] ?? attrs?.[name];
+				sample = {
+					t: Date.parse(latestPosition.fixTime ?? ''),
+					rpm: typeof rpmRaw === 'number' ? rpmRaw : null,
+					ignition: typeof attrs?.ignition === 'boolean' ? attrs.ignition : null
+				};
 			}
+			applyRpm(`device ${followDeviceValue}`, sample, rpmShouldDisplay);
 		} else {
 			speedShown = rpmShown = null;
-			canShowRpm = false;
+			applyRpm(null, null, rpmShouldDisplay);
 		}
 	}
 </script>
