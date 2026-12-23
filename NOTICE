@@ -12,5 +12,4 @@ This product:
   - depends on MapLibre GL JS (BSD-3-Clause) and deck.gl (MIT), fetched as
     packages at build time.
   - bundles the Material Icons font (Apache License 2.0, via the material-icons
-    package) and the JustGage and Raphael gauge libraries (MIT) into the web
-    client at build time.
+    package) into the web client at build time.
