@@ -9,12 +9,15 @@
 import { KNOTS_TO_KMH } from '$lib/shared/units';
 import type { TraccarPosition } from '$lib/stores/shared';
 import type { DeviceDetail } from '$lib/types';
-import { fromNow, statusText } from '$lib/utils/deviceStatus';
+import { statusText } from '$lib/utils/deviceStatus';
+import { agoSeconds } from '$lib/utils/settingsPage';
 
 export interface CardRow {
 	key: string;
 	label: string;
 	value: string;
+	/** Relative age of a time value, short form; apart so the card can reserve its width. */
+	age?: string;
 }
 
 /** What a row is built from: the live position and the device's merged detail (deviceInfo). */
@@ -41,8 +44,11 @@ export function compass(deg: number): string {
 
 const km = (m: number) => `${(m / 1000).toFixed(1)} km`;
 
-/** "11 Dec 2026, 14:03:09 (2 minutes ago)": local absolute time plus relative age. */
-function timeWithAge(iso: string, s: CardSource): string | null {
+/** What a row shows: the value, and for a time its age. */
+type Reading = string | Pick<CardRow, 'value' | 'age'>;
+
+/** "11 Dec 2026, 14:03:09" and "2m ago": local absolute time plus relative age. */
+function timeWithAge(iso: string, s: CardSource): Reading | null {
 	const t = new Date(iso);
 	if (isNaN(t.getTime())) return null;
 	const abs = t.toLocaleString('en-GB', {
@@ -50,13 +56,13 @@ function timeWithAge(iso: string, s: CardSource): string | null {
 		timeStyle: 'medium',
 		timeZone: s.timeZone
 	});
-	return `${abs} (${fromNow(iso, s.now)})`;
+	return { value: abs, age: agoSeconds((s.now - t.getTime()) / 1000) };
 }
 
 interface KnownItem {
 	label: string;
 	/** The value as shown, or null when the device has no such reading. */
-	read: (field: (k: string) => Value, s: CardSource) => string | null;
+	read: (field: (k: string) => Value, s: CardSource) => Reading | null;
 }
 
 const KNOWN: Record<string, KnownItem> = {
@@ -193,7 +199,9 @@ export function buildCardRows(keys: readonly string[], s: CardSource): CardRow[]
 	for (const key of keys) {
 		const known = Object.hasOwn(KNOWN, key) ? KNOWN[key] : undefined;
 		const value = known ? known.read(field, s) : rawValue(field(key));
-		if (value !== null) rows.push({ key, label: known?.label ?? key, value });
+		if (value === null) continue;
+		const shown = typeof value === 'string' ? { value } : value;
+		rows.push({ key, label: known?.label ?? key, ...shown });
 	}
 	return rows;
 }

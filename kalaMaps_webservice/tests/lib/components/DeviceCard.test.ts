@@ -56,9 +56,9 @@ describe('DeviceCard', () => {
 			pick('a1b2:7');
 			await tick();
 			const age = () => getByTestId('device-card').querySelector('[data-row=fixTime] td')?.textContent;
-			expect(age()).toContain('(30 seconds ago)');
+			expect(age()).toContain(':00 (30s ago)');
 			await vi.advanceTimersByTimeAsync(5000);
-			expect(age()).toContain('(35 seconds ago)');
+			expect(age()).toContain(':00 (35s ago)');
 		} finally {
 			vi.useRealTimers();
 		}
