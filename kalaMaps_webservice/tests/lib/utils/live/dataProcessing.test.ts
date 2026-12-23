@@ -186,3 +186,99 @@ describe('the same device id on two servers', () => {
 		expect(get(stores.iconLayer_data).map((i) => i.serverId)).toEqual(['osm']);
 	});
 });
+
+describe('trail length against the number of moving devices', () => {
+	/** One fix each of `n` devices (ids from 100), `ago` seconds old, at `speed` knots. */
+	const fleet = (n: number, ago: number, speed = 20) =>
+		Array.from({ length: n }, (_, i) => ({
+			...fixesOf(100 + i, Date.now(), ago)[0],
+			speed
+		}));
+	/** A standing device's fix, `ago` seconds old: a point to look for, not one that counts. */
+	const probe = (ago: number) => ({ ...fixesOf(1, Date.now(), ago)[0], speed: 0 });
+	const has = (p: { fixTime: string }) => trailTimes().includes(p.fixTime);
+	/** What the socket delivers. */
+	function live(...fixes: ReturnType<typeof probe>[]) {
+		stores.LiveData.update((d) => ({
+			...d,
+			positions: Object.fromEntries(fixes.map((p) => [`${p.serverId}:${p.deviceId}`, p]))
+		}));
+		dp.processData();
+	}
+
+	it('five moving devices keep a 50 minute old point', () => {
+		const old = probe(50 * 60);
+		dp.seedTrail([old, ...fleet(5, 10)]);
+		expect(has(old)).toBe(true);
+		expect(trail()).toHaveLength(6);
+	});
+
+	it('25 drop a 3 minute old point and keep a 2 minute old one', () => {
+		const [three, two] = [probe(180), probe(120)];
+		dp.seedTrail([three, two, ...fleet(25, 10)]);
+		expect(has(three)).toBe(false);
+		expect(has(two)).toBe(true);
+	});
+
+	it('standing devices and fixes under 5 km/h do not count', () => {
+		const old = probe(50 * 60);
+		// 2.6 knots is 4.8 km/h.
+		dp.seedTrail([old, ...fleet(5, 10), ...fleet(30, 11, 2.6).slice(5)]);
+		expect(has(old)).toBe(true);
+	});
+
+	it('2.8 knots counts', () => {
+		const old = probe(50 * 60);
+		dp.seedTrail([old, ...fleet(25, 10, 2.8)]);
+		expect(has(old)).toBe(false);
+	});
+
+	it('driving fixes more than 2 minutes old do not count', () => {
+		const old = probe(50 * 60);
+		dp.seedTrail([old, ...fleet(25, 121)]);
+		expect(has(old)).toBe(true);
+	});
+
+	it('a rising count cuts the points already on the trail at the next prune', () => {
+		const old = probe(10 * 60);
+		live(old);
+		expect(has(old)).toBe(true);
+		vi.advanceTimersByTime(31_000);
+		live(...fleet(25, 0));
+		expect(has(old)).toBe(false);
+	});
+
+	it('the length grows again 2 minutes after the devices stop', () => {
+		live(...fleet(25, 0));
+		trail();
+		vi.advanceTimersByTime(60_000);
+		const early = probe(180);
+		live(early);
+		expect(has(early)).toBe(false);
+		vi.advanceTimersByTime(61_000);
+		const late = probe(181);
+		live(late);
+		expect(has(late)).toBe(true);
+		vi.advanceTimersByTime(10 * 60_000);
+		live(probe(0));
+		expect(has(late)).toBe(true);
+	});
+
+	it('a backfill batch is cut in its own flush and brings no duplicates', () => {
+		const [old, recent] = [probe(50 * 60), probe(100)];
+		dp.seedTrail([old, recent]);
+		expect(trail()).toHaveLength(2);
+		// Inside the prune interval: only the batch can bring the prune forward.
+		vi.advanceTimersByTime(5000);
+		const gone = probe(30 * 60);
+		const batch = [old, gone, recent, ...fleet(25, 10)];
+		dp.seedTrail(batch);
+		expect(get(stores.pendingTrail_data)).toHaveLength(25);
+		expect(trail()).toHaveLength(26);
+		expect(has(old)).toBe(false);
+		expect(has(recent)).toBe(true);
+		vi.advanceTimersByTime(31_000);
+		dp.seedTrail(batch);
+		expect(trail()).toHaveLength(26);
+	});
+});

@@ -6,7 +6,8 @@ import {
 	iconLayer_data,
 	type IconEntry
 } from '$lib/stores/shared';
-import { LIVE_TRAIL_MAX_AGE_MS as MAX_TRAIL_AGE_MS } from '$lib/shared/liveTrail';
+import { trailAgeMs } from '$lib/shared/liveTrail';
+import { KNOTS_TO_KMH } from '$lib/shared/units';
 import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 
 // Entrypoint for the data processing script.
@@ -56,6 +57,29 @@ function markOnTrail(deviceKey: string, fixTime: string): boolean {
 	return true;
 }
 
+// A device counts as moving for this long after a fix at driving speed, so a stop
+// at a light does not change the trail's length.
+const MOVING_WINDOW_MS = 2 * 60_000;
+const MOVING_KNOTS = 5 / KNOTS_TO_KMH;
+// Newest fix time at that speed per device (deviceRefKey), epoch ms.
+const _lastMoved = new Map<string, number>();
+
+function noteMovement(deviceKey: string, p: { speed?: number; fixTime?: string }) {
+	if (!p.fixTime || !((p.speed ?? 0) >= MOVING_KNOTS)) return;
+	const t = Date.parse(p.fixTime);
+	if (t > (_lastMoved.get(deviceKey) ?? -Infinity)) _lastMoved.set(deviceKey, t);
+}
+
+/** The trail's age limit at `now`; forgets the devices that no longer count as moving. */
+function trailAge(now: number): number {
+	for (const [key, t] of _lastMoved) if (!(now - t <= MOVING_WINDOW_MS)) _lastMoved.delete(key);
+	return trailAgeMs(_lastMoved.size);
+}
+
+/** False for a missing or unreadable timestamp. */
+const isWithin = (timestamp: string | undefined, now: number, age: number) =>
+	now - Date.parse(timestamp ?? '') <= age;
+
 // Points wait here and reach scatterplot_data in one write per interval: every
 // write copies the whole trail (60 min of every device) and re-renders the layer, so
 // writing per fix cost more than a fast feed leaves the main thread.
@@ -65,12 +89,18 @@ let _flushTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** Queue points for the trail; the next flush appends them and prunes on its interval. */
 function appendTrailPoints(newPoints: TrailPoint[]) {
-	_pendingTrail.push(...newPoints);
+	// Cut before the queue: the pending layer draws it, and an overlapping batch
+	// brings back fixes the prune has dropped.
+	const now = Date.now();
+	const age = trailAge(now);
+	const kept = newPoints.filter((p) => isWithin(p.timestamp, now, age));
+	if (!kept.length) return;
+	_pendingTrail.push(...kept);
 	pendingTrail_data.set([..._pendingTrail]);
 	if (_flushTimer === null) _flushTimer = setTimeout(flushTrail, TRAIL_FLUSH_MS);
 }
 
-/** One scatterplot_data write for everything queued; prune older than MAX_TRAIL_AGE_MS on an interval. */
+/** One scatterplot_data write for everything queued; prune to the trail's age limit on an interval. */
 function flushTrail() {
 	_flushTimer = null;
 	const newPoints = _pendingTrail;
@@ -84,22 +114,11 @@ function flushTrail() {
 		const now = Date.now();
 		if (now - _lastPrune < PRUNE_INTERVAL_MS) return combinedData;
 		_lastPrune = now;
+		// One limit for both: a fix is forgotten only when its point leaves the trail.
+		const age = trailAge(now);
 		for (const seen of _onTrail.values())
-			for (const t of seen) if (!(now - t <= MAX_TRAIL_AGE_MS)) seen.delete(t);
-		return combinedData.filter((point) => {
-			try {
-				if (!point?.timestamp) return false;
-				const pointTimestamp = new Date(point.timestamp).getTime();
-				return !isNaN(pointTimestamp) && now - pointTimestamp <= MAX_TRAIL_AGE_MS;
-			} catch (e) {
-				console.warn(
-					'[dataProcessing] Scatterplot: Error parsing timestamp during filtering, discarding point.',
-					point.timestamp,
-					e
-				);
-				return false; // Discard points with bad timestamps
-			}
-		});
+			for (const t of seen) if (!(now - t <= age)) seen.delete(t);
+		return combinedData.filter((point) => isWithin(point.timestamp, now, age));
 	});
 }
 
@@ -124,9 +143,16 @@ export function seedTrail(
 		longitude: number;
 		latitude: number;
 		fixTime?: string;
+		speed?: number;
 	}[]
 ): void {
 	if (!positions?.length) return;
+	// Before the append: the batch itself decides how much of it is kept.
+	for (const p of positions)
+		if (p.deviceId != null && p.serverId)
+			noteMovement(deviceRefKey({ serverId: p.serverId, deviceId: p.deviceId }), p);
+	// A batch can raise the count, so its own flush prunes rather than a later one.
+	_lastPrune = 0;
 	const fresh = positions.filter(
 		(p) =>
 			p.deviceId == null ||
@@ -150,7 +176,10 @@ function updateScatterplotData() {
 		([key, p]) => p.fixTime && _lastAppended[key] !== p.fixTime
 	);
 	if (changed.length === 0) return;
-	for (const [key, p] of changed) _lastAppended[key] = p.fixTime!;
+	for (const [key, p] of changed) {
+		_lastAppended[key] = p.fixTime!;
+		noteMovement(key, p);
+	}
 	const fresh = changed.filter(([key, p]) => markOnTrail(key, p.fixTime!));
 	if (fresh.length) appendTrailPoints(fresh.map(([, p]) => toTrailPoint(p)));
 }
