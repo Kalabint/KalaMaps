@@ -222,7 +222,14 @@
 					<table>
 						<tbody>
 							{#each rows as r (r.key)}
-								<tr data-row={r.key}><th scope="row">{r.label}</th><td>{r.value}</td></tr>
+								<tr data-row={r.key}>
+									<th scope="row"><div class="dc-label">{r.label}</div></th>
+									<td class:dc-time={r.age}
+										>{r.age ? `${r.value} ` : r.value}{#if r.age}<span class="dc-age"
+												>({r.age})</span
+											>{/if}</td
+									>
+								</tr>
 							{/each}
 						</tbody>
 					</table>
@@ -340,13 +347,36 @@
 		vertical-align: top;
 		text-align: left;
 	}
+	/* The label column takes what its longest label needs, the value the rest. */
 	th {
-		width: 38%;
+		width: 1%;
 		font-weight: 400;
 		color: var(--km-text-muted);
 	}
+	/* max-content keeps a known label on one line; a long raw key wraps. */
+	.dc-label {
+		width: max-content;
+		max-width: 8em;
+		overflow-wrap: anywhere;
+	}
 	td {
 		overflow-wrap: anywhere;
+	}
+	.dc-time {
+		font-variant-numeric: tabular-nums;
+	}
+	/* The age counts every second: it holds the width of the longest one, unseen
+	   behind it, so the row breaks the same way and the card keeps its height. */
+	.dc-age {
+		display: inline-block;
+		white-space: nowrap;
+	}
+	/* Before, not after: an inline-block sits on the baseline of its last line. */
+	.dc-age::before {
+		content: '(59m ago)';
+		display: block;
+		height: 0;
+		visibility: hidden;
 	}
 	.dc-empty {
 		margin: 0;

@@ -28,13 +28,15 @@ const pos = {
 		custom: 'x'
 	}
 };
+const shown = (rows: ReturnType<typeof buildCardRows>) =>
+	Object.fromEntries(rows.map((r) => [r.key, r.age ? `${r.value} | ${r.age}` : r.value]));
 const map = (keys: string[], p: CardSource['position'] = pos, info: DeviceDetail | null = null) =>
-	Object.fromEntries(buildCardRows(keys, { ...base, position: p, info }).map((r) => [r.key, r.value]));
+	shown(buildCardRows(keys, { ...base, position: p, info }));
 
 describe('buildCardRows', () => {
 	it('formats the known keys in metric', () => {
 		const r = map(KNOWN_POSITION_ITEMS.map((k) => k.key));
-		expect(r.fixTime).toBe('11 Dec 2026, 12:03:00 (2 minutes ago)');
+		expect(r.fixTime).toBe('11 Dec 2026, 12:03:00 | 2m ago');
 		expect(r.address).toBe('Bern');
 		expect(r.speed).toBe('7.4 km/h');
 		expect(r.totalDistance).toBe('12.3 km');
@@ -80,7 +82,7 @@ describe('buildCardRows', () => {
 		} as DeviceDetail;
 		const r = map(['status', 'lastUpdate', 'batteryLevel', 'power', 'ignition'], { attributes: {} }, info);
 		expect(r.status).toBe('1 hour ago');
-		expect(r.lastUpdate).toBe('11 Dec 2026, 11:05:00 (1 hour ago)');
+		expect(r.lastUpdate).toBe('11 Dec 2026, 11:05:00 | 1h ago');
 		expect(r.batteryLevel).toBe('40 %');
 		expect(r.power).toBe('13.8 V');
 		expect(r.ignition).toBe('On');
