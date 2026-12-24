@@ -6,7 +6,7 @@ const m = vi.hoisted(() => ({
 	relay: vi.fn(),
 	lod: vi.fn(),
 	tail: vi.fn(),
-	dist: vi.fn(),
+	stats: vi.fn(),
 	prefill: vi.fn()
 }));
 
@@ -18,7 +18,7 @@ vi.mock('$lib/shared/relayDb', () => ({ resolveShareRelay: m.relay }));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	queryLodTrack: m.lod,
 	queryLiveTail: m.tail,
-	queryWindowDistanceKm: m.dist,
+	queryTripStats: m.stats,
 	projectTraccarTail: () => [],
 	prefillDevice: m.prefill,
 	reachesLiveEdge: () => false
@@ -26,6 +26,7 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 
 import { GET } from '../../../src/routes/tripshare/[token]/track/+server';
 import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
+import { FIT_ZOOM } from '../../../src/lib/utils/tripReplayApi';
 
 const FROM = new Date('2026-01-01T00:00:00Z');
 const TO = new Date('2026-01-02T00:00:00Z');
@@ -47,29 +48,57 @@ beforeEach(() => {
 	m.validate.mockResolvedValue({ deviceId: 7, serverId: 'alpha', viewFrom: FROM, viewTo: TO });
 	m.relay.mockResolvedValue({ serverId: 'alpha' });
 	m.lod.mockResolvedValue({ positions: [], level: 12, detail: '4096m' });
-	m.dist.mockResolvedValue(12.5);
+	m.stats.mockResolvedValue({ distanceKm: 12.5, maxKmh: 124 });
 });
 
 const zoomPassed = () => m.lod.mock.calls[0][4] as number;
 
 describe('GET /tripshare/[token]/track', () => {
-	it('a bbox request skips the window distance and keeps its zoom', async () => {
-		const res = await GET(event('bbox=8.4,46.9,8.5,47.0&zoom=15'));
-		expect(zoomPassed()).toBe(15);
-		expect(m.dist).not.toHaveBeenCalled();
-		expect((await res.json()).metadata.distanceKm).toBeNull();
+	it('a bbox request skips the window totals and keeps its zoom', async () => {
+		for (const zoom of [4, 15]) {
+			m.lod.mockClear();
+			const res = await GET(event(`bbox=8.4,46.9,8.5,47.0&zoom=${zoom}`));
+			expect(zoomPassed()).toBe(zoom);
+			const { metadata } = await res.json();
+			expect(metadata.distanceKm).toBeNull();
+			expect(metadata.maxKmh).toBeNull();
+		}
+		expect(m.stats).not.toHaveBeenCalled();
 	});
 
-	it('an overview (no bbox, zoom <= 6) computes the distance for the token window', async () => {
+	it('an overview (no bbox, zoom <= 6) is answered at FIT_ZOOM with the window totals', async () => {
+		for (const query of ['zoom=4', 'zoom=6', '']) {
+			m.lod.mockClear();
+			m.stats.mockClear();
+			const res = await GET(event(query));
+			expect(zoomPassed()).toBe(FIT_ZOOM);
+			expect(m.stats).toHaveBeenCalledTimes(1);
+			expect(m.stats.mock.calls[0].slice(2)).toEqual([FROM, TO]);
+			const { metadata } = await res.json();
+			expect(metadata.distanceKm).toBe(12.5);
+			expect(metadata.maxKmh).toBe(124);
+		}
+	});
+
+	it('a finer request without bbox keeps its zoom and skips the totals', async () => {
+		for (const zoom of [7, 14]) {
+			m.lod.mockClear();
+			const res = await GET(event(`zoom=${zoom}`));
+			expect(zoomPassed()).toBe(zoom);
+			const { metadata } = await res.json();
+			expect(metadata.distanceKm).toBeNull();
+			expect(metadata.maxKmh).toBeNull();
+		}
+		expect(m.stats).not.toHaveBeenCalled();
+	});
+
+	it('serves the track with null totals when the totals query fails', async () => {
+		m.stats.mockRejectedValue(new Error('timeout'));
 		const res = await GET(event('zoom=4'));
-		expect(m.dist).toHaveBeenCalledTimes(1);
-		expect(m.dist.mock.calls[0].slice(2)).toEqual([FROM, TO]);
-		expect((await res.json()).metadata.distanceKm).toBe(12.5);
-	});
-
-	it('a fine-zoom request without bbox skips the distance too', async () => {
-		await GET(event('zoom=14'));
-		expect(m.dist).not.toHaveBeenCalled();
+		expect(res.status).toBe(200);
+		const { metadata } = await res.json();
+		expect(metadata.distanceKm).toBeNull();
+		expect(metadata.maxKmh).toBeNull();
 	});
 
 	it('a whole-world bbox resolves to a coarse tier, not the finest', async () => {
@@ -81,8 +110,9 @@ describe('GET /tripshare/[token]/track', () => {
 		await GET(event('zoom=99'));
 		expect(zoomPassed()).toBe(24);
 		m.lod.mockClear();
+		// clamped to 0, which makes it an overview
 		await GET(event('zoom=-5'));
-		expect(zoomPassed()).toBe(0);
+		expect(zoomPassed()).toBe(FIT_ZOOM);
 	});
 
 	it('cancels the statement when the client connection closes', async () => {

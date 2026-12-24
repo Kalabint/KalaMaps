@@ -100,6 +100,21 @@ export function nearestEndpointIndex(
 	return dB < dA ? segIdx + 1 : segIdx;
 }
 
+/** Index of the fix in `list` (ascending by ts) nearest in time to `ts`, the
+ *  earlier one on a tie; -1 for an empty list. */
+export function nearestTsIndex(list: readonly { ts: number }[], ts: number): number {
+	if (list.length === 0) return -1;
+	let lo = 0;
+	let hi = list.length - 1;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (list[mid].ts < ts) lo = mid + 1;
+		else hi = mid;
+	}
+	// `lo` is the first fix >= ts; pick whichever of lo / lo-1 is closer in time.
+	return lo > 0 && Math.abs(list[lo - 1].ts - ts) <= Math.abs(list[lo].ts - ts) ? lo - 1 : lo;
+}
+
 /**
  * Distance, in screen px, from a click to the nearest of `segments`. `px` is how
  * many degrees one screen px spans at the click (lng and lat, read off the map),

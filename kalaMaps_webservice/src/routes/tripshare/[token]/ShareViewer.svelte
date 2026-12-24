@@ -1,7 +1,7 @@
 <!-- Token-gated PUBLIC track view — "KalaMaps light": a lean, standalone,
      chromeless viewer (no SidebarLayout / BottomMenu / DatePanel) that consumes
      the SAME engine as /map and /trip-replay: ViewportManager (camera + follow +
-     two-tier disengage), LodTrackLoader (coarse overview + fine inner windows,
+     two-tier disengage), LodTrackLoader (overview + fine inner windows,
      server-thinned — a 2-year share window stays bounded), PlaybackClock (play
      mode) and interpolateFix. Three playhead modes on one timeline: LIVE
      (scrubTs null, WS-fed), scrub (drag the playhead), play (clock-driven).
@@ -21,7 +21,11 @@
 	import { interpolateFix } from '$lib/utils/follow/followEngine';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
-	import { buildTrackSegments, nearestEndpointIndex } from '$lib/utils/follow/pathClick';
+	import {
+		buildTrackSegments,
+		nearestEndpointIndex,
+		nearestTsIndex
+	} from '$lib/utils/follow/pathClick';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import type { PageData } from './$types';
@@ -62,7 +66,7 @@
 	let map: maplibregl.Map | null = null;
 	let viewportManager: ViewportManager | null = null;
 	let positions = $state<Pos[]>([]);
-	// The coarse skeleton — stable across viewport/playhead patch merges (only an
+	// The overview skeleton — stable across viewport/playhead patch merges (only an
 	// overview load, live append, or tail sync replaces it). Trip-level summaries
 	// derive from this, not `positions`, so a viewport refine landing every ~1.5 s
 	// during playback does not re-run O(N) haversine/scans over the whole track.
@@ -71,6 +75,8 @@
 	// zoom-independent, unlike a haversine sum over the LOD-thinned points. null until the
 	// first /track response, or when the window carries no odometer (→ point-sum fallback).
 	let serverDistanceKm = $state<number | null>(null);
+	// Top speed (km/h) over the whole share window at full detail, from the same response.
+	let serverMaxKmh = $state<number | null>(null);
 	// Red "Daten nicht verfügbar" ONLY when there is nothing to show — a transient
 	// refresh failure while a track is on screen must not drop or flag it.
 	let failed = $state(false);
@@ -117,10 +123,12 @@
 
 	// ── Derived data ──────────────────────────────────────────────────────────
 	const latest = $derived(positions.length ? positions[positions.length - 1] : null);
-	// From the stable base (a reduce, not `Math.max(...spread)` — the spread stack-
-	// overflows on a large array). The color scale barely shifts when a detail patch
-	// reveals a slightly faster point, so the overview max is the right anchor.
-	const maxSpeed = $derived(basePositions.reduce((m, p) => Math.max(m, p.speed), 1));
+	// Top speed: the server's full-detail figure, or a faster point of the base (a live
+	// fix can be newer than the archive). A reduce, not `Math.max(...spread)`: the
+	// spread stack-overflows on a large array.
+	const maxSpeed = $derived(
+		basePositions.reduce((m, p) => Math.max(m, p.speed), serverMaxKmh ?? 0)
+	);
 
 	// ── Timeline ↔ position ─────────────────────────────────────────────────────
 	// Domain = the fix time-range [first fix … latest fix]; the latest fix is the
@@ -131,23 +139,10 @@
 	);
 	const domainEnd = $derived(latest ? latest.ts : now);
 
-	// Nearest fix to the scrub time (binary search over ts-sorted positions);
-	// LIVE → the last fix.
+	// Nearest fix to the scrub time; LIVE → the last fix.
 	const selectedIndex = $derived.by(() => {
-		if (positions.length === 0) return -1;
 		if (scrubTs === null) return positions.length - 1;
-		const t = scrubTs;
-		let lo = 0;
-		let hi = positions.length - 1;
-		while (lo < hi) {
-			const mid = (lo + hi) >> 1;
-			if (positions[mid].ts < t) lo = mid + 1;
-			else hi = mid;
-		}
-		// `lo` is the first fix ≥ t; pick whichever of lo / lo-1 is closer in time.
-		if (lo > 0 && Math.abs(positions[lo - 1].ts - t) <= Math.abs(positions[lo].ts - t))
-			return lo - 1;
-		return lo;
+		return nearestTsIndex(positions, scrubTs);
 	});
 	/**
 	 * The position AT the playhead, interpolated between the two bracketing fixes —
@@ -208,11 +203,9 @@
 		if (basePositions.length === 0) return null;
 		let dist = 0;
 		let sumSpeed = 0;
-		let maxSp = 0;
 		for (let i = 0; i < basePositions.length; i++) {
 			const p = basePositions[i];
 			sumSpeed += p.speed;
-			if (p.speed > maxSp) maxSp = p.speed;
 			if (i > 0) dist += haversineKm(basePositions[i - 1], p);
 		}
 		const durationMs = basePositions[basePositions.length - 1].ts - basePositions[0].ts;
@@ -228,8 +221,7 @@
 			avgSpeed:
 				serverDistanceKm != null && durationH > 0
 					? serverDistanceKm / durationH
-					: sumSpeed / basePositions.length,
-			maxSpeed: maxSp
+					: sumSpeed / basePositions.length
 		};
 	});
 
@@ -276,7 +268,7 @@
 							data: pathSegments,
 							getPath: (d: { path: number[][] }) => d.path,
 							getColor: (d: { speed: number }) => {
-								const [r, g, b] = turboColor(d.speed / maxSpeed);
+								const [r, g, b] = turboColor(d.speed / Math.max(1, maxSpeed));
 								return [r, g, b, 220];
 							},
 							getWidth: 4,
@@ -317,7 +309,7 @@
 	);
 
 	// ── Elevation + speed graph ──────────────────────────────────────────────────
-	// A whole-trip profile, so it reads the stable coarse base (not `positions`): a
+	// A whole-trip profile, so it reads the stable base (not `positions`): a
 	// viewport patch adds sub-pixel mid-track detail the graph can't show anyway, and
 	// re-running its haversine on every patch is the playback hitch. Split so panning
 	// (which only moves the zoom window) never re-runs the per-point haversine:
@@ -434,10 +426,13 @@
 	// while that fix falls inside the current zoom window.
 	const graphCursorX = $derived.by(() => {
 		const gd = graphData;
-		if (!gd || selectedIndex < gd.iLo || selectedIndex > gd.iHi) return null;
-		const dx = gd.dxOf(selectedIndex);
+		if (!gd || !selectedPos) return null;
+		// The graph is indexed by the base, which `positions` differs from once patches merge.
+		const i = nearestTsIndex(basePositions, selectedPos.ts);
+		if (i < gd.iLo || i > gd.iHi) return null;
+		const dx = gd.dxOf(i);
 		if (dx < gd.dxLo - 1e-9 || dx > gd.dxHi + 1e-9) return null;
-		return gd.xAt(selectedIndex);
+		return gd.xAt(i);
 	});
 
 	// ── Graph zoom / pan / tap-to-jump ───────────────────────────────────────────
@@ -536,7 +531,7 @@
 				best = i;
 			}
 		}
-		const p = positions[best];
+		const p = basePositions[best];
 		if (!p) return;
 		scrubTs = p.ts;
 		ensureDetail(p.ts);
@@ -867,9 +862,8 @@
 
 	// Viewport → detail: after any camera move, refine the map's current bbox at
 	// the current zoom's LOD (no-op in the loader when a held patch already covers
-	// it). This is what lets a zoom into any mid-track region refine it — detail
-	// used to follow only the playhead, so everything else stayed at the 8 km
-	// overview. Server-side exact-geometry visibility (bbox).
+	// it). This is what lets a zoom into any mid-track region refine it, not only the
+	// one around the playhead. Server-side exact-geometry visibility (bbox).
 	const refineScheduler = createBurstDebounce(refineVisible);
 
 	function refineVisible(): void {
@@ -1083,11 +1077,12 @@
 				);
 				if (!res.ok) throw new Error(String(res.status));
 				const body = await res.json();
-				// Authoritative full-window distance (odometer-based) — the same on every LOD
-				// response, so the top-bar figure stays put across zooms. null when the window
-				// has no odometer; the stats block falls back to the point sum then.
+				// Full-window distance and top speed, sent with overview responses. Null on the
+				// others and when unavailable: the last values stay, and with none yet the
+				// stats block falls back to the loaded points.
 				if (typeof body.metadata?.distanceKm === 'number')
 					serverDistanceKm = body.metadata.distanceKm;
+				if (typeof body.metadata?.maxKmh === 'number') serverMaxKmh = body.metadata.maxKmh;
 				return { positions: body.positions ?? [], detail: body.metadata?.detail ?? '' };
 			},
 			onData: (pos, _det, base) => {
@@ -1488,7 +1483,7 @@
 					<span class="val">{Math.round(stats.avgSpeed)}</span><span class="lbl">Ø km/h</span>
 				</div>
 				<div class="chip">
-					<span class="val">{Math.round(stats.maxSpeed)}</span><span class="lbl">Max km/h</span>
+					<span class="val">{Math.round(maxSpeed)}</span><span class="lbl">Max km/h</span>
 				</div>
 			</div>
 		{/if}
