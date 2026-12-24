@@ -44,7 +44,8 @@ export interface LodResult {
 	detail: string;
 }
 
-/** The zoom the coarse overview is fetched at (level-0 LOD). */
+/** The zoom the overview and the tail top-up are requested at. The endpoint picks
+ *  the detail served for it: the shared page's answers at FIT_ZOOM. */
 export const COARSE_ZOOM = 4;
 
 const INNER_WINDOW_MS = 24 * 60 * 60 * 1000;

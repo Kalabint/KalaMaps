@@ -5,11 +5,12 @@ import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
 import {
 	queryLodTrack,
 	queryLiveTail,
-	queryWindowDistanceKm,
+	queryTripStats,
 	projectTraccarTail,
 	prefillDevice,
 	reachesLiveEdge
 } from '$lib/server/storage/kalamapsDb';
+import { FIT_ZOOM } from '$lib/utils/tripReplayApi';
 import { logger } from '$lib/logger';
 import { clientGone } from '$lib/server/clientGone';
 import { rateLimit } from '$lib/server/security/rateLimiter';
@@ -55,9 +56,13 @@ function parseBbox(raw: string | null): Bbox | null {
  * window, so nothing outside the share is reachable. Cost is bounded separately:
  * zoom is clamped to [0, 24] and, with a bbox, to the tier its span needs (a
  * whole-world bbox resolves to zoom 6, never the finest tier), rows are capped by
- * the LOD query, the whole-window distance is computed only for the overview (no
- * bbox, zoom <= 6, as /api/trip-replay does), statements are cancelled when the
- * client goes away, and each client address has a request budget.
+ * the LOD query, the whole-window totals are computed only for an overview (no
+ * bbox, zoom <= 6), statements are cancelled when the client goes away, and each
+ * client address has a request budget.
+ *
+ * An overview is answered at FIT_ZOOM, whatever coarse zoom it asks: the page takes
+ * its colours and speed chart from it, and the coarsest tier of a short drive holds
+ * little more than the first and last fix.
  *
  * Same LOD path as /api/trip-replay (shared queryLodTrack over the km_pruned
  * pyramid), so an arbitrary share window — 2 years+ — returns a bounded,
@@ -138,6 +143,9 @@ export async function GET(event: RequestEvent) {
 		throw error(503, 'Upstream unavailable');
 	}
 
+	const overview = !bbox && zoom <= 6;
+	const tierZoom = overview ? FIT_ZOOM : zoom;
+
 	const gone = clientGone(event);
 	try {
 		const { positions, level, detail } = await queryLodTrack(
@@ -145,7 +153,7 @@ export async function GET(event: RequestEvent) {
 			scope.deviceId,
 			from,
 			to,
-			zoom,
+			tierZoom,
 			bbox,
 			gone.signal
 		);
@@ -189,27 +197,29 @@ export async function GET(event: RequestEvent) {
 		}
 
 		logger.debug(
-			`share track: ${positions.length} pts for device ${scope.deviceId} (lod<=${level}, zoom ${zoom})`
+			`share track: ${positions.length} pts for device ${scope.deviceId} (lod<=${level}, zoom ${tierZoom})`
 		);
-		// Trip distance for the WHOLE share window (not this LOD sub-request) as the
-		// full-detail track sum, so the client shows one stable figure instead of a
-		// haversine sum over the loaded points that shrinks as you zoom out. Same value on
-		// every response for a fixed window; grows with `now` for a live one. It scans
-		// every km_pruned row of the window, so only the overview and the 15 s tail
-		// top-up (zoom <= 6, no bbox) pay for it, as in /api/trip-replay; the client
-		// keeps its last figure when a response carries null. Best-effort: a failure
+		// Distance and top speed of the WHOLE share window (not this LOD sub-request),
+		// measured on the full-detail track, so the client shows stable figures instead
+		// of ones taken from the loaded points, which change with the LOD. Same values on
+		// every response for a fixed window; they grow with `now` for a live one. It scans
+		// every km_pruned row of the window, so only an overview pays for it; the client
+		// keeps its last figures when a response carries null. Best-effort: a failure
 		// here must not fail the track load.
 		let distanceKm: number | null = null;
-		if (!bbox && zoom <= 6) {
+		let maxKmh: number | null = null;
+		if (overview) {
 			try {
-				distanceKm = await queryWindowDistanceKm(
+				const totals = await queryTripStats(
 					relay.serverId,
 					scope.deviceId,
 					new Date(windowFrom),
 					new Date(windowTo)
 				);
+				distanceKm = totals?.distanceKm ?? null;
+				maxKmh = totals?.maxKmh ?? null;
 			} catch (e) {
-				logger.warn('share track: window distance failed', {
+				logger.warn('share track: window totals failed', {
 					message: e instanceof Error ? e.message : String(e)
 				});
 			}
@@ -217,7 +227,7 @@ export async function GET(event: RequestEvent) {
 
 		return json(
 			{
-				metadata: { detail, pointCount: positions.length, distanceKm },
+				metadata: { detail, pointCount: positions.length, distanceKm, maxKmh },
 				positions
 			},
 			{ headers: { 'Cache-Control': 'no-store' } }
