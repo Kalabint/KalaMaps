@@ -5,6 +5,7 @@ import { logger } from '$lib/logger';
 import { hashPassword } from '$lib/server/security/password';
 import { migrationsSql } from '$lib/server/storage/migrations';
 import { fetchTraccarWindow, type RelayTarget, type TraccarPosition } from '$lib/shared/relayDb';
+import { addWayPoints } from '$lib/server/storage/wayPoints';
 
 /**
  * kalamaps_db — the KalaMaps-owned database, mixed contents
@@ -577,6 +578,11 @@ const BBOX_ROW_CAP = 60_000;
 // as well, a window is bounded only by how long someone drove.
 const WINDOW_ROW_CAP = 10_000;
 
+// Ceiling on the rows below the level that the window mode reads to choose its
+// timing points (addWayPoints). 1,025 of 1,028 two-day windows of real devices
+// hold fewer; a window with more is a long one and gets the level's points alone.
+const WAY_ROWS_MAX = 50_000;
+
 /**
  * LOD-thinned track for one device+range from km_pruned — the single query
  * behind both trip-replay and the public tripshare track. A row shows at this
@@ -589,7 +595,8 @@ const WINDOW_ROW_CAP = 10_000;
  *    always included regardless of LOD — at coarse levels (the overview load
  *    uses the coarsest tier) the real start/end fixes carry a LOW d_log2 and get
  *    dropped, which would start the overview/playhead mid-trip and short the
- *    timeline.
+ *    timeline. Points from below the level are added where an even pace between
+ *    two of them would misplace the car in time (addWayPoints).
  *  - bbox (viewport patch): an exact-geometry filter riding the per-level
  *    partial GiST index (km_pruned_geom_dN). MapLibre hands an UNWRAPPED bbox
  *    (west < east; either may exceed ±180 across the antimeridian); it is
@@ -650,10 +657,12 @@ export async function queryLodTrack(
 	if (!Number.isInteger(level)) throw new Error('tier resolution failed');
 
 	if (!bbox) {
-		// The two anchor subqueries survive a step-down deliberately: they are why
-		// an overview/playhead window starts and ends on the range's REAL first and
-		// last fix rather than mid-trip, and that is true at every tier.
-		const runWindowAtLevel = (lvl: number) =>
+		const inWindow = `server_id = $1
+			  AND deviceid = $2
+			  AND fixtime >= $3::timestamptz
+			  AND fixtime <= $4::timestamptz
+			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)`;
+		const readWindow = (levelSql: string, limit: number) =>
 			kmQueryLong<LodTrackPoint>(
 				`
 			SELECT
@@ -664,34 +673,43 @@ export async function queryLodTrack(
 				COALESCE(course, 0)::float                    AS course,
 				COALESCE(altitude, 0)::float                  AS alt
 			FROM km_pruned
-			WHERE server_id = $1
-			  AND deviceid = $2
-			  AND fixtime >= $3::timestamptz
-			  AND fixtime <= $4::timestamptz
-			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
-			  AND (
-			    d_log2 >= ${lvl}
-			    OR fixtime = (SELECT min(fixtime) FROM km_pruned
-			                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
-			                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
-			    OR fixtime = (SELECT max(fixtime) FROM km_pruned
-			                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
-			                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
-			  )
+			WHERE ${inWindow}
+			  AND ${levelSql}
 			ORDER BY fixtime
-			LIMIT ${WINDOW_ROW_CAP + 1}
+			LIMIT ${limit}
 		`,
 				[serverId, deviceId, from.toISOString(), to.toISOString()],
 				{ signal }
+			);
+		// The two anchor subqueries survive a step-down deliberately: they are why
+		// an overview/playhead window starts and ends on the range's REAL first and
+		// last fix rather than mid-trip, and that is true at every tier.
+		const runWindowAtLevel = (lvl: number) =>
+			readWindow(
+				`(
+			    d_log2 >= ${lvl}
+			    OR fixtime = (SELECT min(fixtime) FROM km_pruned WHERE ${inWindow})
+			    OR fixtime = (SELECT max(fixtime) FROM km_pruned WHERE ${inWindow})
+			  )`,
+				WINDOW_ROW_CAP + 1
 			);
 
 		const { rows, achievedLevel } = await stepDownToCap(runWindowAtLevel, level, WINDOW_ROW_CAP, {
 			mode: 'window',
 			deviceId
 		});
-		const achieved = (await getTiers()).find((t) => t.log2_m === achievedLevel);
+		const tiers = await getTiers();
+		let positions = rows;
+		// Tiers are DESC-sorted: below the last one there is nothing to read.
+		if (achievedLevel > tiers[tiers.length - 1].log2_m) {
+			const rest = await readWindow(`d_log2 < ${achievedLevel}`, WAY_ROWS_MAX + 1);
+			if (rest.rows.length <= WAY_ROWS_MAX) {
+				positions = addWayPoints(rows, rest.rows, WINDOW_ROW_CAP);
+			}
+		}
+		const achieved = tiers.find((t) => t.log2_m === achievedLevel);
 		return {
-			positions: rows,
+			positions,
 			level: achievedLevel,
 			// The ACHIEVED tier, not the requested one — the client renders this string
 			// and its bracket bookkeeping keys off `level`, so a silent step-down would
