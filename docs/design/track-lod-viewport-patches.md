@@ -112,3 +112,26 @@ implements, and both assume resident data; neither addresses streaming
 eviction, which is the entire problem here. Their feature-aware-importance
 lesson is already embodied in the pruner's velocity/dwell-aware `d_log2`;
 the client never re-simplifies.
+
+## Window mode also keeps the points that hold the timing
+
+A level picks its points by their distance along the line. A stop between two of
+them is lost, and playback, which runs at an even pace from point to point, creeps
+through it with a speed blended from the two ends.
+
+So a window load (no bbox) also reads the window's points below the level and adds
+those where an even pace would be off (`wayPoints.ts`): the way driven over time,
+integrated from the reported speeds (the place of a standing car wanders), is
+thinned by Douglas-Peucker with a 4 m tolerance. At the 32 m level that is 2 to 3 %
+more points, and the dial shows over 5 km/h in 1 % of the standing time instead of
+38 %. The tolerance doubles until the result fits the window row cap.
+
+A window with more than 50,000 rows below the level gets the level's points alone
+(1,025 of 1,028 two-day windows of real devices hold fewer).
+
+It happens at read time because the stored levels also feed the map tiles, and
+changing them means pruning the archive anew.
+
+Viewport patches carry no such points. Inside a patch's islands the client replaces
+the skeleton, so an added point below the patch's level stays only where the
+playhead window holds it too.
