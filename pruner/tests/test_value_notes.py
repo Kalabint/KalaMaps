@@ -277,17 +277,16 @@ def _digest(kept):
     ).hexdigest()[:16]
 
 
-# (len, sha256[:16]) of prune(trace, RobustConfig()) on the core as it was before the flag existed,
-# re-pinned for the settle-boundary change (gap was 204 00fac9c1a58347dd): "gap" now settles
-# across its 90 min silence mid-drive
+# (len, sha256[:16]) of prune(trace, RobustConfig(stand_kmh=0)) on the core without the flag.
+# "gap" settles across its 90 min silence mid-drive.
 GOLDEN = {"gap": (205, "1df9d2d2247812d7"), "climb": (97, "8d21ee285f9831ce")}
 
 
 def test_flag_off_is_the_pre_flag_machine():
     for name, trace in (("gap", _gap_trace()), ("climb", slow_climb())):
-        kept = prune(trace, RobustConfig())
+        kept = prune(trace, RobustConfig(stand_kmh=0.0))
         assert (len(kept), _digest(kept)) == GOLDEN[name], name
-        assert prune(trace, RobustConfig(gap_close_keep=False)) == kept
+        assert prune(trace, RobustConfig(gap_close_keep=False, stand_kmh=0.0)) == kept
 
 
 def test_flag_on_keeps_the_last_fix_before_each_silence():

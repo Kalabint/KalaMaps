@@ -188,7 +188,8 @@ def test_sustained_movement_confirms_and_keeps_the_drive():
 
     drive_keeps = [k for k in kept if k.p.id >= first_drive_id]
     dwell_keeps = [k for k in kept if 1 < k.p.id < first_drive_id]
-    assert dwell_keeps == [], "pre-drive dwell noise leaked into the output"
+    # only the last standing fix, the edge of the stand (test_stand_edges.py)
+    assert _ids(dwell_keeps) == [first_drive_id - 1], "pre-drive dwell noise leaked into the output"
     assert len(drive_keeps) == 40, "confirmed drive fixes 100m apart must all be kept"
     assert all(k.kind == 0 for k in drive_keeps)
 
@@ -238,8 +239,10 @@ def test_parked_after_a_drive_settles_whatever_the_spacing(dt):
     parked = [k for k in kept if k.p.t >= park_start]
     beads = [k for k in parked if k.kind == 1]
     assert beads, "the park never settled: no keepalive bead"
-    # STOPPED from the settle fix on: the rest is beads, at most one per keepalive gap
-    assert all(k.kind == 1 for k in parked[1:])
+    # the first standing fix (the edge of the stand) and the settle fix, then STOPPED: the
+    # rest is beads, at most one per keepalive gap
+    assert parked[0].p.t == park_start
+    assert all(k.kind == 1 for k in parked[2:])
     assert len(beads) <= 4 * 3600 / cfg.keepalive_sec
 
 
@@ -264,7 +267,7 @@ def test_a_moving_device_does_not_settle(dt):
     # every fix past decimate_m from the last keep is kept: all of them, or every
     # ceil(decimate_m / step)-th one on dense spacing
     assert len(walk) >= n // math.ceil(cfg.decimate_m / step) - 1
-    assert walk[-1].p.t >= tr.points[-1].t - 2 * dt
+    assert walk[-1].p.t >= tr.points[-1].t - (math.ceil(cfg.decimate_m / step) + 1) * dt
 
 
 def test_represented_conservation():

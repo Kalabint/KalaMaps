@@ -129,7 +129,10 @@ available, go ahead"). Rationale and protocol: the
   (60 s) of history, from the newest fix at or before 60 s back to the current
   one, all within `min_scatter_m` (8 m) of its median. Any fix spacing settles
   (hourly fixes of a parked tracker, 1.3 s phone fixes); movement slower than
-  about 16 m per 60 s settles too.
+  about 16 m per 60 s settles too. Both states keep the edges of a
+  stand (a fix under `stand_kmh`, 1 km/h, beside one at or over it) as movement:
+  a car at a light does not move, so distance alone keeps no standing fix. In
+  STOPPED they are kept only once a start is confirmed, so parked noise adds no rows.
 - **Chained nested LOD levels**: each tier decimates the tier below →
   subset property (coarse ⊆ fine) → zoom fades points, never swaps. One table
   (`km_pruned`) + the two `d_log2`/`t_log2` axes, not 9 tables.

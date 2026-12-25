@@ -212,7 +212,8 @@ def _stop_beads(monkeypatch, cap_seconds):
     _replay(monkeypatch, db)
     _assert_balanced(db)
     times = [r[1] for r in rows]
-    return [times[i - 1] for _, i in db.keys() if T0 + 1900 < times[i - 1] <= T0 + 1800 + 10800]
+    # without the stop's first and last fix, which are kept as its edges, not on the cadence
+    return [times[i - 1] for _, i in db.keys() if T0 + 1900 < times[i - 1] < T0 + 1800 + 10800]
 
 
 def test_a_stop_longer_than_a_short_context_keeps_the_cadence(monkeypatch):

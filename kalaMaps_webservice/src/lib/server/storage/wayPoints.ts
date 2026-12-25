@@ -5,8 +5,10 @@ import type { LodTrackPoint } from './kalamapsDb';
  * so a stop between two points kept for the line alone turns into a slow creep.
  *
  * Tolerance in metres between the way driven and that even pace. At 4 m the 32 m
- * level gains 2 to 3 % more points and the dial shows over 5 km/h in 1 % of the
- * standing time, against 38 % with the level's points alone.
+ * level gains 2 to 3 % more points. Against the raw rows, in stops inside drives, the
+ * dial shows over 5 km/h in 86 % of the standing time with the level's points alone;
+ * with the added points in 3 % where the archive holds the edges of stands (pruner),
+ * in 58 % where it does not.
  */
 export const WAY_TOLERANCE_M = 4;
 
