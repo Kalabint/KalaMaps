@@ -123,8 +123,11 @@ So a window load (no bbox) also reads the window's points below the level and ad
 those where an even pace would be off (`wayPoints.ts`): the way driven over time,
 integrated from the reported speeds (the place of a standing car wanders), is
 thinned by Douglas-Peucker with a 4 m tolerance. At the 32 m level that is 2 to 3 %
-more points, and the dial shows over 5 km/h in 1 % of the standing time instead of
-38 %. The tolerance doubles until the result fits the window row cap.
+more points. Against the raw rows (stops of 5 to 180 s inside drives, 6 devices, 14
+days) the dial at that level shows over 5 km/h in 86 % of the standing time without
+these points; with them in 58 % where the archive was written without the edges of
+stands, in 3 % where it was written with them. The tolerance doubles until the result
+fits the window row cap.
 
 A window with more than 50,000 rows below the level gets the level's points alone
 (1,025 of 1,028 two-day windows of real devices hold fewer).

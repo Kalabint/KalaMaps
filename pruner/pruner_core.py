@@ -146,6 +146,13 @@ class RobustConfig:
     # a value note (value_notes.py) would put the extremes before the silence at the
     # wrong end of it. Off by default; the pruner turns it on with the notes column.
     gap_close_keep: bool = False
+    # A fix under this speed beside one at or over it is the edge of a stand and is kept
+    # (see prune()): a car at a light does not move, so distance alone keeps no standing
+    # fix. Not speed_gate_kmh, which is about leaving a dwell. 0 = off.
+    stand_kmh: float = 1.0
+    # The following fix makes an edge only when it comes within this: a pruner band reads
+    # no further past its end (pruner.HORIZON_S), so batch and bands decide alike.
+    stand_next_s: float = 300.0
 
 
 # kept point: (Point, kind, represented) — kind 0=movement 1=bead; represented =
@@ -158,7 +165,11 @@ class Kept(NamedTuple):
 
 def prune(points, cfg: RobustConfig) -> list[Kept]:
     """Robust two-state machine. Position-preserving: emits
-    only original fixes, tagged movement (0) or keepalive bead (1)."""
+    only original fixes, tagged movement (0) or keepalive bead (1).
+
+    The edges of a stand (RobustConfig.stand_kmh) are kept as movement: while MOVING
+    whatever their distance; while STOPPED only once a start is confirmed (the last
+    edge before the pending run and those inside it), so parked noise adds no rows."""
     if not points:
         return []
 
@@ -166,12 +177,24 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
     last = points[0]
     state = "STOPPED"
     win = _Window(points[0])
-    pending: list = []
+    pending: list[int] = []  # indices into points
     reserve = cfg.exit_budget_m
     calm_since = None
     prev = points[0]
 
-    for cur in points[1:]:
+    def edge(i):
+        """Whether fix i (from 1 on) is the first or last of a stand."""
+        if points[i].speed >= cfg.stand_kmh:
+            return False
+        if points[i - 1].speed >= cfg.stand_kmh:
+            return True
+        return (
+            i + 1 < len(points)
+            and points[i + 1].speed >= cfg.stand_kmh
+            and points[i + 1].t - points[i].t <= cfg.stand_next_s
+        )
+
+    for i, cur in enumerate(points[1:], 1):
         if cfg.gap_close_keep and cur.t - prev.t > cfg.keepalive_sec and last.id != prev.id:
             out.append(Kept(prev, 1 if state == "STOPPED" else 0))
             last = prev
@@ -210,11 +233,11 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
                 active = active or d > f_bar
             if active:
                 calm_since = None
-                pending.append(cur)
+                pending.append(i)
                 excess = max(d - bar, d_anchor - anchor_bar)
                 if excess > 0:
                     reserve -= min(excess, cfg.exit_budget_m / 2)
-                if reserve <= 0 or cur.t - pending[0].t >= cfg.persist_sec:
+                if reserve <= 0 or cur.t - points[pending[0]].t >= cfg.persist_sec:
                     if reserve <= 0 or cfg.speed_gate_kmh <= 0.0:
                         # An exhausted reserve IS the movement verdict: only drift that
                         # never returns inside the frozen bar can drain it (returning
@@ -225,14 +248,27 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
                         # re-anchored on the walker's drifted window median.
                         moved = True
                     elif cfg.sustained_speed:
-                        moved = (
-                            sorted(p.speed for p in pending)[len(pending) // 2] > cfg.speed_gate_kmh
-                        )
+                        speeds = sorted(points[j].speed for j in pending)
+                        moved = speeds[len(speeds) // 2] > cfg.speed_gate_kmh
                     else:
-                        moved = any(p.speed > cfg.speed_gate_kmh for p in pending)
+                        moved = any(points[j].speed > cfg.speed_gate_kmh for j in pending)
                     if moved:
-                        for p in pending:
-                            if _m(p.lat, p.lon, last.lat, last.lon) > cfg.decimate_m:
+                        # where the car stood before it set off
+                        for j in range(pending[0] - 1, 0, -1):
+                            if points[j].t <= last.t:
+                                break
+                            if edge(j):
+                                out.append(Kept(points[j], 0))
+                                last = points[j]
+                                break
+                        # from the run's first fix on: a calm fix between two pending
+                        # ones can be an edge too
+                        held = set(pending)
+                        for j in range(pending[0], i + 1):
+                            p = points[j]
+                            if edge(j) or (
+                                j in held and _m(p.lat, p.lon, last.lat, last.lon) > cfg.decimate_m
+                            ):
                                 out.append(Kept(p, 0))
                                 last = p
                         if last.id != cur.id:
@@ -256,7 +292,7 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
                     pending = []
                     reserve = cfg.exit_budget_m
         else:  # MOVING
-            if _m(cur.lat, cur.lon, last.lat, last.lon) > cfg.decimate_m:
+            if edge(i) or _m(cur.lat, cur.lon, last.lat, last.lon) > cfg.decimate_m:
                 out.append(Kept(cur, 0))
                 last = cur
             win.append(cur)

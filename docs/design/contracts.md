@@ -348,6 +348,11 @@ motion state is already in `attributes`), plus the two LOD tags. The algorithm
 uses km/h internally for its speed gate only; the stored value is the raw
 source value.
 
+Besides what distance and the keepalive keep, the first and last fix of a stand stay
+as movement (`t_log2` NULL; `stand_kmh`, `pruner_core.py`), so a short stop inside a
+drive is in the archive. The following fix makes an edge only within `stand_next_s`
+(300 s, what a band reads past its end), so banded and batch runs decide alike.
+
 ### Despike: now upstream in the loader
 
 Despike **moved from the pruner to the loader** (see the loader contract). The
