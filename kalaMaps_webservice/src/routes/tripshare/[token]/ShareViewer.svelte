@@ -733,6 +733,10 @@
 			scrubTs = null;
 		}
 	});
+	// The clock runs at the speed the chip shows.
+	$effect(() => {
+		clock.speedMult = speedMult;
+	});
 
 	function togglePlay(): void {
 		if (playing) {
@@ -804,7 +808,6 @@
 
 	function cycleSpeed(): void {
 		speedMult = PLAY_SPEEDS[(PLAY_SPEEDS.indexOf(speedMult) + 1) % PLAY_SPEEDS.length];
-		clock.speedMult = speedMult;
 	}
 
 	// ── Data load (LOD overview + inner windows, shared with /trip-replay) ──────
