@@ -188,6 +188,12 @@ describe('lag', () => {
 		expect(lagLabel(12)).toBe('12 s old');
 		expect(lagLabel(90)).toBe('90 s old');
 		expect(lagLabel(120)).toBe('2 min old');
+		expect(lagLabel(3540)).toBe('59 min old');
+		expect(lagLabel(3600)).toBe('1 h old');
+		expect(lagLabel(5 * 3600)).toBe('5 h old');
+		expect(lagLabel(23 * 3600)).toBe('23 h old');
+		expect(lagLabel(86400)).toBe('1 d old');
+		expect(lagLabel(398 * 86400 + 3000)).toBe('398 d old');
 	});
 
 	it('walks the gap at the current speed, from 5 s, capped at the window end', () => {

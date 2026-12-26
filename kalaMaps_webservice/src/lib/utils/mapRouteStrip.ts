@@ -4,6 +4,7 @@
  * the Route analysis and Live delta pages already hold. Nothing here fetches or
  * draws; the component only turns these km/km/h points into pixels.
  */
+import { ageParts } from '$lib/utils/settingsPage';
 import type { FlyByState } from '$lib/utils/flybyCorridor';
 import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
 import {
@@ -263,10 +264,13 @@ export function lagSeconds(trail: FlyByState['trail'], nowMs: number): number | 
 	return Math.max(0, (nowMs - trail[trail.length - 1].t) / 1000);
 }
 
-/** "12 s old", "2 min old"; null while the feed is live. */
+/** "12 s old", "2 min old", "5 h old", "398 d old"; null while the feed is live. */
 export function lagLabel(lagS: number | null): string | null {
 	if (lagS === null || lagS < LAG_SHOW_S) return null;
-	return lagS > 90 ? `${Math.round(lagS / 60)} min old` : `${Math.round(lagS)} s old`;
+	// Seconds run on to 90: "1 min" would hide half of it.
+	if (lagS <= 90) return `${Math.round(lagS)} s old`;
+	const [n, unit] = ageParts(lagS);
+	return `${n} ${unit === 'm' ? 'min' : unit} old`;
 }
 
 /**

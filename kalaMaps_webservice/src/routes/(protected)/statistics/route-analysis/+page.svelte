@@ -7,7 +7,7 @@
 	import { scaleLinear } from 'd3-scale';
 	import {
 		STATS_TOOLS,
-		lastStatsTool,
+		statsMenuOnArrival,
 		rememberStatsTool,
 		statsMenuRequest
 	} from '$lib/components/stats/tools';
@@ -128,7 +128,7 @@
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
 	let menuOpen = false;
 	if (browser) {
-		menuOpen = lastStatsTool() === null;
+		menuOpen = statsMenuOnArrival(get(page).url, data.authorizedDevices ?? []);
 		rememberStatsTool(TOOL.href);
 	}
 	// Bottom-nav "Statistics" while already here = TOGGLE the tool sheet.
@@ -1537,6 +1537,9 @@
 	.status-ok {
 		display: flex;
 		justify-content: space-between;
+		/* The live row's notes go to a second line whole where they do not fit. */
+		flex-wrap: wrap;
+		gap: 0 8px;
 		font-size: 12px;
 		color: var(--km-text-3);
 	}
