@@ -10,6 +10,7 @@
 		fmtKm,
 		medianCurve,
 		niceStep,
+		scaleKm,
 		type Curve
 	} from '$lib/utils/pulseCurves';
 
@@ -50,9 +51,10 @@
 	const typical = $derived(others.length >= 2 ? medianCurve(others) : []);
 	const endKm = $derived(curve.length ? curve[curve.length - 1][1] : 0);
 	const endH = $derived(curve.length ? curve[curve.length - 1][0] : 0);
-	/** Fitted to the chosen day and the median; taller days are clipped at the top. */
+	/** Fitted by scaleKm; taller days are clipped at the top. */
 	const yMax = $derived.by(() => {
-		const m = Math.max(endKm, typical.length ? typical[typical.length - 1][1] : 0, 1) * 1.1;
+		const typicalKm = typical.length ? typical[typical.length - 1][1] : 0;
+		const m = Math.max(scaleKm(endKm, typicalKm, others), 1) * 1.1;
 		const step = niceStep(m);
 		return Math.ceil(m / step) * step;
 	});

@@ -4,6 +4,7 @@ vi.mock('$lib/server/pulseScope', () => ({ resolvePulseScope: vi.fn() }));
 vi.mock('$lib/server/storage/pulse', async (orig) => ({
 	...(await orig<typeof import('$lib/server/storage/pulse')>()),
 	queryPulseDays: vi.fn(),
+	queryPulseFleet: vi.fn(),
 	queryPulseTrips: vi.fn(),
 	queryPulseSeries: vi.fn(),
 	queryPulseTail: vi.fn(),
@@ -37,6 +38,7 @@ beforeEach(() => {
 	vi.resetAllMocks();
 	vi.mocked(resolvePulseScope).mockResolvedValue([{ serverId: 'srv', deviceId: 1 }] as any);
 	vi.mocked(pulse.queryPulseDays).mockResolvedValue([]);
+	vi.mocked(pulse.queryPulseFleet).mockResolvedValue([]);
 	vi.mocked(pulse.queryPulseTrips).mockResolvedValue([] as any);
 	vi.mocked(pulse.queryPulseSeries).mockResolvedValue([] as any);
 	vi.mocked(pulse.queryPulseTail).mockResolvedValue([] as any);
@@ -77,5 +79,35 @@ describe('GET /api/pulse parts', () => {
 		expect(await status(call('device=srv:1&tz=UTC&parts=speedBands,bogus'))).toBe(400);
 		expect(pulse.queryPulseTrips).not.toHaveBeenCalled();
 		expect(resolvePulseScope).not.toHaveBeenCalled();
+	});
+});
+
+describe('GET /api/pulse day read', () => {
+	const day = { serverId: 'srv', deviceId: 1, day: '2026-09-02', distanceM: 10, rows: 2 };
+
+	it('reads the fleet statement without `device`, and sends no movingS or trips', async () => {
+		vi.mocked(pulse.queryPulseFleet).mockResolvedValue([{ ...day, lastFixMs: 5 }]);
+		const body = await (await call('tz=UTC')).json();
+		expect(pulse.queryPulseFleet).toHaveBeenCalledOnce();
+		expect(pulse.queryPulseDays).not.toHaveBeenCalled();
+		expect(Object.keys(body.devices[0].byDay[0]).sort()).toEqual([
+			'day',
+			'deviceId',
+			'distanceM',
+			'lastFixMs',
+			'rows',
+			'serverId'
+		]);
+		expect(body.detail).toBeNull();
+	});
+
+	it('reads the full day statement with `device`', async () => {
+		vi.mocked(pulse.queryPulseDays).mockResolvedValue([
+			{ ...day, lastFixMs: 5, movingS: 3, trips: 1 }
+		]);
+		const body = await (await call('device=srv:1&tz=UTC')).json();
+		expect(pulse.queryPulseDays).toHaveBeenCalledOnce();
+		expect(pulse.queryPulseFleet).not.toHaveBeenCalled();
+		expect(body.devices[0].byDay[0]).toMatchObject({ movingS: 3, trips: 1 });
 	});
 });

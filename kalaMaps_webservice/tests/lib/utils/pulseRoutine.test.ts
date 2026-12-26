@@ -173,8 +173,15 @@ describe('hourlyScores', () => {
 		expect(r.scores[0][3]).toBeCloseTo(0);
 		expect(r.scores[0][5]).toBeNull();
 		expect(r.scores[0][7]).toBeNull();
+		expect(r.unscored).toEqual([]);
 		const thin = hourlyScores(rows.filter((x) => x.t >= w0), [w0, w1], [b0, w0], utcH, day);
 		expect(thin.scores.flat().every((v) => v === null)).toBe(true);
+		// Every logged hour is listed; the empty one (5) and the missing one (7) are not.
+		expect(thin.unscored).toHaveLength(46);
+		expect(thin.unscored).toContainEqual([0, 3]);
+		expect(thin.unscored).toContainEqual([1, 5]);
+		expect(thin.unscored).not.toContainEqual([0, 5]);
+		expect(thin.unscored).not.toContainEqual([0, 7]);
 	});
 });
 

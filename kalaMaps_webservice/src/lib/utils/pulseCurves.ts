@@ -74,6 +74,16 @@ export function medianCurve(curves: Curve[], stepH = 0.25): Curve {
 	return out;
 }
 
+/**
+ * The km the distance chart's scale has to hold: the chosen day and the median's
+ * end. With no distance in either, the tallest other day, which would otherwise
+ * be cut off on an empty scale.
+ */
+export function scaleKm(dayKm: number, typicalKm: number, others: Curve[]): number {
+	const km = Math.max(dayKm, typicalKm);
+	return km > 0 ? km : Math.max(0, ...others.map((c) => cumAt(c, 24)));
+}
+
 /** Days with distance, counted back from the last day; a still-empty last day is skipped. */
 export function movingStreak(distanceByDay: number[]): number {
 	let i = distanceByDay.length - 1;
