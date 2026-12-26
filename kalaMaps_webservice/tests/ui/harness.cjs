@@ -19,6 +19,17 @@ function findChrome() {
 	return path.join(dir, builds.at(-1), 'chrome-linux64/chrome');
 }
 const CHROME = findChrome();
+/**
+ * Launch flags: WebGL through SwiftShader, as doc_shots.cjs, so the map and its
+ * deck layers draw. Without WebGL the map's mount throws and the page's own
+ * mount work (its phone media query among it) does not run.
+ */
+const CHROME_ARGS = [
+	'--no-sandbox',
+	'--disable-dev-shm-usage',
+	'--enable-unsafe-swiftshader',
+	'--use-angle=swiftshader'
+];
 
 /**
  * The psql command for the database behind the webservice at `base`: the
@@ -73,13 +84,7 @@ async function run(body, { viewport = { width: 1440, height: 900 } } = {}) {
 		browser = await puppeteer.launch({
 			executablePath: CHROME,
 			headless: 'new',
-			// WebGL through SwiftShader: the map and its deck layers draw.
-			args: [
-				'--no-sandbox',
-				'--disable-dev-shm-usage',
-				'--enable-unsafe-swiftshader',
-				'--use-angle=swiftshader'
-			]
+			args: CHROME_ARGS
 		});
 		const page = await browser.newPage();
 		await page.setViewport(viewport);
@@ -416,6 +421,7 @@ async function feedLive(page, fixes, { speedup = 10, untilMs = Infinity } = {}) 
 
 module.exports = {
 	CHROME,
+	CHROME_ARGS,
 	psqlFor,
 	sqlWith,
 	LIVE_DRIVES,
