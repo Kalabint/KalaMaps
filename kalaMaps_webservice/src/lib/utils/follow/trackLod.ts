@@ -8,7 +8,7 @@
 //
 // Two patch kinds over one skeleton, one merge path: viewport patches keyed by
 // bbox+zoom (LRU-evicted past a point budget) and a single bbox-less playhead
-// patch (time-keyed, replaced per requestInner, eviction-exempt). Each patch
+// patch (time-keyed, replaced per window answer, eviction-exempt). Each patch
 // carries its own islands (see ISLAND_GAP_MS), so the merge overlays fine detail
 // only where the response actually has it.
 //
@@ -37,6 +37,8 @@ export interface Rect {
 export interface ZoomBracketRange {
 	minZoom: number;
 	maxZoom: number;
+	/** The detail of this bracket's tier, e.g. "32m". */
+	layerName: string;
 }
 
 export interface LodResult {
@@ -48,8 +50,14 @@ export interface LodResult {
  *  the detail served for it: the shared page's answers at FIT_ZOOM. */
 export const COARSE_ZOOM = 4;
 
-const INNER_WINDOW_MS = 24 * 60 * 60 * 1000;
-const INNER_ADVANCE_MS = 6 * 60 * 60 * 1000;
+// Playhead window where the map asks no finer detail than the skeleton has.
+const WIDE_WINDOW_MS = 24 * 60 * 60 * 1000;
+// Where it asks finer, the window follows the playing, so that it stays under the
+// server's row cap instead of being stepped down.
+const FINE_BACK_MS = 5 * 60 * 1000;
+const FINE_AHEAD_MIN_MS = 30 * 60 * 1000;
+const FINE_AHEAD_WALL_MS = 90 * 1000;
+const RETRY_MS = 5 * 1000;
 const TAIL_SYNC_MAX_AGE_MS = 60 * 60 * 1000;
 // Split a fine response into islands wherever consecutive fixes are more than
 // this apart. The merge overlays a patch only INSIDE its islands, so a bbox a
@@ -80,6 +88,23 @@ interface Patch {
 	islands: [number, number][];
 	points: TrackPoint[];
 	lastUsed: number;
+}
+
+interface PlayheadPatch extends Patch {
+	from: number;
+	to: number;
+	/** `to` is the end of the track's window, not a cut of this request. */
+	atEnd: boolean;
+	/** Metres the map wanted when asked, and metres served (stepped down: coarser). */
+	asked: number;
+	served: number;
+}
+
+/** A served detail ("32m", "full") as metres; unknown counts as coarsest. */
+function detailMetres(detail: string): number {
+	if (detail === 'full') return 0;
+	const m = parseFloat(detail);
+	return Number.isFinite(m) ? m : Infinity;
 }
 
 /** Index of the zoom bracket `zoom` falls into (bracket change → refetch). */
@@ -212,17 +237,16 @@ export class LodTrackLoader {
 	// point budget; the playhead patch is a single bbox-less overlay replaced on
 	// each requestInner, exempt from eviction and the budget. One merge path.
 	private viewportPatches: Patch[] = [];
-	private playheadPatch: Patch | null = null;
+	private playheadPatch: PlayheadPatch | null = null;
 	// Monotonic LRU stamp — NOT Date.now(): two patches touched in the same ms
 	// must still order, and only the order matters.
 	private useCounter = 0;
 	private detail = '';
-	// The playhead's CLAIMED window: set at requestInner time, reset on failure.
-	// isOutsideInner / maybeAdvance read it; the response's own islands (not this
-	// window) decide which coarse the merge replaces.
-	private innerFromTs = 0;
-	private innerToTs = 0;
-	private innerLoading = false;
+	private coarseMetres = Infinity;
+	// The window of the playhead request in flight; the held one is on its patch.
+	private pending: { from: number; to: number } | null = null;
+	private retryAt = 0;
+	private playSpeed = 1;
 	private overviewCtl: AbortController | null = null;
 	private innerCtl: AbortController | null = null;
 	private viewportCtl: AbortController | null = null;
@@ -270,7 +294,7 @@ export class LodTrackLoader {
 		return this.current;
 	}
 	get isInnerLoading(): boolean {
-		return this.innerLoading;
+		return this.pending !== null;
 	}
 	get hasOverview(): boolean {
 		return this.coarse.length > 0;
@@ -289,7 +313,9 @@ export class LodTrackLoader {
 	private remerge(): void {
 		const intervals: [number, number][] = [];
 		for (const p of this.viewportPatches) intervals.push(...p.islands);
-		if (this.playheadPatch) intervals.push(...this.playheadPatch.islands);
+		// A window served coarser than the skeleton adds to it and replaces nothing.
+		const head = this.playheadPatch;
+		if (head && head.served <= this.coarseMetres) intervals.push(...head.islands);
 		const union = mergeIntervals(intervals);
 		const lists: TrackPoint[][] = [filterOutsideIntervals(this.coarse, union)];
 		for (const p of this.viewportPatches) lists.push(p.points);
@@ -381,19 +407,20 @@ export class LodTrackLoader {
 		this.viewportPatches = [];
 		this.playheadPatch = null;
 		this.detail = detail;
+		this.coarseMetres = detailMetres(detail);
+		this.retryAt = 0;
 		this.lastServerTs = lastPos ? lastPos.ts : this.tStartMs;
-		this.innerFromTs = 0;
-		this.innerToTs = 0;
 		this.emit();
 	}
 
 	/**
-	 * Fetch the fine window around `cursorTs` at `zoom` and overlay it on the
-	 * coarse skeleton as THE playhead patch. Fire-and-forget; failures keep the
-	 * current track (a transient blip must never drop what is already rendered).
+	 * Fetch the window around `cursorTs` at `zoom` and overlay it on the coarse
+	 * skeleton as THE playhead patch, replacing any request in flight. Fire and
+	 * forget; failures keep the current track (a transient blip must never drop
+	 * what is already rendered).
 	 */
 	requestInner(cursorTs: number, zoom: number): void {
-		this.requestWindow(cursorTs - INNER_WINDOW_MS, cursorTs + INNER_WINDOW_MS, zoom);
+		this.requestWindow(cursorTs, zoom);
 	}
 
 	/**
@@ -472,39 +499,55 @@ export class LodTrackLoader {
 			});
 	}
 
-	/** Fetch the playhead window [from,to] and store it as THE playhead patch. */
-	private requestWindow(fromTs: number, toTs: number, zoom: number): void {
+	private wantedMetres(zoom: number): number {
+		const lc = this.opts.layerConfig;
+		const bracket = Math.min(zoomBracket(lc, Math.round(zoom)), lc.length - 1);
+		return detailMetres(lc[bracket]?.layerName ?? '');
+	}
+
+	private fineAheadMs(): number {
+		return Math.max(FINE_AHEAD_MIN_MS, FINE_AHEAD_WALL_MS * this.playSpeed);
+	}
+
+	/** Fetch the playhead window around `ts` and store it as THE playhead patch. */
+	private requestWindow(ts: number, zoom: number): void {
 		if (this.coarse.length === 0) return;
 		this.innerCtl?.abort();
 		const ctl = new AbortController();
 		this.innerCtl = ctl;
-		this.innerLoading = true;
 
 		const z = Math.round(zoom);
 		const bracket = zoomBracket(this.opts.layerConfig, z);
-		const from = Math.max(this.tStartMs, fromTs);
-		const to = Math.min(this.windowEndMs(), toTs);
-		this.innerFromTs = from;
-		this.innerToTs = to;
+		const asked = this.wantedMetres(z);
+		const fine = asked < this.coarseMetres;
+		const end = this.windowEndMs();
+		const from = Math.max(this.tStartMs, ts - (fine ? FINE_BACK_MS : WIDE_WINDOW_MS));
+		const reach = ts + (fine ? this.fineAheadMs() : WIDE_WINDOW_MS);
+		const to = Math.min(end, reach);
+		this.pending = { from, to };
 		const gen = this.generation;
 
 		this.opts
 			.fetchWindow(new Date(from), new Date(to), z, ctl.signal)
 			.then((res) => {
 				// A loadOverview since this fetch started: the response describes the
-				// OLD window — merging it would overlay stale rows on the new skeleton
-				// and claim a window the new overview never loaded.
+				// OLD window and would overlay stale rows on the new skeleton.
 				if (gen !== this.generation) return;
 				const lastPos = res.positions[res.positions.length - 1];
 				// The response's islands end at its own last row, so coarse past it —
 				// including WS-appended skeleton points the DB has not ingested yet —
-				// survives the merge without touching the claimed window.
+				// survives the merge.
 				this.playheadPatch = {
 					bbox: null,
 					bracket,
 					islands: deriveIslands(res.positions),
 					points: res.positions,
-					lastUsed: ++this.useCounter
+					lastUsed: ++this.useCounter,
+					from,
+					to,
+					atEnd: reach >= end,
+					asked,
+					served: detailMetres(res.detail)
 				};
 				this.remerge();
 				this.detail = res.detail;
@@ -512,34 +555,39 @@ export class LodTrackLoader {
 				this.emit();
 			})
 			.catch(() => {
-				// Aborted or transient failure — keep the current track. But the window
-				// was claimed at request time: left standing, a failed fetch turns into
-				// phantom coverage that excludes the span from refinement for the rest
-				// of the session. Not when superseded — a newer request owns the claim.
-				if (this.innerCtl === ctl) {
-					this.innerFromTs = 0;
-					this.innerToTs = 0;
-				}
+				// Keep the current track. Not on an abort, which is no fault of the link.
+				if (!ctl.signal.aborted) this.retryAt = Date.now() + RETRY_MS;
 			})
 			.finally(() => {
-				if (this.innerCtl === ctl) this.innerLoading = false;
+				if (this.innerCtl === ctl) this.pending = null;
 			});
 	}
 
-	/** During playback: pull the next inner window before the playhead leaves the
-	 *  loaded one. */
-	maybeAdvance(playheadTs: number, zoom: number): void {
-		if (
-			!this.innerLoading &&
-			this.innerToTs < this.windowEndMs() &&
-			playheadTs > this.innerToTs - INNER_ADVANCE_MS
-		) {
-			this.requestInner(playheadTs, zoom);
+	/**
+	 * During playback, per frame: keep the playhead window at the detail the map
+	 * shows and ahead of the playhead. `speed` is track time per wall time. One
+	 * request at a time; the held window stays until its successor has arrived.
+	 */
+	maybeAdvance(playheadTs: number, zoom: number, speed: number): void {
+		this.playSpeed = speed;
+		if (this.pending || Date.now() < this.retryAt) return;
+		const wanted = this.wantedMetres(zoom);
+		if (wanted >= this.coarseMetres) return; // the skeleton has it all
+		const held = this.playheadPatch;
+		// `asked` too: a stepped-down answer is not asked for again.
+		if (held && Math.min(held.served, held.asked) <= wanted && playheadTs >= held.from) {
+			const lead = this.fineAheadMs() / 2;
+			// A window cut at the live edge is renewed once the edge has moved on.
+			if (held.atEnd && this.windowEndMs() - held.to <= lead) return;
+			if (playheadTs <= held.to - lead) return;
 		}
+		this.requestWindow(playheadTs, zoom);
 	}
 
+	/** Outside the window that is held, or on its way. */
 	isOutsideInner(ts: number): boolean {
-		return ts < this.innerFromTs || ts > this.innerToTs;
+		const w = this.pending ?? this.playheadPatch;
+		return !w || ts < w.from || ts > w.to;
 	}
 
 	/** Append a live fix (newest-only; out-of-order rejected). Emits onData. */

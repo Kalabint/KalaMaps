@@ -36,9 +36,11 @@ import {
 
 // Brackets mirroring km_tiers min_zoom boundaries (index rises with zoom).
 const ZOOMS = [0, 5, 9, 10, 11, 12, 14, 18, 19];
+const METRES = [4096, 2048, 512, 256, 128, 64, 32, 16, 8];
 const LC = ZOOMS.map((minZoom, i) => ({
 	minZoom,
-	maxZoom: i + 1 < ZOOMS.length ? ZOOMS[i + 1] : 24
+	maxZoom: i + 1 < ZOOMS.length ? ZOOMS[i + 1] : 24,
+	layerName: `${METRES[i]}m`
 }));
 
 // A point at ts; lat/lng are irrelevant to the ts-based merge, so a marker lng
@@ -383,24 +385,6 @@ describe('playhead window bookkeeping', () => {
 		await flush();
 		expect(loader.isOutsideInner(50_000_000)).toBe(false);
 	});
-
-	it('maybeAdvance pulls the next window near the loaded edge, not before', async () => {
-		vi.spyOn(Date, 'now').mockReturnValue(400_000_000);
-		const skel = [P(0), P(300_000_000)];
-		const { loader, calls } = makeLoader((_f, _t, zoom) =>
-			zoom === COARSE_ZOOM ? skel : [P(50_000_000)]
-		);
-		await loader.loadOverview(new Date(0), null);
-		loader.requestInner(50_000_000, 15); // claims [50M-24h, 50M+24h]
-		await flush();
-		const n = calls.length;
-		loader.maybeAdvance(50_000_000, 15); // far from the edge → no fetch
-		await flush();
-		expect(calls.length).toBe(n);
-		loader.maybeAdvance(50_000_000 + 24 * 3_600_000 - 1_000_000, 15); // near the edge
-		await flush();
-		expect(calls.length).toBe(n + 1);
-	});
 });
 
 describe('loadOverview reload', () => {
@@ -564,5 +548,193 @@ describe('seedOverview', () => {
 		release();
 		await flush();
 		expect(latest).toBe(other);
+	});
+});
+
+// Playback frame by frame against a server with a fixed answer time.
+describe('maybeAdvance: detail ahead of the playhead', () => {
+	const MIN = 60_000;
+	const HOUR = 60 * MIN;
+	const DAY = 24 * HOUR;
+	const FRAME = 100; // wall ms
+	const START = 1_000 * DAY;
+
+	type Served = { detail: string; fail?: boolean };
+
+	function player(opts: {
+		spanMs: number;
+		serve: (zoom: number, spanMs: number) => Served;
+		latencyMs?: number;
+	}) {
+		let clock = START + 100 * DAY; // the window is in the past
+		vi.spyOn(Date, 'now').mockImplementation(() => clock);
+		const requests: { at: number; from: number; to: number; zoom: number }[] = [];
+		const due: { at: number; answer: () => void }[] = [];
+		const loader = new LodTrackLoader({
+			layerConfig: LC,
+			fetchWindow: (from, to, zoom) => {
+				const [f, t] = [from.getTime(), to.getTime()];
+				requests.push({ at: clock, from: f, to: t, zoom });
+				const served = opts.serve(zoom, t - f);
+				// One fix a minute, the ends included, so the islands span the window.
+				const positions: TrackPoint[] = [];
+				for (let x = f; x < t; x += MIN) positions.push(P(x));
+				positions.push(P(t));
+				return new Promise((resolve, reject) =>
+					due.push({
+						at: clock + (opts.latencyMs ?? 1300),
+						answer: () =>
+							served.fail
+								? reject(new Error('transient'))
+								: resolve({ positions, detail: served.detail })
+					})
+				);
+			},
+			onData: () => {}
+		});
+		const step = async () => {
+			clock += FRAME;
+			for (let i = 0; i < due.length; ) {
+				if (due[i].at <= clock) due.splice(i, 1)[0].answer();
+				else i++;
+			}
+			await flush();
+		};
+		return {
+			loader,
+			requests,
+			step,
+			now: () => clock,
+			// The skeleton, then the window the page asks at the fitted zoom.
+			async load(fitZoom: number) {
+				const end = START + opts.spanMs;
+				const skeleton = opts.serve(COARSE_ZOOM, opts.spanMs).detail;
+				loader.seedOverview([P(START), P(end)], skeleton, new Date(START), new Date(end));
+				loader.requestInner(START, fitZoom);
+				for (let i = 0; i < 20; i++) await step();
+			},
+			/** Play `wallMs`; `seen` gets the playhead and the wall time into the run. */
+			async play(
+				fromTs: number,
+				zoom: number,
+				speed: number,
+				wallMs: number,
+				seen: (ts: number, atMs: number) => void = () => {}
+			) {
+				let ts = fromTs;
+				for (let at = 0; at < wallMs; at += FRAME) {
+					loader.maybeAdvance(ts, zoom, speed);
+					seen(ts, at);
+					await step();
+					ts += FRAME * speed;
+				}
+				return ts;
+			}
+		};
+	}
+
+	/** The server of the fault: overview stepped down, windows as their zoom says. */
+	const longLink = (zoom: number, spanMs: number): Served => {
+		if (spanMs > 3 * DAY) return { detail: '2048m' };
+		return { detail: zoom >= 14 ? '32m' : '2048m' };
+	};
+	// Fine detail under the playhead: a held fix within a minute of it (the skeleton
+	// of these runs holds only the two ends).
+	const fineAt = (loader: LodTrackLoader, ts: number) =>
+		loader.positions.some((p) => Math.abs(p.ts - ts) <= MIN);
+
+	it('23 days at 60x, zoomed in: detail stays under the playhead, few requests', async () => {
+		const run = player({ spanMs: 23 * DAY, serve: longLink });
+		await run.load(7);
+		const from = START + 2 * DAY;
+		run.loader.requestInner(from, 7); // Play from there, still zoomed out
+		for (let i = 0; i < 20; i++) await run.step();
+		const before = run.requests.length;
+		const missed: number[] = [];
+		await run.play(from, 14, 60, 60_000, (ts, atMs) => {
+			if (atMs >= 5000 && !fineAt(run.loader, ts)) missed.push(atMs);
+		});
+		expect(missed).toEqual([]);
+		const asked = run.requests.slice(before);
+		expect(asked).toHaveLength(2);
+		for (const r of asked) expect(r.to - r.from).toBe(95 * MIN);
+	});
+
+	it('a one-day link held at 32 m makes no further request', async () => {
+		// The overview at 32 m; the window of the fitted zoom comes coarser.
+		const run = player({
+			spanMs: DAY,
+			serve: (zoom) => ({ detail: zoom === COARSE_ZOOM || zoom >= 14 ? '32m' : '128m' })
+		});
+		await run.load(11);
+		const before = run.requests.length;
+		await run.play(START, 14, 60, 60_000);
+		expect(run.requests).toHaveLength(before);
+		// The coarser window replaces nothing of the finer skeleton.
+		expect(ts(run.loader.positions)).toEqual(expect.arrayContaining([START, START + DAY]));
+	});
+
+	it('a stepped-down answer is not asked for again', async () => {
+		const run = player({ spanMs: 23 * DAY, serve: () => ({ detail: '2048m' }) });
+		// Skeleton coarser than the step-down, so the window is what is judged.
+		run.loader.seedOverview(
+			[P(START), P(START + 23 * DAY)],
+			'4096m',
+			new Date(START),
+			new Date(START + 23 * DAY)
+		);
+		await run.play(START, 14, 1, 30_000);
+		expect(run.requests).toHaveLength(1);
+	});
+
+	it('a failed request is retried after a pause and claims nothing', async () => {
+		let fail = false;
+		const run = player({
+			spanMs: 23 * DAY,
+			serve: (zoom, span) => ({ ...longLink(zoom, span), fail }),
+			latencyMs: 200
+		});
+		await run.load(7);
+		const before = run.requests.length;
+		const away = START + 10 * DAY;
+		fail = true;
+		await run.play(away, 14, 60, 12_000);
+		const failed = run.requests.slice(before);
+		expect(failed).toHaveLength(3);
+		expect(failed[1].at - failed[0].at).toBeGreaterThanOrEqual(5000);
+		expect(run.loader.isOutsideInner(away + 12_000 * 60)).toBe(true);
+		expect(run.loader.isOutsideInner(START)).toBe(false); // the held window stands
+		fail = false;
+		const at = await run.play(away + 12_000 * 60, 14, 60, 8000);
+		expect(fineAt(run.loader, at)).toBe(true);
+	});
+
+	it('a jump asks around the new place and drops the request in flight', async () => {
+		const run = player({ spanMs: 23 * DAY, serve: longLink });
+		await run.load(14);
+		const before = run.requests.length;
+		const to = START + 15 * DAY;
+		expect(run.loader.isOutsideInner(to)).toBe(true);
+		run.loader.requestInner(START + 5 * DAY, 14);
+		run.loader.requestInner(to, 14);
+		expect(run.loader.isOutsideInner(to)).toBe(false);
+		await run.play(to, 14, 60, 3000);
+		// The two jumps, and one more as play starts: the jump knew no speed yet.
+		expect(run.requests).toHaveLength(before + 3);
+		expect(run.requests[before + 1]).toMatchObject({ from: to - 5 * MIN, to: to + 30 * MIN });
+		expect(fineAt(run.loader, to)).toBe(true);
+	});
+
+	it('a window cut at the live edge is not asked again every answer', async () => {
+		let clock = START + DAY;
+		vi.spyOn(Date, 'now').mockImplementation(() => clock);
+		const { loader, calls } = makeLoader(() => [P(START), P(START + DAY)]);
+		await loader.loadOverview(new Date(START), null);
+		for (let i = 0; i < 100; i++) {
+			loader.maybeAdvance(clock - MIN, 14, 1);
+			clock += 1000;
+			await flush();
+		}
+		expect(calls).toHaveLength(2); // the overview and one window
 	});
 });

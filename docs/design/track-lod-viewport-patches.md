@@ -73,8 +73,7 @@ may exceed ±180 on antimeridian-spanning views).
   data-loss failure mode, inverted safely: retaining coarse is at worst a
   small seam, deleting it loses the excursion).
 - **The playhead window is a patch too** (time-keyed, bbox-less, exempt from
-  eviction while playing): one storage, one merge path; `requestInner` /
-  `maybeAdvance` semantics unchanged.
+  eviction while playing): one storage, one merge path. See the next section.
 - **requestVisible(rect, zoom)**: bracket ≤ the coarse bracket → no-op (the
   skeleton *is* the `COARSE_ZOOM` tier). Covered by a held patch (rect ⊆ patch.bbox and
   bracket ≤ patch.bracket) → touch LRU, no-op. Else fetch at 2× the viewport
@@ -93,6 +92,28 @@ may exceed ±180 on antimeridian-spanning views).
 - Zoom out does not downgrade: the wide coarser patch coexists with finer
   ones (subsumption only drops *coarser-or-equal* covered patches), so zoom
   back in is instant until eviction.
+
+## The playhead window while playing
+
+Viewport boxes are asked for the current view only, and each aborts the one
+before it: on a slow link a following camera outruns them. The detail ahead of
+the playhead therefore comes from the playhead window, which `maybeAdvance`
+keeps for both pages.
+
+- Judged by the detail **served**, never by the zoom asked: an endpoint may
+  answer a coarse zoom with fine detail. A skeleton as fine as the map's tier
+  means no request at all.
+- Asked again when the map wants finer than the held window was served *and*
+  asked with (the second keeps a stepped-down answer from looping), or when less
+  than half the reach ahead is left.
+- Finer than the skeleton, the window is 5 min back and max(30 min, 90 s of wall
+  time × speed) ahead: ±24 h at a fine tier exceeds the window row cap and comes
+  back stepped down. Otherwise ±24 h.
+- One request at a time; a new frame does not abort it (a jump does). After a
+  failure the next one waits 5 s. The held window stays until replaced.
+- A window served coarser than the skeleton adds its points and replaces none.
+- At a live edge the window is renewed once the edge has moved by half the reach,
+  not on every answer.
 
 ## Rejected
 
