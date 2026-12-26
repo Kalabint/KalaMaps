@@ -106,9 +106,18 @@ keeps for both pages.
 - Asked again when the map wants finer than the held window was served *and*
   asked with (the second keeps a stepped-down answer from looping), or when less
   than half the reach ahead is left.
-- Finer than the skeleton, the window is 5 min back and max(30 min, 90 s of wall
+- Finer than the skeleton, the window is 30 min back and max(30 min, 90 s of wall
   time × speed) ahead: ±24 h at a fine tier exceeds the window row cap and comes
   back stepped down. Otherwise ±24 h.
+- 30 min back, because a replaced window leaves only the skeleton behind the car
+  outside the viewport boxes: at 60x the play zoom is about 9 and half a phone
+  screen some 45 km. A real drive at 32 m holds 4,106 rows in such a window
+  (2,985 with 5 min back), well under the 10,000 row cap.
+- Recording gaps: the clock crosses any gap over 60 s in at most 15 s of wall
+  time, far faster than windows arrive. Where the next point of the merged track
+  is further than half the reach ahead, the window is judged and asked at that
+  point: one request per gap, for its far end. Finer points than the skeleton's
+  inside a skeleton gap come from the viewport boxes, as the camera stands there.
 - One request at a time; a new frame does not abort it (a jump does). After a
   failure the next one waits 5 s. The held window stays until replaced.
 - A window served coarser than the skeleton adds its points and replaces none.

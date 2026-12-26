@@ -53,8 +53,10 @@ export const COARSE_ZOOM = 4;
 // Playhead window where the map asks no finer detail than the skeleton has.
 const WIDE_WINDOW_MS = 24 * 60 * 60 * 1000;
 // Where it asks finer, the window follows the playing, so that it stays under the
-// server's row cap instead of being stepped down.
-const FINE_BACK_MS = 5 * 60 * 1000;
+// server's row cap instead of being stepped down. It reaches well back because a
+// replaced window leaves only the skeleton behind the car outside the viewport
+// boxes, and at play speed the screen holds far more than a few minutes of driving.
+const FINE_BACK_MS = 30 * 60 * 1000;
 const FINE_AHEAD_MIN_MS = 30 * 60 * 1000;
 const FINE_AHEAD_WALL_MS = 90 * 1000;
 const RETRY_MS = 5 * 1000;
@@ -509,6 +511,18 @@ export class LodTrackLoader {
 		return Math.max(FINE_AHEAD_MIN_MS, FINE_AHEAD_WALL_MS * this.playSpeed);
 	}
 
+	/** The first point of the merged track after `ts`; `ts` itself past the end. */
+	private nextPointTs(ts: number): number {
+		let lo = 0;
+		let hi = this.current.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if (this.current[mid].ts <= ts) lo = mid + 1;
+			else hi = mid;
+		}
+		return lo < this.current.length ? this.current[lo].ts : ts;
+	}
+
 	/** Fetch the playhead window around `ts` and store it as THE playhead patch. */
 	private requestWindow(ts: number, zoom: number): void {
 		if (this.coarse.length === 0) return;
@@ -573,15 +587,19 @@ export class LodTrackLoader {
 		if (this.pending || Date.now() < this.retryAt) return;
 		const wanted = this.wantedMetres(zoom);
 		if (wanted >= this.coarseMetres) return; // the skeleton has it all
+		const lead = this.fineAheadMs() / 2;
+		// The clock crosses a recording gap in seconds: ask once, for its far end.
+		const next = this.nextPointTs(playheadTs);
+		const anchor = next - playheadTs > lead ? next : playheadTs;
 		const held = this.playheadPatch;
-		// `asked` too: a stepped-down answer is not asked for again.
-		if (held && Math.min(held.served, held.asked) <= wanted && playheadTs >= held.from) {
-			const lead = this.fineAheadMs() / 2;
+		// `from` is held against the next point: with none before the window, nothing
+		// is missing. `asked` too: a stepped-down answer is not asked for again.
+		if (held && Math.min(held.served, held.asked) <= wanted && next >= held.from) {
 			// A window cut at the live edge is renewed once the edge has moved on.
 			if (held.atEnd && this.windowEndMs() - held.to <= lead) return;
-			if (playheadTs <= held.to - lead) return;
+			if (anchor <= held.to - lead) return;
 		}
-		this.requestWindow(playheadTs, zoom);
+		this.requestWindow(anchor, zoom);
 	}
 
 	/** Outside the window that is held, or on its way. */

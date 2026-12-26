@@ -565,7 +565,19 @@ describe('maybeAdvance: detail ahead of the playhead', () => {
 		spanMs: number;
 		serve: (zoom: number, spanMs: number) => Served;
 		latencyMs?: number;
+		/** Recorded fixes; a fix a minute over the whole span by default. */
+		track?: number[];
 	}) {
+		const track =
+			opts.track ?? Array.from({ length: opts.spanMs / MIN + 1 }, (_, i) => START + i * MIN);
+		// The skeleton: every tenth minute and both sides of each gap.
+		const skeleton = track
+			.filter(
+				(x, i) =>
+					x % (10 * MIN) === START % (10 * MIN) ||
+					!(x - track[i - 1] <= MIN && track[i + 1] - x <= MIN)
+			)
+			.map((x) => P(x));
 		let clock = START + 100 * DAY; // the window is in the past
 		vi.spyOn(Date, 'now').mockImplementation(() => clock);
 		const requests: { at: number; from: number; to: number; zoom: number }[] = [];
@@ -576,10 +588,7 @@ describe('maybeAdvance: detail ahead of the playhead', () => {
 				const [f, t] = [from.getTime(), to.getTime()];
 				requests.push({ at: clock, from: f, to: t, zoom });
 				const served = opts.serve(zoom, t - f);
-				// One fix a minute, the ends included, so the islands span the window.
-				const positions: TrackPoint[] = [];
-				for (let x = f; x < t; x += MIN) positions.push(P(x));
-				positions.push(P(t));
+				const positions = track.filter((x) => x >= f && x <= t).map((x) => P(x));
 				return new Promise((resolve, reject) =>
 					due.push({
 						at: clock + (opts.latencyMs ?? 1300),
@@ -602,14 +611,14 @@ describe('maybeAdvance: detail ahead of the playhead', () => {
 		};
 		return {
 			loader,
+			skeleton,
 			requests,
 			step,
 			now: () => clock,
 			// The skeleton, then the window the page asks at the fitted zoom.
 			async load(fitZoom: number) {
-				const end = START + opts.spanMs;
-				const skeleton = opts.serve(COARSE_ZOOM, opts.spanMs).detail;
-				loader.seedOverview([P(START), P(end)], skeleton, new Date(START), new Date(end));
+				const { detail } = opts.serve(COARSE_ZOOM, opts.spanMs);
+				loader.seedOverview(skeleton, detail, new Date(START), new Date(START + opts.spanMs));
 				loader.requestInner(START, fitZoom);
 				for (let i = 0; i < 20; i++) await step();
 			},
@@ -638,10 +647,11 @@ describe('maybeAdvance: detail ahead of the playhead', () => {
 		if (spanMs > 3 * DAY) return { detail: '2048m' };
 		return { detail: zoom >= 14 ? '32m' : '2048m' };
 	};
-	// Fine detail under the playhead: a held fix within a minute of it (the skeleton
-	// of these runs holds only the two ends).
+	// Fine detail under the playhead: a held fix within a minute on either side (the
+	// skeleton of these runs holds one every ten).
 	const fineAt = (loader: LodTrackLoader, ts: number) =>
-		loader.positions.some((p) => Math.abs(p.ts - ts) <= MIN);
+		loader.positions.some((p) => p.ts <= ts && ts - p.ts < MIN) &&
+		loader.positions.some((p) => p.ts >= ts && p.ts - ts < MIN);
 
 	it('23 days at 60x, zoomed in: detail stays under the playhead, few requests', async () => {
 		const run = player({ spanMs: 23 * DAY, serve: longLink });
@@ -657,7 +667,7 @@ describe('maybeAdvance: detail ahead of the playhead', () => {
 		expect(missed).toEqual([]);
 		const asked = run.requests.slice(before);
 		expect(asked).toHaveLength(2);
-		for (const r of asked) expect(r.to - r.from).toBe(95 * MIN);
+		for (const r of asked) expect(r.to - r.from).toBe(120 * MIN);
 	});
 
 	it('a one-day link held at 32 m makes no further request', async () => {
@@ -678,7 +688,7 @@ describe('maybeAdvance: detail ahead of the playhead', () => {
 		const run = player({ spanMs: 23 * DAY, serve: () => ({ detail: '2048m' }) });
 		// Skeleton coarser than the step-down, so the window is what is judged.
 		run.loader.seedOverview(
-			[P(START), P(START + 23 * DAY)],
+			run.skeleton,
 			'4096m',
 			new Date(START),
 			new Date(START + 23 * DAY)
@@ -721,9 +731,52 @@ describe('maybeAdvance: detail ahead of the playhead', () => {
 		await run.play(to, 14, 60, 3000);
 		// The two jumps, and one more as play starts: the jump knew no speed yet.
 		expect(run.requests).toHaveLength(before + 3);
-		expect(run.requests[before + 1]).toMatchObject({ from: to - 5 * MIN, to: to + 30 * MIN });
+		expect(run.requests[before + 1]).toMatchObject({ from: to - 30 * MIN, to: to + 30 * MIN });
 		expect(fineAt(run.loader, to)).toBe(true);
 	});
+
+	it.each([1300, 50])(
+		'recording gaps: one request for the far end, answers after %i ms',
+		async (latencyMs) => {
+			// Three drives of 2 h, with a stand of 10 h and one of 3 days between them.
+			const drives = [0, 12 * HOUR, 14 * HOUR + 3 * DAY].map((at) => ({
+				from: START + at,
+				to: START + at + 2 * HOUR
+			}));
+			const track = drives.flatMap((d) =>
+				Array.from({ length: 121 }, (_, i) => d.from + i * MIN)
+			);
+			const end = drives[2].to;
+			const run = player({ spanMs: end - START, serve: longLink, latencyMs, track });
+			await run.load(14);
+
+			// The playback clock: a segment over a minute is crossed in 15 s at most.
+			const perGap = [0, 0];
+			const missed: number[] = [];
+			let at = START;
+			for (let frame = 0; at < end && frame < 20_000; frame++) {
+				const before = run.requests.length;
+				run.loader.maybeAdvance(at, 14, 60);
+				const gap = [0, 1].find((g) => at >= drives[g].to && at < drives[g + 1].from);
+				if (gap !== undefined) perGap[gap] += run.requests.length - before;
+				else if (!fineAt(run.loader, at)) missed.push((at - START) / MIN);
+				const pts = run.loader.positions;
+				const i = pts.findLastIndex((p) => p.ts <= at);
+				const seg = pts[i + 1].ts - pts[i].ts;
+				const rate = seg > MIN ? Math.max(60, seg / 15_000) : 60;
+				await run.step();
+				at += FRAME * rate;
+			}
+			expect(at).toBeGreaterThanOrEqual(end);
+			expect(Math.max(...perGap), `requests per gap: ${perGap}`).toBeLessThanOrEqual(2);
+			expect(missed).toEqual([]);
+			// Back before the held window, with recorded track in between: asked again.
+			const before = run.requests.length;
+			run.loader.maybeAdvance(START + HOUR, 14, 60);
+			expect(run.requests).toHaveLength(before + 1);
+		},
+		20_000 // thousands of simulated frames
+	);
 
 	it('a window cut at the live edge is not asked again every answer', async () => {
 		let clock = START + DAY;
@@ -736,5 +789,12 @@ describe('maybeAdvance: detail ahead of the playhead', () => {
 			await flush();
 		}
 		expect(calls).toHaveLength(2); // the overview and one window
+		// A gap whose far end is at the edge: the held window has it.
+		for (let i = 0; i < 100; i++) {
+			loader.maybeAdvance(START + MIN, 14, 1);
+			clock += 1000;
+			await flush();
+		}
+		expect(calls).toHaveLength(2);
 	});
 });
