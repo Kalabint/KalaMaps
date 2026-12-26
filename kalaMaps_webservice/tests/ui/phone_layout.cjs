@@ -18,7 +18,7 @@ const crypto = require('crypto');
 const ui = require('./harness.cjs');
 
 const BASE = process.argv[2] || 'http://localhost:27155';
-const { CHROME } = ui;
+const { CHROME, CHROME_ARGS } = ui;
 const TOOLBAR = 1.15;
 const ROUTES = [
 	'/map',
@@ -135,6 +135,11 @@ async function click(page, sel, re) {
 	await sleep(500);
 }
 const wait = (page, sel) => page.waitForSelector(sel, { timeout: 30000 });
+/** Opens the step behind the fold line `sel` unless it is open: the line toggles, and steps start open or folded. */
+async function unfold(page, sel) {
+	await wait(page, sel);
+	if (!(await page.$(`${sel}[aria-expanded="true"]`))) await click(page, sel);
+}
 
 /**
  * Every panel and sheet a phone user can open: its name, the URL, how to open it
@@ -189,8 +194,8 @@ function panels(trip, name, live) {
 			open: async (page) => {
 				await wait(page, '.stats-row');
 				if (!(await page.$('.sidebar.panel-open'))) await click(page, '.replay-header .panel-btn');
-				await click(page, '.device-panel .fold-line');
-				await click(page, '.drives-step .fold-line');
+				await unfold(page, '.device-panel .fold-line');
+				await unfold(page, '.drives-step .fold-line');
 			},
 			checks: (page) => ui.replayPanel(page, name)
 		},
@@ -201,8 +206,8 @@ function panels(trip, name, live) {
 			open: async (page) => {
 				await wait(page, '.stats-row');
 				if (!(await page.$('.sidebar.panel-open'))) await click(page, '.replay-header .panel-btn');
-				await click(page, '.device-panel .fold-line');
-				await click(page, '.drives-step .fold-line');
+				await unfold(page, '.device-panel .fold-line');
+				await unfold(page, '.drives-step .fold-line');
 				await wait(page, '.drive-list .row');
 				await click(page, '.drive-list .row');
 				await wait(page, '.dock .play-btn');
@@ -260,16 +265,21 @@ function panels(trip, name, live) {
 				await sleep(800);
 			}
 		},
-		{
-			name: '/statistics/route-analysis band, trip card',
+		// A linked trip: its chart in the band, its card in the frame's dock under the band.
+		...[
+			['band', '.map-dock'],
+			['trip card', '.sf-dock']
+		].map(([part, root]) => ({
+			name: `/statistics/route-analysis ${part}, a linked trip`,
 			url: `/statistics/route-analysis?${trip}`,
-			root: '.map-dock',
+			root,
 			open: async (page) => {
 				if (await page.$('.sf-collapse')) await click(page, '.sf-collapse');
-				await wait(page, '.map-dock .pr-panel');
+				await wait(page, '.sf-dock .pr-panel');
+				await wait(page, '.map-dock');
 				await sleep(1500);
 			}
-		}
+		}))
 	];
 	if (live)
 		list.push({
@@ -326,14 +336,14 @@ function panels(trip, name, live) {
 
 (async () => {
 	const puppeteer = require('puppeteer-core');
-	sql(`INSERT INTO km_sessions (token_hash, user_id, expires_at) VALUES ('${hash}', 1, now() + interval '10 minutes')`);
+	sql(`INSERT INTO km_sessions (token_hash, user_id, expires_at) VALUES ('${hash}', 1, now() + interval '45 minutes')`);
 	let browser;
 	let failed = 0;
 	try {
 		browser = await puppeteer.launch({
 			executablePath: CHROME,
 			headless: 'new',
-			args: ['--no-sandbox', '--disable-dev-shm-usage']
+			args: CHROME_ARGS
 		});
 		const page = await browser.newPage();
 		await page.setViewport({ width: 390, height: 700, isMobile: true, hasTouch: true });
