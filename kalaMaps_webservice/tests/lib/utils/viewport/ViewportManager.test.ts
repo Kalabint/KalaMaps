@@ -307,6 +307,69 @@ describe('ViewportManager Priority System', () => {
 		vi.useRealTimers();
 	});
 
+	describe('zoomFollow', () => {
+		let zoom: number;
+		/** A follow frame every 100 ms. */
+		const frames = (n: number) => {
+			for (let i = 0; i < n; i++) {
+				viewportManager.followNow();
+				vi.advanceTimersByTime(100);
+			}
+		};
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+			vi.stubGlobal('requestAnimationFrame', () => 0);
+			vi.stubGlobal('cancelAnimationFrame', () => {});
+			store.value = { longitude: 0, latitude: 0, zoom: 10, pitch: 0, bearing: 0 };
+			zoom = 10;
+			mockMap.getZoom.mockImplementation(() => zoom);
+			mockMap.jumpTo.mockImplementation((o: { zoom?: number }) => {
+				zoom = o.zoom ?? zoom;
+			});
+			viewportManager.beginFollow(() => ({ latitude: 0, longitude: 0, speed: 0 }), 12);
+		});
+		afterEach(() => {
+			viewportManager.endFollow();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		});
+
+		it('eases a running follow out and in, and says where it is heading', () => {
+			expect(viewportManager.followZoom).toBe(12); // engaging
+			frames(10);
+			expect(zoom).toBeCloseTo(12, 9);
+
+			viewportManager.zoomFollow(9);
+			expect(viewportManager.followZoom).toBe(9); // requested
+			frames(3);
+			expect(zoom).toBeGreaterThan(9);
+			expect(zoom).toBeLessThan(12);
+			expect(viewportManager.followZoom).toBe(9); // being eased to
+			frames(10);
+			expect(zoom).toBeCloseTo(9, 9);
+			expect(store.value.zoom).toBeCloseTo(9, 9);
+
+			viewportManager.zoomFollow(15);
+			frames(10);
+			expect(zoom).toBeCloseTo(15, 9);
+		});
+
+		it('gives way to a gesture: the request is dropped, none is taken during it', () => {
+			frames(10);
+			viewportManager.zoomFollow(9);
+			viewportManager.userInteractionStarted();
+			viewportManager.zoomFollow(9);
+			zoom = 13; // the viewer's own
+			viewportManager.userInteractionEnded();
+			vi.advanceTimersByTime(2000);
+			frames(10);
+
+			expect(zoom).toBe(13);
+			expect(viewportManager.followZoom).toBe(13);
+		});
+	});
+
 	describe('fitBounds', () => {
 		it('keeps the strip a floating panel covers out of the framing', () => {
 			const paddings: unknown[] = [];

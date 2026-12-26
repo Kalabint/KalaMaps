@@ -65,17 +65,22 @@ export function isOffLeash(camera: CameraPose, target: LngLat, maxViewports: num
  */
 export class CameraRecenter {
 	private start: (LngLat & { zoom: number }) | null = null;
-	private targetZoom = 0;
+	private endZoom = 0;
 	private startMs = 0;
 
 	get active(): boolean {
 		return this.start !== null;
 	}
 
+	/** The zoom the open recenter ends at; undefined when none is open. */
+	get targetZoom(): number | undefined {
+		return this.start ? this.endZoom : undefined;
+	}
+
 	/** Begin easing from `from` onto whatever `step()` is handed, ending at `targetZoom`. */
 	open(from: LngLat & { zoom: number }, targetZoom: number, nowMs: number): void {
 		this.start = { lng: from.lng, lat: from.lat, zoom: from.zoom };
-		this.targetZoom = targetZoom;
+		this.endZoom = targetZoom;
 		this.startMs = nowMs;
 	}
 
@@ -99,7 +104,7 @@ export class CameraRecenter {
 		return {
 			lng: start.lng + (target.lng - start.lng) * e,
 			lat: start.lat + (target.lat - start.lat) * e,
-			zoom: start.zoom + (this.targetZoom - start.zoom) * e
+			zoom: start.zoom + (this.endZoom - start.zoom) * e
 		};
 	}
 }

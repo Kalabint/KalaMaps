@@ -58,6 +58,9 @@
 	// 60×→9.1.
 	const PLAY_ZOOM_AT_1X = 15;
 	const PLAY_ZOOM_FLOOR = 9;
+	// A follow camera this close to the play zoom is still the page's, not the viewer's.
+	const PLAY_ZOOM_SLACK = 0.25;
+	const playZoom = (speed: number) => Math.max(PLAY_ZOOM_FLOOR, PLAY_ZOOM_AT_1X - Math.log2(speed));
 
 	// Always present for this route (/tripshare/[token]); `?? ''` only satisfies the
 	// string|undefined param type — an empty token simply fails validation upstream.
@@ -709,7 +712,7 @@
 			return;
 		}
 		cameraMoved = true; // follow drives the camera off the start overview
-		viewportManager?.beginFollow(followSource);
+		viewportManager?.beginFollow(followSource, playing ? playZoom(speedMult) : undefined);
 		if (latest) viewportManager?.pushFix(latest);
 	}
 
@@ -780,10 +783,7 @@
 		const engage = () => {
 			followMode = true;
 			cameraMoved = true; // follow drives the camera off the start overview
-			viewportManager?.beginFollow(
-				followSource,
-				Math.max(PLAY_ZOOM_FLOOR, PLAY_ZOOM_AT_1X - Math.log2(speedMult))
-			);
+			viewportManager?.beginFollow(followSource, playZoom(speedMult));
 		};
 		// The viewer already moved the camera off its start framing → don't reposition
 		// at all; engage on their view. The overview intro exists to re-fit a camera
@@ -807,7 +807,13 @@
 	}
 
 	function cycleSpeed(): void {
+		const before = playZoom(speedMult);
 		speedMult = PLAY_SPEEDS[(PLAY_SPEEDS.indexOf(speedMult) + 1) % PLAY_SPEEDS.length];
+		if (!playing || !followMode || !viewportManager) return;
+		// The camera takes the new speed's zoom unless the viewer chose their own.
+		if (Math.abs(viewportManager.followZoom - before) <= PLAY_ZOOM_SLACK) {
+			viewportManager.zoomFollow(playZoom(speedMult));
+		}
 	}
 
 	// ── Data load (LOD overview + inner windows, shared with /trip-replay) ──────
