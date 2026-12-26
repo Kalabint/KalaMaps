@@ -13,9 +13,12 @@
 	import type { Layer } from '@deck.gl/core';
 	import type { ScatterEntry, IconEntry } from '$lib/stores/shared';
 
+	// deck.gl draws a layer at opacity ** (1 / 2.2) (its layer uniforms): a fade's alpha is
+	// raised by this, so the alpha drawn is the one fade.ts gives.
+	const DECK_OPACITY_GAMMA = 2.2;
 	const FLAT_PARAMETERS = { depthCompare: 'always', depthWriteEnabled: false } as const;
 	import { loadTile, recordDeckTile } from '$lib/utils/tileCache';
-	import { deckFader } from '$lib/utils/fade';
+	import { deckFader, stackedAlpha } from '$lib/utils/fade';
 
 	// --- Props ---
 	// Map instance (REQUIRED)
@@ -70,7 +73,9 @@
 		layers = f.layers
 			.map(({ config, alpha, leaving }) => {
 				const layer = createLayer(config, suppressPicking || leaving);
-				return layer && alpha < 1 ? layer.clone({ opacity: layer.props.opacity * alpha }) : layer;
+				if (!layer || alpha >= 1) return layer;
+				const drawn = config.stacked ? stackedAlpha(alpha) : alpha;
+				return layer.clone({ opacity: layer.props.opacity * drawn ** DECK_OPACITY_GAMMA });
 			})
 			.filter((layer): layer is Layer => layer !== null);
 		deckOverlay?.setProps({ layers });

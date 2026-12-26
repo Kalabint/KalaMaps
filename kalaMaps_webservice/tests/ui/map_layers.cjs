@@ -288,7 +288,7 @@ async function fadeOut(page, check, id, t) {
 		for (const x of w) {
 			if (x.deck) {
 				const l = m._controls.find((c) => c._deck)._deck.props.layers.find((y) => y.id === x.deck);
-				out[x.name] = l ? l.props.opacity : null;
+				out[x.name] = l ? l.props.opacity ** (1 / 2.2) : null;
 			} else {
 				const l = m.getStyle().layers.find((y) => y.id.startsWith(x.style));
 				out[x.name] = l ? m.style._layers[l.id].paint.get(`${l.type}-opacity`) : null;
@@ -860,7 +860,7 @@ async function travelTime(page, check, id) {
 	// Their own opacity (0.75) is the full one; a fade-in still running is let finish first.
 	await sleep(3000);
 	const cellsFull = await page.evaluate(
-		(v) => window.__kalaMap._controls.find((c) => c._deck)._deck.props.layers.find((l) => l.id === v)?.props.opacity ?? 0,
+		(v) => (window.__kalaMap._controls.find((c) => c._deck)._deck.props.layers.find((l) => l.id === v)?.props.opacity ?? 0) ** (1 / 2.2),
 		T.cells
 	);
 	await page.evaluate(traceOpacity, [{ name: 'cells', deck: T.cells }]);

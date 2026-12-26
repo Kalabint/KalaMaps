@@ -3,6 +3,7 @@
  * Appearing fades in, disappearing fades out and is removed after the fade.
  * A map that goes away takes its layers at once: teardown never waits for a fade.
  *  - fadeAlpha: the ramp, for a shader uniform (tileFade.ts's TileFadeExtension).
+ *  - stackedAlpha: the ramp on top of it for points that lie on each other (the track cloud).
  *  - MapLibre layers, by their paint opacity under MapLibre's own transition:
  *      fadePaint / addFaded: added hidden, then fading in (the darkening, the heat raster);
  *      fadeTo: an existing layer's opacity to a value over the fade;
@@ -16,6 +17,18 @@ export const FADE = { ms: 400 };
 /** Opacity factor 0..1 for a fade that began age ms ago. */
 export function fadeAlpha(age: number): number {
 	return Math.min(1, Math.max(0, age / FADE.ms));
+}
+
+/** The smallest whole power at which no frame takes much more than the next, from street zoom to three levels out. */
+const STACK_EXPONENT = 2;
+
+/**
+ * The drawn alpha of a fade for points that lie on top of each other: n of alpha a cover
+ * 1 - (1 - a)^n, so a linear alpha leaves much of the coverage to the last frames of a fade-out.
+ * A power, so a fade turned round stays continuous.
+ */
+export function stackedAlpha(alpha: number): number {
+	return alpha ** STACK_EXPONENT;
 }
 
 /** Paint that hides a layer and sets how its opacity property moves later: over ms (default FADE.ms; 0 = at once). */

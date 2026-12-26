@@ -16,7 +16,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { LayerExtension } from '@deck.gl/core';
 import { MVTLayer } from '@deck.gl/geo-layers';
-import { FADE, fadeAlpha } from '$lib/utils/fade';
+import { FADE, fadeAlpha, stackedAlpha } from '$lib/utils/fade';
 /** Keep requesting frames this long after alpha hits 1, so the underlay's removal is drawn. */
 const TAIL_MS = 50;
 
@@ -50,11 +50,11 @@ export class TileFadeExtension extends LayerExtension {
 			const now = performance.now();
 			const age = fade.start ? now - fade.start : 0;
 			let moving = !fade.start || age < FADE.ms + TAIL_MS;
-			alpha = fadeAlpha(age);
+			alpha = stackedAlpha(fadeAlpha(age));
 			fade.settled = !moving;
 			if (fade.gone) {
 				// Leaving: full until FADE.ms before `gone`, then down to 0 at it.
-				alpha *= fadeAlpha(fade.gone - now);
+				alpha *= stackedAlpha(fadeAlpha(fade.gone - now));
 				moving ||= now > fade.gone - FADE.ms - TAIL_MS && now < fade.gone + TAIL_MS;
 			}
 			if (moving) this.setNeedsRedraw();

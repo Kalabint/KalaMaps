@@ -7,7 +7,7 @@ import {
 	newFade,
 	type Fade
 } from '$lib/utils/tileFade';
-import { FADE } from '$lib/utils/fade';
+import { FADE, stackedAlpha } from '$lib/utils/fade';
 
 let now = 0;
 let frames: (() => void)[] = [];
@@ -58,7 +58,7 @@ describe('TileFadeExtension.draw', () => {
 		expect(draw(fade)).toEqual({ alpha: 0, redraw: true });
 		nextFrame();
 		now += FADE.ms / 4;
-		expect(draw(fade)).toEqual({ alpha: 0.25, redraw: true });
+		expect(draw(fade)).toEqual({ alpha: stackedAlpha(0.25), redraw: true });
 		now += 0.75 * FADE.ms + 10; // over, inside the tail
 		expect(draw(fade)).toEqual({ alpha: 1, redraw: true });
 		now += FADE.ms;
@@ -78,7 +78,7 @@ describe('TileFadeExtension.draw', () => {
 		fade.gone = now + 2 * FADE.ms;
 		expect(draw(fade)).toEqual({ alpha: 1, redraw: false });
 		now += 1.5 * FADE.ms;
-		expect(draw(fade)).toEqual({ alpha: 0.5, redraw: true });
+		expect(draw(fade)).toEqual({ alpha: stackedAlpha(0.5), redraw: true });
 		now += FADE.ms;
 		expect(draw(fade)).toEqual({ alpha: 0, redraw: false });
 		// Shown again in its own right.
@@ -92,7 +92,7 @@ describe('TileFadeExtension.draw', () => {
 		expect(draw(fade)).toEqual({ alpha: 0, redraw: true });
 		nextFrame();
 		now += FADE.ms / 2;
-		expect(draw(fade)).toEqual({ alpha: 0.5, redraw: true });
+		expect(draw(fade)).toEqual({ alpha: stackedAlpha(0.5), redraw: true });
 	});
 
 	it('draws a layer without a fade in full, without the clock', () => {
@@ -243,7 +243,7 @@ describe('FadeMVTLayer loads over loads', () => {
 		frame(tile, FADE.ms + 100);
 		return tile;
 	};
-	const ramp = (a: number) => Math.round(a * 1000) / 1000;
+	const ramp = (a: number) => Math.round(stackedAlpha(a) * 1000) / 1000;
 
 	it('keeps the old content under a second load two frames after the first', () => {
 		const tile = showing('A');
