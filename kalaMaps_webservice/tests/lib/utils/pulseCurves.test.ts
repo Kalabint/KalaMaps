@@ -8,7 +8,8 @@ import {
 	medianCurve,
 	movingStreak,
 	niceStep,
-	plotWidth
+	plotWidth,
+	scaleKm
 } from '$lib/utils/pulseCurves';
 
 const H = 3_600_000;
@@ -92,5 +93,26 @@ describe('plotWidth', () => {
 		expect(plotWidth(640, 34, 52)).toBe(554);
 		expect(plotWidth(0, 34, 52)).toBe(0);
 		expect(plotWidth(40, 34, 52)).toBe(0);
+	});
+});
+
+describe('scaleKm', () => {
+	const to = (km: number): [number, number][] => [
+		[0, 0],
+		[24, km]
+	];
+	const others = [to(0), to(37), to(59), to(0), to(0), to(0)];
+
+	it('holds the chosen day and the median, whatever the other days reach', () => {
+		expect(scaleKm(12, 0, others)).toBe(12);
+		expect(scaleKm(0, 8, others)).toBe(8);
+		expect(scaleKm(5, 8, others)).toBe(8);
+		expect(scaleKm(0.02, 0, others)).toBe(0.02);
+	});
+
+	it('takes the tallest other day when neither has any distance', () => {
+		expect(scaleKm(0, 0, others)).toBe(59);
+		expect(scaleKm(0, 0, [to(0)])).toBe(0);
+		expect(scaleKm(0, 0, [])).toBe(0);
 	});
 });
