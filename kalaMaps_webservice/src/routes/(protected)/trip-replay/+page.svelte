@@ -612,7 +612,7 @@
 			// rate (≈ source Hz × speedMult) and scale heading smoothing to match.
 			if (followMode) for (let i = 0; i < crossed; i++) viewportManager?.noteInputFix();
 			if (followMode) viewportManager?.followNow();
-			loader.maybeAdvance(ts, mapZoom());
+			loader.maybeAdvance(ts, mapZoom(), clock.speedMult);
 		},
 		onEnd: () => {
 			playing = false;
