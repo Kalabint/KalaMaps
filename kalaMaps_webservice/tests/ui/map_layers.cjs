@@ -691,7 +691,7 @@ async function cellClick(page, check, id) {
 	await page.mouse.move(at.x, at.y);
 	await page.waitForSelector('.cell-card', { timeout: 5000 }).catch(() => {});
 	check((await cards(page)).hover === 1, `device ${id}: hovering a cell shows its card`, at.h3);
-	// Let the card and its windrose settle: under SwiftShader a frame in the press outlasts the 250 ms tap window.
+	// Let the card and its windrose settle: under SwiftShader a frame in the press outlasts the 1000 ms tap window.
 	await sleep(1500);
 	// A press whose frame outlasts the tap window is no click: press again, as a user would (the presses are named).
 	let presses = 0;

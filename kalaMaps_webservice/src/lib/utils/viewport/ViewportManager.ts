@@ -169,6 +169,7 @@ export class ViewportManager {
 	private storeDriven = false; // session came from the followDevice store
 	private storeDeviceId: string | null = null; // subscription dedupe
 	private pendingEngageZoom: number | undefined;
+	private requestedZoom: number | undefined; // see zoomFollow
 	// Map pointer is pressed. The per-frame jumpTo calls _stop(false) →
 	// handlers.stop() → handler.reset(), which wipes a not-yet-threshold gesture
 	// every frame, so `dragstart` never fires and the camera can't be grabbed. While
@@ -251,6 +252,26 @@ export class ViewportManager {
 		this.followRaf = requestAnimationFrame(this.followTick);
 	}
 
+	/**
+	 * Ease the running follow to `zoom`, in or out (engageZoomMin only zooms in). A
+	 * user gesture drops the request, and none is taken while one is in progress.
+	 */
+	public zoomFollow(zoom: number): void {
+		if (this.followActive && this.state !== ViewportState.USER_INTERACTION) {
+			this.requestedZoom = zoom;
+		}
+	}
+
+	/** The zoom the follow is on its way to: requested, engaging or being eased to,
+	 *  else the camera's own. */
+	public get followZoom(): number {
+		if (this.requestedZoom !== undefined) return this.requestedZoom;
+		if (this.pendingEngageZoom !== undefined) {
+			return Math.max((get(viewStateStore) as ViewState).zoom, this.pendingEngageZoom);
+		}
+		return this.recenter.targetZoom ?? this.map.getZoom();
+	}
+
 	/** Ask for the follow target below the middle (LOOK_AHEAD_Y) while the map is
 	 *  pitched past TILT_ROTATION_THRESHOLD. Off, or on a flatter map, it is centred. */
 	public lookAhead(on: boolean): void {
@@ -304,6 +325,7 @@ export class ViewportManager {
 	private resetFollowSmoothing(): void {
 		this.headingSpring.reset();
 		this.recenter.cancel();
+		this.requestedZoom = undefined;
 		this.lastFollowMs = 0;
 	}
 
@@ -403,7 +425,7 @@ export class ViewportManager {
 		let aim = this.aimAt(target, bearing, x);
 
 		let snapZoom: number | undefined;
-		if (resuming) snapZoom = this.openRecenter(aim, now);
+		if (resuming || this.requestedZoom !== undefined) snapZoom = this.openRecenter(aim, now);
 		if (snapZoom !== undefined) {
 			// The snap changes the zoom in this frame: the offset is a screen distance,
 			// so its ground length scales with it.
@@ -513,6 +535,10 @@ export class ViewportManager {
 		if (this.pendingEngageZoom !== undefined) {
 			targetZoom = Math.max(targetZoom, this.pendingEngageZoom);
 			this.pendingEngageZoom = undefined;
+		}
+		if (this.requestedZoom !== undefined) {
+			targetZoom = this.requestedZoom;
+			this.requestedZoom = undefined;
 		}
 
 		const center = this.map.getCenter();
