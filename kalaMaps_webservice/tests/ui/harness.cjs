@@ -64,14 +64,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Runs `body({ page, check, base, token })` in one browser with one session,
- * then exits 0, or 1 when a check failed or the body threw.
+ * then exits 0, or 1 when a check failed or the body threw. The session lasts
+ * `sessionMinutes`: a check that outlives it gets 401 from the API.
  */
-async function run(body, { viewport = { width: 1440, height: 900 } } = {}) {
+async function run(body, { viewport = { width: 1440, height: 900 }, sessionMinutes = 15 } = {}) {
 	const puppeteer = require('puppeteer-core');
 	const token = crypto.randomBytes(32).toString('hex');
 	const hash = crypto.createHash('sha256').update(token).digest('hex');
 	sql(
-		`INSERT INTO km_sessions (token_hash, user_id, expires_at) VALUES ('${hash}', 1, now() + interval '15 minutes')`
+		`INSERT INTO km_sessions (token_hash, user_id, expires_at) VALUES ('${hash}', 1, now() + interval '${Number(sessionMinutes)} minutes')`
 	);
 	let browser;
 	let failed = 0;

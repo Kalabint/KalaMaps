@@ -963,6 +963,11 @@ async function legendStack(page, check, id, where) {
 	await page.mouse.click(at.x, at.y);
 	await page.waitForFunction(reachCells, { timeout: 90000, polling: 500 }, TRAVEL.cells).catch(() => {});
 	await page.waitForSelector('[data-legend="travel"]', { timeout: 10000 }).catch(() => {});
+	// A card that arrives fades in while the others slide up to make room (MapLegendStack):
+	// the boxes are read once that is over.
+	await page
+		.waitForFunction(() => !document.querySelector('[data-testid="legend-stack"]')?.getAnimations({ subtree: true }).length, { timeout: 30000 })
+		.catch(() => {});
 	let st = await page.evaluate(legendState);
 	check(
 		st.cards.map((c) => c.layer).join() === 'heat,traffic,travel',
@@ -1045,13 +1050,15 @@ async function liveOnTop(page, check, id) {
 	await page.waitForFunction(() => window.__kalaMap._controls.find((c) => c._deck)?._deck.props.layers.some((l) => l.id === 'point-route-core'), { timeout: 60000, polling: 500 }).catch(() => {});
 	const deck = await ids();
 	const live = 'live-track-scatterplot-layer';
+	// The trail is two layers: the drawn points, and over them those still queued.
+	const trail = [live, 'live-track-pending-scatterplot-layer'];
 	const at = (i) => deck.indexOf(i);
 	check(
 		[CLOUD, TRAFFIC.deck, 'point-route-core', live].every((i) => at(i) >= 0),
 		`device ${id}: Tracks, the Traffic map, a point route and the live trail are all in deck`,
 		deck.join(' ')
 	);
-	check(at(live) === deck.length - 1 && deck.filter((i) => at(i) > at(live)).length === 0, `device ${id}: the live trail is the last deck layer`, deck.join(' < '));
+	check(deck.slice(-trail.length).join() === trail.join(), `device ${id}: the live trail is last in deck`, deck.join(' < '));
 	check(at(CLOUD) < at(TRAFFIC.deck) && at(TRAFFIC.deck) < at('point-route-core'), `device ${id}: below it the order stays cloud < cells < point route`, deck.join(' < '));
 }
 
@@ -1093,4 +1100,5 @@ run(async ({ page, check }) => {
 	await darkness(page, check);
 	await disabledNeverSent(page, check);
 	for (const t of [...OVERLAYS, TRAVEL]) await routeGone(page, check, t);
-});
+	// Far past the harness's default: each block reloads the map, and a loaded machine takes seconds for that.
+}, { sessionMinutes: 120 });
