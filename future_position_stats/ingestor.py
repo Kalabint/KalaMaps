@@ -131,6 +131,11 @@ DERIVED_TABLES = (
 #      bearing.
 RULES_VERSION = "3"
 
+# The h3_mode the stored statistics were built with is a comment on km_h3_stats ("mode heavy"):
+# a TRUNCATE leaves it and a pg_dump carries it. A restart compares the setting with it, so
+# only a real switch empties tables.
+MODES = ("light", "heavy")
+
 _SQL_FILES = [  # applied in order at startup; all idempotent
     "migrations.sql",  # an older database to the current shape; first, so the files below find it current
     "ingestor_schema.sql",  # v1 tables (v2 tables are LIKE them) + shared cursor/settings DDL
@@ -316,10 +321,49 @@ def snapshot_settings(conn):
         cur.execute("SELECT value FROM km_settings WHERE key = 'fuposta.h3_mode'")
         row = cur.fetchone()
     conn.commit()
-    mode = row[0] if row else H3_MODE_DEFAULT
-    if mode not in ("heavy", "light"):
-        mode = "light"
-    return {"h3_mode": mode}
+    return {"h3_mode": row[0] if row else H3_MODE_DEFAULT}  # as set, may be unknown
+
+
+def built_mode(mark, has_stats: bool, has_agg: bool, setting) -> str:
+    """The mode the stored statistics count as built with. mark is the recorded one (None:
+    none), has_stats / has_agg whether km_h3_stats / km_h3_agg hold a row. A setting that
+    differs from the result is carried out as a switch, so an unknown mark yields a known
+    setting: nothing is emptied on the strength of a value nobody understands."""
+    if mark in MODES:
+        return mark
+    if mark is not None and setting in MODES:
+        return setting
+    if has_stats:  # only heavy fills it
+        return "heavy"
+    if has_agg:
+        return "light"
+    return setting if setting in MODES else "light"
+
+
+def set_mode_mark(cur, mode: str):
+    """Record the built mode in the caller's transaction."""
+    if mode not in MODES:
+        raise ValueError(f"unknown h3_mode {mode!r}")
+    cur.execute(f"COMMENT ON TABLE km_h3_stats IS 'mode {mode}'")
+
+
+def load_mode(conn) -> str:
+    """The mode the stored statistics were built with; without a usable mark it is judged
+    by what is stored and recorded."""
+    setting = snapshot_settings(conn)["h3_mode"]
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT obj_description('km_h3_stats'::regclass, 'pg_class'), "
+            "EXISTS (SELECT 1 FROM km_h3_stats), EXISTS (SELECT 1 FROM km_h3_agg)"
+        )
+        note, has_stats, has_agg = cur.fetchone()
+        mark = None if note is None else note.removeprefix("mode ")
+        mode = built_mode(mark, has_stats, has_agg, setting)
+        if mode != mark:
+            set_mode_mark(cur, mode)
+            log.info(f"h3_mode of the stored statistics: {mode} recorded (was {note!r})")
+    conn.commit()
+    return mode
 
 
 def do_mode_switch(conn, old_mode: str, new_mode: str):
@@ -329,15 +373,18 @@ def do_mode_switch(conn, old_mode: str, new_mode: str):
       ingest progress, clearing it without truncating agg would double-count. Instant.
     - light → heavy: the fine head needs full history, and everything folds from the
       same cursor — so truncate ALL v2 tables + cursors and re-ingest from km_pruned
-      in heavy. The heatmap empties during the rebuild (same caveat as v1)."""
+      in heavy. The heatmap empties during the rebuild (same caveat as v1).
+    The mode mark commits with the switch, so it never disagrees with the tables."""
     log.warning(f"h3_mode switch: {old_mode} -> {new_mode}")
     with conn.cursor() as cur:
         if old_mode == "heavy" and new_mode == "light":
             cur.execute("TRUNCATE km_h3_stats")
+            set_mode_mark(cur, new_mode)
             log.warning("heavy→light: dropped fine head; agg + pre-rolls + cursors kept (instant)")
         elif old_mode == "light" and new_mode == "heavy":
             cur.execute(f"TRUNCATE {DERIVED_TABLES}")
             cur.execute("DELETE FROM system_cursors WHERE worker_name = %s", (WORKER_NAME,))
+            set_mode_mark(cur, new_mode)
             log.warning("light→heavy: truncated v2 tables + cursors; full re-ingest will rebuild")
         else:
             log.warning(f"no-op switch (modes unchanged or unknown): {old_mode} -> {new_mode}")
@@ -883,8 +930,8 @@ def main():
     last_maint = float("-inf")
     devices: list = []
     check = ChangeCheck()
-    settings = {"h3_mode": H3_MODE_DEFAULT}
-    current_mode = H3_MODE_DEFAULT
+    current_mode = None  # the mode the stored statistics are built with, read at the first scan
+    setting = None  # fuposta.h3_mode as last read
 
     # Continuous scheduling, no per-pass barrier (a barrier idled workers on the slowest
     # chunk and on late passes with fewer devices than workers). At most one in-flight
@@ -935,6 +982,8 @@ def main():
     while not _stop:
         try:
             if time.time() - last_devscan > DEVSCAN_S:
+                if current_mode is None:
+                    current_mode = load_mode(conn)
                 devices = get_device_ids(conn)
                 desired = set(devices)
                 # A dropped device's in-flight chunk would re-create the cursor/rows being purged.
@@ -945,11 +994,14 @@ def main():
                 for key in reconcile_dropped(conn, cursors, desired, current_mode):
                     cursors.pop(key, None)
                 check.forget(stale)
-                settings = snapshot_settings(conn)
-                if settings["h3_mode"] != current_mode:
+                wanted = snapshot_settings(conn)["h3_mode"]
+                if wanted != setting and wanted not in MODES:
+                    log.warning(f"fuposta.h3_mode {wanted!r} is unknown: staying {current_mode}")
+                setting = wanted
+                if wanted in MODES and wanted != current_mode:
                     drain()
-                    do_mode_switch(conn, current_mode, settings["h3_mode"])
-                    current_mode = settings["h3_mode"]
+                    do_mode_switch(conn, current_mode, wanted)
+                    current_mode = wanted
                     cursors = get_cursors(conn)  # switch may have cleared them
                     due.clear()
                 last_devscan = time.time()
