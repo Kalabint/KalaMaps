@@ -29,6 +29,7 @@
 	import type {
 		DayCell,
 		Detail,
+		FleetDayCell,
 		PulseWidgetCtx,
 		PulseShownWidget,
 		Routine,
@@ -73,10 +74,10 @@
 	let insetLeft = $state(0);
 	let insetBottom = $state(0);
 
-	interface DeviceRow {
+	interface DeviceRow<C extends FleetDayCell = DayCell> {
 		key: string;
 		deviceId: number;
-		byDay: DayCell[];
+		byDay: C[];
 		lastFixMs: number | null;
 	}
 
@@ -101,7 +102,7 @@
 	let fleetLoaded = $state(false);
 	let fleetDays = $state<string[]>([]);
 	let todayLabel = $state<string | null>(null);
-	let fleet = $state<DeviceRow[]>([]);
+	let fleet = $state<DeviceRow<FleetDayCell>[]>([]);
 
 	let devLoading = $state(false);
 	let devError = $state<string | null>(null);
@@ -129,7 +130,7 @@
 	/** The `parts` the last detail load asked for, set when it starts: a failed load must not retry by itself. */
 	let attemptedParts: string | null = null;
 
-	function lastFixOf(byDay: DayCell[]): number | null {
+	function lastFixOf(byDay: FleetDayCell[]): number | null {
 		const last = byDay.reduce((a, c) => Math.max(a, c.lastFixMs ?? 0), 0);
 		return last > 0 ? last : null;
 	}
@@ -154,7 +155,7 @@
 			const body = await fetchPulse(7);
 			fleetDays = body.days ?? [];
 			todayLabel = body.today ?? null;
-			fleet = (body.devices ?? []).map((d: DeviceRow) => ({
+			fleet = (body.devices ?? []).map((d: DeviceRow<FleetDayCell>) => ({
 				...d,
 				lastFixMs: lastFixOf(d.byDay)
 			}));
@@ -1018,10 +1019,14 @@
 		{:else}
 			<section class="card wide fleet-sum">
 				<div class="stat">
-					<span>moving today</span><b>{fleetSum.moving} / {fleetRows.length}</b>
+					<span>moving today</span><b
+						>{fleetLoaded ? `${fleetSum.moving} / ${fleetRows.length}` : '–'}</b
+					>
 				</div>
-				<div class="stat"><span>km today</span><b>{fmtKm(fleetSum.km)}</b></div>
-				<div class="stat"><span>km · 7 d</span><b>{fmtKm(fleetSum.weekKm)}</b></div>
+				<div class="stat"><span>km today</span><b>{fleetLoaded ? fmtKm(fleetSum.km) : '–'}</b></div>
+				<div class="stat">
+					<span>km · 7 d</span><b>{fleetLoaded ? fmtKm(fleetSum.weekKm) : '–'}</b>
+				</div>
 			</section>
 
 			<section class="card wide">

@@ -42,6 +42,10 @@
  * 7-day window rather than 30; a longer horizon needs a maintained
  * day rollup, which is a pipeline change, not a query change. Day buckets are
  * computed in the CALLER's timezone, so the DB's own zone is irrelevant.
+ *
+ * The all-devices list reads PULSE_FLEET_SQL, without trips and moving time: 189
+ * devices, 633k rows in 7 days measured 3.4-4.1 s through PULSE_DAYS_SQL, 1.24-1.39 s
+ * without those two and 0.47-0.61 s split over 4 connections.
  */
 
 import { kmQueryLong } from './kalamapsDb';
@@ -262,6 +266,95 @@ export const PULSE_SERIES_SQL = `
 	WHERE prev_geom IS NOT NULL
 	GROUP BY 1
 	ORDER BY 1`;
+
+/**
+ * The all-devices list's read: PULSE_DAYS_SQL's day, distance_m, rows and
+ * last_fix_ms, figure for figure. Its own statement rather than SEQ_CTE, which
+ * computes day, speed, accuracy and tier for every row; here the zone conversion
+ * runs once per row, after the lag, and nothing sorts for trips.
+ */
+export const PULSE_FLEET_SQL = `
+	SELECT server_id,
+	       deviceid,
+	       -- The day of the segment's EARLIER fix, as in queryPulseDays.
+	       to_char(((COALESCE(prev_ft, fixtime) AT TIME ZONE 'UTC') AT TIME ZONE $1)::date, 'YYYY-MM-DD') AS day,
+	       sum(ST_DistanceSphere(geom, prev_geom))::float8 AS distance_m,
+	       count(*)::int AS rows,
+	       (extract(epoch FROM max(fixtime)) * 1000)::float8 AS last_fix_ms
+	FROM (
+		SELECT server_id, deviceid, fixtime, geom,
+		       lag(fixtime) OVER w AS prev_ft,
+		       lag(geom)    OVER w AS prev_geom
+		FROM km_pruned
+		WHERE server_id = $2
+		  AND deviceid = ANY($3::bigint[])
+		  AND fixtime >= $4::timestamptz
+		  AND fixtime < $5::timestamptz
+		  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+		WINDOW w AS (PARTITION BY server_id, deviceid ORDER BY fixtime)
+	) s
+	GROUP BY 1, 2, 3
+	ORDER BY 1, 2, 3`;
+
+/** Statements the all-devices read runs at once, at most; the pool holds 30 connections. */
+export const FLEET_PARTS = 4;
+/** Devices per statement below which splitting is not worth a connection. */
+export const FLEET_MIN_PER_PART = 25;
+
+/** The ids dealt round robin into the statements of one all-devices read. */
+export function splitFleet(ids: number[]): number[][] {
+	if (ids.length === 0) return [];
+	const n = Math.max(1, Math.min(FLEET_PARTS, Math.floor(ids.length / FLEET_MIN_PER_PART)));
+	return Array.from({ length: n }, (_, k) => ids.filter((_id, i) => i % n === k));
+}
+
+/** One device's day in the all-devices list. */
+export interface PulseFleetDay {
+	/** The composite identity, as stored. */
+	serverId: string;
+	deviceId: number;
+	day: string;
+	distanceM: number;
+	rows: number;
+	lastFixMs: number | null;
+}
+
+/**
+ * Per-device, per-day figures for every listed device. Devices are independent,
+ * so the parallel statements' rows are just joined.
+ */
+export async function queryPulseFleet(
+	timeZone: string,
+	serverId: string,
+	deviceIds: number[],
+	from: Date,
+	to: Date
+): Promise<PulseFleetDay[]> {
+	const results = await Promise.all(
+		splitFleet(deviceIds).map((ids) =>
+			kmQueryLong<{
+				server_id: string;
+				deviceid: string;
+				day: string;
+				distance_m: number | null;
+				rows: number;
+				last_fix_ms: number | null;
+			}>(PULSE_FLEET_SQL, [timeZone, serverId, ids, from.toISOString(), to.toISOString()], {
+				jitAboveCost: PULSE_JIT_ABOVE_COST
+			})
+		)
+	);
+	return results.flatMap((r) =>
+		r.rows.map((row) => ({
+			serverId: String(row.server_id),
+			deviceId: Number(row.deviceid),
+			day: String(row.day),
+			distanceM: Math.round(Number(row.distance_m ?? 0)),
+			rows: Number(row.rows),
+			lastFixMs: row.last_fix_ms === null ? null : Number(row.last_fix_ms)
+		}))
+	);
+}
 
 const SERIES_BUCKET_S = 5 * 60;
 

@@ -1,13 +1,18 @@
 import type { Component } from 'svelte';
 import type { TripEnds } from '$lib/utils/pulseRoutine';
 
-export interface DayCell {
+/** A day of the all-devices list (/api/pulse without `device`). */
+export interface FleetDayCell {
 	day: string;
 	distanceM: number;
-	movingS: number;
 	rows: number;
-	trips: number;
 	lastFixMs: number | null;
+}
+
+/** A day of one device's read. */
+export interface DayCell extends FleetDayCell {
+	movingS: number;
+	trips: number;
 }
 
 export interface Trip {

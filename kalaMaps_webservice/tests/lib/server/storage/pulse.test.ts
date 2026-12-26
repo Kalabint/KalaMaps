@@ -21,6 +21,9 @@ import {
 	queryPulseTrips,
 	queryPulseSeries,
 	queryPulseSpeedBands,
+	queryPulseFleet,
+	splitFleet,
+	PULSE_FLEET_SQL,
 	PULSE_JIT_ABOVE_COST,
 	SEQ_CTE,
 	PULSE_DAYS_SQL,
@@ -183,7 +186,8 @@ describe('pulse SQL parameter numbering', () => {
 		// SPEED_ACC_M as $8.
 		['PULSE_DAYS_SQL', PULSE_DAYS_SQL, 8],
 		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 8],
-		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 7]
+		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 7],
+		['PULSE_FLEET_SQL', PULSE_FLEET_SQL, 5]
 	])('%s has a contiguous parameter list with no gap', (_name, sql, expectedMax) => {
 		const used = [...new Set(params(sql))].sort((a, b) => a - b);
 		// Contiguous from 1: a missing $n is exactly the 500 above.
@@ -311,11 +315,80 @@ describe('pulse queries keep JIT off below PULSE_JIT_ABOVE_COST', () => {
 
 	it.each([
 		['queryPulseDays', () => queryPulseDays('UTC', 's', [1], from, to)],
+		['queryPulseFleet', () => queryPulseFleet('UTC', 's', [1], from, to)],
 		['queryPulseTrips', () => queryPulseTrips('UTC', 's', 1, from, to)],
 		['queryPulseSeries', () => queryPulseSeries('UTC', 's', 1, from, to)],
 		['queryPulseSpeedBands', () => queryPulseSpeedBands('UTC', 's', 1, from, to)]
 	])('%s passes jitAboveCost', async (_n, run) => {
 		await run();
 		expect(kmQueryLongMock.mock.calls[0][2]).toEqual({ jitAboveCost: PULSE_JIT_ABOVE_COST });
+	});
+});
+
+describe('the all-devices read', () => {
+	const from = new Date('2026-09-01T00:00:00Z');
+	const to = new Date('2026-09-08T00:00:00Z');
+	const ids = (n: number) => Array.from({ length: n }, (_, i) => 1000 + i);
+	beforeEach(() => {
+		kmQueryLongMock.mockReset();
+		kmQueryLongMock.mockResolvedValue({ rows: [], rowCount: 0 } as never);
+	});
+
+	it.each([
+		[0, 0],
+		[1, 1],
+		[25, 1],
+		[26, 1],
+		[49, 1],
+		[50, 2],
+		[100, 4],
+		[189, 4],
+		[400, 4]
+	])('%i devices run %i statements, every id exactly once', async (n, statements) => {
+		await queryPulseFleet('UTC', 's', ids(n), from, to);
+		expect(kmQueryLongMock).toHaveBeenCalledTimes(statements);
+		const sent = kmQueryLongMock.mock.calls.flatMap((c) => c[1]![2] as number[]);
+		expect(sent.sort((a, b) => a - b)).toEqual(ids(n));
+		for (const part of splitFleet(ids(n))) expect(part.length).toBeGreaterThanOrEqual(Math.min(n, 25));
+	});
+
+	it('passes zone, server, ids and bounds as $1-$5', async () => {
+		await queryPulseFleet(ZRH, 's', [7], from, to);
+		expect(kmQueryLongMock.mock.calls[0][0]).toBe(PULSE_FLEET_SQL);
+		expect(kmQueryLongMock.mock.calls[0][1]).toEqual([
+			ZRH,
+			's',
+			[7],
+			from.toISOString(),
+			to.toISOString()
+		]);
+	});
+
+	it('joins the statements and has no movingS or trips', async () => {
+		kmQueryLongMock.mockImplementation(
+			async (_sql, params) =>
+				({
+					rows: [
+						{
+							server_id: 's',
+							deviceid: String((params![2] as number[])[0]),
+							day: '2026-09-02',
+							distance_m: null,
+							rows: 1,
+							last_fix_ms: 5
+						}
+					]
+				}) as never
+		);
+		const r = await queryPulseFleet('UTC', 's', ids(100), from, to);
+		expect(r.map((c) => c.deviceId)).toEqual([1000, 1001, 1002, 1003]);
+		expect(r[0]).toEqual({
+			serverId: 's',
+			deviceId: 1000,
+			day: '2026-09-02',
+			distanceM: 0,
+			rows: 1,
+			lastFixMs: 5
+		});
 	});
 });

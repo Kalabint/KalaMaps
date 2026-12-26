@@ -314,7 +314,7 @@ Session-gated in `src/hooks.server.ts`: a request under `/api/` without a valid 
 
 **Window:** `from` = local midnight of (today − (`days` − 1)), `to` = local midnight of tomorrow, exclusive, so today is whole. Neither bound is a "now" instant.
 
-**Response:** `{tz, from, to, today, days, devices, detail}`. `from`/`to` ISO 8601, `today` and `days[]` are `YYYY-MM-DD` labels in `tz`, oldest first. `devices` = `[{key, serverId, deviceId, byDay}]`, `key` = `serverId:deviceId` (a device id is unique only within a server, so rows are keyed on the pair). `byDay` rows: `{serverId, deviceId, day, distanceM, movingS, trips, rows, lastFixMs}`. Days without rows are absent from `byDay` but present in `days`.
+**Response:** `{tz, from, to, today, days, devices, detail}`. `from`/`to` ISO 8601, `today` and `days[]` are `YYYY-MM-DD` labels in `tz`, oldest first. `devices` = `[{key, serverId, deviceId, byDay}]`, `key` = `serverId:deviceId` (a device id is unique only within a server, so rows are keyed on the pair). `byDay` rows: `{serverId, deviceId, day, distanceM, movingS, trips, rows, lastFixMs}`. Days without rows are absent from `byDay` but present in `days`. Without `device`, `byDay` rows hold only `day`, `distanceM`, `rows`, `lastFixMs` (next to `serverId`, `deviceId`): the All devices list shows nothing else, and the trip numbering behind `trips` is the costly part of the read over every device.
 
 | Field | Meaning |
 |-------|---------|

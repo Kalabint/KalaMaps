@@ -4,13 +4,15 @@ import { resolvePulseScope } from '$lib/server/pulseScope';
 import { deviceRefKey } from '$lib/deviceRef';
 import {
 	queryPulseDays,
+	queryPulseFleet,
 	queryPulseTrips,
 	queryPulseSeries,
 	queryPulseTail,
 	queryPulseCellDiscovery,
 	queryPulseSpeedBands,
 	pulseDayLabels,
-	pulseWindowBounds
+	pulseWindowBounds,
+	type PulseFleetDay
 } from '$lib/server/storage/pulse';
 import { clampDays, groupByDeviceKey, sanitiseZone } from '$lib/utils/pulseWindow';
 
@@ -36,7 +38,8 @@ function parseParts(raw: string | null): Set<string> {
  *   server    qualify the device. Required in practice, because a bare
  *             device_id does not identify a device across servers.
  *   device    narrow to one device. Omitted ⇒ every authorized device, which
- *             is what the page's per-device list needs.
+ *             is what the page's per-device list needs; its byDay rows carry no
+ *             movingS and trips (queryPulseFleet).
  *   days      window length, default 7, capped at 31.
  *   parts     comma list of the optional detail parts to read: speedBands,
  *             cellDiscovery. Absent = both; empty = neither; an unknown name is
@@ -124,9 +127,13 @@ export async function GET(event: RequestEvent) {
 			}))
 		: Promise.resolve(null);
 
+	// The list over every device shows no trips or moving time, so it reads without them.
+	const readDays = deviceParam ? queryPulseDays : queryPulseFleet;
 	const [results, detail] = await Promise.all([
 		Promise.all(
-			[...byServer].map(([serverId, ids]) => queryPulseDays(timeZone, serverId, ids, from, to))
+			[...byServer].map(
+				([serverId, ids]): Promise<PulseFleetDay[]> => readDays(timeZone, serverId, ids, from, to)
+			)
 		),
 		detailP
 	]);
