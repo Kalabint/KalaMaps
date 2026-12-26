@@ -13,7 +13,7 @@
 	import { isMobile } from '$lib/stores/ui';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
-	import { splineFix, splinePoint } from '$lib/utils/follow/followEngine';
+	import { trackPoint, trackSample } from '$lib/utils/follow/trackMotion';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import {
 		COARSE_ZOOM,
@@ -270,7 +270,7 @@
 				playheadTs = Math.min(Math.max(playheadTs, pos[0].ts), pos[pos.length - 1].ts);
 				clock.seek(playheadTs);
 				currentIndex = clock.currentIndex;
-				interpPos = interpolate(currentIndex, playheadTs);
+				interpPos = trackPoint(positions, playheadTs);
 			}
 		}
 	});
@@ -607,7 +607,7 @@
 		onFrame: (ts, idx, crossed) => {
 			playheadTs = ts;
 			currentIndex = idx;
-			interpPos = interpolate(idx, ts);
+			interpPos = trackPoint(positions, ts);
 			// Each crossed point is a genuine fix — lets the VM measure the input
 			// rate (≈ source Hz × speedMult) and scale heading smoothing to match.
 			if (followMode) for (let i = 0; i < crossed; i++) viewportManager?.noteInputFix();
@@ -643,21 +643,7 @@
 		currentIndex = result;
 		playheadTs = positions[result].ts;
 		clock.seek(playheadTs);
-		interpPos = positions[result];
-	}
-
-	function interpolate(idx: number, ts: number): Position {
-		const a = positions[idx];
-		const b = positions[idx + 1];
-		if (!b || b.ts === a.ts) return a;
-		const t = Math.min(1, (ts - a.ts) / (b.ts - a.ts));
-		return {
-			ts,
-			...splinePoint(positions, idx, ts),
-			speed: a.speed + (b.speed - a.speed) * t,
-			course: a.course,
-			alt: a.alt + (b.alt - a.alt) * t
-		};
+		interpPos = trackPoint(positions, playheadTs);
 	}
 
 	function startPlay() {
@@ -680,16 +666,14 @@
 	// ── Follow / 3D chase-cam ─────────────────────────────────────────────────
 	// The ViewportManager owns the whole follow path (per-frame loop, heading
 	// spring, gesture yield + 2 s auto-resume, double-click hard-disengage).
-	// This page only hands it a target source: splineFix at the playhead, the
+	// This page only hands it a target source: trackSample at the playhead, the
 	// marker's own position.
 	let followMode = false;
 	let viewportManager: ViewportManager | null = null;
 
 	function enableFollow() {
 		followMode = true;
-		viewportManager?.beginFollow(() =>
-			positions.length ? splineFix(positions, clock.playheadTs) : null
-		);
+		viewportManager?.beginFollow(() => trackSample(positions, clock.playheadTs));
 	}
 
 	function disableFollow() {

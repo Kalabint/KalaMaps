@@ -1,8 +1,8 @@
 import type { LodTrackPoint } from './kalamapsDb';
 
 /**
- * Playback drives the icon and the dial at an even pace from one point to the next,
- * so a stop between two points kept for the line alone turns into a slow creep.
+ * Playback blends the speed from one point to the next, so a stop between two points
+ * kept for the line alone turns into a slow creep.
  *
  * Tolerance in metres between the way driven and that even pace. At 4 m the 32 m
  * level gains 2 to 3 % more points. Against the raw rows, in stops inside drives, the

@@ -119,7 +119,7 @@ export interface ViewportManagerOptions {
  * - live feed: `beginFollow()` + `pushFix()` per fix — the internal FollowEngine
  *   buffers and the loop samples it at (now - adaptive lag);
  * - playback/scrub: `beginFollow(source)` — the source returns the per-frame
- *   target from the page's own clock (interpolateFix over a playhead);
+ *   target from the page's own clock (trackSample at a playhead);
  * - /map's session is driven by the followDevice store (subscription below).
  *
  * Disengage is two-tier, uniform for all consumers: a casual gesture
@@ -533,7 +533,7 @@ export class ViewportManager {
 
 	/**
 	 * Tight per-frame follow drive: snap the camera to the already-smooth target
-	 * (FollowEngine adaptive lag for live, interpolateFix over the playhead for
+	 * (FollowEngine adaptive lag for live, trackSample at the playhead for
 	 * playback) with jumpTo — deliberately NO easeTo. A fixed-duration easeTo is a
 	 * low-pass whose lag grows with on-screen speed, so the camera trailed further
 	 * the higher the playback multiplier, and its cubic ease restarted every frame

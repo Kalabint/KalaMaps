@@ -116,8 +116,8 @@ the client never re-simplifies.
 ## Window mode also keeps the points that hold the timing
 
 A level picks its points by their distance along the line. A stop between two of
-them is lost, and playback, which runs at an even pace from point to point, creeps
-through it with a speed blended from the two ends.
+them is lost: playback blends the dial's speed from one point to the next, so it
+creeps through the stop with a speed taken from the two ends.
 
 So a window load (no bbox) also reads the window's points below the level and adds
 those where an even pace would be off (`wayPoints.ts`): the way driven over time,
@@ -138,3 +138,23 @@ changing them means pruning the archive anew.
 Viewport patches carry no such points. Inside a patch's islands the client replaces
 the skeleton, so an added point below the patch's level stays only where the
 playhead window holds it too.
+
+## What the playback icon follows
+
+Recorded places often do not fit their time stamps, so an icon moving from place
+to place by time changes speed abruptly while the dial stays smooth. On the shared
+trip page and in Replay the marker and the follow camera both take their place from
+`trackMotion.ts`: the icon runs along the recorded line, and its distance on it is
+the integral of the reported speed plus a correction, the difference between the
+line's own length and that integral. It keeps the dial's pace and arrives where the
+car was; the place in between can differ a little from the one recorded for that
+time.
+
+- `SMOOTH_MS` (6 s): half width of the triangular window the correction is spread
+  over. A wider window follows the dial more closely and strays further from the
+  recorded place.
+- `GAP_MS` (8 s): fixes further apart are joined straight in time.
+
+Also straight in time: between two fixes that both report speed 0 (a stand, or a
+tracker that sends no speed), and where the line is longer than twice the reported
+way plus 30 m. No speed is made up for them.

@@ -3,8 +3,9 @@
      the SAME engine as /map and /trip-replay: ViewportManager (camera + follow +
      two-tier disengage), LodTrackLoader (overview + fine inner windows,
      server-thinned — a 2-year share window stays bounded), PlaybackClock (play
-     mode) and interpolateFix. Three playhead modes on one timeline: LIVE
-     (scrubTs null, WS-fed), scrub (drag the playhead), play (clock-driven).
+     mode) and trackMotion (the place at the playhead). Three playhead modes on
+     one timeline: LIVE (scrubTs null, WS-fed), scrub (drag the playhead), play
+     (clock-driven).
      A live WebSocket (?token=…) tops up the latest fix; an always-on poll
      retries a failed track load and re-syncs the live edge from the DB (the WS
      only streams from "now" on — the DB heals load-time and outage gaps). -->
@@ -18,7 +19,7 @@
 	import { turboColor } from '$lib/utils/colormap';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { ViewportPriority } from '$lib/types/mapbox';
-	import { interpolateFix } from '$lib/utils/follow/followEngine';
+	import { trackPoint, trackSample } from '$lib/utils/follow/trackMotion';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import {
@@ -144,42 +145,11 @@
 		if (scrubTs === null) return positions.length - 1;
 		return nearestTsIndex(positions, scrubTs);
 	});
-	/**
-	 * The position AT the playhead, interpolated between the two bracketing fixes —
-	 * not snapped to the nearest one. Snapping made the marker jump from fix to fix
-	 * while the CAMERA slid smoothly (followSource already interpolates), so the two
-	 * disagreed and the marker twitched. Same shape as /trip-replay's interpolate().
-	 */
-	function interpAt(ts: number): Pos {
-		// largest i with positions[i].ts <= ts
-		let lo = 0;
-		let hi = positions.length - 1;
-		let i = 0;
-		while (lo <= hi) {
-			const mid = (lo + hi) >> 1;
-			if (positions[mid].ts <= ts) {
-				i = mid;
-				lo = mid + 1;
-			} else hi = mid - 1;
-		}
-		const a = positions[i];
-		const b = positions[i + 1];
-		if (!b || b.ts === a.ts) return a;
-		const f = Math.min(1, Math.max(0, (ts - a.ts) / (b.ts - a.ts)));
-		return {
-			ts,
-			lat: a.lat + (b.lat - a.lat) * f,
-			lng: a.lng + (b.lng - a.lng) * f,
-			speed: a.speed + (b.speed - a.speed) * f,
-			course: a.course, // heading is the segment's; don't lerp across the 0/360 seam
-			alt: a.alt + (b.alt - a.alt) * f
-		};
-	}
-
 	const selectedPos = $derived.by(() => {
 		if (positions.length === 0) return null;
 		if (scrubTs === null) return latest; // LIVE → the last fix
-		return interpAt(scrubTs);
+		// Interpolated, and by the follow camera's own module, so the two agree.
+		return trackPoint(positions, scrubTs);
 	});
 	const isScrubbing = $derived(scrubTs !== null);
 	const playheadFrac = $derived.by(() => {
@@ -657,8 +627,8 @@
 	// ── Follow / playback (shared engine) ───────────────────────────────────────
 	// The ViewportManager owns the whole follow camera (per-frame loop, heading
 	// spring, gesture yield + 2 s auto-resume, double-click hard-disengage). This
-	// page only hands it a target source per mode: play → the shared interpolator
-	// at (playhead - lag), scrub → the interpolator at the scrub time, LIVE →
+	// page only hands it a target source per mode: play → trackSample at the
+	// playhead, scrub → trackSample at the scrub time, LIVE →
 	// null, which falls back to the VM's internal live buffer (fed via pushFix
 	// from the WS). Exactly the trip-replay source shape.
 	const followSource = () => {
@@ -670,7 +640,7 @@
 		// `!dragging`: mid-drag the user owns the playhead, so follow THEM — otherwise the
 		// camera kept chasing the clock, which is still running underneath the drag.
 		const ts = playing && !dragging ? clock.playheadTs : scrubTs;
-		return ts === null || positions.length === 0 ? null : interpolateFix(positions, ts);
+		return ts === null || positions.length === 0 ? null : trackSample(positions, ts);
 	};
 
 	/**
