@@ -23,7 +23,7 @@ describe('DeckGLOverlay taps', () => {
 		expect(made[0].interleaved).toBe(true);
 		expect(made[0].eventRecognizerOptions).toEqual({
 			pan: { threshold: 9 },
-			click: { time: 1000 }
+			click: { time: 5000 }
 		});
 	});
 });

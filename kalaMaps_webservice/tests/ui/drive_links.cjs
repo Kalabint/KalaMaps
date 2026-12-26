@@ -74,31 +74,11 @@ const trackAlphas = async (page) =>
 		}
 		return n;
 	}, `full-route-${await page.evaluate(routeN)}`);
-/**
- * Clicks the track at `xy` and reads its alphas. deck.gl picks inside its
- * pointerdown handler and drops a click whose handlers run further apart than
- * its tap limit (DeckGLOverlay), which a loaded machine's GPU readback can
- * reach. Such a click is sent again; one handled in time that does not dim is
- * not. `held` is that handler gap per click, in ms.
- */
-async function clickTrack(page, xy, dimmed) {
-	await page.evaluate(() => {
-		const at = (window.__click = {});
-		for (const e of ['pointerdown', 'pointerup'])
-			window.addEventListener(e, () => (at[e] = performance.now()), true);
-	});
-	const held = [];
-	let clicked;
-	do {
-		await page.mouse.click(xy[0], xy[1]);
-		await ui.sleep(600);
-		held.push(
-			await page.evaluate(() => Math.round(window.__click.pointerup - window.__click.pointerdown))
-		);
-		clicked = await trackAlphas(page);
-		// 500 ms: under the page's tap limit, so a click that fast was not dropped for its length.
-	} while (!dimmed(clicked) && held.at(-1) > 500 && held.length < 5);
-	return { clicked, held };
+/** Clicks the track at `xy` and reads its alphas. */
+async function clickTrack(page, xy) {
+	await page.mouse.click(xy[0], xy[1]);
+	await ui.sleep(600);
+	return trackAlphas(page);
 }
 /** The smallest TrackRange preset whose range holds `startedAt`. */
 function presetFor(startedAt) {
@@ -574,11 +554,11 @@ ui.run(async ({ page, check, base }) => {
 					return [c.left + xy.x, c.top + xy.y];
 				}, `full-route-${await page.evaluate(routeN)}`);
 				const dimmed = (a) => !!a && a[50] > 0 && a[180] > 0;
-				const { clicked, held } = await clickTrack(page, mid, dimmed);
+				const clicked = await clickTrack(page, mid);
 				check(
 					dimmed(clicked),
 					`${tag}: a click on the track dims the part ahead of it`,
-					`${JSON.stringify(clicked)}, click held ${held.join(', ')} ms`
+					JSON.stringify(clicked)
 				);
 				await openStep(page, '.drives-step');
 				// The new load's track fades in as the old one fades out and goes.
