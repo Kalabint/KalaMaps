@@ -243,6 +243,68 @@ describe('ViewportManager Priority System', () => {
 		vi.useRealTimers();
 	});
 
+	describe('a page that drives the follow with followNow', () => {
+		let queue: FrameRequestCallback[];
+		let follows = 0;
+		let driving: boolean;
+		const source = () => {
+			follows++;
+			return null;
+		};
+		/** The page's clock: a frame callback that drives the follow while `driving`. */
+		const clock = () => {
+			requestAnimationFrame(clock);
+			if (driving) viewportManager.followNow();
+		};
+		/** Follow frames run in each of the next `n` browser frames. */
+		const frames = (n: number) =>
+			Array.from({ length: n }, () => {
+				const due = queue;
+				queue = [];
+				follows = 0;
+				for (const cb of due) cb(0);
+				return follows;
+			});
+
+		beforeEach(() => {
+			queue = [];
+			driving = true;
+			vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => queue.push(cb));
+			vi.stubGlobal('cancelAnimationFrame', () => {});
+		});
+		afterEach(() => {
+			viewportManager.endFollow();
+			vi.unstubAllGlobals();
+		});
+
+		it('gets one follow frame per browser frame, its callback ahead of the loop', () => {
+			requestAnimationFrame(clock);
+			viewportManager.beginFollow(source);
+			expect(frames(4)).toEqual([1, 1, 1, 1]);
+
+			driving = false; // the loop takes over in the next frame
+			expect(frames(3)).toEqual([1, 1, 1]);
+		});
+
+		it('gets one follow frame per browser frame, its callback behind the loop', () => {
+			viewportManager.beginFollow(source);
+			requestAnimationFrame(clock);
+			// The first frame has both: the loop cannot know yet that the page will call.
+			expect(frames(4)).toEqual([2, 1, 1, 1]);
+
+			driving = false; // the loop had already left this frame to the page
+			expect(frames(3)).toEqual([0, 1, 1]);
+		});
+
+		it('leaves a new session to the loop', () => {
+			viewportManager.beginFollow(source);
+			viewportManager.followNow();
+			queue = [];
+			viewportManager.beginFollow(source);
+			expect(frames(2)).toEqual([1, 1]);
+		});
+	});
+
 	// In route analysis the chart press came 159 ms after the last
 	// wheel tick, inside the scroll zoom's finish. The first follow frame's jumpTo
 	// stopped the zoom, userInteractionEnded returned early (state FOLLOWING), and the

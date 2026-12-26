@@ -167,6 +167,7 @@ export class ViewportManager {
 	private followSource: FollowSource | null = null;
 	private followActive = false;
 	private followRaf: number | null = null;
+	private pageDriven = false; // followNow ran since the loop's last callback
 	private storeDriven = false; // session came from the followDevice store
 	private storeDeviceId: string | null = null; // subscription dedupe
 	private pendingEngageZoom: number | undefined;
@@ -286,6 +287,7 @@ export class ViewportManager {
 			this.followRaf = null;
 		}
 		this.redrawQueued = false;
+		this.pageDriven = false;
 		const wasActive = this.followActive;
 		this.followActive = false;
 		this.followSource = null;
@@ -331,27 +333,34 @@ export class ViewportManager {
 		this.lastFollowMs = 0;
 	}
 
-	// The one follow loop, shared by every consumer. Ask the session source for
-	// a target (playback/scrub), fall back to the live buffer sampled at
-	// (now - adaptive lag), and animate one frame toward it.
+	// The one follow loop, shared by every consumer. It stays out while a page drives
+	// with followNow: two follow frames in one browser frame draw the map twice.
 	private followTick = (): void => {
 		if (!this.followActive) {
 			this.followRaf = null;
 			return;
 		}
 		this.followRaf = requestAnimationFrame(this.followTick);
-		this.followNow();
+		if (this.pageDriven) this.pageDriven = false;
+		else this.runFollowFrame();
 	};
 
 	/**
 	 * Run one follow frame now. A playback page calls it from its clock's frame
 	 * callback, after setting the playhead, so the camera and the marker come from
-	 * the same playhead in the same callback, whatever order the animation-frame
-	 * callbacks run in. The map is drawn once that callback's page updates are done
-	 * (queueRedraw).
+	 * the same playhead in the same callback. The loop skips its own frame for it,
+	 * whichever of the two callbacks runs first, and takes over again once the calls
+	 * stop. The map is drawn once that callback's page updates are done (queueRedraw).
 	 */
 	public followNow(): void {
 		if (!this.followActive) return;
+		this.pageDriven = true;
+		this.runFollowFrame();
+	}
+
+	// Ask the session source for a target (playback/scrub), fall back to the live
+	// buffer sampled at (now - adaptive lag), and animate one frame toward it.
+	private runFollowFrame(): void {
 		const target =
 			(this.followSource ? this.followSource() : null) ??
 			this.engine.sampleAt(Date.now() - this.engine.lagMs);
