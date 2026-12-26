@@ -19,6 +19,7 @@
 	import { turboColor } from '$lib/utils/colormap';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { ViewportPriority } from '$lib/types/mapbox';
+	import { CoarseHold } from '$lib/utils/follow/coarseHold';
 	import { trackPoint, trackSample } from '$lib/utils/follow/trackMotion';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
@@ -69,6 +70,7 @@
 
 	let map: maplibregl.Map | null = null;
 	let viewportManager: ViewportManager | null = null;
+	let coarseHold: CoarseHold | null = null;
 	let positions = $state<Pos[]>([]);
 	// The overview skeleton — stable across viewport/playhead patch merges (only an
 	// overview load, live append, or tail sync replaces it). Trip-level summaries
@@ -702,10 +704,12 @@
 			// The camera moves in the callback that moves the marker.
 			if (followMode) viewportManager?.followNow();
 			loader.maybeAdvance(ts, mapZoom(), clock.speedMult);
+			coarseHold?.frame(followMode, clock, positions);
 		},
 		onEnd: () => {
 			playing = false;
 			scrubTs = null;
+			coarseHold?.stop();
 		}
 	});
 	// The clock runs at the speed the chip shows.
@@ -775,6 +779,7 @@
 			introTimer = null;
 		}
 		clock.pause();
+		coarseHold?.stop();
 		playing = false;
 	}
 
@@ -970,6 +975,7 @@
 	// ── Lifecycle ────────────────────────────────────────────────────────────────
 	function onMapReady(m: maplibregl.Map, container: HTMLDivElement): () => void {
 		map = m;
+		coarseHold = new CoarseHold(m);
 		// The shared camera authority. Gesture yield/resume and the double-click
 		// hard-disengage live in the VM; it reports the latter so the LIVE button
 		// reflects it.
@@ -998,6 +1004,8 @@
 			refineScheduler.cancel();
 			viewportManager?.destroy();
 			viewportManager = null;
+			coarseHold?.stop();
+			coarseHold = null;
 			map = null;
 			mapEl = null;
 		};
