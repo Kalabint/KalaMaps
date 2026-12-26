@@ -36,4 +36,9 @@ describe('buildTrackPointsConfig', () => {
 		expect(p.getFillColor(pt('s1', 7, 90))).toBe(a);
 		expect(p.getFillColor(pt('s1', 8))).toEqual([0, 0, 0, 0]);
 	});
+
+	it('marks its points as stacked, for the steeper fade', () => {
+		const config = buildTrackPointsConfig({ url: 'u', keys: new Set(), visible: true });
+		expect(config.stacked).toBe(true);
+	});
 });

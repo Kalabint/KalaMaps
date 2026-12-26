@@ -136,6 +136,8 @@ export function buildTrackPointsConfig(opts: {
 		id: 'device-tracks-mvt',
 		type: 'MVTLayer',
 		layerClass: FadeMVTLayer,
+		// The points lie on each other: DeckGLOverlay fades the layer on stackedAlpha.
+		stacked: true,
 		visible: visible && !!url,
 		props: {
 			data: url,

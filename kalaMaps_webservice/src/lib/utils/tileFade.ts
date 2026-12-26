@@ -6,9 +6,9 @@
  *  - TileFadeExtension: fragment alpha = (now - the frame after the load's first draw) / ms,
  *    times (gone - now) / ms for content that is leaving; one uniform per sublayer draw.
  *  - fadeOnTileLoad (MVTLayer onTileLoad): stamps every load, keeps what the tile replaces drawn
- *    underneath until the new content is opaque, then for its fade-out:
+ *    underneath until the newest content is opaque, then for its fade-out:
  *      zoom   -> visible placeholder tiles (ancestors / descendants) get heldUntil
- *      reload -> the header's previous sublayers are kept as tile.under until underUntil
+ *      reload -> the previous sublayers join tile.under, each entry with its own end (fade.gone)
  *  - FadeMVTLayer: draws the held placeholders and the under sublayers (filterSubLayer / renderLayers).
  *
  * deck.gl's tile and layer internals are not typed for these ad-hoc fields, so they are `any` here.
@@ -16,7 +16,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { LayerExtension } from '@deck.gl/core';
 import { MVTLayer } from '@deck.gl/geo-layers';
-import { FADE, fadeAlpha } from '$lib/utils/fade';
+import { FADE, fadeAlpha, stackedAlpha } from '$lib/utils/fade';
 /** Keep requesting frames this long after alpha hits 1, so the underlay's removal is drawn. */
 const TAIL_MS = 50;
 
@@ -50,11 +50,11 @@ export class TileFadeExtension extends LayerExtension {
 			const now = performance.now();
 			const age = fade.start ? now - fade.start : 0;
 			let moving = !fade.start || age < FADE.ms + TAIL_MS;
-			alpha = fadeAlpha(age);
+			alpha = stackedAlpha(fadeAlpha(age));
 			fade.settled = !moving;
 			if (fade.gone) {
 				// Leaving: full until FADE.ms before `gone`, then down to 0 at it.
-				alpha *= fadeAlpha(fade.gone - now);
+				alpha *= stackedAlpha(fadeAlpha(fade.gone - now));
 				moving ||= now > fade.gone - FADE.ms - TAIL_MS && now < fade.gone + TAIL_MS;
 			}
 			if (moving) this.setNeedsRedraw();
@@ -109,6 +109,30 @@ export function newFade(onStart?: (start: number) => void): Fade {
 /** Deadline for what a load holds before its first draw, in case it never draws. */
 const HOLD_CAP_MS = 5000;
 
+/** Replaced contents a tile holds; older ones fade out on their own, so fast loads pile up no buffers. */
+const MAX_UNDER = 3;
+
+/** Replaced sublayers, and the fade they draw with. */
+interface Under {
+	layers: any[];
+	fade: Fade;
+}
+
+/** Sets when a fade's content is gone, keeping an earlier end. */
+function leave(fade: Fade, until: number): void {
+	fade.gone = fade.gone ? Math.min(fade.gone, until) : until;
+}
+
+/** Keeps content until `until`; content on its way out turns round from the alpha it has. */
+function keep(fade: Fade, now: number, until: number): void {
+	if (fade.gone && fade.gone - now < FADE.ms) {
+		const alpha = fadeAlpha(now - fade.start) * fadeAlpha(fade.gone - now);
+		fade.start = now - alpha * FADE.ms;
+		fade.settled = false;
+	}
+	fade.gone = until;
+}
+
 /** Whether a loaded tile holds nothing to draw (no answer, no features), so no draw will start its fade. */
 function isEmpty(content: any): boolean {
 	if (!content) return true;
@@ -124,22 +148,27 @@ function isEmpty(content: any): boolean {
 export function fadeOnTileLoad(tile: any): void {
 	const now = performance.now();
 	const cap = now + HOLD_CAP_MS;
+	const empty = isEmpty(tile.content);
 	tile.gen = (tile.gen ?? 0) + 1;
-	// The fade the previous sublayers draw with: it takes their fade-out.
+	// reload: replaced content stays underneath, oldest first
+	const under: Under[] = (tile.under ?? []).filter((u: Under) => u.fade.gone > now);
+	// The fade the previous sublayers draw with. Without a start they show nothing yet.
 	const old: Fade | undefined = tile.fade;
-	if (tile.layers) {
-		// reload: old content stays underneath
-		tile.under = tile.layers;
-		tile.underUntil = cap;
-		if (old) old.gone = cap;
+	if (tile.layers && old?.start) {
+		old.gone = 0;
+		under.push({ layers: tile.layers, fade: old });
 	}
-	const held: any[] = [];
+	under.forEach((u, i) => {
+		// Nothing to wait for, or one too many: it goes from now.
+		if (empty || i < under.length - MAX_UNDER) leave(u.fade, now + FADE.ms);
+		else keep(u.fade, now, cap);
+	});
+	tile.under = under.length ? under : null;
+
+	// zoom: placeholders stay, those of a load this one supersedes included
+	const held = new Set<any>(tile.held?.filter((t: any) => t.heldUntil - FADE.ms > now));
 	const hold = (t: any) => {
-		// zoom: placeholders stay
-		if (t.isVisible) {
-			t.heldUntil = Math.max(t.heldUntil ?? 0, cap);
-			held.push(t);
-		}
+		if (t.isVisible) held.add(t);
 	};
 	for (let t = tile.parent; t; t = t.parent) hold(t);
 	const down = (t: any) =>
@@ -148,18 +177,22 @@ export function fadeOnTileLoad(tile: any): void {
 			down(c);
 		});
 	down(tile);
+	for (const t of held) t.heldUntil = Math.max(t.heldUntil ?? 0, cap);
+	tile.held = [...held];
+
 	// The new content is opaque FADE.ms after `start`; what it replaces then fades out.
 	const release = (start: number) => {
 		const until = start + 2 * FADE.ms;
-		if (tile.under) {
-			tile.underUntil = until;
-			if (old) old.gone = until;
-		}
+		for (const u of tile.under ?? []) leave(u.fade, until);
 		for (const t of held) t.heldUntil = until;
 	};
-	tile.fade = newFade(release);
+	const fade: Fade = newFade((start) => {
+		// A superseded load releases nothing.
+		if (tile.fade === fade) release(start);
+	});
+	tile.fade = fade;
 	// Nothing to draw, so nothing to wait for: what it replaces fades out from now.
-	if (isEmpty(tile.content)) release(now - FADE.ms);
+	if (empty) release(now - FADE.ms);
 }
 
 /** Whether `t` is an ancestor or a descendant of `tile`. */
@@ -196,7 +229,9 @@ function fadeCachedSwap(tiles: readonly any[]): void {
 		const held = leaving.filter((t) => related(tile, t));
 		if (!held.length) continue;
 		for (const t of held) t.heldUntil = Math.max(t.heldUntil ?? 0, cap);
+		tile.held = held;
 		fade.restart((start) => {
+			if (tile.fade !== fade) return;
 			for (const t of held) t.heldUntil = start + 2 * FADE.ms;
 		});
 	}
@@ -224,10 +259,20 @@ export class FadeMVTLayer extends MVTLayer<any> {
 		fadeCachedSwap(self.state.tileset.tiles);
 		const now = performance.now();
 		const under: any[] = [];
+		const { opacity, pickable } = self.props;
 		for (const tile of self.state.tileset.tiles) {
 			if (!tile.under) continue;
-			if (now < tile.underUntil) under.push(tile.under);
-			else tile.under = null;
+			const left: Under[] = tile.under.filter((u: Under) => now < u.fade.gone);
+			tile.under = left.length ? left : null;
+			for (const u of left) {
+				// Old instances: without the layer's current opacity they would stay full
+				// while it fades out.
+				const shown = u.layers[0]?.props;
+				if (shown && (shown.opacity !== opacity || shown.pickable !== pickable)) {
+					u.layers = u.layers.map((l) => l.clone({ opacity, pickable }));
+				}
+				under.push(u.layers);
+			}
 		}
 		if (under.length && !self.state.fadeTimer) {
 			// an update after the fade to release the old sublayers; armed again while some remain
@@ -240,12 +285,12 @@ export class FadeMVTLayer extends MVTLayer<any> {
 	}
 	override filterSubLayer(params: any): boolean {
 		const { tile, tileFade } = params.layer.props;
-		// Run before each draw of every sublayer: the clock is read only for a tile
-		// that has content underneath or is held.
-		// Content the tile has replaced, known by its fade no longer being the tile's own
+		// Run before each draw of every sublayer: the clock is read only for content
+		// that is underneath or held.
+		// Content the tile has replaced, known by its fade not being the tile's own
 		// (deck draws clones, so the instances in tile.under are not the ones asked about).
-		if (tile.under && tileFade !== tile.fade) {
-			return performance.now() < tile.underUntil && super.filterSubLayer(params);
+		if (tileFade && tileFade !== tile.fade) {
+			return performance.now() < tileFade.gone && super.filterSubLayer(params);
 		}
 		// A tile drawn only because it is held fades out towards heldUntil; one shown
 		// in its own right does not.

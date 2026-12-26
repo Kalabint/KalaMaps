@@ -6,7 +6,8 @@ import {
 	fadeAlpha,
 	fadePaint,
 	fadeTo,
-	layerScope
+	layerScope,
+	stackedAlpha
 } from '$lib/utils/fade';
 import { fakeMap } from './fakeMap';
 
@@ -15,6 +16,12 @@ describe('fade', () => {
 		expect(fadeAlpha(-5)).toBe(0);
 		expect(fadeAlpha(FADE.ms / 2)).toBe(0.5);
 		expect(fadeAlpha(FADE.ms * 3)).toBe(1);
+	});
+
+	it('ramps stacked points by a power, so a turned fade stays continuous', () => {
+		expect([stackedAlpha(0), stackedAlpha(1)]).toEqual([0, 1]);
+		expect(stackedAlpha(0.5)).toBe(0.25);
+		expect(stackedAlpha(0.8) * stackedAlpha(0.5)).toBeCloseTo(stackedAlpha(0.4));
 	});
 
 	it('hides a layer and sets how its opacity moves', () => {

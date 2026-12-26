@@ -6,7 +6,8 @@
 //   stay    covered before and after : must not blink (as track_fade.cjs)
 //   arrive  empty before, covered after: must fade in
 //   leave   covered before, empty after: must fade out, not vanish in one frame
-// The changes: a shorter date range and a longer one (the tiles reload), every
+// The changes: a shorter date range and a longer one (the tiles reload), a second
+// change while the first one's tiles still fade in, every
 // device but the first switched off and on again (the tiles reload), a zoom
 // across a tile level and back (another tile level is drawn), and every device
 // switched off (the whole layer goes). A change that moves no pixel into a class
@@ -34,7 +35,7 @@ const MAX_STEP = 0.34;
 /** In the page: white background under the cloud, a stepped clock, and a whole-view reader on every render. */
 function install() {
 	const m = window.__kalaMap;
-	const f = (window.__fadeOut = { frames: [], layer: [], on: false, hidden: false });
+	const f = (window.__fadeOut = { frames: [], on: false, hidden: false });
 	const real = performance.now.bind(performance);
 	let v = real();
 	performance.now = () => v;
@@ -62,11 +63,29 @@ function install() {
 		const cov = new Uint8Array(w * h);
 		for (let i = 0, j = 0; i < buf.length; i += 4, j++) cov[j] = 255 - Math.min(buf[i], buf[i + 1], buf[i + 2]);
 		f.frames.push(cov);
-		// The alpha deck hands the cloud's shader for its layer opacity (it applies a 1/2.2 gamma).
-		const deck = m._controls.find((c) => c._deck)?._deck;
-		const l = deck?.layerManager?.getLayers().find((x) => x.id === 'device-tracks-mvt');
-		f.layer.push(l ? l.props.opacity ** (1 / 2.2) : 0);
 	});
+}
+
+/** In the page: 7 days, then All again a few frames after its tiles are in, their fade still under way. */
+async function twice() {
+	const m = window.__kalaMap;
+	const deck = m._controls.find((c) => c._deck)._deck;
+	const tiles = () =>
+		deck.layerManager
+			.getLayers()
+			.find((x) => x.id === 'device-tracks-mvt')
+			.state.tileset.tiles.filter((t) => t.isVisible);
+	const press = (label) =>
+		[...document.querySelectorAll('.tr-dates .km-bar button')].find((b) => b.textContent.trim() === label).click();
+	const before = tiles().map((t) => [t, t.gen]);
+	press('7 days');
+	while (!before.every(([t, gen]) => t.gen > gen)) await new Promise((r) => setTimeout(r, 20));
+	for (let n = 0; n < 3; n++)
+		await new Promise((r) => {
+			m.once('render', r);
+			m.triggerRepaint();
+		});
+	press('All');
 }
 
 /** In the page: whether the cloud is loaded and no fade is under way (tileFade.ts, fade.ts). */
@@ -80,7 +99,7 @@ function settled() {
 	// 450: FADE.ms and tileFade.ts's tail. A tile without points draws nothing, so its fade never starts.
 	return set.tiles.every(
 		(t) =>
-			!(t.under && now < t.underUntil) &&
+			!t.under?.some((u) => now < u.fade.gone) &&
 			!(t.heldUntil > now) &&
 			(!t.isVisible || !t.content?.points?.positions?.value?.length || (t.fade?.start && now - t.fade.start > 450))
 	);
@@ -99,7 +118,6 @@ async function record(actionSrc, settledSrc) {
 	const done = new Function(`return (${settledSrc})`)();
 	let over = false;
 	f.frames = [];
-	f.layer = [];
 	f.on = true;
 	await new Function(`return (${actionSrc})`)()();
 	m.triggerRepaint();
@@ -124,14 +142,16 @@ async function record(actionSrc, settledSrc) {
 		else if (first[i] < OFF && last[i] > ON) cls.arrive.push(i);
 		else if (first[i] > ON && last[i] < OFF) cls.leave.push(i);
 	}
-	const out = { frames: f.frames.length, settled: over, layer: f.layer };
+	const out = { frames: f.frames.length, settled: over };
+	// The whole layer's fade is judged on all leaving pixels, the stacked ones included.
+	const whole = cls.leave;
 	// One point is drawn at 0.8, so where one point alone covers a pixel, its coverage
 	// follows the fade. Under stacked points it stays near full until the alpha is
 	// low: the steps are judged on the single points.
 	const SINGLE = 210;
 	const single = { arrive: cls.arrive.filter((i) => last[i] <= SINGLE), leave: cls.leave.filter((i) => first[i] <= SINGLE) };
 	for (const [name, idx] of Object.entries(single)) if (idx.length >= 40) cls[name] = idx;
-	for (const [name, idx] of Object.entries(cls)) {
+	for (const [name, idx] of Object.entries({ ...cls, whole })) {
 		out[name] = {
 			pixels: idx.length,
 			curve: f.frames.map((cov) => {
@@ -173,10 +193,7 @@ function judge(check, label, r, expect) {
 		check(up <= MAX_STEP, `${label}: what arrives fades in`, `largest step up in one frame ${up.toFixed(2)} of full; ${shape(arrive.curve, full)}`);
 	} else if (expect.includes('arrive')) console.log(`skip ${label}: what arrives fades in  (${arrive.pixels} arriving pixels)`);
 	if (leave.pixels >= MIN_PIXELS) {
-		// When the whole layer goes, its own alpha is judged: points stacked on a
-		// pixel keep it near full until that alpha is low, so coverage measures
-		// how dense the data is.
-		const curve = expect.includes('layer') ? r.layer : leave.curve;
+		const curve = expect.includes('layer') ? r.whole.curve : leave.curve;
 		const full = curve[0];
 		const down = -Math.min(...steps(curve)) / full;
 		check(down <= MAX_STEP, `${label}: what leaves fades out`, `largest step down in one frame ${down.toFixed(2)} of full; ${shape(curve, full)}`);
@@ -186,6 +203,15 @@ function judge(check, label, r, expect) {
 
 async function main({ page, check }) {
 	await page.setViewport(VIEW);
+	// No live feed: each position draws a frame, so while devices report the map never
+	// goes the second without one that record() waits for. The socket never opens.
+	await page.evaluateOnNewDocument(() => {
+		window.WebSocket = class extends EventTarget {
+			readyState = 0;
+			send() {}
+			close() {}
+		};
+	});
 	await page.goto(`${BASE}/api/devices`);
 	const devices = await api(page, '/api/devices');
 	const seeded = devices.some((d) => d.serverId === 'smoke');
@@ -211,6 +237,7 @@ async function main({ page, check }) {
 	// The tiles reload with fewer points, then with more.
 	judge(check, 'range All -> 7 days', await step(preset('7 days')), ['leave']);
 	judge(check, 'range 7 days -> All', await step(preset('All')), ['arrive']);
+	judge(check, 'range All -> 7 days -> All, the second a few frames after the tiles', await step(twice), []);
 	if (boxes > 1) {
 		judge(check, 'every device but the first off', await step(restOff), ['leave']);
 		judge(check, 'every device on again', await step(allOn), ['arrive']);

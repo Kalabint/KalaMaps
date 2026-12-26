@@ -200,7 +200,8 @@ async function cameraSettled(page) {
  * In the page: from now on every map render records, per watched layer, its
  * opacity as drawn: a style layer's evaluated `<type>-opacity` (MapLibre's
  * transition value, not its target), found as the first style layer whose id
- * starts with `style`, or a deck layer's `opacity` prop, by exact `deck` id;
+ * starts with `style`, or a deck layer's opacity by exact `deck` id (the alpha
+ * its shader gets: deck draws `opacity` ** (1 / 2.2));
  * null while it is not there. window.__trace = { t0, s: [[ms, {name: v}]] }.
  */
 function traceOpacity(watch) {
@@ -213,7 +214,7 @@ function traceOpacity(watch) {
 		}
 		const deck = m._controls.find((c) => c._deck)?._deck;
 		const l = deck?.props.layers.flat(Infinity).find((x) => x?.id === w.deck);
-		return l ? l.props.opacity : null;
+		return l ? l.props.opacity ** (1 / 2.2) : null;
 	};
 	if (window.__traceOff) window.__traceOff();
 	const on = () => {
