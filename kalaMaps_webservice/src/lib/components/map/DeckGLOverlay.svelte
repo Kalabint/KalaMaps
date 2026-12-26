@@ -74,6 +74,7 @@
 			})
 			.filter((layer): layer is Layer => layer !== null);
 		deckOverlay?.setProps({ layers });
+		takeOverLayers();
 		if (f.waiting && !beginQueued && map) {
 			// The frame that first draws them, then the one after: their fade starts there.
 			beginQueued = true;
@@ -86,6 +87,18 @@
 			);
 		}
 		if (f.running) schedule();
+	}
+	/**
+	 * deck.gl takes new layers over in its own animation frame only, so a map draw
+	 * before that would show the old ones: the playback marker a frame behind the
+	 * follow camera. It has no public call for this; where these internals are
+	 * missing, nothing happens (pinned by deckLayerTakeover.test.ts).
+	 */
+	function takeOverLayers(): void {
+		const overlay = deckOverlay as unknown as {
+			_deck?: { layerManager?: { updateLayers?: () => void } | null };
+		} | null;
+		overlay?._deck?.layerManager?.updateLayers?.();
 	}
 	function schedule(): void {
 		if (frame === null && deckOverlay) frame = requestAnimationFrame(() => draw());

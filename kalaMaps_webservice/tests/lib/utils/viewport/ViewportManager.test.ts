@@ -211,7 +211,7 @@ describe('ViewportManager Priority System', () => {
 		vi.useRealTimers();
 	});
 
-	it('followNow drives the camera from the source in the calling frame', () => {
+	it('followNow drives the camera from the source in the calling frame', async () => {
 		vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
 		vi.stubGlobal('cancelAnimationFrame', vi.fn());
 		const jumpTo = vi.fn();
@@ -227,11 +227,13 @@ describe('ViewportManager Priority System', () => {
 			viewportManager.followNow();
 			vi.advanceTimersByTime(100);
 		}
+		await Promise.resolve();
 		ts = 1000;
 		const drawn = mockMap.redraw.mock.calls.length;
 		viewportManager.followNow();
 		expect(jumpTo.mock.calls.at(-1)![0].center[0]).toBeCloseTo(0.001, 9);
-		// the map is drawn in the same call, with the camera just set
+		// drawn in the same browser frame: a microtask later, not another frame callback
+		await Promise.resolve();
 		expect(mockMap.redraw.mock.calls.length).toBe(drawn + 1);
 		viewportManager.endFollow();
 		const n = jumpTo.mock.calls.length;
@@ -588,12 +590,46 @@ describe('ViewportManager and a panel over the map', () => {
 		const drive = (view: object) =>
 			(vm as unknown as { driveFollow: (v: object) => void }).driveFollow(view);
 
-		beforeEach(() => {
+		beforeEach(async () => {
 			panelRight = 0;
 			at = { latitude: 0, longitude: 0.01, speed: 0 };
 			vm.beginFollow(() => at);
 			frames(15);
+			await Promise.resolve(); // the engage's redraw
 			vi.clearAllMocks();
+		});
+
+		it('draws after the page has moved its marker in the same callback', async () => {
+			const order: string[] = [];
+			map.jumpTo.mockImplementationOnce(() => order.push('camera'));
+			map.redraw.mockImplementationOnce(() => order.push('redraw'));
+			at = { ...at, longitude: at.longitude + PX };
+			// The page's state write queues Svelte's update before followNow runs.
+			queueMicrotask(() => order.push('marker'));
+			vm.followNow();
+			await Promise.resolve();
+			expect(order).toEqual(['camera', 'marker', 'redraw']);
+		});
+
+		it('draws once per callback however often the camera moved in it', async () => {
+			for (let i = 0; i < 3; i++) {
+				at = { ...at, longitude: at.longitude + PX };
+				frames(1);
+			}
+			expect(map.jumpTo).toHaveBeenCalledTimes(3);
+			await Promise.resolve();
+			expect(map.redraw).toHaveBeenCalledTimes(1);
+		});
+
+		it.each(['endFollow', 'destroy'] as const)('draws nothing after %s()', async (end) => {
+			at = { ...at, longitude: at.longitude + PX };
+			vm.followNow();
+			expect(map.jumpTo).toHaveBeenCalledTimes(1);
+			// the mocked stores hand out no unsubscribe functions
+			(vm as unknown as { unsubscribers: unknown[] }).unsubscribers = [];
+			vm[end]();
+			await Promise.resolve();
+			expect(map.redraw).not.toHaveBeenCalled();
 		});
 
 		it('a standing target makes no jumpTo, redraw, store or URL write', () => {
@@ -615,10 +651,11 @@ describe('ViewportManager and a panel over the map', () => {
 			expect(map.jumpTo.mock.calls.length).toBeLessThan(1000);
 		});
 
-		it('a moving target drives every frame', () => {
+		it('a moving target drives every frame', async () => {
 			for (let i = 0; i < 10; i++) {
 				at = { ...at, longitude: at.longitude + PX };
 				frames(1);
+				await Promise.resolve();
 			}
 			expect(map.jumpTo).toHaveBeenCalledTimes(10);
 			expect(map.redraw).toHaveBeenCalledTimes(10);

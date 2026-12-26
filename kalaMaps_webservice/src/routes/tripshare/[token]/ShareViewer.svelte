@@ -699,6 +699,8 @@
 			if (dragging) return;
 			scrubTs = ts;
 			if (followMode) for (let i = 0; i < crossed; i++) viewportManager?.noteInputFix();
+			// The camera moves in the callback that moves the marker.
+			if (followMode) viewportManager?.followNow();
 			loader.maybeAdvance(ts, mapZoom(), clock.speedMult);
 		},
 		onEnd: () => {
