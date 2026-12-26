@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import { linkedTrip, urlSlice } from '$lib/utils/urlState';
 
 // Single registry of statistics tools: the panel menu, the tool headers and
 // the /statistics last-tool redirect all read this list.
@@ -56,6 +57,19 @@ export function lastStatsTool(): string | null {
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Whether a tool page opens with the menu over it: only with no last tool, and
+ * not when the address asks for something to show (a device or drive the viewer
+ * may see, or the route source), which the sheet would cover.
+ */
+export function statsMenuOnArrival(
+	url: URL,
+	devices: readonly { serverId: string; id: number }[]
+): boolean {
+	if (lastStatsTool() !== null) return false;
+	return !linkedTrip(url, devices) && urlSlice('analysis').read(url).src !== 'route';
 }
 
 export function rememberStatsTool(href: string): void {

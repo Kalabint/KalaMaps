@@ -34,7 +34,7 @@
 	import { page } from '$app/stores';
 	import {
 		STATS_TOOLS,
-		lastStatsTool,
+		statsMenuOnArrival,
 		rememberStatsTool,
 		statsMenuRequest
 	} from '$lib/components/stats/tools';
@@ -137,7 +137,7 @@
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/live-delta')!;
 	let menuOpen = false;
 	if (browser) {
-		menuOpen = lastStatsTool() === null;
+		menuOpen = statsMenuOnArrival(get(page).url, data.authorizedDevices ?? []);
 		rememberStatsTool(TOOL.href);
 	}
 	$: if (browser && $statsMenuRequest > 0) {
