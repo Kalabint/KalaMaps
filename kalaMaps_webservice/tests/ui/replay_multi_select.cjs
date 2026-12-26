@@ -209,11 +209,8 @@ ui.run(
 				`${wall.toFixed(1)} s over ${((span.to - span.from) / 60000).toFixed(0)} min; at 60x it would take ${realAt60.toFixed(0)} s`
 			);
 			const lastTs = seen.length ? seen[seen.length - 1][1] : 0;
-			// The clock stops on the first frame past the last fix, so the time shown runs over the
-			// end by up to one frame at 60x: allow a frame of 1 s.
-			const over = lastTs - day.drives[0].endedAt;
 			check(
-				over > -5000 && over <= 60_000 && !(await page.$('.play-btn.playing')),
+				Math.abs(lastTs - day.drives[0].endedAt) < 5000 && !(await page.$('.play-btn.playing')),
 				'Play reaches the end of the newest marked drive',
 				new Date(lastTs).toISOString()
 			);

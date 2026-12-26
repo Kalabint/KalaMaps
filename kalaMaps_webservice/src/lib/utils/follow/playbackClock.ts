@@ -101,7 +101,11 @@ export class PlaybackClock {
 				// the larger so a gap caps at GAP_MAX_WALL_MS without slowing playback.
 				if (seg > GAP_MIN_MS) mult = Math.max(mult, seg / GAP_MAX_WALL_MS);
 			}
-			this.playheadTs += (now - this.lastTickAt) * mult;
+			// Held at the last fix: a long frame would show time the track does not have.
+			this.playheadTs = Math.min(
+				this.playheadTs + (now - this.lastTickAt) * mult,
+				positions[positions.length - 1].ts
+			);
 			let crossed = 0;
 			while (this.index < positions.length - 1 && positions[this.index + 1].ts <= this.playheadTs) {
 				this.index++;
