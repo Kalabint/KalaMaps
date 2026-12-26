@@ -34,7 +34,7 @@ const MAX_STEP = 0.34;
 /** In the page: white background under the cloud, a stepped clock, and a whole-view reader on every render. */
 function install() {
 	const m = window.__kalaMap;
-	const f = (window.__fadeOut = { frames: [], on: false, hidden: false });
+	const f = (window.__fadeOut = { frames: [], layer: [], on: false, hidden: false });
 	const real = performance.now.bind(performance);
 	let v = real();
 	performance.now = () => v;
@@ -62,32 +62,56 @@ function install() {
 		const cov = new Uint8Array(w * h);
 		for (let i = 0, j = 0; i < buf.length; i += 4, j++) cov[j] = 255 - Math.min(buf[i], buf[i + 1], buf[i + 2]);
 		f.frames.push(cov);
+		// The alpha deck hands the cloud's shader for its layer opacity (it applies a 1/2.2 gamma).
+		const deck = m._controls.find((c) => c._deck)?._deck;
+		const l = deck?.layerManager?.getLayers().find((x) => x.id === 'device-tracks-mvt');
+		f.layer.push(l ? l.props.opacity ** (1 / 2.2) : 0);
 	});
 }
 
+/** In the page: whether the cloud is loaded and no fade is under way (tileFade.ts, fade.ts). */
+function settled() {
+	const deck = window.__kalaMap._controls.find((c) => c._deck)._deck;
+	const l = deck.layerManager.getLayers().find((x) => x.id === 'device-tracks-mvt');
+	if (!l) return true;
+	const set = l.state?.tileset;
+	if (!set?.isLoaded || l.props.opacity < 1) return false;
+	const now = performance.now();
+	// 450: FADE.ms and tileFade.ts's tail. A tile without points draws nothing, so its fade never starts.
+	return set.tiles.every(
+		(t) =>
+			!(t.under && now < t.underUntil) &&
+			!(t.heldUntil > now) &&
+			(!t.isVisible || !t.content?.points?.positions?.value?.length || (t.fade?.start && now - t.fade.start > 450))
+	);
+}
+
 /**
- * In the page: runs `action`, records every frame until the cloud is loaded and
+ * In the page: runs `action`, records every frame until the cloud has settled and
  * no frame has been drawn for a second, then sorts the pixels by the first and
  * the last frame and returns each class's size and its mean coverage per frame.
+ * The end is the cloud's state, not a time: a change is some 50 frames, and a
+ * loaded machine takes seconds for one.
  */
-async function record(actionSrc) {
+async function record(actionSrc, settledSrc) {
 	const f = window.__fadeOut;
 	const m = window.__kalaMap;
-	const deck = m._controls.find((c) => c._deck)._deck;
+	const done = new Function(`return (${settledSrc})`)();
+	let over = false;
 	f.frames = [];
+	f.layer = [];
 	f.on = true;
 	await new Function(`return (${actionSrc})`)()();
 	m.triggerRepaint();
 	const t0 = Date.now();
-	for (let n = -1, since = t0; Date.now() - t0 < 40000; ) {
+	// The cap is for a cloud that never settles, which fails the change.
+	for (let n = -1, since = t0; !over && Date.now() - t0 < 300000; ) {
 		await new Promise((r) => setTimeout(r, 100));
 		if (f.frames.length !== n) {
 			n = f.frames.length;
 			since = Date.now();
 		}
-		const l = deck.layerManager.getLayers().find((x) => x.id === 'device-tracks-mvt');
-		const loaded = !l || l.state?.tileset?.isLoaded;
-		if (loaded && Date.now() - t0 > 2500 && Date.now() - since > 1000) break;
+		over = Date.now() - t0 > 2500 && Date.now() - since > 1000 && done();
 	}
 	f.on = false;
 	const first = f.frames[0];
@@ -100,7 +124,13 @@ async function record(actionSrc) {
 		else if (first[i] < OFF && last[i] > ON) cls.arrive.push(i);
 		else if (first[i] > ON && last[i] < OFF) cls.leave.push(i);
 	}
-	const out = { frames: f.frames.length };
+	const out = { frames: f.frames.length, settled: over, layer: f.layer };
+	// One point is drawn at 0.8, so where one point alone covers a pixel, its coverage
+	// follows the fade. Under stacked points it stays near full until the alpha is
+	// low: the steps are judged on the single points.
+	const SINGLE = 210;
+	const single = { arrive: cls.arrive.filter((i) => last[i] <= SINGLE), leave: cls.leave.filter((i) => first[i] <= SINGLE) };
+	for (const [name, idx] of Object.entries(single)) if (idx.length >= 40) cls[name] = idx;
 	for (const [name, idx] of Object.entries(cls)) {
 		out[name] = {
 			pixels: idx.length,
@@ -129,6 +159,7 @@ function shape(curve, full) {
 /** The checks on one recorded change. `expect` names the classes the change is made for. */
 function judge(check, label, r, expect) {
 	const { stay, arrive, leave } = r;
+	check(r.settled, `${label}: the cloud settles`);
 	console.log(`${label}: ${r.frames} frames; pixels staying ${stay.pixels}, arriving ${arrive.pixels}, leaving ${leave.pixels}`);
 	const steps = (c) => c.slice(1).map((v, i) => v - c[i]);
 	if (stay.pixels >= MIN_PIXELS) {
@@ -142,9 +173,13 @@ function judge(check, label, r, expect) {
 		check(up <= MAX_STEP, `${label}: what arrives fades in`, `largest step up in one frame ${up.toFixed(2)} of full; ${shape(arrive.curve, full)}`);
 	} else if (expect.includes('arrive')) console.log(`skip ${label}: what arrives fades in  (${arrive.pixels} arriving pixels)`);
 	if (leave.pixels >= MIN_PIXELS) {
-		const full = leave.curve[0];
-		const down = -Math.min(...steps(leave.curve)) / full;
-		check(down <= MAX_STEP, `${label}: what leaves fades out`, `largest step down in one frame ${down.toFixed(2)} of full; ${shape(leave.curve, full)}`);
+		// When the whole layer goes, its own alpha is judged: points stacked on a
+		// pixel keep it near full until that alpha is low, so coverage measures
+		// how dense the data is.
+		const curve = expect.includes('layer') ? r.layer : leave.curve;
+		const full = curve[0];
+		const down = -Math.min(...steps(curve)) / full;
+		check(down <= MAX_STEP, `${label}: what leaves fades out`, `largest step down in one frame ${down.toFixed(2)} of full; ${shape(curve, full)}`);
 	} else if (expect.includes('must leave')) check(false, `${label}: the points leave`, `${leave.pixels} leaving pixels`);
 	else if (expect.includes('leave')) console.log(`skip ${label}: what leaves fades out  (${leave.pixels} leaving pixels)`);
 }
@@ -169,32 +204,34 @@ async function main({ page, check }) {
 	await page.waitForSelector('.tr-dates .km-bar button');
 	const preset = (label) => `() => [...document.querySelectorAll('.tr-dates .km-bar button')].find((b) => b.textContent.trim() === '${label}').click()`;
 	await page.evaluate(install);
-	await page.evaluate(record, preset('All'));
+	const step = (action) => page.evaluate(`(${record})(${JSON.stringify(String(action))}, ${JSON.stringify(String(settled))})`);
+	await step(preset('All'));
 	const boxes = await page.evaluate(() => document.querySelectorAll('.device-item input[type="checkbox"]').length);
 
 	// The tiles reload with fewer points, then with more.
-	judge(check, 'range All -> 7 days', await page.evaluate(record, preset('7 days')), ['leave']);
-	judge(check, 'range 7 days -> All', await page.evaluate(record, preset('All')), ['arrive']);
+	judge(check, 'range All -> 7 days', await step(preset('7 days')), ['leave']);
+	judge(check, 'range 7 days -> All', await step(preset('All')), ['arrive']);
 	if (boxes > 1) {
-		judge(check, 'every device but the first off', await page.evaluate(record, restOff), ['leave']);
-		judge(check, 'every device on again', await page.evaluate(record, allOn), ['arrive']);
+		judge(check, 'every device but the first off', await step(restOff), ['leave']);
+		judge(check, 'every device on again', await step(allOn), ['arrive']);
 	} else console.log('skip every device but the first off and on again  (one device in the list)');
 
 	// Another tile level: the level shown stays drawn until the new one is opaque, then goes.
 	const zoom = (by) => `() => window.__kalaMap.jumpTo({ zoom: window.__kalaMap.getZoom() + ${by} })`;
-	judge(check, 'zoom out one level', await page.evaluate(record, zoom(-1)), []);
-	judge(check, 'zoom in two levels', await page.evaluate(record, zoom(2)), []);
-	judge(check, 'zoom out one level, to the first one (cached)', await page.evaluate(record, zoom(-1)), []);
+	judge(check, 'zoom out one level', await step(zoom(-1)), []);
+	judge(check, 'zoom in two levels', await step(zoom(2)), []);
+	judge(check, 'zoom out one level, to the first one (cached)', await step(zoom(-1)), []);
 
 	// Tiles that come back empty: no new content is drawn, so the old points must go on their own.
 	if (seeded) {
-		await page.evaluate(record, `() => window.__kalaMap.jumpTo(${JSON.stringify(SEED_OLD_ONLY)})`);
-		judge(check, 'range All -> 7 days over the older track alone (the tiles empty)', await page.evaluate(record, preset('7 days')), ['must leave']);
-		await page.evaluate(record, preset('All'));
+		await step(`() => window.__kalaMap.jumpTo(${JSON.stringify(SEED_OLD_ONLY)})`);
+		judge(check, 'range All -> 7 days over the older track alone (the tiles empty)', await step(preset('7 days')), ['must leave']);
+		await step(preset('All'));
 	}
 
 	// Every device off: the layer itself goes (fade.ts deckFader).
-	judge(check, 'every device off', await page.evaluate(record, allOff), ['leave']);
+	judge(check, 'every device off', await step(allOff), ['leave', 'layer']);
 }
 
-run(main, { viewport: VIEW });
+// Some ten minutes on a loaded machine, and the tiles need the session to the end.
+run(main, { viewport: VIEW, sessionMinutes: 60 });
