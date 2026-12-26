@@ -93,10 +93,11 @@ async function pinchCheck(page, tag, check) {
 		const [a, b] = v.split(',').map(Number);
 		return { a, b, w: b - a };
 	};
-	const touch = (type, xs) =>
+	const touch = (type, xs, timestamp) =>
 		cdp.send('Input.dispatchTouchEvent', {
 			type,
-			touchPoints: xs.map((x, id) => ({ x, y, id }))
+			touchPoints: xs.map((x, id) => ({ x, y, id })),
+			timestamp
 		});
 	const spread = async (from, to) => {
 		await touch('touchStart', [mid - from, mid + from]);
@@ -128,13 +129,16 @@ async function pinchCheck(page, tag, check) {
 		void centre;
 	}
 	await spread(20, 80);
-	const tap = async () => {
-		await touch('touchStart', [mid]);
-		await touch('touchEnd', []);
-		await ui.sleep(60);
-	};
-	await tap();
-	await tap();
+	// The page takes two taps within 300 ms of their event times. Stamped here: a
+	// loaded renderer acknowledges each CDP event too late to pace them by waiting.
+	const t0 = Date.now() / 1000;
+	for (const [type, at] of [
+		['touchStart', 0],
+		['touchEnd', 0.04],
+		['touchStart', 0.1],
+		['touchEnd', 0.14]
+	])
+		await touch(type, type === 'touchEnd' ? [] : [mid], t0 + at);
 	await ui.sleep(300);
 	check(!(await span()), `${tag}: a double tap shows the whole route again`);
 	await cdp.detach();
@@ -377,11 +381,34 @@ ui.run(async ({ page, check, base, token }) => {
 				const dockTop = await page.evaluate(
 					() => document.querySelector('.map-dock').getBoundingClientRect().top
 				);
-				const x0 = r.left + r.width * 0.7;
-				const y0 = r.top + (Math.min(r.bottom, dockTop) - r.top) * 0.4;
+				// Bare map at both ends: a live device's marker keeps a press to itself, and
+				// a release outside the map leaves the drag running. Where the markers lie
+				// changes from run to run.
+				const [dx, dy] = [-150, 80];
+				const bare = await page.evaluate(
+					(r, bottom, dx, dy) => {
+						const map = (x, y) =>
+							!!document.elementFromPoint(x, y)?.matches('canvas.maplibregl-canvas');
+						for (const fy of [0.4, 0.3, 0.5, 0.2, 0.1])
+							for (const fx of [0.7, 0.6, 0.8, 0.5]) {
+								const x = r.left + r.width * fx;
+								const y = r.top + (bottom - r.top) * fy;
+								if (map(x, y) && map(x + dx, y + dy)) return { x, y };
+							}
+						return null;
+					},
+					r,
+					Math.min(r.bottom, dockTop),
+					dx,
+					dy
+				);
+				if (!check(!!bare, `${tag}: a bare map spot to drag from`, bare ? `${Math.round(bare.x)},${Math.round(bare.y)}` : ''))
+					continue;
+				const { x: x0, y: y0 } = bare;
 				await page.mouse.move(x0, y0);
 				await page.mouse.down();
-				for (let i = 1; i <= 10; i++) await page.mouse.move(x0 - 15 * i, y0 + 8 * i);
+				for (let i = 1; i <= 10; i++)
+					await page.mouse.move(x0 + (dx * i) / 10, y0 + (dy * i) / 10);
 				await page.mouse.up();
 				await ui.cameraSettled(page);
 				const left = await screenOf(page, p);
