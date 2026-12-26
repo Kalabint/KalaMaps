@@ -13,6 +13,7 @@
 	import { isMobile } from '$lib/stores/ui';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
+	import { CoarseHold } from '$lib/utils/follow/coarseHold';
 	import { trackPoint, trackSample } from '$lib/utils/follow/trackMotion';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import {
@@ -614,9 +615,11 @@
 			// The camera moves in the callback that moves the marker.
 			if (followMode) viewportManager?.followNow();
 			loader.maybeAdvance(ts, mapZoom(), clock.speedMult);
+			coarseHold?.frame(followMode, clock, positions);
 		},
 		onEnd: () => {
 			playing = false;
+			coarseHold?.stop();
 		}
 	});
 	$: clock.speedMult = speedMult;
@@ -656,6 +659,7 @@
 
 	function stopPlay() {
 		clock.pause();
+		coarseHold?.stop();
 		playing = false;
 	}
 
@@ -671,6 +675,7 @@
 	// marker's own position.
 	let followMode = false;
 	let viewportManager: ViewportManager | null = null;
+	let coarseHold: CoarseHold | null = null;
 
 	function enableFollow() {
 		followMode = true;
@@ -862,6 +867,7 @@
 
 	function setupMap(m: maplibregl.Map): () => void {
 		map = m;
+		coarseHold = new CoarseHold(m);
 		viewportManager = new ViewportManager(m, initialViewState, {
 			engageZoomMin: 15,
 			onFollowDisengage: () => (followMode = false)
@@ -883,6 +889,8 @@
 			refineScheduler.cancel();
 			viewportManager?.destroy();
 			viewportManager = null;
+			coarseHold?.stop();
+			coarseHold = null;
 			map = null;
 		};
 	}

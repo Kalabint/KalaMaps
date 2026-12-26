@@ -16,6 +16,13 @@ export interface PlayableFix {
 	ts: number;
 }
 
+/** Track ms per wall ms while the playhead is in a segment `segMs` long. */
+export function playbackRate(segMs: number, speedMult: number, skipGaps: boolean): number {
+	// The multiplier that covers the segment within the budget is segMs / budget; take the
+	// larger so a gap caps at GAP_MAX_WALL_MS without slowing playback.
+	return skipGaps && segMs > GAP_MIN_MS ? Math.max(speedMult, segMs / GAP_MAX_WALL_MS) : speedMult;
+}
+
 export class PlaybackClock {
 	playing = false;
 	playheadTs = 0;
@@ -93,14 +100,10 @@ export class PlaybackClock {
 			if (this.index >= positions.length || positions[this.index].ts > this.playheadTs) {
 				this.index = this.alignIndex(this.playheadTs);
 			}
-			let mult = this.speedMult;
 			const next = positions[this.index + 1];
-			if (this.skipGaps && next) {
-				const seg = next.ts - positions[this.index].ts;
-				// The multiplier that covers `seg` within the budget is seg / budget; take
-				// the larger so a gap caps at GAP_MAX_WALL_MS without slowing playback.
-				if (seg > GAP_MIN_MS) mult = Math.max(mult, seg / GAP_MAX_WALL_MS);
-			}
+			const mult = next
+				? playbackRate(next.ts - positions[this.index].ts, this.speedMult, this.skipGaps)
+				: this.speedMult;
 			// Held at the last fix: a long frame would show time the track does not have.
 			this.playheadTs = Math.min(
 				this.playheadTs + (now - this.lastTickAt) * mult,
