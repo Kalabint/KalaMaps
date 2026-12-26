@@ -150,6 +150,7 @@ export class ViewportManager {
 	private headingSpring = new HeadingSpring(); // smooths the camera bearing toward the target heading
 	private recenter = new CameraRecenter(); // eased catch-up onto the target on engage/resume
 	private lastFollowMs = 0;
+	private redrawQueued = false; // see queueRedraw
 	private aheadRequested = false; // see lookAhead
 	private focusYNow = 0.5; // target's screen height as a fraction of the canvas from the top, eased
 	private holdY = 0.5; // wanted, see followY
@@ -284,6 +285,7 @@ export class ViewportManager {
 			cancelAnimationFrame(this.followRaf);
 			this.followRaf = null;
 		}
+		this.redrawQueued = false;
 		const wasActive = this.followActive;
 		this.followActive = false;
 		this.followSource = null;
@@ -343,8 +345,10 @@ export class ViewportManager {
 
 	/**
 	 * Run one follow frame now. A playback page calls it from its clock's frame
-	 * callback, so the camera and the marker are set from the same playhead in the
-	 * same callback, whatever order the animation-frame callbacks run in.
+	 * callback, after setting the playhead, so the camera and the marker come from
+	 * the same playhead in the same callback, whatever order the animation-frame
+	 * callbacks run in. The map is drawn once that callback's page updates are done
+	 * (queueRedraw).
 	 */
 	public followNow(): void {
 		if (!this.followActive) return;
@@ -594,16 +598,29 @@ export class ViewportManager {
 				...(viewState.bearing !== undefined ? { bearing: next.bearing } : {}),
 				...(viewState.zoom !== undefined ? { zoom: next.zoom } : {})
 			});
-			// Draw this camera now, in the frame that moves the DOM markers to it. Left to
-			// the map's own frame callback, the canvas came one frame later: that
-			// callback is queued ahead of this loop's, so it drew the previous camera
-			// and the markers twitched against the map with every uneven frame.
-			this.map.redraw();
+			this.queueRedraw();
 		}
 		this.isUpdatingFromManager = true;
 		viewStateStore.set(next);
 		this.isUpdatingFromManager = false;
 		if (browser) updateURL(next);
+	}
+
+	/**
+	 * Draw the moved camera in the browser frame that moved it: DOM markers follow
+	 * jumpTo at once, and left to the map's own frame callback, which is queued ahead
+	 * of the follow's, the canvas would show them over the previous camera. Drawn in
+	 * a microtask, not at once: a playback page's marker is a deck.gl layer, which
+	 * Svelte hands over in a microtask of the same callback, queued before this one.
+	 */
+	private queueRedraw(): void {
+		if (this.redrawQueued) return;
+		this.redrawQueued = true;
+		queueMicrotask(() => {
+			if (!this.redrawQueued) return; // the follow ended meanwhile
+			this.redrawQueued = false;
+			this.map.redraw();
+		});
 	}
 
 	/**

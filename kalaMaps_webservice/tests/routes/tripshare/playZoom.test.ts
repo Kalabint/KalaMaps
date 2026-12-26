@@ -11,6 +11,7 @@ const camera = vi.hoisted(() => ({
 	followZoom: 0,
 	beginFollow: [] as (number | undefined)[],
 	zoomFollow: [] as number[],
+	followNow: 0,
 	gesture: () => {}
 }));
 vi.mock('$lib/utils/viewport/ViewportManager', () => ({
@@ -32,6 +33,9 @@ vi.mock('$lib/utils/viewport/ViewportManager', () => ({
 		endFollow() {}
 		pushFix() {}
 		noteInputFix() {}
+		followNow() {
+			camera.followNow++;
+		}
 		destroy() {}
 	}
 }));
@@ -122,5 +126,47 @@ describe('Tripshare play zoom', () => {
 		await fireEvent.click(follow); // on, paused
 
 		expect(camera.beginFollow).toEqual([zoomAt(10), zoomAt(60), undefined]);
+	});
+});
+
+describe('Tripshare play frames', () => {
+	let frames: FrameRequestCallback[] = [];
+	beforeEach(() => {
+		frames = [];
+		camera.followNow = 0;
+		vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+		vi.stubGlobal('cancelAnimationFrame', () => {});
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => Response.json({ positions, metadata: { detail: 'full' } }))
+		);
+		vi.stubGlobal(
+			'WebSocket',
+			class {
+				close() {}
+			}
+		);
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	let now = 0;
+	const frame = () => {
+		now += 100;
+		for (const cb of frames.splice(0)) cb(now);
+	};
+
+	it('moves the camera in the frame that moves the marker, while following only', async () => {
+		render(ShareViewer, { data: data as never });
+		const play = await waitFor(() => screen.getByRole('button', { name: 'Abspielen' }));
+		camera.gesture(); // play engages the follow without the intro
+		await fireEvent.click(play);
+
+		frame(); // the clock's first frame only notes the time
+		frame();
+		expect(camera.followNow).toBe(1);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Kamera folgt dem Gerät' }));
+		frame();
+		expect(camera.followNow).toBe(1);
 	});
 });
