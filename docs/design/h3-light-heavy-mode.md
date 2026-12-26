@@ -92,7 +92,16 @@ source-selection matrix is in [Data Flow](../dataflow.html#h3-cells-endpoint).
 ## Switch (`do_mode_switch`, ingestor.py)
 
 The cursor IS the ingest progress and the agg tables are additive; the two
-must always move together, which shapes both directions:
+must always move together, which shapes both directions.
+
+The mode the stored statistics were built with is the comment on `km_h3_stats`
+(`mode heavy`): a `TRUNCATE` leaves it, a `pg_dump` carries it, and the switch
+writes it in its own transaction. The setting is compared with this mark, at
+start too, so a switch made while the ingestor was down is carried out and a
+restart without one empties nothing. A database without the mark is judged by
+its content and then marked: a row in `km_h3_stats` means heavy, else a row in
+`km_h3_agg` means light, else the setting applies. An unknown value in the
+setting or the mark never causes a truncate.
 
 - **heavy → light**: `TRUNCATE km_h3_stats` only. `km_h3_agg` + rollups stay
   current (heavy always derives them), and the cursors MUST stay; clearing a
