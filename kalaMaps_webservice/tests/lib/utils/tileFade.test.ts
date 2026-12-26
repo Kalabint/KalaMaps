@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MVTLayer } from '@deck.gl/geo-layers';
-import { FadeMVTLayer, TileFadeExtension, newFade, type Fade } from '$lib/utils/tileFade';
+import {
+	FadeMVTLayer,
+	TileFadeExtension,
+	fadeOnTileLoad,
+	newFade,
+	type Fade
+} from '$lib/utils/tileFade';
 import { FADE } from '$lib/utils/fade';
 
 let now = 0;
@@ -146,10 +152,10 @@ describe('FadeMVTLayer.filterSubLayer', () => {
 		expect(reads).not.toHaveBeenCalled();
 	});
 
-	it('draws content underneath until underUntil, only where the tile is in view', () => {
+	it('draws content underneath until it is gone, only where the tile is in view', () => {
 		const old = settled();
-		const fade = newFade();
-		const tile = { fade, under: [], underUntil: now + FADE.ms };
+		old.gone = now + FADE.ms;
+		const tile = { fade: newFade() };
 		expect(drawn(tile, old)).toBe(true);
 		visible = false;
 		expect(drawn(tile, old)).toBe(false);
@@ -157,6 +163,199 @@ describe('FadeMVTLayer.filterSubLayer', () => {
 		now += FADE.ms;
 		expect(drawn(tile, old)).toBe(false);
 		// The tile's own content is not content underneath.
-		expect(drawn(tile, fade)).toBe(true);
+		expect(drawn(tile, tile.fade)).toBe(true);
+	});
+});
+
+interface Sub {
+	name: string;
+	props: { tile: Tile; tileFade: Fade; opacity: number; pickable: boolean };
+	clone: (p: object) => Sub;
+}
+interface Tile {
+	parent: Tile | null;
+	children: Tile[];
+	content: unknown;
+	isVisible: boolean;
+	heldUntil?: number;
+	fade?: Fade;
+	layers?: Sub[] | null;
+	under?: unknown;
+}
+
+const FULL = { points: { positions: { value: [1, 2] } } };
+const EMPTY = { points: { positions: { value: [] } } };
+/** A frame of the stepped clock. */
+const FRAME = 1000 / 60;
+
+/** Loads on one tile as deck runs them, and what is drawn of them. */
+describe('FadeMVTLayer loads over loads', () => {
+	let layer: { opacity: number; pickable: boolean };
+	beforeEach(() => {
+		layer = { opacity: 1, pickable: true };
+		vi.spyOn(MVTLayer.prototype, 'filterSubLayer').mockImplementation(
+			(p: unknown) => (p as { layer: Sub }).layer.props.tile.isVisible
+		);
+		vi.spyOn(MVTLayer.prototype, 'renderLayers').mockImplementation(() => []);
+	});
+
+	const newTile = (parent: Tile | null = null): Tile => {
+		const t: Tile = { parent, children: [], content: FULL, isVisible: true };
+		parent?.children.push(t);
+		return t;
+	};
+	const sub = (name: string, props: Sub['props']): Sub => ({
+		name,
+		props,
+		clone: (p) => sub(name, { ...props, ...p })
+	});
+	/** The load's onTileLoad, then the sublayers deck renders for it. */
+	const load = (tile: Tile, name: string, content: unknown = FULL) => {
+		tile.content = content;
+		fadeOnTileLoad(tile);
+		tile.layers = [sub(name, { tile, tileFade: tile.fade!, ...layer })];
+	};
+	const underneath = (tile: Tile): Sub[] => {
+		const self = {
+			props: layer,
+			state: { tileset: { tiles: [tile] }, fadeTimer: 1 },
+			setNeedsUpdate: () => {}
+		};
+		const [under] = FadeMVTLayer.prototype.renderLayers.call(self as never) as unknown[][];
+		return under.flat(2) as Sub[];
+	};
+	/** `ms` later one frame is drawn: each drawn content's alpha, by name. */
+	const frame = (tile: Tile, ms = 0): Record<string, number> => {
+		now += ms;
+		const out: Record<string, number> = {};
+		for (const l of [...underneath(tile), ...(tile.layers ?? [])]) {
+			const self = {} as never;
+			if (!FadeMVTLayer.prototype.filterSubLayer.call(self, { layer: l } as never)) continue;
+			out[l.name] = Math.round(draw(l.props.tileFade).alpha * 1000) / 1000;
+		}
+		nextFrame();
+		return out;
+	};
+	/** A tile showing `name` in full. */
+	const showing = (name: string, tile = newTile()) => {
+		load(tile, name);
+		frame(tile);
+		frame(tile, FADE.ms + 100);
+		return tile;
+	};
+	const ramp = (a: number) => Math.round(a * 1000) / 1000;
+
+	it('keeps the old content under a second load two frames after the first', () => {
+		const tile = showing('A');
+		load(tile, 'B');
+		frame(tile);
+		frame(tile, 2 * FRAME);
+		load(tile, 'C');
+		expect(frame(tile)).toEqual({ A: 1, B: ramp((2 * FRAME) / FADE.ms), C: 0 });
+	});
+
+	it('holds all of it until the newest content is opaque; a superseded load goes on fading in', () => {
+		const tile = showing('A');
+		load(tile, 'B');
+		frame(tile);
+		frame(tile, FADE.ms / 2);
+		load(tile, 'C');
+		expect(frame(tile)).toEqual({ A: 1, B: ramp(0.5), C: 0 });
+		expect(frame(tile, FADE.ms / 2)).toEqual({ A: 1, B: 1, C: ramp(0.5) });
+		expect(frame(tile, FADE.ms / 2)).toEqual({ A: 1, B: 1, C: 1 });
+		expect(frame(tile, FADE.ms / 2)).toEqual({ A: ramp(0.5), B: ramp(0.5), C: 1 });
+		expect(frame(tile, FADE.ms / 2)).toEqual({ C: 1 });
+		expect(tile.under).toBeNull();
+	});
+
+	it('turns content on its way out round from the alpha it has', () => {
+		const tile = showing('A');
+		load(tile, 'B');
+		frame(tile);
+		frame(tile, FADE.ms);
+		expect(frame(tile, 0.75 * FADE.ms)).toEqual({ A: ramp(0.25), B: 1 });
+		load(tile, 'C');
+		expect(frame(tile)).toEqual({ A: ramp(0.25), B: 1, C: 0 });
+		expect(frame(tile, FADE.ms / 4)).toEqual({ A: ramp(0.5), B: 1, C: ramp(0.25) });
+	});
+
+	it('does not keep a load that was never drawn', () => {
+		const tile = showing('A');
+		load(tile, 'B');
+		load(tile, 'C');
+		expect(underneath(tile).map((l) => l.name)).toEqual(['A']);
+		expect(frame(tile)).toEqual({ A: 1, C: 0 });
+	});
+
+	it('lets a superseded load that starts late release nothing', () => {
+		const parent = showing('P');
+		const tile = newTile(parent);
+		showing('A', tile);
+		load(tile, 'B');
+		const cap = parent.heldUntil!;
+		draw(tile.fade!); // drawn, its start still queued
+		load(tile, 'C');
+		nextFrame();
+		expect(parent.heldUntil).toBeGreaterThanOrEqual(cap);
+		now += 3 * FADE.ms;
+		expect(frame(tile)).toEqual({ A: 1, C: 0 });
+	});
+
+	it('takes over the placeholders a superseded load holds', () => {
+		const parent = newTile();
+		const tile = newTile(parent);
+		load(tile, 'B');
+		parent.isVisible = false; // only the hold draws it from here
+		load(tile, 'C');
+		// Only the newest load draws.
+		draw(tile.fade!);
+		nextFrame();
+		expect(parent.heldUntil).toBe(now + 2 * FADE.ms);
+	});
+
+	it('bounds what it holds, and nothing leaves in one frame', () => {
+		const tile = showing('A');
+		let before: Record<string, number> = frame(tile);
+		let most = 0;
+		for (let n = 0; n < 120; n++) {
+			if (n % 3 === 0 && n < 45) load(tile, `L${n}`);
+			const seen = frame(tile, FRAME);
+			for (const [name, a] of Object.entries(before)) {
+				expect(a - (seen[name] ?? 0), `${name} at frame ${n}`).toBeLessThan(0.15);
+			}
+			// One load every third frame: at most eight are fading out at once.
+			most = Math.max(most, underneath(tile).length);
+			before = seen;
+		}
+		expect(most).toBeLessThanOrEqual(3 + 8);
+		expect(Object.keys(before)).toEqual(['L42']);
+		// Loads far apart in time are held, no more than the three.
+		for (const name of ['B', 'C', 'D', 'E', 'F']) {
+			load(tile, name);
+			frame(tile);
+			frame(tile, FRAME);
+		}
+		frame(tile, FADE.ms + 100);
+		expect(underneath(tile).map((l) => l.name)).toEqual(['C', 'D', 'E']);
+	});
+
+	it('lets everything go at once for an empty tile', () => {
+		const tile = showing('A');
+		load(tile, 'B');
+		frame(tile);
+		frame(tile, FADE.ms / 2);
+		load(tile, 'C', EMPTY);
+		expect(frame(tile)).toMatchObject({ A: 1, B: ramp(0.5) });
+		expect(frame(tile, FADE.ms / 2).A).toBe(ramp(0.5));
+		expect(Object.keys(frame(tile, FADE.ms / 2))).toEqual(['C']);
+	});
+
+	it('gives the content underneath the layer\'s opacity and pickability', () => {
+		const tile = showing('A');
+		load(tile, 'B');
+		layer = { opacity: 0.25, pickable: false };
+		expect(underneath(tile).map((l) => [l.name, l.props.opacity, l.props.pickable])).toEqual([
+			['A', 0.25, false]
+		]);
 	});
 });

@@ -6,7 +6,8 @@
 //   stay    covered before and after : must not blink (as track_fade.cjs)
 //   arrive  empty before, covered after: must fade in
 //   leave   covered before, empty after: must fade out, not vanish in one frame
-// The changes: a shorter date range and a longer one (the tiles reload), every
+// The changes: a shorter date range and a longer one (the tiles reload), a second
+// change while the first one's tiles still fade in, every
 // device but the first switched off and on again (the tiles reload), a zoom
 // across a tile level and back (another tile level is drawn), and every device
 // switched off (the whole layer goes). A change that moves no pixel into a class
@@ -69,6 +70,28 @@ function install() {
 	});
 }
 
+/** In the page: 7 days, then All again a few frames after its tiles are in, their fade still under way. */
+async function twice() {
+	const m = window.__kalaMap;
+	const deck = m._controls.find((c) => c._deck)._deck;
+	const tiles = () =>
+		deck.layerManager
+			.getLayers()
+			.find((x) => x.id === 'device-tracks-mvt')
+			.state.tileset.tiles.filter((t) => t.isVisible);
+	const press = (label) =>
+		[...document.querySelectorAll('.tr-dates .km-bar button')].find((b) => b.textContent.trim() === label).click();
+	const before = tiles().map((t) => [t, t.gen]);
+	press('7 days');
+	while (!before.every(([t, gen]) => t.gen > gen)) await new Promise((r) => setTimeout(r, 20));
+	for (let n = 0; n < 3; n++)
+		await new Promise((r) => {
+			m.once('render', r);
+			m.triggerRepaint();
+		});
+	press('All');
+}
+
 /** In the page: whether the cloud is loaded and no fade is under way (tileFade.ts, fade.ts). */
 function settled() {
 	const deck = window.__kalaMap._controls.find((c) => c._deck)._deck;
@@ -80,7 +103,7 @@ function settled() {
 	// 450: FADE.ms and tileFade.ts's tail. A tile without points draws nothing, so its fade never starts.
 	return set.tiles.every(
 		(t) =>
-			!(t.under && now < t.underUntil) &&
+			!t.under?.some((u) => now < u.fade.gone) &&
 			!(t.heldUntil > now) &&
 			(!t.isVisible || !t.content?.points?.positions?.value?.length || (t.fade?.start && now - t.fade.start > 450))
 	);
@@ -211,6 +234,7 @@ async function main({ page, check }) {
 	// The tiles reload with fewer points, then with more.
 	judge(check, 'range All -> 7 days', await step(preset('7 days')), ['leave']);
 	judge(check, 'range 7 days -> All', await step(preset('All')), ['arrive']);
+	judge(check, 'range All -> 7 days -> All, the second a few frames after the tiles', await step(twice), []);
 	if (boxes > 1) {
 		judge(check, 'every device but the first off', await step(restOff), ['leave']);
 		judge(check, 'every device on again', await step(allOn), ['arrive']);
