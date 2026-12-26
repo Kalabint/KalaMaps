@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
+import { render, cleanup } from '@testing-library/svelte';
+import RoutineBlocks from '$lib/components/pulse/widgets/RoutineBlocks.svelte';
 import {
 	addWidget,
 	buildPlan,
@@ -28,7 +30,7 @@ import {
 } from '$lib/components/pulse/layout';
 import { WIDGET_DEFS, WIDGETS } from '$lib/components/pulse/registry';
 import { rangeLabel } from '$lib/components/pulse/helpers';
-import type { PulseWidgetDef } from '$lib/components/pulse/types';
+import type { PulseWidgetCtx, PulseWidgetDef } from '$lib/components/pulse/types';
 
 const def = (o: Partial<PulseWidgetDef> & { id: string }): PulseWidgetDef => ({
 	title: o.id,
@@ -553,5 +555,35 @@ describe('rangeLabel', () => {
 	it('names the range a tile follows, in the unit the page shows', () => {
 		expect(rangeLabel(7)).toBe('7 d');
 		expect(rangeLabel(30)).toBe('30 d');
+	});
+});
+
+describe('routine by time of day', () => {
+	afterEach(cleanup);
+
+	const card = (unscored: [number, number][]) => {
+		const scores = [Array<number | null>(24).fill(null)];
+		scores[0][1] = 1;
+		const ctx = {
+			day: '2026-12-01',
+			routine: { hourly: { days: ['2026-12-01'], scores, unscored } }
+		} as unknown as PulseWidgetCtx;
+		return render(RoutineBlocks, { props: { ctx } }).container;
+	};
+	const cells = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('.cell')];
+
+	it('tells a logged hour without a usual from one that is not logged', () => {
+		const el = card([[0, 2]]);
+		const [none, scored, bare] = cells(el);
+		expect(none.title).toContain('not logged');
+		expect(none.style.background).toBe('');
+		expect(scored.title).toContain('100 %');
+		expect(bare.title).toContain('logged, no usual yet');
+		expect(bare.style.background).toBe('var(--km-border-loud)');
+		expect(el.querySelector('.key')!.textContent).toContain('logged, no usual yet');
+	});
+
+	it('has no key entry for it while there is none', () => {
+		expect(card([]).querySelector('.key')!.textContent).not.toContain('no usual');
 	});
 });

@@ -36,7 +36,7 @@ export interface Routine {
 		range: { min: number; median: number; max: number; n: number } | null;
 	};
 	blocks: (RoutineScore & { from: number; to: number; possible: number })[];
-	hourly: { days: string[]; scores: (number | null)[][] };
+	hourly: { days: string[]; scores: (number | null)[][]; unscored: [number, number][] };
 	trips: {
 		countW: number;
 		usualPerWeek: number | null;

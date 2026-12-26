@@ -198,6 +198,8 @@ export interface HourlyScores {
 	days: string[];
 	/** scores[day][local hour 0..23]; null = not logged, or no usual for that hour of day. */
 	scores: (number | null)[][];
+	/** The logged hours without a score for want of a usual: [day index, local hour]. */
+	unscored: [number, number][];
 }
 
 /**
@@ -220,6 +222,7 @@ export function hourlyScores(
 	for (const r of rows) if (r.t >= w[0] && r.t < w[1]) byT.set(r.t, r);
 	const days: string[] = [];
 	const scores: (number | null)[][] = [];
+	const unscored: [number, number][] = [];
 	// Hour starts are whole UTC hours, so stepping an hour from w[0] visits every
 	// local hour of W, DST included.
 	for (let t = w[0]; t < w[1]; t += HOUR_MS) {
@@ -231,12 +234,17 @@ export function hourlyScores(
 		}
 		const r = byT.get(t);
 		const h = localHour(t);
-		if (!r || r.cells.length === 0 || base[h].hours < MIN_HOURS_BLOCK) continue;
+		if (!r || r.cells.length === 0) continue;
+		if (base[h].hours < MIN_HOURS_BLOCK) {
+			// The autumn DST change runs one local hour twice.
+			if (!unscored.some(([di, uh]) => di === i && uh === h)) unscored.push([i, h]);
+			continue;
+		}
 		const one = buildShare([r], t, t + 1);
 		const dv = jsd(one.share, base[h].share);
 		if (!Number.isNaN(dv)) scores[i][h] = 1 - dv;
 	}
-	return { days, scores };
+	return { days, scores, unscored };
 }
 
 export interface UsualPlaces {

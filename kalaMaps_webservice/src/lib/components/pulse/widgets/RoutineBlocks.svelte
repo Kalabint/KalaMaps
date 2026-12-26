@@ -28,11 +28,16 @@
 	const hh = (h: number) => String(h).padStart(2, '0');
 	const shortDate = (d: string) => `${d.slice(8)}.${d.slice(5, 7)}.`;
 	const pctText = (v: number) => pct(v).replace('%', ' %');
+	/** Logged, but with no usual to score against: neutral, so it is not read off the scale. */
+	const UNSCORED = 'var(--km-border-loud)';
 
 	const days = $derived(ctx.routine?.hourly.days ?? []);
 	const dense = $derived(days.length > 7);
 	const rowH = $derived(days.length > 14 ? 7 : 14);
 	const selIdx = $derived(days.indexOf(ctx.day));
+	const unscored = $derived(
+		new Set((ctx.routine?.hourly.unscored ?? []).map(([i, h]) => i * 24 + h))
+	);
 
 	/** Day label for row i: weekday up to 7 d, else a date on every 7th row from the newest. */
 	function dayText(i: number): string {
@@ -60,10 +65,15 @@
 			<div class="grid" style:grid-template-rows="repeat({days.length}, {rowH}px)">
 				{#each rt.hourly.scores as row, i (days[i])}
 					{#each row as v, h (h)}
+						{@const bare = unscored.has(i * 24 + h)}
 						<span
 							class="cell"
-							style:background={v === null ? null : fill(v)}
-							title="{dayLabel(days[i])} {hh(h)}:00 · {v === null ? 'not logged' : pctText(v)}"
+							style:background={v !== null ? fill(v) : bare ? UNSCORED : null}
+							title="{dayLabel(days[i])} {hh(h)}:00 · {v !== null
+								? pctText(v)
+								: bare
+									? 'logged, no usual yet'
+									: 'not logged'}"
 						></span>
 					{/each}
 				{/each}
@@ -78,6 +88,10 @@
 			<span class="muted">usual</span>
 			<span class="swatch" style:background={SWATCH}></span>
 			<span class="muted">unusual</span>
+			{#if unscored.size}
+				<span class="swatch one gap" style:background={UNSCORED}></span>
+				<span class="muted">logged, no usual yet</span>
+			{/if}
 			<span class="muted gap">empty = not logged</span>
 		</div>
 	</section>
@@ -135,6 +149,7 @@
 	}
 	.key {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 6px;
 		margin-top: 8px;
@@ -143,6 +158,9 @@
 	.swatch {
 		width: 48px;
 		height: 8px;
+	}
+	.swatch.one {
+		width: 8px;
 	}
 	.gap {
 		margin-left: auto;
