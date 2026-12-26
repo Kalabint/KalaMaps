@@ -1537,6 +1537,9 @@
 	.status-ok {
 		display: flex;
 		justify-content: space-between;
+		/* The live row's notes go to a second line whole where they do not fit. */
+		flex-wrap: wrap;
+		gap: 0 8px;
 		font-size: 12px;
 		color: var(--km-text-3);
 	}
