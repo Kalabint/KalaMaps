@@ -1,5 +1,9 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, cleanup } from '@testing-library/svelte';
+import { tick } from 'svelte';
+import { cellToLatLng, latLngToCell } from 'h3-js';
+import PlacesMap from '$lib/components/pulse/widgets/PlacesMap.svelte';
+import { createKalaMap } from '$lib/utils/mapInit';
 import RoutineBlocks from '$lib/components/pulse/widgets/RoutineBlocks.svelte';
 import {
 	addWidget,
@@ -31,6 +35,8 @@ import {
 import { WIDGET_DEFS, WIDGETS } from '$lib/components/pulse/registry';
 import { rangeLabel } from '$lib/components/pulse/helpers';
 import type { PulseWidgetCtx, PulseWidgetDef } from '$lib/components/pulse/types';
+
+vi.mock('$lib/utils/mapInit', () => ({ createKalaMap: vi.fn() }));
 
 const def = (o: Partial<PulseWidgetDef> & { id: string }): PulseWidgetDef => ({
 	title: o.id,
@@ -585,5 +591,79 @@ describe('routine by time of day', () => {
 
 	it('has no key entry for it while there is none', () => {
 		expect(card([]).querySelector('.key')!.textContent).not.toContain('no usual');
+	});
+});
+
+describe('places map camera', () => {
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+	});
+
+	const cell = latLngToCell(47.3, 8.5, 9);
+	const place = { lon: 8.6, lat: 47.4, ends: 2, w: [], b: [], to: [], elsewhere: 0 };
+
+	async function mount(body: { places: unknown[]; newCells: string[] }) {
+		const gesture = { enable: vi.fn(), disable: vi.fn() };
+		const map = {
+			// The style "loads" on the next microtask.
+			on: (ev: string, a: unknown) => {
+				if (ev === 'load') queueMicrotask(a as () => void);
+			},
+			addSource: vi.fn(),
+			addLayer: vi.fn(),
+			getSource: () => ({ setData: vi.fn() }),
+			getCanvas: () => ({ style: {} }),
+			resize: vi.fn(),
+			remove: vi.fn(),
+			scrollZoom: gesture,
+			dragPan: gesture,
+			touchZoomRotate: gesture,
+			jumpTo: vi.fn(),
+			fitBounds: vi.fn()
+		};
+		vi.mocked(createKalaMap).mockReturnValue(map as never);
+		const fetchMock = vi.fn(async () => ({
+			ok: true,
+			json: async () => ({ cells: null, newPrev: 0, totalEver: 1, ...body })
+		}));
+		vi.stubGlobal('fetch', fetchMock);
+		const ctx = () =>
+			({ device: { key: 's:1', name: 'd' }, tz: 'UTC', range: 7 }) as unknown as PulseWidgetCtx;
+		const view = render(PlacesMap, { props: { ctx: ctx() } });
+		const settle = async () => {
+			await new Promise((r) => setTimeout(r));
+			await tick();
+		};
+		await settle();
+		return { map, view, ctx, fetchMock, settle };
+	}
+
+	it('fits the new ground while there is no known place', async () => {
+		const { map, view, ctx, fetchMock, settle } = await mount({ places: [], newCells: [cell] });
+		expect(map.fitBounds).toHaveBeenCalledOnce();
+		const [[[w, s], [e, n]]] = map.fitBounds.mock.calls[0];
+		const [lat, lon] = cellToLatLng(cell);
+		expect(w).toBeLessThan(lon);
+		expect(e).toBeGreaterThan(lon);
+		expect(s).toBeLessThan(lat);
+		expect(n).toBeGreaterThan(lat);
+		// The page re-creates ctx on every live fix: same device, zone and range.
+		await view.rerender({ ctx: ctx() });
+		await settle();
+		expect(fetchMock).toHaveBeenCalledOnce();
+		expect(map.fitBounds).toHaveBeenCalledOnce();
+	});
+
+	it('goes to the place when there is one, not to the new ground', async () => {
+		const { map } = await mount({ places: [place], newCells: [cell] });
+		expect(map.jumpTo).toHaveBeenCalledOnce();
+		expect(map.fitBounds).not.toHaveBeenCalled();
+	});
+
+	it('leaves the view with neither', async () => {
+		const { map } = await mount({ places: [], newCells: [] });
+		expect(map.jumpTo).not.toHaveBeenCalled();
+		expect(map.fitBounds).not.toHaveBeenCalled();
 	});
 });

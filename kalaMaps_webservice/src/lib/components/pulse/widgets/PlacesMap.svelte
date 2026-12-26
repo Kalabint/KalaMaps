@@ -261,6 +261,10 @@
 					{ padding: 30, maxZoom: 14, duration: 0 }
 				);
 			}
+		} else if (fit && d?.newCells.length) {
+			// No known place yet: the new ground is what there is to look at.
+			fit = false;
+			fitNew();
 		}
 	});
 
