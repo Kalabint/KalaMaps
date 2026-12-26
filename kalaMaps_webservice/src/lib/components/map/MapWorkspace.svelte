@@ -264,7 +264,7 @@
 		 * on", which is the only thing the shared layers are picked for, or while an
 		 * enabled tool has a pickable deck layer; a page with its own pickable layers
 		 * passes true. Leaving it on costs the page its map clicks: deck reads pixels
-		 * synchronously inside pointerdown and a slow read outruns the 1000 ms tap
+		 * synchronously inside pointerdown and a slow read outruns the 5000 ms tap
 		 * window.
 		 */
 		picking?: boolean;

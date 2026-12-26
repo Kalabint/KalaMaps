@@ -28,7 +28,7 @@
 	// Does this page currently consume a pick? Picking is not free and not only a
 	// hover cost: deck runs a SYNCHRONOUS readPixels inside its pointerdown handler,
 	// and mjolnir only emits the `click` this component dispatches when pointerdown
-	// and pointerup land inside the click recogniser's `time` of each other (1000 ms,
+	// and pointerup land inside the click recogniser's `time` of each other (5000 ms,
 	// see the overlay's options), measured on the clock at handler-run time. A page that hands every layer to the picker while
 	// nothing listens therefore loses map clicks, not just frames. Set false while
 	// no featureClick/hover consumer is armed.
@@ -320,9 +320,11 @@
 				// deck's own tap rules drop a finger's tap: its pan starts beyond 1 px and
 				// cancels the click, and a click may last 250 ms at most. 9 px is the
 				// click recogniser's own movement limit. No layer listens to deck's drag.
-				// The click length is counted when the page handles the events, so it grows
-				// on a busy page or a slow phone: hence 1000 ms.
-				eventRecognizerOptions: { pan: { threshold: 9 }, click: { time: 1000 } },
+				// The click length is counted when the page handles the events, deck's own
+				// synchronous pick included (seconds after a load on a slow machine), so it
+				// cannot tell a slow page from a long press. Nothing answers a long press on
+				// the map: 5000 ms only keeps the limit out of the way.
+				eventRecognizerOptions: { pan: { threshold: 9 }, click: { time: 5000 } },
 				interleaved: true,
 				layers: layers // Initial layers
 			});
