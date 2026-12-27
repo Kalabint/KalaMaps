@@ -2,7 +2,7 @@
 
 import gzip
 import sys
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import islice
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -62,15 +62,24 @@ def test_differences_add_up_and_empty_fields_are_left_out(tmp_path):
     assert "is_moving" not in second
 
 
-def test_fixes_of_one_second_keep_apart(tmp_path):
+def test_further_fixes_of_a_second_go_to_its_end(tmp_path):
     path = write(
         tmp_path,
         "60,4700000,800000,0,0,0,0,1,,,,,",
         "0,1,0,0,0,0,0,1,,,,,",
         "1,1,0,0,0,0,0,1,,,,,",
+        "0,1,0,0,0,0,0,1,,,,,",
+        "0,1,0,0,0,0,0,1,,,,,",
+        "1,1,0,0,0,0,0,1,,,,,",
     )
-    a, b, c = (ms for ms, _ in islice(cars.fixes(path, date(2026, 3, 2)), 3))
-    assert (b - a, c - a) == (1, 1000)
+    monday = date(2026, 3, 2)
+    ids = [ms for ms, _ in islice(cars.fixes(path, monday), 6)]
+    assert [ms - ids[0] for ms in ids] == [0, 991, 1000, 1991, 1992, 2000]
+    # A restart reads the stored last fix as KalaMaps spells it, to the millisecond.
+    for i, ms in enumerate(ids[:-1]):
+        stored = datetime.fromtimestamp(ms // 1000, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        after = cars.iso_ms(f"{stored}.{ms % 1000:03d}Z")
+        assert next(cars.fixes(path, monday, after))[0] == ids[i + 1]
 
 
 @pytest.mark.parametrize("monday", [date(2026, 3, 23), date(2026, 10, 19)])
