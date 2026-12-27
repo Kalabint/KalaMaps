@@ -153,6 +153,24 @@ export function requestHost(event: Event): string {
 	return (event.request.headers.get('host') ?? new URL(event.request.url).host).toLowerCase();
 }
 
+/**
+ * scheme://host[:port] as the browser addressed this server, for links that leave it.
+ * Not event.url.origin, which reads https on a plain-http server. The Origin header
+ * where it names that host, else the scheme as far as it can be told here.
+ */
+export function requestOrigin(event: Event): string {
+	const host = requestHost(event);
+	try {
+		const origin = new URL(event.request.headers.get('origin') ?? '');
+		if (/^https?:$/.test(origin.protocol) && origin.host.toLowerCase() === host) {
+			return origin.origin;
+		}
+	} catch {
+		// none, or "null"
+	}
+	return `${isHttps(event) ? 'https' : 'http'}://${host}`;
+}
+
 /** Expands an IPv6 text address to eight hextets, or null when it is not one. */
 function hextets(address: string): number[] | null {
 	let a = address;
