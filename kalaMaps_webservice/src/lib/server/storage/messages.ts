@@ -59,7 +59,8 @@ export async function listRules(userId: number): Promise<RuleView[]> {
 		   LEFT JOIN km_places p ON p.id = r.place_id
 		   LEFT JOIN km_msg_devices s ON s.server_id = r.server_id AND s.device_id = r.device_id
 		  WHERE r.user_id = $1
-		  ORDER BY d.name, r.kind, p.name, r.id`,
+		  ORDER BY d.name, array_position(ARRAY['arrives', 'leaves', 'silent', 'battery'], r.kind),
+		           p.name, r.id`,
 		[userId]
 	);
 	return r.rows;

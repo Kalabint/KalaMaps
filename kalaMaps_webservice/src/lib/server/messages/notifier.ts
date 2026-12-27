@@ -145,6 +145,8 @@ interface Row {
 	accuracy: number | null;
 	attributes: string | null;
 	is_spike: boolean | null;
+	/** Unjudged although it has been stored for as long as a departure takes to prove itself. */
+	held: boolean;
 }
 
 export function batteryOf(attributes: string | null): number | null {
@@ -263,16 +265,20 @@ export async function evaluateDevice(d: Device, up: boolean, now = Date.now()): 
 
 		const found = await client.query<Row>(
 			`SELECT id::text, (extract(epoch FROM fixtime) * 1000)::float8 AS t, lat, lon,
-			        (speed * 1.852)::float8 AS speed_kmh, accuracy, attributes, is_spike
+			        (speed * 1.852)::float8 AS speed_kmh, accuracy, attributes, is_spike,
+			        is_spike IS NULL AND ingested_at <= to_timestamp($6::float8 / 1000) AS held
 			   FROM km_positions
 			  WHERE server_id = $1 AND deviceid = $2 AND (fixtime, id) > ($3::timestamp, $4::bigint)
 			    AND fixtime <= $5::timestamp AND id > 0 AND NOT (lat = 0 AND lon = 0)
 			  ORDER BY fixtime, id LIMIT ${BATCH}`,
-			[...key, cursorT, cursorId, new Date(now + 5 * 60_000).toISOString()]
+			[...key, cursorT, cursorId, new Date(now + 5 * 60_000).toISOString(), now - QUIET_STOP_MS]
 		);
-		// Only rows the despiker has judged: a jump that comes back must not read as
-		// having left. The first unjudged one ends the read, so that none is passed over.
-		const open = found.rows.findIndex((r) => r.is_spike === null);
+		// Rows the despiker has judged: a jump that comes back must not read as having
+		// left. It holds an excursion open until the device returns or has been seen away
+		// for 15 minutes, so for a device that falls silent first it would never decide:
+		// after that long in the database the row counts, by the despiker's own measure.
+		// The first row still waiting ends the read, so that none is passed over.
+		const open = found.rows.findIndex((r) => r.is_spike === null && !(up && r.held));
 		const rows = open < 0 ? found.rows : found.rows.slice(0, open);
 
 		const events: Event[] = [];
