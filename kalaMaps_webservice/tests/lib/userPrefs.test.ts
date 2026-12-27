@@ -148,3 +148,12 @@ describe('theme pref', () => {
 		expect(normalizeUserPrefs({ theme: 'bright' }).theme).toBe('bright');
 	});
 });
+
+describe('map look pref', () => {
+	it('is one of three, like the app unless stored', () => {
+		for (const v of ['app', 'bright', 'dark']) expect(USER_PREFS_GUARDS.mapLook(v)).toBe(true);
+		expect(USER_PREFS_GUARDS.mapLook('auto')).toBe(false);
+		expect(normalizeUserPrefs({}).mapLook).toBe('app');
+		expect(normalizeUserPrefs({ mapLook: 'dark' }).mapLook).toBe('dark');
+	});
+});

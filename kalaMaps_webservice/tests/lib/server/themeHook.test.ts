@@ -51,6 +51,13 @@ describe('data-theme of a rendered page', () => {
 		}
 	});
 
+	it('carries the map mode beside it, like the app unless stored', async () => {
+		const map = (html: string) => /<html [^>]*data-map="([^"]*)"/.exec(html)?.[1];
+		expect(map(await page('/login'))).toBe('app');
+		expect(map(await page('/map', { mapLook: 'bright' }))).toBe('bright');
+		expect(map(await page('/map', { mapLook: '"><script>' }))).toBe('app');
+	});
+
 	it('is dark for a user without the key or with an unknown value', async () => {
 		expect(theme(await page('/map', {}))).toBe('dark');
 		expect(theme(await page('/map', { theme: '"><script>' }))).toBe('dark');

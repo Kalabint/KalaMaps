@@ -93,13 +93,15 @@ const csrf: Handle = async ({ event, resolve }) => {
 };
 
 /**
- * Fills app.html's `data-theme` from the user's preference. locals.user is read when
- * the page renders; without one (public routes) the default applies.
+ * Fills app.html's `data-theme` and `data-map` from the user's preferences. locals.user
+ * is read when the page renders; without one (public routes) the defaults apply.
  */
 function themed(event: RequestEvent): ResolveOptions {
 	return {
-		transformPageChunk: ({ html }) =>
-			html.replace('%km.theme%', event.locals.user?.prefs.theme ?? USER_PREFS_DEFAULTS.theme)
+		transformPageChunk: ({ html }) => {
+			const prefs = event.locals.user?.prefs ?? USER_PREFS_DEFAULTS;
+			return html.replace('%km.theme%', prefs.theme).replace('%km.map%', prefs.mapLook);
+		}
 	};
 }
 

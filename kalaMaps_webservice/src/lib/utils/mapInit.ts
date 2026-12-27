@@ -1,5 +1,6 @@
 import maplibregl from 'maplibre-gl';
 import { MAP_STYLE_URL } from '$lib/publicConfig';
+import { mountMapPalette } from '$lib/utils/mapPalette';
 
 interface ViewInit {
 	longitude: number;
@@ -33,13 +34,14 @@ function addScaleControl(map: maplibregl.Map): void {
 export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.Map {
 	const map = new maplibregl.Map({
 		container,
-		style: MAP_STYLE_URL,
 		center: [vs.longitude, vs.latitude],
 		zoom: vs.zoom,
 		pitch: vs.pitch ?? 0,
 		bearing: vs.bearing ?? 0,
 		attributionControl: false
-	});
+		// The style comes from mountMapPalette, which changes it for a dark map on the way.
+	} as maplibregl.MapOptions);
+	mountMapPalette(map, MAP_STYLE_URL);
 
 	// MUST match the layout chrome's breakpoint (SidebarLayout/TopBar/BottomMenu
 	// flip at 1023px) — the old 767px cutoff left desktop control placement under

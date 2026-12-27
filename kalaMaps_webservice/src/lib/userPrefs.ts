@@ -35,9 +35,20 @@ export const THEMES = [
 
 export type Theme = (typeof THEMES)[number]['value'];
 
+/** The base map's mode; `app` follows the interface's. */
+export const MAP_LOOKS = [
+	{ value: 'app', label: 'Like the app' },
+	{ value: 'bright', label: 'Bright' },
+	{ value: 'dark', label: 'Dark' }
+] as const;
+
+export type MapLook = (typeof MAP_LOOKS)[number]['value'];
+
 export interface UserPrefs {
 	/** Written by the server as `<html data-theme>` (hooks.server.ts). */
 	theme: Theme;
+	/** Written by the server as `<html data-map>`, beside data-theme. */
+	mapLook: MapLook;
 	deviceSecondary: DeviceSecondaryField;
 	/** Whether the numeric charge (percent, or volts on a vehicle) sits under the battery icon. */
 	deviceBatteryText: boolean;
@@ -131,6 +142,7 @@ function isPulseWidgets(v: unknown): v is string[] | null {
 export const USER_PREFS_DEFAULTS: UserPrefs = {
 	// Also what a page without a user gets: the look stays until the user chooses.
 	theme: 'dark',
+	mapLook: 'app',
 	// The identifier is what the sidebar row showed before the row became
 	// configurable — as the default it leaves every existing view unchanged.
 	deviceSecondary: 'uniqueId',
@@ -151,6 +163,11 @@ export function isDeviceSecondaryField(v: unknown): v is DeviceSecondaryField {
 }
 
 /** True for a value this build still knows. */
+export function isMapLook(v: unknown): v is MapLook {
+	return MAP_LOOKS.some((m) => m.value === v);
+}
+
+/** True for a value this build still knows. */
 export function isTheme(v: unknown): v is Theme {
 	return THEMES.some((t) => t.value === v);
 }
@@ -163,6 +180,7 @@ export function isTheme(v: unknown): v is Theme {
  */
 export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is UserPrefs[K] } = {
 	theme: isTheme,
+	mapLook: isMapLook,
 	deviceSecondary: isDeviceSecondaryField,
 	deviceBatteryText: (v): v is boolean => typeof v === 'boolean',
 	hideDisabledDevices: (v): v is boolean => typeof v === 'boolean',
