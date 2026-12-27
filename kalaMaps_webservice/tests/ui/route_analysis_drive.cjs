@@ -12,8 +12,9 @@ const VIEWPORTS = [
 	['desktop', { width: 1440, height: 900 }],
 	['phone', { width: 390, height: 700, isMobile: true, hasTouch: true }]
 ];
-/** DriveChart's side margins (ML, MR), px: where its time axis starts and ends. */
-const CHART_M = 6;
+/** DriveChart's side margins (ML, MR with speed marks), px: where its time axis starts and ends. */
+const CHART_ML = 6;
+const CHART_MR = 26;
 /** The page's NEAR_LINE_PX: how near the line the map pointer has to come. */
 const NEAR_PX = 16;
 /** A loaded host's frame, ms: over the follow's 0.5 s resume gap. */
@@ -49,7 +50,7 @@ async function readout(page, series) {
 	}));
 	const box = await chartBox(page);
 	const t = series.t;
-	const ms = t[0] + ((r.x1 - CHART_M) / (box.width - 2 * CHART_M)) * (t[t.length - 1] - t[0]);
+	const ms = t[0] + ((r.x1 - CHART_ML) / (box.width - CHART_ML - CHART_MR)) * (t[t.length - 1] - t[0]);
 	return { clock: r.clock ?? null, ms: Number.isFinite(ms) ? ms : null };
 }
 
@@ -363,7 +364,7 @@ ui.run(async ({ page, check, base, token }) => {
 
 				// Pressing on the chart: the map follows that point.
 				const box = await chartBox(page);
-				await page.mouse.move(box.left + CHART_M + 0.6 * (box.width - 2 * CHART_M), box.y);
+				await page.mouse.move(box.left + CHART_ML + 0.6 * (box.width - CHART_ML - CHART_MR), box.y);
 				await page.mouse.down();
 				await ui.sleep(2500);
 				const picked = await readout(page, series);
@@ -434,7 +435,7 @@ ui.run(async ({ page, check, base, token }) => {
 					};
 					requestAnimationFrame(frame);
 				}, SLOW_FRAME_MS);
-				await page.mouse.move(box.left + CHART_M + 0.6 * (box.width - 2 * CHART_M), box.y);
+				await page.mouse.move(box.left + CHART_ML + 0.6 * (box.width - CHART_ML - CHART_MR), box.y);
 				await page.mouse.down();
 				await ui.sleep(2500);
 				const slow = await screenOf(page, p);

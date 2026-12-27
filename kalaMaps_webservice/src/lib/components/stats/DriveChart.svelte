@@ -53,14 +53,18 @@
 
 <script lang="ts">
 	import { clockAt } from '$lib/utils/dateLabels';
+	import { SPEED_MARK_STYLE, speedMarkLines } from '$lib/shared/speedMarks';
 
 	let {
 		series,
+		speedMarks = [],
 		cursor = null,
 		onhover,
 		onpick
 	}: {
 		series: Partial<Record<string, Col>>;
+		/** Speeds (km/h) marked across the speed row. */
+		speedMarks?: number[];
 		/** An instant (epoch ms) marked while the pointer is not over the chart. */
 		cursor?: number | null;
 		/** The fix time under the pointer, each time it moves onto another fix; null as it leaves. */
@@ -79,8 +83,9 @@
 		{ key: 'volts', label: '12 V', unit: 'V', color: 'var(--km-series-gold)' }
 	];
 	const ROW_H = 58;
+	/** The speed row with marks in it: taller, so that neighbouring marks keep apart. */
+	const MARKED_ROW_H = 76;
 	const ML = 6;
-	const MR = 6;
 
 	let W = $state(600);
 	let hover = $state<number | null>(null);
@@ -90,6 +95,8 @@
 	const t = $derived((series.t ?? []) as number[]);
 	const t0 = $derived(t[0] ?? 0);
 	const span = $derived(Math.max(1, (t[t.length - 1] ?? 0) - t0));
+	/** Every row keeps the marks' right margin, as they share the time axis. */
+	const MR = $derived(speedMarks.length ? SPEED_MARK_STYLE.margin : 6);
 	const x = (ms: number) => ML + ((ms - t0) / span) * (W - ML - MR);
 	/** The fix read out and marked: the pointer's, else the cursor's. Not read by `rows`. */
 	const at = $derived.by(() => {
@@ -103,20 +110,33 @@
 	const nearStart = $derived(at !== null && x(t[at]) - ML < LABEL_PX);
 	const nearEnd = $derived(at !== null && W - MR - x(t[at]) < LABEL_PX);
 
-	const rows = $derived(
-		ROWS.flatMap((r) => {
+	const rows = $derived.by(() => {
+		let top = 0;
+		return ROWS.flatMap((r) => {
 			const col = series[r.key];
 			if (!col) return [];
 			const vals = col.filter((v): v is number => v !== null);
 			if (!vals.length) return [];
 			const lo = Math.min(...vals);
 			const hi = Math.max(...vals);
-			return [{ ...r, col, lo, hi, d: path(col, lo, hi) }];
-		})
-	);
+			const marked = r.key === 'kmh' && speedMarks.length > 0;
+			const h = marked ? MARKED_ROW_H : ROW_H;
+			const y = yScale(lo, hi, h);
+			const marks = marked ? speedMarkLines(speedMarks, lo, hi, y) : [];
+			const row = { ...r, col, lo, hi, h, top, marks, d: path(col, y) };
+			top += h;
+			return [row];
+		});
+	});
+	const chartH = $derived(rows.reduce((h, r) => h + r.h, 0));
 
-	function path(col: Col, lo: number, hi: number): string {
+	/** A row's plot: from 4 px under its top to 18 px above its bottom, `lo` to `hi`. */
+	function yScale(lo: number, hi: number, h: number): (v: number) => number {
 		const range = hi - lo || 1;
+		return (v) => 4 + (1 - (v - lo) / range) * (h - 22);
+	}
+
+	function path(col: Col, y: (v: number) => number): string {
 		let d = '';
 		let prevT: number | null = null;
 		for (let i = 0; i < col.length; i++) {
@@ -125,9 +145,8 @@
 				prevT = null;
 				continue;
 			}
-			const y = 4 + (1 - (v - lo) / range) * (ROW_H - 22);
 			const cmd = prevT === null || t[i] - prevT > GAP_MS ? 'M' : 'L';
-			d += `${cmd}${x(t[i]).toFixed(1)},${y.toFixed(1)}`;
+			d += `${cmd}${x(t[i]).toFixed(1)},${y(v).toFixed(1)}`;
 			prevT = t[i];
 		}
 		return d;
@@ -183,7 +202,7 @@
 	{:else}
 		<svg
 			width={W}
-			height={rows.length * ROW_H + 16}
+			height={chartH + 16}
 			role="img"
 			aria-label="Drive chart"
 			onpointermove={onMove}
@@ -195,33 +214,48 @@
 			onselectstart={(e) => e.preventDefault()}
 			onpointerleave={onLeave}
 		>
-			{#each rows as r, ri (r.key)}
-				<g transform="translate(0 {ri * ROW_H})">
-					<line class="base" x1={ML} x2={W - MR} y1={ROW_H - 18} y2={ROW_H - 18} />
+			{#each rows as r (r.key)}
+				<g transform="translate(0 {r.top})">
+					{#each r.marks as m (m.kmh)}
+						<line
+							class="mark"
+							data-mark={m.kmh}
+							x1={ML}
+							x2={W - MR + SPEED_MARK_STYLE.overshoot}
+							y1={m.y}
+							y2={m.y}
+							style:stroke="var({SPEED_MARK_STYLE.line})"
+						/>
+						{#if m.numbered}
+							<text
+								class="mark-label"
+								x={W - MR + SPEED_MARK_STYLE.textX}
+								y={m.y}
+								style:fill="var({SPEED_MARK_STYLE.text})"
+								style:font-size="{SPEED_MARK_STYLE.fontPx}px">{m.kmh}</text
+							>
+						{/if}
+					{/each}
+					<line class="base" x1={ML} x2={W - MR} y1={r.h - 18} y2={r.h - 18} />
 					<path d={r.d} stroke={r.color} />
-					<text class="lab" x={ML} y={ROW_H - 5}>
+					<text class="lab" x={ML} y={r.h - 5}>
 						{r.label}
 						<tspan class="val">{at === null ? '' : fmt(r.col[at], r.unit)}</tspan>
 					</text>
-					<text class="rng" x={W - MR} y={ROW_H - 5}>{fmt(r.lo, r.unit)} – {fmt(r.hi, r.unit)}</text
-					>
+					<text class="rng" x={W - MR} y={r.h - 5}>{fmt(r.lo, r.unit)} – {fmt(r.hi, r.unit)}</text>
 				</g>
 			{/each}
 			{#if at !== null}
-				<line class="cursor" x1={x(t[at])} x2={x(t[at])} y1="0" y2={rows.length * ROW_H} />
+				<line class="cursor" x1={x(t[at])} x2={x(t[at])} y1="0" y2={chartH} />
 			{/if}
 			{#if !nearStart}
-				<text class="axis" x={ML} y={rows.length * ROW_H + 12}>{clockAt(t0)}</text>
+				<text class="axis" x={ML} y={chartH + 12}>{clockAt(t0)}</text>
 			{/if}
 			{#if at !== null}
-				<text class="axis" x={x(t[at])} y={rows.length * ROW_H + 12} text-anchor="middle"
-					>{clockAt(t[at])}</text
-				>
+				<text class="axis" x={x(t[at])} y={chartH + 12} text-anchor="middle">{clockAt(t[at])}</text>
 			{/if}
 			{#if !nearEnd}
-				<text class="axis" x={W - MR} y={rows.length * ROW_H + 12} text-anchor="end"
-					>{clockAt(t0 + span)}</text
-				>
+				<text class="axis" x={W - MR} y={chartH + 12} text-anchor="end">{clockAt(t0 + span)}</text>
 			{/if}
 		</svg>
 	{/if}
@@ -239,6 +273,9 @@
 	path {
 		fill: none;
 		stroke-width: 1.4;
+	}
+	.mark-label {
+		dominant-baseline: central;
 	}
 	.base {
 		stroke: var(--km-bg);

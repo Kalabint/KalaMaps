@@ -136,6 +136,22 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	},
 	{
 		method: 'GET',
+		route: '/(protected)/api/devices/[id]/parked',
+		summary: 'Since when a standing device has been where it is',
+		path: [req('id', 'integer', 'Device id')],
+		query: [SERVER],
+		answer: {
+			serverId: 'Server',
+			deviceId: 'Device id',
+			parked: {
+				since: 'Epoch ms of the arrival; parked is null while the device moves or when unknown',
+				lat: 'Degrees',
+				lon: 'Degrees'
+			}
+		}
+	},
+	{
+		method: 'GET',
 		route: '/(protected)/api/drives',
 		summary: 'Drives of one device that start in [from, to), at most 31 days, newest first',
 		query: [DEVICE, FROM, TO, TZ],

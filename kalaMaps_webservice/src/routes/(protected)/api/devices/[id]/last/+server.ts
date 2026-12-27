@@ -1,5 +1,5 @@
-import { error, json, type RequestEvent } from '@sveltejs/kit';
-import { authorizeDevices, requireDeviceAccess } from '$lib/server/security/permissions';
+import { json, type RequestEvent } from '@sveltejs/kit';
+import { requireDeviceIdParam } from '$lib/server/security/permissions';
 import { queryLastFix } from '$lib/server/storage/lastFix';
 
 /**
@@ -9,19 +9,7 @@ import { queryLastFix } from '$lib/server/storage/lastFix';
  * `server` is needed only when several of the caller's servers carry the id.
  */
 export async function GET(event: RequestEvent) {
-	const deviceId = Number(event.params.id);
-	if (!Number.isSafeInteger(deviceId)) throw error(400, 'Invalid device id');
-
-	let serverId = event.url.searchParams.get('server');
-	if (serverId) {
-		await requireDeviceAccess(event.locals, serverId, deviceId);
-	} else {
-		const auth = await authorizeDevices(event);
-		const matches = (auth.allowedDevices ?? []).filter((d) => d.deviceId === deviceId);
-		if (matches.length === 0) throw error(403, 'No access to this device');
-		if (matches.length > 1) throw error(400, 'Several servers have this id: add ?server=');
-		serverId = matches[0].serverId;
-	}
+	const { serverId, deviceId } = await requireDeviceIdParam(event);
 
 	const fix = await queryLastFix(serverId, deviceId);
 	return json({

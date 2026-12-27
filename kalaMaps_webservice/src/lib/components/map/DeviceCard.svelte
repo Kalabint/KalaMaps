@@ -29,6 +29,7 @@
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 	import { buildCardRows } from '$lib/utils/deviceCardRows';
+	import { ParkedWatch, wayThereHref, type Parked } from '$lib/utils/parked';
 	import { clampOffset } from '$lib/utils/cardPlacement';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { STATS_TOOLS } from '$lib/components/stats/tools';
@@ -83,8 +84,34 @@
 	});
 	let position = $derived(id === null ? undefined : $LiveData.positions[id]);
 	let info = $derived(id === null ? null : ($deviceInfo.byDevice[id] ?? null));
+
+	// Since when it stands (ParkedWatch: asked as the card opens and as the device
+	// comes to rest, not per fix).
+	let parked = $state.raw<Parked | null>(null);
+	let watch: ParkedWatch | null = null;
+	$effect(() => {
+		parked = null;
+		if (!open || id === null) return;
+		const w = (watch = new ParkedWatch(id, (p) => (parked = p)));
+		w.ask();
+		return () => {
+			w.stop();
+			watch = null;
+		};
+	});
+	// After the effect above, so that the watch of a new selection sees its position.
+	$effect(() => {
+		const at = position;
+		watch?.see(at, now);
+	});
+
 	let rows = $derived(
-		buildCardRows(parsePositionItems(prefs.positionItems), { position, info, now })
+		buildCardRows(parsePositionItems(prefs.positionItems), {
+			position,
+			info,
+			now,
+			parkedSince: parked?.since
+		})
 	);
 	// The follow is already a deviceRefKey, the form the pages take as ?device=.
 	let ref = $derived(id);
@@ -248,6 +275,20 @@
 						<span class="material-icons">{a.icon}</span>
 					</a>
 				{/each}
+				{#if parked}
+					<!-- Out of the app: the phone's own map app, or openstreetmap.org. -->
+					<a
+						class="dc-way"
+						href={wayThereHref(navigator.userAgent, parked.lat, parked.lon)}
+						target="_blank"
+						rel="noopener noreferrer"
+						title="Way there"
+						aria-label="Way there"
+						data-action="Way there"
+					>
+						<span class="material-icons">directions_walk</span>
+					</a>
+				{/if}
 			</div>
 		</div>
 	</div>
@@ -326,6 +367,10 @@
 		color: var(--km-text-4);
 		cursor: pointer;
 		text-decoration: none;
+	}
+	/* Apart from the pages of this app, at the foot's other end. */
+	.dc-foot .dc-way {
+		margin-left: auto;
 	}
 	.dc-close:hover,
 	.dc-foot a:hover {

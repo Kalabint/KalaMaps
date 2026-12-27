@@ -70,7 +70,7 @@ export const PULSE_JIT_ABOVE_COST = 30_000_000;
 export const TRIP_GAP_S = 15 * 60;
 
 /** Speed at/above which a fix counts as moving. Matches queryTripStats. */
-const MOVING_KMH = 3;
+export const MOVING_KMH = 3;
 
 /**
  * Only a fix this accurate (metres) or better can set a trip's max speed. A

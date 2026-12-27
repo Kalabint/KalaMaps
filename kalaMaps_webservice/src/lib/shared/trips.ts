@@ -13,3 +13,10 @@
  * dwell point, and 2 between 200 and 400 m.
  */
 export const MIN_TRIP_EXTENT_M = 200;
+
+/**
+ * A device that has stayed within MIN_TRIP_EXTENT_M of where it is for this long
+ * is standing, not driving: the live delta stops (liveDelta.ts) and the device
+ * card says since when it is parked (parked.ts).
+ */
+export const STOP_S = 300;

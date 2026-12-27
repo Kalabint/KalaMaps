@@ -3,6 +3,7 @@
 	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
 	import type { PipelineStatus } from '$lib/utils/pipelineFlow';
 	import { plainValue } from '$lib/utils/workerDetail';
+	import { parseSpeedMarks } from '$lib/shared/speedMarks';
 	import {
 		MAP_CENTRE_KEYS,
 		MAP_CENTRE_DESCRIPTION,
@@ -126,6 +127,14 @@
 	function saveNumber(key: string, e: Event) {
 		const v = parseFloat((e.currentTarget as HTMLInputElement).value);
 		if (!isNaN(v)) api('PUT', keyPath(key), { value: v });
+	}
+
+	/** A text setting; the speed marks are stored as the parser reads them. */
+	async function saveText(key: string, e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const marks = key === 'webservice.speed_marks_kmh' ? parseSpeedMarks(input.value) : null;
+		const value = marks ? marks.join(', ') : input.value;
+		if (await api('PUT', keyPath(key), { value })) input.value = value;
 	}
 
 	async function saveCentre(e: Event) {
@@ -485,6 +494,16 @@
 								value={effective(s.key)}
 								disabled={busy}
 								on:change={(e) => saveNumber(s.key, e)}
+							/>
+						{:else if s.type === 'string'}
+							<input
+								class="paramctl"
+								style="width:200px"
+								aria-label={s.label}
+								data-setting={s.key}
+								value={effective(s.key)}
+								disabled={busy}
+								on:change={(e) => saveText(s.key, e)}
 							/>
 						{/if}
 						<span class="state">

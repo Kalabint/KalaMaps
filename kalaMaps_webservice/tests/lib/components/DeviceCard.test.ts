@@ -44,6 +44,35 @@ beforeEach(() => {
 });
 
 describe('DeviceCard', () => {
+	it('a standing device gets "Parked since" and the way there', async () => {
+		const fetchSpy = vi.fn(
+			async () =>
+				new Response(JSON.stringify({ parked: { since: Date.now() - 3_600_000, lat: 46, lon: 7 } }))
+		);
+		vi.stubGlobal('fetch', fetchSpy);
+		try {
+			const { getByTestId, queryByLabelText } = render(DeviceCard, {
+				devices,
+				prefs: { ...prefs, positionItems: 'speed,parkedSince' }
+			});
+			pick('a1b2:7');
+			await vi.waitFor(() => expect(queryByLabelText('Way there')).not.toBeNull());
+			const card = getByTestId('device-card');
+			expect(card.querySelector('[data-row=parkedSince] td')?.textContent).toContain('(1h ago)');
+			// Moving off takes both away.
+			LiveData.update((d) => ({
+				...d,
+				positions: { ...d.positions, 'a1b2:7': { ...d.positions['a1b2:7'], latitude: 46.01 } }
+			}));
+			await tick();
+			expect(queryByLabelText('Way there')).toBeNull();
+			expect(card.querySelector('[data-row=parkedSince]')).toBeNull();
+			expect(fetchSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it('the fix age counts up every second, like the route strip lag', async () => {
 		vi.useFakeTimers();
 		try {
