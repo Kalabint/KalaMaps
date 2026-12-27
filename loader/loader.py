@@ -2214,7 +2214,10 @@ def main():
                     # re-scans it. One run_tick between claims keeps the inline detector live.
 
                 if not (srcs or pushed):
-                    time.sleep(settings["tick_s"])  # idle: no data source, no push unit
+                    # idle: no data source, no push unit. The rows of a deleted device still
+                    # have to go: it may have been the only one (an import, a phone).
+                    purging = reconcile_deleted(km)
+                    time.sleep(BACKFILL_BUSY_SLEEP_S if purging else settings["tick_s"])
                     continue
 
                 t0 = time.perf_counter()
