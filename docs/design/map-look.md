@@ -33,7 +33,7 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
 - **The point cloud gets a grey rim round the whole, in its one draw call** (`pointRim.ts`): a
   point's middle is written nearer in depth than its rim, so no rim covers a middle. A second
   layer would decode and hold millions of points twice, and a rim per point by colour alone turns
-  a dense track grey. Off while a tool is on: the tools darken or draw their own picture.
+  a dense track grey. Off while a tool darkens the map or draws its own picture; place names do not.
 - **The place dots** of villages, towns and cities are a black image in the style; the dark map
   names a light one of its own (contrast 7.4; black has 1.3).
 - **Darkening by tools** (`darkening.ts`) is chosen on the bright map; the dark one gets a share

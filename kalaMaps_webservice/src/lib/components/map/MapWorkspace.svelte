@@ -38,6 +38,8 @@
 		/** How dark it wants the map, 0..1, while it is on. The darkest request is drawn once (darkening.ts). */
 		dim?: number;
 		buildings3d?: boolean;
+		/** It only writes names: the track cloud keeps its dark-map rim under it. */
+		namesOnly?: boolean;
 		/** Shown under its row in the Layers panel while it is on (a tab tool: as its tab's panel). */
 		controls?: Snippet;
 		/**
@@ -640,8 +642,8 @@
 						keys: trackKeys,
 						visible: tracksVisible,
 						color: trackColor,
-						// Not under a tool: it darkens the map or draws its own picture.
-						rim: enabledTools.length === 0
+						// Not under a tool that darkens the map or draws its own picture.
+						rim: enabledTools.every((t) => t.namesOnly)
 					})
 				]),
 		...toolLayers,
