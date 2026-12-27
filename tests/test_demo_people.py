@@ -117,7 +117,7 @@ class Receiver:
     def __init__(self):
         self.up, self.taken = True, []
 
-    def send(self, person, chunk):
+    def send(self, device, chunk):
         if self.up:
             self.taken += [f["timestamp"] for f in chunk]
         return self.up
@@ -125,7 +125,7 @@ class Receiver:
 
 def test_history_goes_at_once_and_later_fixes_in_their_time(tmp_path):
     path = write(tmp_path, "60,4700000,800000,0,0,0,0,0,,,,,", "60,0,0,0,0,0,0,0,,,,,")
-    feed = cars.Feed(cars.PEOPLE[0], cars.fixes(path, date(2026, 6, 29)))
+    feed = cars.Feed({}, cars.fixes(path, date(2026, 6, 29)))
     km = Receiver()
     first = ms_of(2026, 6, 29, 0, 1)
     assert feed.flush(km, first) == 1

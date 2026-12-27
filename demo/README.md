@@ -23,9 +23,9 @@ They are simulated: nobody in them exists. `people/` holds 26 weeks of each, in 
 The first start lays them on the calendar so that they end with the current week: what
 lies behind now arrives first, the rest goes on live, each fix at its time. After the last
 week the files start over. The Monday they are laid on is part of each device's
-identifier, so a restart continues where it stopped. Tunnels, parking garages, jumps and
-scatter are in the data on purpose. A parked car reports only now and then, so the device
-list can show it as last seen a while ago.
+identifier, so a restart continues where it stopped. The data has tunnels, parking
+garages, jumps and scatter. A parked car reports only now and then, so the device list can
+show it as last seen a while ago.
 
 The first start takes MEASURE.
 
