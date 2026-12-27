@@ -4,7 +4,8 @@ import {
 	clientKey,
 	isHttps,
 	limitKey,
-	requestHost
+	requestHost,
+	requestOrigin
 } from '../../../../src/lib/server/security/requestIdentity';
 
 function ev(peer: string | null, headers: Record<string, string> = {}) {
@@ -156,5 +157,38 @@ describe('limitKey', () => {
 
 	it('clientKey applies it to the resolved client', () => {
 		expect(clientKey(ev('2001:db8:1:2::9'))).toBe(limitKey('2001:db8:1:2::1'));
+	});
+});
+
+describe('requestOrigin', () => {
+	const at = (peer: string, headers: Record<string, string>) =>
+		ev(peer, { host: '192.0.2.10:27155', ...headers });
+
+	it('is http on a plain-http server, with or without an Origin header', () => {
+		expect(requestOrigin(at('192.168.1.5', {}))).toBe('http://192.0.2.10:27155');
+		expect(requestOrigin(at('192.168.1.5', { origin: 'http://192.0.2.10:27155' }))).toBe(
+			'http://192.0.2.10:27155'
+		);
+		expect(requestOrigin(at('192.168.1.5', { origin: 'null' }))).toBe('http://192.0.2.10:27155');
+	});
+
+	it('is https through a trusted proxy, by its headers or by the Origin', () => {
+		vi.stubEnv('KM_TRUSTED_PROXIES', '10.0.0.1');
+		const fwd = { 'x-forwarded-host': 'maps.example.org', 'x-forwarded-proto': 'https' };
+		expect(requestOrigin(at('10.0.0.1', fwd))).toBe('https://maps.example.org');
+		expect(
+			requestOrigin(
+				at('10.0.0.1', {
+					'x-forwarded-host': 'maps.example.org',
+					origin: 'https://maps.example.org'
+				})
+			)
+		).toBe('https://maps.example.org');
+	});
+
+	it('takes nothing from a foreign Origin', () => {
+		expect(requestOrigin(at('192.168.1.5', { origin: 'https://evil.example.org' }))).toBe(
+			'http://192.0.2.10:27155'
+		);
 	});
 });
