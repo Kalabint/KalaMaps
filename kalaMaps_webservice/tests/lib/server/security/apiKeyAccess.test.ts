@@ -172,6 +172,7 @@ describe('every route and method of the app', () => {
 		expect(ENDPOINTS.map((e) => `${e.method} ${urlPath(e.route)}`).sort()).toEqual([
 			'GET /api/devices',
 			'GET /api/devices/{id}/last',
+			'GET /api/devices/{id}/parked',
 			'GET /api/drives',
 			'GET /api/drives/compare',
 			'GET /api/drives/series',

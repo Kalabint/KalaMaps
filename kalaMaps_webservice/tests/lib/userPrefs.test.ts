@@ -71,7 +71,7 @@ describe('prefsFromTraccarUser', () => {
 
 describe('positionItems pref', () => {
 	it('defaults to Traccar’s items and survives a stored blob', () => {
-		expect(normalizeUserPrefs({}).positionItems).toBe('fixTime,address,speed,totalDistance');
+		expect(normalizeUserPrefs({}).positionItems).toBe('fixTime,address,speed,parkedSince,totalDistance');
 		expect(normalizeUserPrefs({ positionItems: 'speed,sat' }).positionItems).toBe('speed,sat');
 	});
 	it('rejects anything that is not a plain list of keys', () => {
@@ -82,13 +82,13 @@ describe('positionItems pref', () => {
 		expect(ok('x'.repeat(301))).toBe(false);
 		expect(ok(['speed'])).toBe(false);
 		expect(normalizeUserPrefs({ positionItems: '<b>' }).positionItems).toBe(
-			'fixTime,address,speed,totalDistance'
+			'fixTime,address,speed,parkedSince,totalDistance'
 		);
 	});
 	it('parses to ordered unique keys, empty falling back to the default', () => {
 		expect(parsePositionItems(' speed, sat ,,speed')).toEqual(['speed', 'sat']);
-		expect(parsePositionItems('')).toEqual(['fixTime', 'address', 'speed', 'totalDistance']);
-		expect(parsePositionItems(null)).toEqual(['fixTime', 'address', 'speed', 'totalDistance']);
+		expect(parsePositionItems('')).toEqual(['fixTime', 'address', 'speed', 'parkedSince', 'totalDistance']);
+		expect(parsePositionItems(null)).toEqual(['fixTime', 'address', 'speed', 'parkedSince', 'totalDistance']);
 	});
 });
 

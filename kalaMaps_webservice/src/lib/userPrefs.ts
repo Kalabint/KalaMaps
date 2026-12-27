@@ -86,8 +86,8 @@ function isMapView(v: unknown): v is MapView {
 	);
 }
 
-/** Traccar's own default for positionItems. */
-export const DEFAULT_POSITION_ITEMS = 'fixTime,address,speed,totalDistance';
+/** Traccar's own default for positionItems, plus this app's parkedSince after the speed. */
+export const DEFAULT_POSITION_ITEMS = 'fixTime,address,speed,parkedSince,totalDistance';
 
 /**
  * positionItems -> the keys, in order, trimmed and de-duplicated. Empty (or

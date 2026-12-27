@@ -23,7 +23,7 @@
 import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
 import { M_PER_CELL } from '$lib/utils/routeStatsChunked';
 import { haversineM, mergeByTime } from '$lib/utils/flybyCorridor';
-import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
+import { MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';
 
 /** km/h below which history counts as standing: the ingestor's dwell chord speed. */
 export const MOVING_KMH = 5;
@@ -33,11 +33,7 @@ export const MIN_TRAVERSAL_KMH = 5;
 export const PIECE_M = 100;
 /** Share of a piece that must have history before it is priced. */
 export const MIN_PIECE_COVER = 0.5;
-/**
- * A device that has stayed within MIN_TRIP_EXTENT_M of where it is for this long
- * is standing, not driving: the delta stops, and starts over when it moves off.
- */
-export const STOP_S = 300;
+export { STOP_S };
 /** Recent travelled distance the pace ratio is fitted on, km. */
 export const RATIO_WINDOW_KM = 2;
 /** Usual seconds that weigh as much as the prior ratio of 1. */

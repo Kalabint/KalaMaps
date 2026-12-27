@@ -24,6 +24,8 @@ export interface CardRow {
 export interface CardSource {
 	position?: Pick<TraccarPosition, 'attributes'> & Partial<TraccarPosition>;
 	info?: DeviceDetail | null;
+	/** Epoch ms since the device has stood where it is (parked.ts); unset while it moves. */
+	parkedSince?: number | null;
 	/** Date.now(), as an argument so a clock tick re-renders the relative times. */
 	now: number;
 	/** IANA zone for the absolute times; the browser's own when unset. */
@@ -83,6 +85,11 @@ const KNOWN: Record<string, KnownItem> = {
 			return `${v < 10 ? v.toFixed(1) : Math.round(v)} km/h`;
 		}
 	},
+	parkedSince: {
+		label: 'Parked since',
+		read: (_f, s) =>
+			s.parkedSince == null ? null : timeWithAge(new Date(s.parkedSince).toISOString(), s)
+	},
 	totalDistance: {
 		label: 'Total distance',
 		read: (f) => {
@@ -133,7 +140,7 @@ const KNOWN: Record<string, KnownItem> = {
 		}
 	},
 	battery: {
-		label: 'Battery voltage',
+		label: 'Tracker battery',
 		read: (f) => {
 			const v = num(f('battery'));
 			return v === null ? null : `${v.toFixed(1)} V`;
