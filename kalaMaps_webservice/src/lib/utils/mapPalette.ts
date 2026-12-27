@@ -23,6 +23,10 @@ interface Look {
 
 const label = (colour: string, halo = '#17181b'): Look => ({ colour, halo });
 
+/** The dark map's city names, also worn by the names drawn on it (placeLabels.ts). */
+// theme-lint: data colour (base map paint, the dark form)
+export const DARK_CITY_LABEL = label('#c6c9d0');
+
 /**
  * First match on the layer id wins. Roads are lighter than the ground, motorway
  * first and path last, and nearly grey: the speed colours lie on them.
@@ -64,7 +68,7 @@ const LOOKS: [RegExp, Look][] = [
 	[/^poi_transit/, label('#83a7cc')],
 	[/^(poi|airport)/, label('#9a9ea6')],
 	[/^label_country/, label('#d3d6dc')],
-	[/^label_(city|town)/, label('#c6c9d0')],
+	[/^label_(city|town)/, DARK_CITY_LABEL],
 	[/^label_/, label('#adb1b9')]
 ];
 

@@ -16,6 +16,10 @@
 :root[data-theme='auto'] {
 	color-scheme: light dark;
 }
+/* For what is drawn on the bright base map, whatever the app's mode (placeLabels.ts). */
+.km-on-bright {
+	color-scheme: light;
+}
 /* light-dark() only takes colours: a length that differs by mode is set by selector. */
 :root {
 	--flow-line: 2px;
