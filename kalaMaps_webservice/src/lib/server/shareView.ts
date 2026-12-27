@@ -41,7 +41,7 @@ export async function shareWindow(scope: ShareTokenScope, serverId: string): Pro
 	const now = Date.now();
 	const live = isLiveWindow(scope.viewTo, now);
 	const end = live ? new Date(now) : scope.viewTo!;
-	if (scope.shows.ends) return { live, from: scope.viewFrom, to: end, hidden: [] };
+	if (scope.shows.ends) return { live, from: scope.viewFrom, to: end, hidden: [], around: [] };
 	const key = `${serverId}:${scope.deviceId}:${scope.viewFrom.getTime()}:${live ? 'live' : end.getTime()}`;
 	let entry = cache.get(key);
 	if (!entry || entry.until <= now) {

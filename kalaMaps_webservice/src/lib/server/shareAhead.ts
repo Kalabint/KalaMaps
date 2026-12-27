@@ -15,6 +15,11 @@ export interface Ahead {
 	arrivesAt: number | null;
 	/** [lng, lat] from the car to the place; empty once it is there. */
 	line: [number, number][];
+	/**
+	 * When and where the car was that this was computed for. The answer is shared
+	 * between links, so each must see whether it may show that; never sent to a viewer.
+	 */
+	at: { ts: number; lat: number; lng: number };
 }
 
 export interface Destination {
@@ -76,9 +81,9 @@ async function estimate(
 	const last = await queryLastFix(serverId, deviceId);
 	if (!last || Date.now() - last.ts > FRESH_MS) return null;
 	const car = { lng: last.lon, lat: last.lat };
-	const here = { ...car, ts: 0, speed: 0 };
-	if (metresBetween(here, { ts: 0, speed: 0, lat: to.lat, lng: to.lon }) <= to.radiusM)
-		return { arrivesAt: null, line: [] };
+	const at = { ...car, ts: last.ts };
+	if (metresBetween(car, { lat: to.lat, lng: to.lon }) <= to.radiusM)
+		return { arrivesAt: null, line: [], at };
 	const trail = await kmQuery<{ lon: number; lat: number }>(
 		`SELECT lon::float8 AS lon, lat::float8 AS lat FROM km_positions
 		  WHERE server_id = $1 AND deviceid = $2 AND is_spike IS NOT TRUE
@@ -100,7 +105,7 @@ async function estimate(
 		{ radiusM: SPOT_M, limit: TRACKS, onwardS: ONWARD_S }
 	);
 	const way = middleWay(tracks, to);
-	return way && { arrivesAt: last.ts + way.s * 1000, line: [[car.lng, car.lat], ...way.line] };
+	return way && { arrivesAt: last.ts + way.s * 1000, line: [[car.lng, car.lat], ...way.line], at };
 }
 
 /** Reading the earlier drives is the cost; viewers of one link share the answer. */

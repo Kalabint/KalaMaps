@@ -266,7 +266,8 @@ async function upgradeShare(
 				deviceId,
 				view.viewToMs,
 				view.viewFromMs,
-				view.speed
+				view.speed,
+				view.around
 			);
 			if (out !== null) send(out);
 		});
