@@ -1,0 +1,57 @@
+# Demo stack
+
+A complete KalaMaps with four made-up people and their cars, no Traccar needed. From the
+repository root:
+
+```bash
+docker compose -p kalamaps_demodata -f docker-compose.yml -f demo/docker-compose.demo.yml up -d --build
+```
+
+Open `http://<your-host>:27195`, log in as `demo` / `kalamaps-demo`. The login is public:
+keep the demo off the internet.
+
+## What you see
+
+| Device | Who | Tracker sends |
+|--------|-----|---------------|
+| Early shift | early shift, long day trips at weekends | rpm, throttle, load, coolant, volts |
+| Office | office job | ignition and volts |
+| Apprentice | short ways, school days | rpm, load, coolant, volts |
+| Retired | shopping, visits, leisure | ignition and volts |
+
+They are simulated: nobody in them exists. `people/` holds 26 weeks of each, in local time.
+The first start lays them on the calendar so that they end with the current week: what
+lies behind now arrives first, the rest goes on live, each fix at its time. After the last
+week the files start over. The Monday they are laid on is part of each device's
+identifier, so a restart continues where it stopped. Tunnels, parking garages, jumps and
+scatter are in the data on purpose. A parked car reports only now and then, so the device
+list can show it as last seen a while ago.
+
+The first start takes MEASURE.
+
+Places named Home and Work are added where the four rest, when their devices are first added.
+
+A demo that holds other devices keeps them: start it as above, the four are added beside
+them. Delete the ones that get no more fixes in Settings > Devices.
+
+## Stop and remove
+
+```bash
+docker compose -p kalamaps_demodata -f docker-compose.yml -f demo/docker-compose.demo.yml stop
+docker compose -p kalamaps_demodata -f docker-compose.yml -f demo/docker-compose.demo.yml down -v   # deletes the demo's database
+```
+
+## Settings
+
+Set in the shell, or in a `.env` at the repository root:
+
+- `DEMO_DAYS` (default 182, all 26 weeks): load less history. It never reaches back before
+  the Monday the files are laid on.
+- `DEMO_PORT` (default 27195): the web port.
+
+The two subnets in `docker-compose.demo.yml` are fixed; change them there if they are taken.
+Nothing else is read from a real installation's `.env`, and the database is a volume of its own.
+
+## Data
+
+Simulated. Roads and places (c) OpenStreetMap contributors, ODbL 1.0.

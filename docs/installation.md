@@ -5,6 +5,8 @@ nav_order: 3
 
 # Installation
 
+To look around first, [the demo stack](https://github.com/Kalabint/KalaMaps/blob/main/demo/README.md) fills a throwaway KalaMaps with four made-up people's drives and needs no Traccar.
+
 ## Prerequisites
 
 - An existing Traccar installation (KalaMaps talks to it over its HTTP API)
