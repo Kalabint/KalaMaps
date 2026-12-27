@@ -19,7 +19,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
-from itertools import count
+from itertools import chain, count, groupby, pairwise
+from operator import itemgetter
 from pathlib import Path
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
@@ -67,13 +68,22 @@ def first_monday(today):
 
 
 def read_rows(path):
-    """(seconds of the local clock since the Monday, lat, lon, row) of one file."""
-    s = lat = lon = 0
+    """(milliseconds of the local clock since the Monday, lat, lon, row) of one file."""
+    ms = lat = lon = 0
     with gzip.open(path, "rt", newline="") as f:
         for r in csv.DictReader(f):
             # These three are differences to the row before.
-            s, lat, lon = s + int(r["s"]), lat + int(r["lat"]), lon + int(r["lon"])
-            yield s, lat / 1e5, lon / 1e5, r
+            # Seconds, whole or with decimals: summed in milliseconds, so nothing drifts.
+            ms += round(float(r["s"]) * 1000)
+            lat, lon = lat + int(r["lat"]), lon + int(r["lon"])
+            yield ms, lat / 1e5, lon / 1e5, r
+
+
+def read_times(path):
+    """The rows of one file by their time: (ms, rows, ms to the next time)."""
+    groups = ((ms, list(rows)) for ms, rows in groupby(read_rows(path), key=itemgetter(0)))
+    for (ms, rows), (after, _) in pairwise(chain(groups, [(math.inf, [])])):
+        yield ms, rows, after - ms
 
 
 def location(ms, lat, lon, r):
@@ -107,19 +117,20 @@ def fixes(path, monday, after_ms=0):
         start = midnight + timedelta(days=turn * DAYS)
         if (start + timedelta(days=DAYS + 1)).replace(tzinfo=TZ).timestamp() * 1000 <= after_ms:
             continue
-        last_s, nth = None, 0
-        for s, lat, lon, row in read_rows(path):
-            nth = nth + 1 if s == last_s else 0
-            last_s = s
-            wall = start + timedelta(seconds=s)
+        for since, rows, room in read_times(path):
+            seconds, part = divmod(since, 1000)
+            wall = start + timedelta(seconds=seconds)
             epoch = wall.replace(tzinfo=TZ).timestamp()
             if datetime.fromtimestamp(epoch, TZ).replace(tzinfo=None) != wall:
                 continue
-            # The files cut the time to the second: a further fix of one lies almost a second on,
-            # and as the id is the millisecond each needs its own.
-            ms = int(epoch) * 1000 + (990 + nth if nth else 0)
-            if ms > after_ms:
-                yield ms, location(ms, lat, lon, row)
+            for nth, (_, lat, lon, row) in enumerate(rows):
+                # The id is the millisecond, so fixes of one time need one each. Files that cut
+                # the time to the second hold a further fix almost a second on: it goes to the
+                # end of that second, unless the next time comes sooner.
+                extra = (990 + nth if room >= 1000 else nth) if nth else 0
+                ms = int(epoch) * 1000 + part + extra
+                if ms > after_ms:
+                    yield ms, location(ms, lat, lon, row)
 
 
 class Feed:
@@ -291,14 +302,27 @@ def set_up_before(km, devices):
     )
 
 
+def ask(km, path, logged):
+    """A GET repeated until it is answered: a busy database fails one now and then."""
+    while True:
+        try:
+            return km.call("GET", path)
+        except (RuntimeError, OSError) as e:
+            if path not in logged:
+                logged.add(path)
+                log.warning("asking again: %s", e)
+        time.sleep(5)
+
+
 def finish_setup(km, devices, feeds, history_long):
     """Let the services take the history in, then switch the statistics on."""
+    logged = set()
     if history_long:
         # The loader checks the fixes for GPS jumps and the pruner's front only follows what
         # is checked: a front at the newest fix sent says the check has reached the end.
         # A backfill queued earlier would stop short, and the statistics only walk forward.
         while True:
-            rows = km.call("GET", "/api/status/progress")["devices"]
+            rows = ask(km, "/api/status/progress", logged)["devices"]
             front = {(r["serverId"], r["deviceId"]): iso_ms(r["prunedTo"]) for r in rows}
             if all(
                 front.get((f.device["serverId"], f.device["id"]), 0)
@@ -310,12 +334,14 @@ def finish_setup(km, devices, feeds, history_long):
         # The pruner follows the live edge; older days are loaded by its backfill job.
         job = km.call("POST", "/api/jobs", {"kind": "pruner.backfill"}, ok=(201, 409))
         job_id = (job.get("job") or job.get("existing"))["id"]
-        while (state := km.call("GET", f"/api/jobs/{job_id}")["job"]["status"]) in (
+        while (state := ask(km, f"/api/jobs/{job_id}", logged)["job"]["status"]) in (
             "queued",
             "running",
         ):
             time.sleep(5)
-        log.info("history pruned (job %s)", state)
+        if state != "done":
+            raise RuntimeError(f"pruner.backfill (job {job_id}): {state}")
+        log.info("history pruned")
     for dev in devices.values():
         km.call(
             "PUT",
