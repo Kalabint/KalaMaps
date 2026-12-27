@@ -1,0 +1,98 @@
+/**
+ * km_places. Every statement is bound to one user id: a place belongs to the
+ * person who named it.
+ */
+import { MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';
+import { PLACES_MAX, type NamedPlace, type PlaceInput } from '$lib/utils/places';
+import { kmQuery, kmQueryLong, kmTransaction } from './kalamapsDb';
+
+const COLS = `id::int AS id, name, icon, lat, lon, radius_m AS "radiusM"`;
+
+export async function listPlaces(userId: number): Promise<NamedPlace[]> {
+	const r = await kmQuery<NamedPlace>(
+		`SELECT ${COLS} FROM km_places WHERE user_id = $1 ORDER BY name, id`,
+		[userId]
+	);
+	return r.rows;
+}
+
+/** null when the user already has PLACES_MAX places. */
+export async function createPlace(userId: number, p: PlaceInput): Promise<NamedPlace | null> {
+	return kmTransaction(async (client) => {
+		// The account row is the lock, so that parallel requests cannot pass the count together.
+		await client.query('SELECT 1 FROM km_users WHERE id = $1 FOR UPDATE', [userId]);
+		const n = await client.query('SELECT count(*)::int AS n FROM km_places WHERE user_id = $1', [
+			userId
+		]);
+		if (n.rows[0].n >= PLACES_MAX) return null;
+		const r = await client.query<NamedPlace>(
+			`INSERT INTO km_places (user_id, name, icon, lat, lon, radius_m)
+			 VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLS}`,
+			[userId, p.name, p.icon, p.lat, p.lon, p.radiusM]
+		);
+		return r.rows[0];
+	});
+}
+
+/** null when the user has no place of this id. */
+export async function updatePlace(
+	userId: number,
+	id: number,
+	p: PlaceInput
+): Promise<NamedPlace | null> {
+	const r = await kmQuery<NamedPlace>(
+		`UPDATE km_places SET name = $3, icon = $4, lat = $5, lon = $6, radius_m = $7
+		  WHERE user_id = $1 AND id = $2 RETURNING ${COLS}`,
+		[userId, id, p.name, p.icon, p.lat, p.lon, p.radiusM]
+	);
+	return r.rows[0] ?? null;
+}
+
+export async function deletePlace(userId: number, id: number): Promise<boolean> {
+	const r = await kmQuery('DELETE FROM km_places WHERE user_id = $1 AND id = $2', [userId, id]);
+	return !!r.rowCount;
+}
+
+/**
+ * The user's places where the track of a window starts, ends or rests: a share
+ * link names these only, so that it tells nothing of a place its track did not
+ * stop at. A rest is STOP_S without moving on.
+ */
+export const SHARED_PLACES_SQL = `
+	WITH seq AS (
+		SELECT geom, fixtime, lead(fixtime) OVER w AS next_ft, lead(geom) OVER w AS next_geom,
+		       lag(fixtime) OVER w AS prev_ft
+		FROM km_pruned
+		WHERE server_id = $2 AND deviceid = $3 AND fixtime >= $4 AND fixtime <= $5
+		  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+		WINDOW w AS (ORDER BY fixtime)
+	), rest AS MATERIALIZED (
+		SELECT geom FROM seq
+		WHERE prev_ft IS NULL OR next_ft IS NULL
+		   OR (next_ft - fixtime >= make_interval(secs => $6)
+		       AND ST_DistanceSphere(geom, next_geom) <= $7)
+	)
+	SELECT ${COLS} FROM km_places p
+	WHERE p.user_id = $1 AND EXISTS (
+		SELECT 1 FROM rest
+		WHERE ST_DistanceSphere(rest.geom, ST_SetSRID(ST_MakePoint(p.lon, p.lat), 4326)) <= p.radius_m
+	)`;
+
+export async function sharedPlaces(
+	userId: number,
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<NamedPlace[]> {
+	const r = await kmQueryLong<NamedPlace>(SHARED_PLACES_SQL, [
+		userId,
+		serverId,
+		deviceId,
+		from.toISOString(),
+		to.toISOString(),
+		STOP_S,
+		MIN_TRIP_EXTENT_M
+	]);
+	return r.rows;
+}

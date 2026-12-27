@@ -22,6 +22,10 @@ export interface Trip {
 	durationS: number;
 	distanceM: number;
 	maxKmh: number;
+	startLat?: number;
+	startLon?: number;
+	endLat?: number;
+	endLon?: number;
 }
 
 export interface RoutineScore {
@@ -49,7 +53,7 @@ export interface Routine {
 	};
 	ends: TripEnds | null;
 	thin: boolean;
-	places: { size: number; visited: number; top: number[] } | null;
+	places: { size: number; visited: number; top: number[]; topCells: string[] } | null;
 }
 
 export interface Detail {

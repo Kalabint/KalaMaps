@@ -5,6 +5,8 @@
  */
 import { cellArea, cellToLatLng, latLngToCell } from 'h3-js';
 import { logger } from '$lib/logger';
+import { parseReviewPeriod } from '$lib/shared/review';
+import { placeAt, type NamedPlace } from '$lib/utils/places';
 
 /** Asks one endpoint as the caller: GET, or POST when a body is given. */
 export type ApiCall = (path: string, body?: unknown) => Promise<{ status: number; data: unknown }>;
@@ -91,6 +93,11 @@ async function device(api: ApiCall, args: Args): Promise<Device> {
 	const found = (await devices(api)).find((d) => d.ref === args.device);
 	if (!found) throw new ToolError('No such device for this key. Use a device from list_devices.');
 	return found;
+}
+
+/** The key owner's own places. */
+async function namedPlaces(api: ApiCall): Promise<NamedPlace[]> {
+	return (await ask(api, '/api/places')).places;
 }
 
 // ── Answers ──────────────────────────────────────────────────────────────────
@@ -215,7 +222,7 @@ const DEFINITIONS: Tool[] = [
 		name: 'last_position',
 		title: 'Last position',
 		description:
-			'The newest stored GPS fix of one device and its age in seconds. An old fix means the device is silent or parked, not that it is there now for certain.',
+			'The newest stored GPS fix of one device and its age in seconds, with the name of the place it lies in when the key owner has named it. An old fix means the device is silent or parked, not that it is there now for certain.',
 		properties: { device: DEVICE_ARG, time_zone: ZONE_ARG },
 		required: ['device'],
 		run: async (api, args) => {
@@ -224,6 +231,7 @@ const DEFINITIONS: Tool[] = [
 			const { fix } = await ask(api, `/api/devices/${d.id}/last?${query({ server: d.serverId })}`);
 			const who = { device: d.ref, name: d.name };
 			if (!fix) return { ...who, fix: null };
+			const place = placeAt(await namedPlaces(api), fix.lat, fix.lon)?.name;
 			return {
 				...who,
 				fix: {
@@ -234,7 +242,8 @@ const DEFINITIONS: Tool[] = [
 					speed_kmh: maybe(fix.speedKmh, 1),
 					course_deg: maybe(fix.courseDeg, 0),
 					altitude_m: maybe(fix.altitudeM, 0),
-					accuracy_m: maybe(fix.accuracyM, 0)
+					accuracy_m: maybe(fix.accuracyM, 0),
+					...(place && { place })
 				}
 			};
 		}
@@ -278,7 +287,7 @@ const DEFINITIONS: Tool[] = [
 		name: 'drives',
 		title: 'Drives',
 		description:
-			'Drives (trips separated by 15 minutes without movement) of one device starting in a range of at most 31 days, newest first: start, end, distance in km, top speed in km/h.',
+			'Drives (trips separated by 15 minutes without movement) of one device starting in a range of at most 31 days, newest first: start, end, distance in km, top speed in km/h, and the names of the places it starts and ends in where the key owner has named them.',
 		properties: {
 			device: DEVICE_ARG,
 			from: TIME_ARG('Earliest start'),
@@ -294,17 +303,75 @@ const DEFINITIONS: Tool[] = [
 				api,
 				`/api/drives?${query({ device: d.ref, from: from.toISOString(), to: to.toISOString(), tz })}`
 			);
+			const places = await namedPlaces(api);
 			return {
 				device: d.ref,
 				name: d.name,
-				drives: r.drives.map((x: any) => ({
-					start: isoIn(tz, x.startedAt),
-					end: isoIn(tz, x.endedAt),
-					duration_s: Math.round(x.durationS),
-					distance_km: km(x.distanceM),
-					top_speed_kmh: x.maxKmh,
-					...(x.cut && { cut_off: true })
-				}))
+				drives: r.drives.map((x: any) => {
+					const from = placeAt(places, x.startLat, x.startLon)?.name;
+					const to = placeAt(places, x.endLat, x.endLon)?.name;
+					return {
+						start: isoIn(tz, x.startedAt),
+						end: isoIn(tz, x.endedAt),
+						duration_s: Math.round(x.durationS),
+						distance_km: km(x.distanceM),
+						top_speed_kmh: x.maxKmh,
+						...(from && { from_place: from }),
+						...(to && { to_place: to }),
+						...(x.cut && { cut_off: true })
+					};
+				})
+			};
+		}
+	},
+	{
+		name: 'review',
+		title: 'A month or a year',
+		description:
+			'The totals of one device in a month ("2026-12") or a year ("2026"): distance, drives, time at the wheel, days driven, longest drive, furthest from the usual place, new ground and busiest day, with the period before where it is recorded whole. A running period is compared over the same number of days. Answers "how much did I drive in December".',
+		properties: {
+			device: DEVICE_ARG,
+			period: { type: 'string', description: '"YYYY-MM" or "YYYY"' },
+			time_zone: ZONE_ARG
+		},
+		required: ['device', 'period'],
+		run: async (api, args) => {
+			const tz = zone(args);
+			if (typeof args.period !== 'string' || !parseReviewPeriod(args.period)) {
+				throw new ToolError('period must be YYYY-MM or YYYY.');
+			}
+			const d = await device(api, args);
+			const r = await ask(api, `/api/review?${query({ device: d.ref, period: args.period, tz })}`);
+			const figures = (f: any) => ({
+				distance_km: km(f.distanceM),
+				drives: f.drives,
+				driving_s: f.drivingS,
+				days_driven: f.daysDriven,
+				longest_drive: f.longest && {
+					start: isoIn(tz, f.longest.startedAt),
+					distance_km: km(f.longest.distanceM)
+				},
+				farthest_from_usual_place_km: f.farthestM === null ? null : km(f.farthestM),
+				new_cells: f.newCells,
+				busiest_day: f.busiest && {
+					day: f.busiest.day,
+					distance_km: km(f.busiest.distanceM),
+					drives: f.busiest.drives
+				}
+			});
+			return {
+				device: d.ref,
+				name: d.name,
+				time_zone: tz,
+				period: r.period,
+				still_running: r.running,
+				first_day_on_record: r.since,
+				...figures(r.figures),
+				before: r.before && {
+					period: r.before.period,
+					days_compared: r.before.days,
+					...figures(r.before)
+				}
 			};
 		}
 	},

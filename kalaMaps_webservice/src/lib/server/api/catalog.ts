@@ -70,6 +70,10 @@ const DRIVE: Fields = {
 	durationS: 'Seconds',
 	distanceM: 'Metres',
 	maxKmh: 'km/h',
+	startLat: 'Degrees',
+	startLon: 'Degrees',
+	endLat: 'Degrees',
+	endLon: 'Degrees',
 	cut: 'true: the drive runs past what was read'
 };
 
@@ -152,6 +156,23 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	},
 	{
 		method: 'GET',
+		route: '/(protected)/api/places',
+		summary: 'Places the key owner has named',
+		answer: {
+			places: [
+				{
+					id: 'Place id',
+					name: 'Name',
+					icon: 'home, work, school, shopping, sports, family or place',
+					lat: 'Degrees',
+					lon: 'Degrees',
+					radiusM: 'Metres'
+				}
+			]
+		}
+	},
+	{
+		method: 'GET',
 		route: '/(protected)/api/drives',
 		summary: 'Drives of one device that start in [from, to), at most 31 days, newest first',
 		query: [DEVICE, FROM, TO, TZ],
@@ -200,6 +221,43 @@ export const ENDPOINTS: readonly Endpoint[] = [
 		summary: 'Every local day with activity in the device history',
 		query: [DEVICE, TZ],
 		answer: { today: 'Local day', days: 'List of [day, relative activity]' }
+	},
+	{
+		method: 'GET',
+		route: '/(protected)/api/review',
+		summary: 'A month or a year of one device: totals, the period before, days and hours',
+		query: [DEVICE, req('period', 'string', 'YYYY-MM or YYYY'), TZ],
+		answer: {
+			from: 'First local day',
+			to: 'Last local day',
+			running: 'true: the period is not over',
+			since: 'First day on record',
+			figures: {
+				distanceM: 'Metres',
+				drives: 'Count',
+				drivingS: 'Seconds, sum of the drives',
+				daysDriven: 'Count',
+				longest: DRIVE,
+				farthestM: 'Metres from the usual place, or null',
+				newCells: 'H3 res-9 cells first visited, or null',
+				busiest: { day: 'Local day', distanceM: 'Metres', drives: 'Count' }
+			},
+			before:
+				'The period before as figures, to the same day and time while running; null unless recorded whole',
+			days: '[day, metres, first drive or null] per day with data',
+			hours: 'weekday and weekend: days, and seconds moving per local hour',
+			places: '[lon, lat] where drives start and end most often'
+		}
+	},
+	{
+		method: 'GET',
+		route: '/(protected)/api/review/track',
+		summary: 'The ways of a month or a year, from a coarse tier',
+		query: [DEVICE, req('period', 'string', 'YYYY-MM or YYYY'), TZ],
+		answer: {
+			runs: 'Per unbroken run lon, lat in 1e-5 degrees, each pair after the first as a step',
+			tier: 'Detail tier, log2 of metres'
+		}
 	},
 	{
 		method: 'GET',

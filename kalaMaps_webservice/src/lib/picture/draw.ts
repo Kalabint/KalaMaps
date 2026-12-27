@@ -2,9 +2,29 @@
  * Paints a PictureModel on a 2D context at its own pixel size. Speed colours are
  * the app's Turbo scale; ground and ink come from theme.css (pictureInk).
  */
-import { speedColorKmh } from '$lib/utils/colormap';
+import { speedColorKmh, turboColor } from '$lib/utils/colormap';
+import { calendarShade } from './calendar';
 import { MAP_CREDIT } from './basemap';
-import type { Dot, Figure, LinePoint, PictureModel, Ribbon, Spot } from './model';
+import {
+	WEB_WIDTHS,
+	type Dot,
+	type Figure,
+	type LinePoint,
+	type PictureModel,
+	type Ribbon,
+	type Spot
+} from './model';
+
+/** A review's ways, once to most often, per ground (theme.css); the page's map uses them too. */
+export const WEB_TOKENS = {
+	night: [
+		'--km-pic-night-web-1',
+		'--km-pic-night-web-2',
+		'--km-pic-night-web-3',
+		'--km-pic-night-web-4'
+	],
+	day: ['--km-pic-day-web-1', '--km-pic-day-web-2', '--km-pic-day-web-3', '--km-pic-day-web-4']
+};
 
 export interface Ink {
 	ground: string;
@@ -22,6 +42,8 @@ export interface Ink {
 	/** Over the map: under the text, and the same colour run out to nothing. */
 	scrim: string;
 	clear: string;
+	/** A review's ways, driven once to most often. */
+	web: string[];
 }
 
 /** The ink of a ground, read from theme.css: the same in both of the app's modes. */
@@ -38,7 +60,8 @@ export function pictureInk(model: Pick<PictureModel, 'format' | 'ground'>): Ink 
 		halo: v('--km-pic-halo'),
 		outline: v('--km-pic-outline'),
 		scrim: v('--km-pic-night-scrim'),
-		clear: v('--km-pic-night-clear')
+		clear: v('--km-pic-night-clear'),
+		web: WEB_TOKENS.night.map(v)
 	};
 	// The sticker lies on a photo: white on a dark outline, whatever the ground choice.
 	if (model.format === 'sticker') return { ...night, muted: night.text, rim: night.text };
@@ -53,7 +76,8 @@ export function pictureInk(model: Pick<PictureModel, 'format' | 'ground'>): Ink 
 		halo: night.halo,
 		outline: night.outline,
 		scrim: v('--km-pic-day-scrim'),
-		clear: v('--km-pic-day-clear')
+		clear: v('--km-pic-day-clear'),
+		web: WEB_TOKENS.day.map(v)
 	};
 }
 
@@ -139,6 +163,52 @@ function ribbon(ctx: CanvasRenderingContext2D, r: Ribbon, ink: Ink): void {
 	ctx.lineCap = 'round';
 	ctx.lineWidth = 6;
 	speedStrokes(ctx, r.speed);
+}
+
+/** A review's ways: brighter (on a bright ground deeper) and wider the more often. */
+function web(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink): void {
+	const levels = m.web!;
+	ctx.save();
+	if (m.clip) {
+		ctx.beginPath();
+		ctx.rect(m.clip.x, m.clip.y, m.clip.w, m.clip.h);
+		ctx.clip();
+	}
+	ctx.lineCap = 'round';
+	ctx.lineJoin = 'round';
+	// All rims first: one level's rim must not cut through another's line.
+	ctx.strokeStyle = m.format === 'sticker' ? ink.halo : ink.ground;
+	levels.forEach((ways, i) => {
+		ctx.lineWidth = WEB_WIDTHS[i] + 6;
+		path(ctx, ways);
+		ctx.stroke();
+	});
+	levels.forEach((ways, i) => {
+		ctx.strokeStyle = ink.web[i];
+		ctx.lineWidth = WEB_WIDTHS[i];
+		path(ctx, ways);
+		ctx.stroke();
+	});
+	ctx.restore();
+}
+
+function calendar(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink): void {
+	for (const d of m.calendar ?? []) {
+		ctx.beginPath();
+		ctx.roundRect(d.x, d.y, d.w, d.h, d.w * 0.2);
+		if (d.t === undefined) {
+			ctx.strokeStyle = ink.relief;
+			ctx.lineWidth = 1.5;
+			ctx.stroke();
+			continue;
+		}
+		if (d.t === null) ctx.fillStyle = ink.relief;
+		else {
+			const [r, g, b] = turboColor(calendarShade(d.t));
+			ctx.fillStyle = `rgb(${r} ${g} ${b})`; // theme-lint: data colour (Turbo distance scale)
+		}
+		ctx.fill();
+	}
 }
 
 interface Part {
@@ -343,7 +413,8 @@ function ground(
 	ctx.restore();
 	const head = Math.max(...m.captions.map((c) => c.y));
 	shade(ctx, m, ink, 'y', head - 20, head + FADE);
-	if (m.ribbon) shade(ctx, m, ink, 'y', m.ribbon.y + 40, m.ribbon.y - FADE);
+	const foot = m.ribbon?.y ?? (m.calendar?.length ? m.clip!.y + m.clip!.h : null);
+	if (foot !== null) shade(ctx, m, ink, 'y', foot + 40, foot - FADE);
 	const column = m.figures.filter((f) => f.align === 'right');
 	if (column.length) shade(ctx, m, ink, 'x', 760, 760 - 2 * FADE);
 }
@@ -373,8 +444,10 @@ export function drawPicture(
 		ctx.fillRect(0, 0, m.width, m.height);
 	}
 	ctx.textBaseline = 'alphabetic';
-	track(ctx, m, ink, !!map && m.format !== 'sticker');
+	if (m.web) web(ctx, m, ink);
+	else track(ctx, m, ink, !!map && m.format !== 'sticker');
 	if (m.ribbon) ribbon(ctx, m.ribbon, ink);
+	calendar(ctx, m, ink);
 
 	const outline = m.format === 'sticker' ? ink.outline : null;
 	ctx.save();

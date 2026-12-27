@@ -673,6 +673,11 @@
 		background: var(--km-surface);
 	}
 
+	/* The expiry field, on the same ground as the inputs beside it. */
+	.edit-grid {
+		--km-date-background: var(--km-surface);
+	}
+
 	.flags {
 		display: flex;
 		flex-wrap: wrap;
