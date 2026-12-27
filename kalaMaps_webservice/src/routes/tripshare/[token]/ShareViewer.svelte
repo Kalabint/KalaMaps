@@ -23,6 +23,7 @@
 	import { CoarseHold } from '$lib/utils/follow/coarseHold';
 	import { trackPoint, trackSample } from '$lib/utils/follow/trackMotion';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
+	import { onceBoth } from '$lib/utils/follow/onceBoth';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
 	import {
 		buildTrackSegments,
@@ -858,7 +859,7 @@
 
 	// ── Data load (LOD overview + inner windows, shared with /trip-replay) ──────
 	// Constructed in onMount (a closure) so the static `data.layerConfig` read is
-	// not a reactive top-level capture; used only post-mount (onMapReady / WS).
+	// not a reactive top-level capture; used only post-mount (onMount / map / WS).
 	let loader!: LodTrackLoader;
 
 	let trackLoaded = false; // the overview landed at least once
@@ -866,7 +867,24 @@
 	// retry fired into a still-running load cancelled it — on a link slower than
 	// the poll period the first overview never completed at all.
 	let overviewInFlight = false;
-	let fittedOnce = false;
+	// The overview is asked for on mount, beside the map; what needs both waits.
+	const framing = onceBoth(frameTrack);
+
+	function frameTrack(): void {
+		// A LIVE device gets the same treatment as Play — whole trip first, then the
+		// camera drops onto it — because opening the link IS already the live state:
+		// the LIVE button is disabled while live and following, so nothing else would
+		// ever hand the camera over. A stale device keeps the overview instead:
+		// chasing a fix that has not moved for hours throws the trip away.
+		//
+		// Judged when the beat ENDS, off the same reactive age the header renders.
+		// Judging it here instead read the newest point of the OVERVIEW LOD, which
+		// lags the live edge — the page said "live" while the camera had already
+		// decided the device was stale and stayed on the overview.
+		armFollowIntro(() => recentlyActive && !playing && scrubTs === null, engageLive);
+		// Fine detail around the playhead end (the live edge, or the window end).
+		if (latest) loader.requestInner(latest.ts, mapZoom());
+	}
 
 	async function loadOverview(): Promise<void> {
 		overviewInFlight = true;
@@ -878,22 +896,7 @@
 			if (pos === null) return; // superseded by a newer load
 			trackLoaded = true;
 			failed = false;
-			if (!fittedOnce && pos.length > 0) {
-				fittedOnce = true;
-				// A LIVE device gets the same treatment as Play — whole trip first, then the
-				// camera drops onto it — because opening the link IS already the live state:
-				// the LIVE button is disabled while live and following, so nothing else would
-				// ever hand the camera over. A stale device keeps the overview instead:
-				// chasing a fix that has not moved for hours throws the trip away.
-				//
-				// Judged when the beat ENDS, off the same reactive age the header renders.
-				// Judging it here instead read the newest point of the OVERVIEW LOD, which
-				// lags the live edge — the page said "live" while the camera had already
-				// decided the device was stale and stayed on the overview.
-				armFollowIntro(() => recentlyActive && !playing && scrubTs === null, engageLive);
-			}
-			// Fine detail around the playhead end (the live edge, or the window end).
-			if (pos.length > 0) loader.requestInner(pos[pos.length - 1].ts, mapZoom());
+			if (pos.length > 0) framing.data();
 		} catch {
 			// Keep whatever is on screen; go red only when there is nothing at all.
 			// The always-on poll keeps retrying this load until it lands.
@@ -1083,8 +1086,7 @@
 		labels?.set(data.places);
 		m.on('load', () => {
 			m.resize();
-			void loadOverview().then(() => connectWs());
-			startPoll();
+			framing.map();
 		});
 		return () => {
 			labels?.destroy();
@@ -1179,6 +1181,8 @@
 						Math.min(Math.max(data.endsAt - Date.now() + 1500, END_RECHECK_MS), 2 ** 31 - 1)
 					);
 		let aheadTimer: ReturnType<typeof setInterval> | undefined;
+		void loadOverview().then(() => connectWs());
+		startPoll();
 		if (data.live) {
 			void readAhead();
 			aheadTimer = setInterval(() => void readAhead(), AHEAD_MS);
