@@ -32,27 +32,32 @@ const OPEN = 1;
  * refreshed the caller's filter state. A check that throws (database unreachable)
  * keeps the socket and is tried again at the next tick: an outage must not drop
  * every live view. A check still running at the next tick is not started twice.
+ * The returned function checks at once, after a check that is already running.
  */
 export function recheckSocket(
 	ws: RecheckSocket,
 	check: () => Promise<RecheckVerdict>,
 	intervalMs: number = RECHECK_MS
-): void {
-	let busy = false;
-	const timer = setInterval(async () => {
-		if (busy) return;
-		busy = true;
+): () => Promise<void> {
+	let running: Promise<void> | null = null;
+	const run = async (): Promise<void> => {
 		try {
 			const verdict = await check();
-			if (verdict) {
-				clearInterval(timer);
-				if (ws.readyState === OPEN) ws.close(verdict.code, verdict.reason);
-			}
+			if (!verdict) return;
+			clearInterval(timer);
+			if (ws.readyState === OPEN) ws.close(verdict.code, verdict.reason);
 		} catch (err) {
 			console.error('WSS: re-check failed:', err instanceof Error ? err.message : String(err));
-		} finally {
-			busy = false;
 		}
+	};
+	const start = () =>
+		(running = run().finally(() => {
+			running = null;
+		}));
+	const timer = setInterval(() => {
+		if (!running) void start();
 	}, intervalMs);
 	ws.on('close', () => clearInterval(timer));
+	// A check under way may have read the database before the change that asks for this one.
+	return () => (running ? running.then(start) : start());
 }

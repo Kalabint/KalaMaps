@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+import { middleWay, onwardTo } from '../../../src/lib/server/shareAhead';
+import type { PassTrack } from '../../../src/lib/server/storage/passes';
+
+// Invented: the spot is at (20, 10), the place 2 km north of it.
+const PLACE = { lat: 10.018, lon: 20, radiusM: 100 };
+
+/** A drive past the spot; `steps` are [degrees north, seconds after the pass]. */
+const track = (steps: [number, number][]): PassTrack => ({
+	serverId: 's',
+	deviceId: 1,
+	first: 0,
+	last: 0,
+	fixes: new Float64Array(steps.flatMap(([north, t]) => [20, 10 + north, t]))
+});
+const straight = (s: number) =>
+	track([
+		[-0.003, -30],
+		[0.003, s / 6],
+		[0.009, s / 2],
+		[0.015, (s * 5) / 6],
+		[0.018, s],
+		[0.024, s + 100]
+	]);
+
+describe('the way ahead from earlier drives', () => {
+	it('takes the time and line of a drive up to the place, not past it', () => {
+		const way = onwardTo(straight(180), PLACE)!;
+		expect(way.s).toBe(180);
+		expect(way.line.at(-1)![1]).toBeCloseTo(10.018, 6);
+		expect(way.line[0][1]).toBeCloseTo(10.003, 6);
+	});
+
+	it('leaves out a drive that went elsewhere or stopped on the way', () => {
+		expect(
+			onwardTo(
+				track([
+					[0.003, 30],
+					[-0.01, 90]
+				]),
+				PLACE
+			)
+		).toBeNull();
+		expect(
+			onwardTo(
+				track([
+					[0.003, 30],
+					[0.0031, 400],
+					[0.018, 500]
+				]),
+				PLACE
+			)
+		).toBeNull();
+	});
+
+	it('answers with the middle one, or nothing', () => {
+		const ways = [straight(600), straight(180), straight(240)];
+		expect(middleWay(ways, PLACE)!.s).toBe(240);
+		expect(middleWay([track([[0.001, 10]])], PLACE)).toBeNull();
+	});
+});

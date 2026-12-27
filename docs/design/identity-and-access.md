@@ -154,6 +154,8 @@ An open live socket is checked again every `KM_WS_RECHECK_S` seconds (default
 expiry, user disabled or expired) or a share link that was revoked or has
 expired closes the socket with code 1008, and the browser does not reconnect.
 A changed device permission or share window takes effect on the open socket.
+A share link also works only while whoever made it holds its device
+([Sharing](sharing.html)); a change made in the app reaches its socket at once.
 A connection that was disabled, re-pointed or given another service token
 closes the socket with code 1012, and the browser reconnects into the new
 state. A check that fails because the database is unreachable keeps the socket

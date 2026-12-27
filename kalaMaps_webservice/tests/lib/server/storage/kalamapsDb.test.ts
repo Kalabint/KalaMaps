@@ -3,6 +3,7 @@ import {
 	downsampleTail,
 	projectTraccarTail,
 	reachesLiveEdge,
+	rawTailFrom,
 	LIVE_EDGE_GATE_MS,
 	type LodTrackPoint
 } from '$lib/server/storage/kalamapsDb';
@@ -145,5 +146,20 @@ describe('reachesLiveEdge', () => {
 
 	it('a plainly historical to does not reach', () => {
 		expect(reachesLiveEdge(now - 6 * 60 * 60 * 1000, now)).toBe(false);
+	});
+});
+
+describe('rawTailFrom', () => {
+	const to = 100 * 3_600_000;
+
+	it('never starts before the point the tail is asked from', () => {
+		// a pruned front older than a share's window must not pull in earlier fixes
+		expect(rawTailFrom(to - 1000, to - 5000, to)).toBe(to - 1000);
+		expect(rawTailFrom(to - 1000, null, to)).toBe(to - 1000);
+	});
+
+	it('starts at the pruned front, at most six hours back', () => {
+		expect(rawTailFrom(0, to - 5000, to)).toBe(to - 5000);
+		expect(rawTailFrom(0, null, to)).toBe(to - 6 * 3_600_000);
 	});
 });

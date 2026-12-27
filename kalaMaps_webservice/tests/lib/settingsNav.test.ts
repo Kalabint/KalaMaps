@@ -38,3 +38,13 @@ describe('serviceLabel / workerLabel', () => {
 		expect(workerLabel('pruner')).toBe('pruner');
 	});
 });
+
+describe('share links', () => {
+	const href = (isAdmin: boolean) =>
+		buildSettingsNav({ isAdmin })[0].items.find((i) => i.label === 'Share links')?.href;
+
+	it('leads an admin to all links and everyone else to their own', () => {
+		expect(href(true)).toBe('/settings/shares');
+		expect(href(false)).toBe('/settings/shares/mine');
+	});
+});

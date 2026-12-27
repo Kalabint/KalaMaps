@@ -6,6 +6,7 @@ import { requireAdmin } from '$lib/server/security/permissions';
 import { createShareToken, setShareTokenSecret, shareBase } from '$lib/server/security/shareToken';
 import { listDevices, serverNames } from '$lib/server/devices';
 import { enabledRelayServerIds } from '$lib/shared/relayDb';
+import { publishShareChange } from '$lib/shared/shareBus';
 import { parseDeviceRefKey } from '$lib/deviceRef';
 
 /**
@@ -28,6 +29,8 @@ interface ShareRow {
 	conn_exists: boolean;
 	conn_enabled: boolean;
 	conn_usable: boolean;
+	/** The device sends straight here: it needs no connection. */
+	pushed: boolean;
 	view_from: Date;
 	view_to: Date | null;
 	expires_at: Date | null;
@@ -39,6 +42,7 @@ interface ShareRow {
 	revoked: boolean;
 	secret_set: boolean;
 	places_user_id: string | null;
+	made_by: string | null;
 }
 
 export const load: PageServerLoad = async ({ locals, url }) => {
@@ -59,12 +63,16 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		        COALESCE(c.enabled, false) AS conn_enabled,
 		        COALESCE(c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
 		                 AND COALESCE(c.internal_base, c.api_url) IS NOT NULL, false) AS conn_usable,
+		        (c.server_id IS NULL AND EXISTS (SELECT 1 FROM km_devices d
+		                 WHERE d.server_id = t.server_id AND d.device_id = t.device_id
+		                   AND NOT d.disabled AND d.source <> 'traccar')) AS pushed,
 		        t.view_from, t.view_to, t.expires_at, t.revoked_at,
 		        t.visit_count, t.last_visit_at, t.created_at,
 		        (t.expires_at IS NOT NULL AND t.expires_at <= now()) AS expired,
 		        (t.revoked_at IS NOT NULL) AS revoked,
 		        (t.secret_hash IS NOT NULL) AS secret_set,
-		        t.places_user_id
+		        t.places_user_id,
+		        (SELECT u.username FROM km_users u WHERE u.id = t.created_by) AS made_by
 		   FROM km_share_tokens t
 		   LEFT JOIN km_connections c ON c.server_id = t.server_id
 		  ORDER BY t.created_at DESC`
@@ -74,6 +82,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const problem = (row: ShareRow): string | null => {
 		if (row.server_id === null)
 			return enabledCount === 1 ? null : 'Needs a single enabled connection.';
+		if (row.pushed) return null;
 		if (!row.conn_exists) return 'Its connection was removed.';
 		if (!row.conn_enabled) return 'Its connection is disabled.';
 		if (!row.conn_usable) return 'Its connection is not set up for data.';
@@ -87,6 +96,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			deviceId: parseInt(row.device_id),
 			deviceName: row.device_name,
 			problem: problem(row),
+			madeBy: row.made_by ?? null,
 			viewFrom: row.view_from.toISOString(),
 			viewTo: row.view_to ? row.view_to.toISOString() : null,
 			// null = eternal (never expires)
@@ -185,7 +195,8 @@ export const actions: Actions = {
 			ttlSeconds,
 			expiresAt: expiresAtArg,
 			secret,
-			placesUserId: form.get('places') === 'on' ? admin.id : null
+			placesUserId: form.get('places') === 'on' ? admin.id : null,
+			createdBy: admin.id
 		});
 		await audit(admin, 'share.create', `device:${deviceId}`, {
 			serverId,
@@ -217,6 +228,7 @@ export const actions: Actions = {
 		await audit(admin, 'share.revoke', `device:${r.rows[0].device_id}`, {
 			token_hash_prefix: tokenHash.slice(0, 12)
 		});
+		publishShareChange();
 		return { revoked: true };
 	},
 
@@ -263,6 +275,7 @@ export const actions: Actions = {
 			token_hash_prefix: tokenHash.slice(0, 12),
 			serverId: r.rows[0].server_id
 		});
+		publishShareChange();
 		return { deleted: true };
 	},
 
@@ -311,6 +324,7 @@ export const actions: Actions = {
 			token_hash_prefix: tokenHash.slice(0, 12),
 			expiresAt: expiresAt?.toISOString() ?? null
 		});
+		publishShareChange();
 		return { validitySet: true };
 	},
 
@@ -348,6 +362,7 @@ export const actions: Actions = {
 			viewFrom: viewFrom.toISOString(),
 			viewTo: viewTo?.toISOString() ?? null
 		});
+		publishShareChange();
 		return { windowSet: true };
 	},
 
