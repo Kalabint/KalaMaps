@@ -16,3 +16,4 @@ The Picture button beside a drive's links (`TripLinks`) makes an image of that d
 - **Figures come from the server** (`/api/drives/stats`), never off the drawn line. A missing one is left out.
 - **Gaps:** the map pages' chord gate depends on the camera and never fires with the whole drive in view, so the picture breaks the line by the fixes: a silence over 120 s (and over five times the drive's median spacing) with 200 m covered, or a step over 400 km/h that the reported speeds do not bear out. The latter adds no way, which drops a lone far position.
 - **Grounds are the user's choice**, not the app's mode: `--km-pic-*` in `theme.css`.
+- **Speeds are averaged for drawing:** the line's colour over a line width, the ribbon over 4 px of way; raw fixes bead the line and turn a long day of stopping into a barcode. Stops (2 min or more) get a dot and a notch only when there are at most eight. The top speed figure is the server's, unaveraged.

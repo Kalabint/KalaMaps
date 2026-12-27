@@ -114,6 +114,38 @@ describe('buildPicture', () => {
 		expect(m.ribbon!.speed).toHaveLength(2);
 	});
 
+	/** A drive north with `n` stands of three minutes along it. */
+	function withStands(n: number): PicturePoint[] {
+		const out: PicturePoint[] = [];
+		let t = 0;
+		for (let leg = 0; leg <= n; leg++) {
+			const lat = 47 + leg * 1000 * LAT_M;
+			out.push(...north(11, 100, { lat, t }));
+			const last = out[out.length - 1];
+			out.push({ ...last, ts: last.ts + 1000, speed: 0 });
+			out.push({ ...last, ts: last.ts + 180_000, speed: 0 });
+			t = last.ts + 181_000;
+		}
+		return out;
+	}
+
+	it.each([
+		[3, 3],
+		[20, 0]
+	])('of %i stands marks %i, on the line and as notches in the ribbon', (stands, marked) => {
+		const m = buildPicture(withStands(stands), STATS, FROM, choices());
+		expect(m.stops).toHaveLength(marked);
+		const foot = m.ribbon!.y + m.ribbon!.h;
+		expect(m.ribbon!.speed.flat().filter((p) => p.y === foot)).toHaveLength(marked);
+	});
+
+	it('averages noisy speeds, so neither line nor ribbon flickers', () => {
+		const noisy = north(2000, 10, { stepS: 1 }).map((p, i) => ({ ...p, speed: i % 2 ? 60 : 20 }));
+		const m = buildPicture(noisy, STATS, FROM, choices());
+		for (const p of [...m.runs[0].slice(5, -5), ...m.ribbon!.speed[0]])
+			expect(Math.abs(p.kmh - 40)).toBeLessThan(3);
+	});
+
 	it('has nothing to draw for a drive without fixes', () => {
 		const m = buildPicture([], STATS, FROM, choices({ hideEnds: true }));
 		expect([m.runs, m.start, m.end, m.ribbon]).toEqual([[], null, null, null]);

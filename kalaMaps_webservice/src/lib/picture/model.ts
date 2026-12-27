@@ -159,8 +159,12 @@ function fit(plane: Plane, box: Box): (p: Dot) => Dot {
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-function stopsOf(runs: (WayPoint & Dot)[][], at: (p: Dot) => Dot): Dot[] {
-	const out: Dot[] = [];
+/** More stands than this are clutter: the colours and the ribbon carry them. */
+const MAX_STOPS = 8;
+
+/** Where the drive stood for a while, start and end apart; none when there are many. */
+function stopsOf<T extends WayPoint>(runs: T[][]): T[] {
+	const out: T[] = [];
 	for (const run of runs) {
 		let since = -1;
 		for (let i = 0; i <= run.length; i++) {
@@ -169,11 +173,35 @@ function stopsOf(runs: (WayPoint & Dot)[][], at: (p: Dot) => Dot): Dot[] {
 			if (standing || since < 0) continue;
 			// A stand at the run's edge is the start or end, which has its own mark.
 			if (since > 0 && i < run.length && run[i].ts - run[since].ts >= STOP_S * 1000)
-				out.push(at(run[since]));
+				out.push(run[since]);
 			since = -1;
 		}
 	}
-	return out;
+	return out.length > MAX_STOPS ? [] : out;
+}
+
+/**
+ * Each point's speed as the mean over `radius` px of line either side. Coloured
+ * step by step, noisy speeds show the round caps as beads.
+ */
+function smooth<T extends LinePoint>(run: T[], radius: number): T[] {
+	const at = [0];
+	for (let i = 1; i < run.length; i++)
+		at.push(at[i - 1] + Math.hypot(run[i].x - run[i - 1].x, run[i].y - run[i - 1].y));
+	let lo = 0;
+	let hi = 0;
+	return run.map((p, i) => {
+		while (at[i] - at[lo] > radius) lo++;
+		while (hi < run.length - 1 && at[hi + 1] - at[i] <= radius) hi++;
+		let sum = 0;
+		let len = 0;
+		for (let k = lo; k < hi; k++) {
+			const d = at[k + 1] - at[k];
+			sum += ((run[k].kmh + run[k + 1].kmh) / 2) * d;
+			len += d;
+		}
+		return { ...p, kmh: len > 0 ? sum / len : p.kmh };
+	});
 }
 
 /** Height differences under this are drawn small, so a flat drive does not look alpine. */
@@ -181,24 +209,55 @@ const MIN_RELIEF_M = 150;
 /** A drive flatter than this shows no profile: it would be a bar under the ribbon. */
 const FLAT_M = 20;
 
-function ribbonOf(runs: WayPoint[][], box: Box): Ribbon | null {
+/** The ribbon's grain, px: finer, a long day of stopping and starting is a barcode. */
+const BIN_PX = 4;
+
+/** A run's mean speed over the way in stretches of `binM`, at each stretch's middle. */
+function meanSpeeds(run: WayPoint[], way0: number, binM: number) {
+	const bins = new Map<number, { sum: number; len: number; way: number }>();
+	for (let i = 1; i < run.length; i++) {
+		const a = run[i - 1];
+		const b = run[i];
+		const kmh = (a.speed + b.speed) / 2;
+		for (let from = a.way; from < b.way; ) {
+			const n = Math.floor((from - way0) / binM + 1e-9);
+			const to = Math.min(b.way, way0 + (n + 1) * binM);
+			const bin = bins.get(n) ?? { sum: 0, len: 0, way: 0 };
+			bin.sum += kmh * (to - from);
+			bin.way += ((from + to) / 2) * (to - from);
+			bin.len += to - from;
+			bins.set(n, bin);
+			if (to <= from) break;
+			from = to;
+		}
+	}
+	const mid = [...bins.values()].map((b) => ({ way: b.way / b.len, kmh: b.sum / b.len }));
+	if (!mid.length) return [];
+	// Out to the run's own ends, so the ribbon spans what the line does.
+	return [
+		{ way: run[0].way, kmh: mid[0].kmh },
+		...mid,
+		{ way: run[run.length - 1].way, kmh: mid[mid.length - 1].kmh }
+	];
+}
+
+function ribbonOf(runs: WayPoint[][], stops: WayPoint[], box: Box): Ribbon | null {
 	const all = runs.flat();
 	if (all.length < 2) return null;
 	const way0 = all[0].way;
 	const span = all[all.length - 1].way - way0;
-	const top = all.reduce((m, p) => Math.max(m, p.speed), 0);
-	if (span <= 0 || top <= 0) return null;
+	if (span <= 0 || !all.some((p) => p.speed > 0)) return null;
 	const x = (way: number) => box.x + ((way - way0) / span) * box.w;
-	const ceil = Math.max(top, 30);
-	const speed = runs.map((run) =>
-		thin(
-			run.map((p) => ({
-				x: x(p.way),
-				y: box.y + box.h * (1 - p.speed / ceil),
-				kmh: p.speed
-			})),
-			2
-		)
+	const binM = (span * BIN_PX) / box.w;
+	const means = runs.map((run) => {
+		const own = stops.filter((s) => s.way > run[0].way && s.way < run[run.length - 1].way);
+		return [...meanSpeeds(run, way0, binM), ...own.map((s) => ({ way: s.way, kmh: 0 }))].sort(
+			(a, b) => a.way - b.way
+		);
+	});
+	const ceil = means.flat().reduce((m, p) => Math.max(m, p.kmh), 30);
+	const speed = means.map((run) =>
+		run.map((p) => ({ x: x(p.way), y: box.y + box.h * (1 - p.kmh / ceil), kmh: p.kmh }))
 	);
 	const alts = all.flatMap((p) => (p.alt ? [p.alt] : []));
 	let height: Dot[][] = [];
@@ -358,13 +417,18 @@ export function buildPicture(
 	const at = runs.length ? fit(plane, inner) : (p: Dot) => p;
 	const full = plane.runs.map((run) => run.map((p) => ({ ...at(p), kmh: p.speed })));
 	// Up to four kept per step, so a step of 2 px holds it to two per pixel.
-	const drawn = full.map((run) => thin(run, 2));
+	const thinned = full.map((run) => thin(run, 2));
 	let length = 0;
-	for (const run of drawn)
+	for (const run of thinned)
 		for (let i = 1; i < run.length; i++)
 			length += Math.hypot(run[i].x - run[i - 1].x, run[i].y - run[i - 1].y);
 	// A line that winds over itself many times gets thinner, so it stays a line.
 	const lineWidth = length > 14_000 ? 9 : length > 7_000 ? 13 : length > 3_500 ? 18 : 22;
+
+	// Averaged over every fix, then thinned: thinning keeps the extremes, so an average
+	// taken after it would lean towards them.
+	const drawn = full.map((run) => thin(smooth(run, lineWidth), 2));
+	const stops = stopsOf(plane.runs);
 
 	const first = drawn[0]?.[0];
 	const lastRun = drawn[drawn.length - 1];
@@ -387,8 +451,8 @@ export function buildPicture(
 		runs: drawn,
 		start: first ? { x: first.x, y: first.y } : null,
 		end: lastRun ? { x: lastRun[lastRun.length - 1].x, y: lastRun[lastRun.length - 1].y } : null,
-		stops: stopsOf(plane.runs, at),
-		ribbon: layout.ribbon && ribbonOf(runs, layout.ribbon),
+		stops: stops.map(at),
+		ribbon: layout.ribbon && ribbonOf(runs, stops, layout.ribbon),
 		day: { ...layout.day, text: oneLine ? `${day} ${year} · ${clock}` : day },
 		time: { ...layout.time, text: oneLine ? '' : `${year} · ${clock}` },
 		figures: values.map((v, i) => ({ ...v, ...layout.figures[i], hero: i === 0 })),
