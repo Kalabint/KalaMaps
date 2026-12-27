@@ -3,6 +3,7 @@ import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 
 vi.mock('$app/navigation', () => ({ pushState: vi.fn() }));
+vi.mock('$lib/picture/basemap', () => ({ renderBasemap: vi.fn() }));
 vi.mock('$lib/picture/places', () => ({ lookupPlaces: vi.fn() }));
 vi.mock('$lib/picture/draw', () => ({ drawPicture: vi.fn(), pictureInk: vi.fn() }));
 vi.mock('$lib/utils/tripReplayApi', async () => {
@@ -14,6 +15,7 @@ import DrivePictureSheet from '$lib/components/DrivePictureSheet.svelte';
 import { loadChoices } from '$lib/picture/choices';
 import { drawPicture } from '$lib/picture/draw';
 import { lookupPlaces } from '$lib/picture/places';
+import { renderBasemap } from '$lib/picture/basemap';
 import { openPicture, pictureDrive } from '$lib/picture/open';
 import { pictureFileName } from '$lib/picture/share';
 
@@ -53,6 +55,7 @@ beforeEach(() => {
 		}))
 	);
 	vi.mocked(lookupPlaces).mockReset().mockResolvedValue(['Zürich-Höngg', 'Bigton']);
+	vi.mocked(renderBasemap).mockReset().mockResolvedValue(document.createElement('canvas'));
 	vi.stubGlobal(
 		'Image',
 		class {
@@ -123,7 +126,7 @@ describe('DrivePictureSheet', () => {
 	});
 
 	it('hides start and end unless told otherwise, and remembers the choices', async () => {
-		const off = { deviceName: false, placeNames: false, coordinates: false };
+		const off = { deviceName: false, placeNames: false, coordinates: false, map: false };
 		expect(loadChoices()).toEqual({ format: 'story', ground: 'night', hideEnds: true, ...off });
 		const { getByRole } = await open();
 		await fireEvent.click(getByRole('checkbox', { name: 'Hide start and end' }));
@@ -189,6 +192,42 @@ describe('DrivePictureSheet', () => {
 		await fireEvent.click(box);
 		await fireEvent.click(box);
 		await waitFor(() => expect(lookupPlaces).toHaveBeenCalledTimes(2));
+	});
+
+	it('draws the map only once switched on, waits for it, and never for the sticker', async () => {
+		let answer!: (image: HTMLCanvasElement) => void;
+		vi.mocked(renderBasemap).mockReturnValue(new Promise((r) => (answer = r)));
+		const { getByRole, save } = await open();
+		expect(renderBasemap).not.toHaveBeenCalled();
+		const box = getByRole('checkbox', { name: 'Map' });
+		await fireEvent.click(box);
+		await waitFor(() => expect(getByRole('status').textContent).toBe('Drawing the map…'));
+		expect(save).toBeDisabled();
+		const image = document.createElement('canvas');
+		answer(image);
+		await waitFor(() => expect(save).not.toBeDisabled());
+		expect(vi.mocked(drawPicture).mock.calls.at(-1)![5]).toBe(image);
+		expect(loadChoices().map).toBe(true);
+		const signal = vi.mocked(renderBasemap).mock.calls[0][1];
+		await fireEvent.click(getByRole('button', { name: 'Sticker' }));
+		expect(box).toBeDisabled();
+		expect(box).not.toBeChecked();
+		expect(vi.mocked(drawPicture).mock.calls.at(-1)![5]).toBeNull();
+		expect(renderBasemap).toHaveBeenCalledTimes(1);
+		expect(signal.aborted).toBe(true);
+	});
+
+	it('draws the plain ground and says so when there is no map', async () => {
+		vi.mocked(renderBasemap).mockResolvedValue(null);
+		localStorage.setItem('km-picture', '{"map":true}');
+		const { getByRole, save } = await open();
+		await waitFor(() => expect(getByRole('status').textContent).toBe('No map available.'));
+		await waitFor(() => expect(save).not.toBeDisabled());
+		expect(vi.mocked(drawPicture).mock.calls.at(-1)![5]).toBeNull();
+		const box = getByRole('checkbox', { name: 'Map' });
+		await fireEvent.click(box);
+		await fireEvent.click(box);
+		await waitFor(() => expect(renderBasemap).toHaveBeenCalledTimes(2));
 	});
 
 	it('closes on the back button without going back again', async () => {

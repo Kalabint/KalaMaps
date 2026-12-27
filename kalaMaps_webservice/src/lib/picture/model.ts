@@ -17,6 +17,18 @@ export interface PictureChoices {
 	deviceName: boolean;
 	placeNames: boolean;
 	coordinates: boolean;
+	/** The map behind the line; a sticker is transparent and has none. */
+	map: boolean;
+}
+
+/** The map's pixels to one of its own units: labels and roads at twice their screen size. */
+export const MAP_RATIO = 2;
+
+/** The map camera (MapLibre, 512 px tiles) under which the line lies on its road. */
+export interface MapView {
+	lat: number;
+	lng: number;
+	zoom: number;
 }
 
 /** The names a switched-on line needs; null while unknown, and the line is left out. */
@@ -97,6 +109,10 @@ export interface PictureModel {
 	captions: Caption[];
 	figures: Figure[];
 	mark: Spot;
+	/** null for a sticker and for a picture without a line. */
+	view: MapView | null;
+	/** Where the map's credit goes; drawn only when there is a map. */
+	credit: Spot;
 }
 
 type Value = Pick<Figure, 'value' | 'unit' | 'label'>;
@@ -122,6 +138,14 @@ export function figuresOf(stats: PictureStats | null): Value[] {
 export function mercator(lat: number, lng: number): Dot {
 	const s = Math.sin((Math.max(-85, Math.min(85, lat)) * Math.PI) / 180);
 	return { x: (lng + 180) / 360, y: 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI) };
+}
+
+/** mercator() undone. */
+function unmercator({ x, y }: Dot): { lat: number; lng: number } {
+	return {
+		lat: (Math.atan(Math.sinh((0.5 - y) * 2 * Math.PI)) * 180) / Math.PI,
+		lng: x * 360 - 180
+	};
 }
 
 /** A box narrower than this on the ground would blow position noise up into a drive. */
@@ -165,16 +189,25 @@ function project(runs: WayPoint[][]): Plane {
 }
 
 /** The track centred in `box`, as large as it goes, in true proportions. */
-function fit(plane: Plane, box: Box): (p: Dot) => Dot {
+function fit(plane: Plane, box: Box) {
 	const { x0, x1, y0, y1 } = plane.bounds;
 	const k = Math.min(
 		box.w / Math.max(x1 - x0, plane.minSpan),
 		box.h / Math.max(y1 - y0, plane.minSpan)
 	);
-	return (p) => ({
+	const at = (p: Dot): Dot => ({
 		x: box.x + box.w / 2 + (p.x - (x0 + x1) / 2) * k,
 		y: box.y + box.h / 2 + (p.y - (y0 + y1) / 2) * k
 	});
+	/** The camera of a whole picture of this size, in the same projection. */
+	const view = (width: number, height: number): MapView => ({
+		...unmercator({
+			x: (x0 + x1) / 2 + (width / 2 - box.x - box.w / 2) / k,
+			y: (y0 + y1) / 2 + (height / 2 - box.y - box.h / 2) / k
+		}),
+		zoom: Math.log2(k / (512 * MAP_RATIO))
+	});
+	return { at, view };
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -532,7 +565,8 @@ export function buildPicture(
 		w: layout.track.w - 2 * pad,
 		h: layout.track.h - 2 * pad
 	};
-	const at = runs.length ? fit(plane, inner) : (p: Dot) => p;
+	const fitted = runs.length ? fit(plane, inner) : null;
+	const at = fitted?.at ?? ((p: Dot) => p);
 	const full = plane.runs.map((run) => run.map((p) => ({ ...at(p), kmh: p.speed })));
 	// Up to four kept per step, so a step of 2 px holds it to two per pixel.
 	const thinned = full.map((run) => thin(run, 2));
@@ -563,6 +597,9 @@ export function buildPicture(
 		ribbon: layout.ribbon && ribbonOf(runs, stops, layout.ribbon),
 		captions: layout.captions,
 		figures: values.map((v, i) => ({ ...v, ...layout.figures[i], hero: i === 0 })),
-		mark: layout.mark
+		mark: layout.mark,
+		view: choices.format === 'sticker' ? null : (fitted?.view(1080, layout.height) ?? null),
+		// In the lower right corner, under everything.
+		credit: spot(1064, layout.height - 14, 22, 'right')
 	};
 }
