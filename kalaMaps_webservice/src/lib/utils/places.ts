@@ -14,6 +14,17 @@ export const PLACE_ICONS = {
 	family: 'family_restroom',
 	place: 'place'
 } as const;
+
+/** The name an icon fills into an empty field; the plain pin says nothing. */
+export const PLACE_WORDS: Record<PlaceIcon, string> = {
+	home: 'Home',
+	work: 'Work',
+	school: 'School',
+	shopping: 'Shopping',
+	sports: 'Sports',
+	family: 'Family',
+	place: ''
+};
 export type PlaceIcon = keyof typeof PLACE_ICONS;
 
 export const NAME_MAX = 40;
