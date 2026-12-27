@@ -14,17 +14,20 @@ import StatsToolMenu from '../../../src/lib/components/stats/StatsToolMenu.svelt
 const names = (c: HTMLElement) =>
 	[...c.querySelectorAll('.tool-row .name')].map((e) => e.textContent?.trim());
 
+const OWN = ['Pulse', 'Drives', 'Review', 'Places'];
+const ALL = [...OWN, 'Route analysis', 'Live delta'];
+
 describe('StatsToolMenu', () => {
 	it('lists only the per-device tools for an account with no device grant', () => {
 		pageData.value = { user: { isAdmin: false }, authorizedDevices: [] };
 		const { container } = render(StatsToolMenu, { current: '/statistics' });
-		expect(names(container)).toEqual(['Pulse', 'Drives']);
+		expect(names(container)).toEqual(OWN);
 	});
 
 	it('lists every tool once the account has a device, or is an admin', () => {
 		pageData.value = { user: { isAdmin: false }, authorizedDevices: [{ id: 1 }] };
-		expect(names(render(StatsToolMenu, { current: '/statistics' }).container)).toHaveLength(4);
+		expect(names(render(StatsToolMenu, { current: '/statistics' }).container)).toEqual(ALL);
 		pageData.value = { user: { isAdmin: true }, authorizedDevices: [] };
-		expect(names(render(StatsToolMenu, { current: '/statistics' }).container)).toHaveLength(4);
+		expect(names(render(StatsToolMenu, { current: '/statistics' }).container)).toEqual(ALL);
 	});
 });
