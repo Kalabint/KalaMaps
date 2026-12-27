@@ -43,4 +43,11 @@
 			max-height: 30dvh;
 		}
 	}
+	/* A low window: a share of it is under three rows. The list takes its own
+	   height and the whole column scrolls. */
+	@media (max-width: 1023px) and (max-height: 750px) {
+		.sp > :global(.device-panel) {
+			max-height: none;
+		}
+	}
 </style>
