@@ -71,7 +71,7 @@
 	}
 </script>
 
-<div class="bottom-menu" class:mobile={isMobileView && !anchored} class:anchored>
+<div class="bottom-menu" class:anchored>
 	<div class="menu-items">
 		{#each menuItems as item (item.id)}
 			<button
@@ -128,17 +128,20 @@
 		position: relative;
 	}
 
-	/* Mobile styles — only when not anchored in a flex column */
-	.bottom-menu.mobile {
-		position: fixed;
-		bottom: 0;
-		left: 0;
-		right: 0;
+	/* Phone, not anchored in a flex column. By the media query, so it holds from the
+	   first paint. */
+	@media (max-width: 1023px) {
+		.bottom-menu:not(.anchored) {
+			position: fixed;
+			bottom: 0;
+			left: 0;
+			right: 0;
+		}
 	}
 
 	/* Desktop styles — only when not anchored */
 	@media (min-width: 1024px) {
-		.bottom-menu:not(.mobile):not(.anchored) {
+		.bottom-menu:not(.anchored) {
 			position: absolute;
 			bottom: 0;
 			left: 0;

@@ -64,6 +64,8 @@
 		insetBottom?: number;
 	} = $props();
 
+	/** False in the server's markup and until the window has been asked. */
+	let sized = $state(false);
 	let filtersH = $state(0);
 	let dockH = $state(0);
 	let storedMini = $state(false);
@@ -97,6 +99,7 @@
 		const mq = window.matchMedia('(max-width: 1023px)');
 		const update = () => (isMobile = mq.matches);
 		update();
+		sized = true;
 		mq.addEventListener('change', update);
 		return () => mq.removeEventListener('change', update);
 	});
@@ -164,6 +167,10 @@
 		<StatsMenuSheet {current} on:close={() => (menuOpen = false)} />
 	{/if}
 {:else}
+	{#if !sized}
+		<!-- The server cannot know the window: a phone's menu is in its markup too. -->
+		<div class="sf-first-menu"><BottomMenu /></div>
+	{/if}
 	<div class="sf-rail" style:width="{railW}px">
 		<div class="sf-rail-body km-scroll">
 			<NavRail
@@ -292,6 +299,24 @@
 		flex: 1 1 auto;
 		min-height: 0;
 		overflow-y: auto;
+	}
+
+	/* The server's markup is the desktop's: until the script has read the window,
+	   a narrow one hides those parts by itself. */
+	@media (max-width: 1023px) {
+		.sf-rail,
+		.sf-panel,
+		.sf-panel-handle {
+			display: none !important;
+		}
+		.sf-filters {
+			left: 0 !important;
+		}
+	}
+	@media (min-width: 1024px) {
+		.sf-first-menu {
+			display: none;
+		}
 	}
 
 	/* Filter bar fields, shared by every statistics page. */
