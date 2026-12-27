@@ -59,7 +59,7 @@
 		type Traffic,
 		type TrafficState
 	} from '$lib/utils/trafficLayer';
-	import { accelThresh, colorMode } from '$lib/stores/h3HeatmapStore';
+	import { accelThresh, colorMode, trafficShow } from '$lib/stores/h3HeatmapStore';
 	import { heatScale } from '$lib/utils/heatColor';
 	import {
 		mountTravelTime,
@@ -403,12 +403,16 @@
 			label: 'Traffic map',
 			icon: 'grid_on',
 			buildings3d: false,
+			// The streams are light: they need the map darker than the cells do.
+			dim: $trafficShow === 'flow' ? 0.7 : 0,
 			layerConfigs: trafficLayers,
 			legend: {
-				measure: legendMeasure($colorMode),
+				measure: $trafficShow === 'flow' ? 'Usual speed (km/h)' : legendMeasure($colorMode),
 				gradient: TURBO_GRADIENT,
 				minLabel: '0',
-				maxLabel: legendMax($colorMode, $accelThresh)
+				maxLabel:
+					$trafficShow === 'flow' ? legendMax('speed', 0) : legendMax($colorMode, $accelThresh),
+				note: $trafficShow === 'flow' ? 'Streams move as cars usually drive' : undefined
 			},
 			controls: trafficControls,
 			overlay: trafficOverlay,

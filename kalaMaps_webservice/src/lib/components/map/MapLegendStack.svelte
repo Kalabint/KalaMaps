@@ -27,6 +27,7 @@
 				</div>
 				<div class="lg-bar" style:background={lg.gradient}></div>
 				<div class="lg-labels"><span>{lg.minLabel}</span><span>{lg.maxLabel}</span></div>
+				{#if lg.note}<div class="lg-note">{lg.note}</div>{/if}
 			</div>
 		{/each}
 	</div>
@@ -79,6 +80,11 @@
 		height: 8px;
 		margin-top: 3px;
 		border-radius: 3px;
+	}
+	.lg-note {
+		font-size: 10px;
+		line-height: 13px;
+		color: var(--km-text-muted);
 	}
 	.lg-labels {
 		display: flex;

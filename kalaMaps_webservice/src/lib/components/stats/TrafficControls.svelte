@@ -1,6 +1,7 @@
 <!--
-  The Traffic map overlay's controls, under its row in the Layers panel: the
-  aggregate, the time player with the cached-bins line under its slider, the
+  The Traffic map overlay's controls, under its row in the Layers panel: what is
+  shown (cells or flow; flow keeps the aggregate and the hour and adds a pause),
+  the aggregate, the time player with the cached-bins line under its slider, the
   colour mode, the speed band, the braking/acceleration threshold and 3D. The
   filters are the h3HeatmapStore stores; the player and the cached bins are the
   mounted overlay's (trafficLayer.ts), so closing the panel stops neither.
@@ -13,10 +14,13 @@
 		collapseMode,
 		colorMode,
 		extruded,
+		flowPaused,
 		selectedTimeBin,
 		speedCeil,
 		speedFloor,
-		type ColorMode
+		trafficShow,
+		type ColorMode,
+		type TrafficShow
 	} from '$lib/stores/h3HeatmapStore';
 	import type { TrafficState } from '$lib/utils/trafficLayer';
 
@@ -30,6 +34,12 @@
 		view?: TrafficState | null;
 		ontoggleplay: () => void;
 	} = $props();
+
+	const SHOWS: { show: TrafficShow; label: string }[] = [
+		{ show: 'cells', label: 'Cells' },
+		{ show: 'flow', label: 'Flow' }
+	];
+	let flow = $derived($trafficShow === 'flow');
 
 	const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 	const DAY_KEYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
@@ -110,6 +120,24 @@
 
 <div class="traffic-controls">
 	<div class="fld">
+		<span>Show</span>
+		<div class="btn-group">
+			{#each SHOWS as s (s.show)}
+				<button
+					class="btn"
+					class:active={$trafficShow === s.show}
+					aria-pressed={$trafficShow === s.show}
+					onclick={() => trafficShow.set(s.show)}>{s.label}</button
+				>
+			{/each}
+		</div>
+	</div>
+
+	{#if flow && view?.flow?.status === 'zoom'}
+		<span class="zoom-hint">Zoom in to see the flow</span>
+	{/if}
+
+	<div class="fld">
 		<span>Aggregate</span>
 		<div class="btn-group">
 			{#if h3Mode === 'heavy'}
@@ -148,14 +176,16 @@
 						<span class="avg"> avg</span>
 					{/if}
 				</span>
-				<button
-					class="play-btn"
-					class:playing={view?.playing}
-					onclick={ontoggleplay}
-					title={view?.playing ? 'Pause' : 'Play'}
-				>
-					{#if view?.playing}⏸{:else}▶{/if}
-				</button>
+				{#if !flow}
+					<button
+						class="play-btn"
+						class:playing={view?.playing}
+						onclick={ontoggleplay}
+						title={view?.playing ? 'Pause' : 'Play'}
+					>
+						{#if view?.playing}⏸{:else}▶{/if}
+					</button>
+				{/if}
 			</div>
 
 			{#if $collapseMode === 'none'}
@@ -190,7 +220,9 @@
 				/>
 			</div>
 			<div class="cache-label">
-				{#if $collapseMode === 'none'}
+				{#if flow}
+					{view?.flow?.allHours ? 'All hours at this zoom' : ''}
+				{:else if $collapseMode === 'none'}
 					{loadedCount} / 7 days cached at {hh(hour)}
 				{:else}
 					{loadedCount} / 24 bins cached
@@ -202,86 +234,99 @@
 		</div>
 	{/if}
 
-	<div class="fld">
-		<span>Color</span>
-		<div class="btn-group">
-			{#each COLORS as c (c.mode)}
-				<button
-					class="btn"
-					class:active={$colorMode === c.mode}
-					onclick={() => colorMode.set(c.mode)}
-					title={c.title}>{c.label}</button
-				>
-			{/each}
-		</div>
-	</div>
-
-	<!-- speed band: height counts only time spent moving inside [floor, ceil] km/h -->
-	<div class="fld">
-		<span>Speed band</span>
-		<div class="floor-row">
-			<input
-				type="range"
-				min="0"
-				max="200"
-				step="1"
-				bind:value={floorInput}
-				onchange={() => {
-					if (floorInput > ceilInput) ceilInput = floorInput;
-					speedFloor.set(floorInput);
-					speedCeil.set(ceilInput);
-				}}
-				title="Occupancy height counts only time spent moving faster than this. 0 = include standing, 2 = moving-only."
-			/>
-			<span class="value-label">≥ {floorInput === 0 ? 'all' : `${floorInput} km/h`}</span>
-		</div>
-		<div class="floor-row">
-			<input
-				type="range"
-				min="0"
-				max="200"
-				step="1"
-				bind:value={ceilInput}
-				onchange={() => {
-					if (ceilInput < floorInput) floorInput = ceilInput;
-					speedFloor.set(floorInput);
-					speedCeil.set(ceilInput);
-				}}
-				title="Occupancy height counts only time spent moving slower than this. 200 = open-ended."
-			/>
-			<span class="value-label">≤ {ceilInput >= 200 ? 'max' : `${ceilInput} km/h`}</span>
-		</div>
-	</div>
-
-	{#if $colorMode === 'brake' || $colorMode === 'accel'}
+	{#if flow}
 		<div class="fld">
-			<span>|a| ≥</span>
+			<div class="btn-group">
+				<button class="btn" aria-pressed={$flowPaused} onclick={() => flowPaused.set(!$flowPaused)}
+					>{$flowPaused ? 'Move' : 'Pause'}</button
+				>
+			</div>
+		</div>
+		<span class="fhint"
+			>Streams along the roads, one per direction, as fast as cars usually drive there.</span
+		>
+	{:else}
+		<div class="fld">
+			<span>Color</span>
+			<div class="btn-group">
+				{#each COLORS as c (c.mode)}
+					<button
+						class="btn"
+						class:active={$colorMode === c.mode}
+						onclick={() => colorMode.set(c.mode)}
+						title={c.title}>{c.label}</button
+					>
+				{/each}
+			</div>
+		</div>
+
+		<!-- speed band: height counts only time spent moving inside [floor, ceil] km/h -->
+		<div class="fld">
+			<span>Speed band</span>
 			<div class="floor-row">
 				<input
 					type="range"
-					min="0.5"
-					max="10"
-					step="0.5"
-					bind:value={threshInput}
-					onchange={() => accelThresh.set(threshInput)}
-					title="Severity threshold (m/s²) for both modes. 2.5 ≈ firm, 5 ≈ hard, 8+ ≈ emergency stop."
+					min="0"
+					max="200"
+					step="1"
+					bind:value={floorInput}
+					onchange={() => {
+						if (floorInput > ceilInput) ceilInput = floorInput;
+						speedFloor.set(floorInput);
+						speedCeil.set(ceilInput);
+					}}
+					title="Occupancy height counts only time spent moving faster than this. 0 = include standing, 2 = moving-only."
 				/>
-				<span class="value-label">{threshInput} m/s²</span>
+				<span class="value-label">≥ {floorInput === 0 ? 'all' : `${floorInput} km/h`}</span>
+			</div>
+			<div class="floor-row">
+				<input
+					type="range"
+					min="0"
+					max="200"
+					step="1"
+					bind:value={ceilInput}
+					onchange={() => {
+						if (ceilInput < floorInput) floorInput = ceilInput;
+						speedFloor.set(floorInput);
+						speedCeil.set(ceilInput);
+					}}
+					title="Occupancy height counts only time spent moving slower than this. 200 = open-ended."
+				/>
+				<span class="value-label">≤ {ceilInput >= 200 ? 'max' : `${ceilInput} km/h`}</span>
 			</div>
 		</div>
-	{/if}
 
-	<div class="fld">
-		<span>View</span>
-		<div class="btn-group">
-			<button class="btn" class:active={$extruded} onclick={() => extruded.set(!$extruded)}
-				>3D</button
-			>
+		{#if $colorMode === 'brake' || $colorMode === 'accel'}
+			<div class="fld">
+				<span>|a| ≥</span>
+				<div class="floor-row">
+					<input
+						type="range"
+						min="0.5"
+						max="10"
+						step="0.5"
+						bind:value={threshInput}
+						onchange={() => accelThresh.set(threshInput)}
+						title="Severity threshold (m/s²) for both modes. 2.5 ≈ firm, 5 ≈ hard, 8+ ≈ emergency stop."
+					/>
+					<span class="value-label">{threshInput} m/s²</span>
+				</div>
+			</div>
+		{/if}
+
+		<div class="fld">
+			<span>View</span>
+			<div class="btn-group">
+				<button class="btn" class:active={$extruded} onclick={() => extruded.set(!$extruded)}
+					>3D</button
+				>
+			</div>
 		</div>
-	</div>
-	<span class="fhint"
-		>Every device's driving, whatever the device list holds. A click on a cell pins its card.</span
-	>
+		<span class="fhint"
+			>Every device's driving, whatever the device list holds. A click on a cell pins its card.</span
+		>
+	{/if}
 </div>
 
 <style>
@@ -308,6 +353,10 @@
 	.section-label {
 		font-size: 0.85em;
 		color: var(--km-text-5);
+	}
+	.zoom-hint {
+		color: var(--km-text);
+		font-weight: 600;
 	}
 	.value-label {
 		color: var(--km-text);

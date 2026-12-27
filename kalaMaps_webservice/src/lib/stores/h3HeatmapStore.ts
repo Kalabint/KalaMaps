@@ -48,3 +48,10 @@ export const speedCeil = writable<number>(200);
  * 8+ ≈ emergency-stop territory. Query-time on the digest — no rebuild.
  */
 export const accelThresh = writable<number>(2.5);
+
+/** What the Traffic map draws: the hexagon cells, or streams moving along the roads. */
+export type TrafficShow = 'cells' | 'flow';
+export const trafficShow = writable<TrafficShow>('cells');
+
+/** The Flow view's pause button: the streams stand as strokes. */
+export const flowPaused = writable(false);
