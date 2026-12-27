@@ -313,6 +313,7 @@ function panels(trip, name, live) {
 	for (const href of [
 		'/settings/devices',
 		'/settings/preferences',
+		'/settings/access-keys',
 		'/settings/system',
 		'/settings/users',
 		'/settings/shares',

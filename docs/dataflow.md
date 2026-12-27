@@ -274,7 +274,7 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 
 ## Other Endpoints
 
-Session-gated in `src/hooks.server.ts`: a request under `/api/` without a valid session gets `401 {"error":"session_expired"}`, except `/api/health`, `/api/osmand` and `/api/share-tokens*` (own authentication). Beyond that, each entry names its own authorisation. The same file gzips JSON and protobuf responses over 1 KiB when the client accepts it; `application/octet-stream` (Heat) is left as is.
+Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session (or access key, see [Access keys](#access-keys)) gets `401 {"error":"session_expired"}`, except `/api/health`, `/api/osmand` and `/api/share-tokens*` (own authentication). Beyond that, each entry names its own authorisation. The same file gzips JSON and protobuf responses over 1 KiB when the client accepts it; `application/octet-stream` (Heat) is left as is.
 
 ### Heat
 
@@ -457,6 +457,21 @@ Gotchas: one cookie per link, so several links coexist in a browser. The cookie 
 **Auth:** Session only; the account is the session user, never one named in the request. Allowed when the account has a local password (`km_users.password_hash`) and is not `readonly`, or is an administrator; read from the row on each request (`security/ownPassword.ts`).
 
 **Response:** 200 `{ok: true, endedSessions}`: the hash is replaced, every other `km_sessions` row of the account is deleted, the caller's stays; a `password-change` row goes to `km_audit` (target `user:<id>`). Refusals answer `{message}`: 403 when `readonly` or without a local password, 400 for a wrong current password or a new one under 8 characters, 409 when the row changed between the check and the write.
+
+### Access keys
+
+Owner of use and limits: [API and MCP](api.md). The list of what a key may call, which is also the source of the API description: `lib/server/api/catalog.ts`.
+
+| Endpoint | Auth | Purpose |
+| --- | --- | --- |
+| `GET /api/user/keys` | session | own keys: `{keys: [{id, name, hint, createdAt, expiresAt, lastUsedAt}]}` |
+| `POST /api/user/keys` | session | `{name, expires: "30d"\|"90d"\|"1y"\|"never"}` → 201 `{key, info}`; `expires` defaults to 90d; 409 at 20 keys |
+| `DELETE /api/user/keys/[id]` | session | own key only, else 404 |
+| `GET /api/openapi.json` | session or key | OpenAPI 3.1 of the key endpoints |
+| `POST /api/mcp` | key | MCP server; GET and DELETE answer 405 |
+| `GET /api/devices/[id]/last?server=` | session or key | `{serverId, deviceId, fix}`: newest row of `km_positions` (spikes skipped), else of `km_pruned`; `fix.speedKmh` and the other measurements are null where not sent. `server` is needed when several servers carry the id (400) |
+
+With a key: 401 `invalid_key` (unknown, deleted, expired, account disabled), 403 `key_not_allowed` (not listed, or outside `/api/`), 429 with `Retry-After`. Key creation and deletion are audited (`api-key-create`, `api-key-delete`).
 
 ## Database Tables
 

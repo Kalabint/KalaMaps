@@ -88,7 +88,7 @@ required for identity. Details and reasoning:
 
 ## Security
 
-- Every route requires a session (`hooks.server.ts`), except the login pages, `/api/health`, `/api/osmand` (the device's unique id is the credential) and share-link paths
+- Every route requires a session (`hooks.server.ts`), except the login pages, `/api/health`, `/api/osmand` (the device's unique id is the credential) and share-link paths. Programs use a read-only access key instead: [API and MCP](api.md)
 - Device authorisation: users can only query data for devices granted to them (`km_device_access`, seeded from their own Traccar permissions on OIDC login)
 - SQL injection prevention: parameterised queries via the `pg` pool
 - HTTPS via your own reverse proxy: see [Deployment](deployment.md)

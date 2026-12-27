@@ -63,6 +63,21 @@ CREATE TABLE IF NOT EXISTS km_sessions (
 );
 CREATE INDEX IF NOT EXISTS km_sessions_expires_idx ON km_sessions (expires_at);
 
+-- Access keys for programs (security/apiKeys.ts): read only, acting as their owner.
+-- Only the sha256 of the key is stored; hint is its last 4 characters, to tell keys
+-- apart. expires_at NULL = never expires. Deleting a key deletes the row.
+CREATE TABLE IF NOT EXISTS km_api_keys (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
+	name text NOT NULL,
+	token_hash text NOT NULL UNIQUE,
+	hint text NOT NULL,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	expires_at timestamptz,
+	last_used_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS km_api_keys_user_idx ON km_api_keys (user_id);
+
 -- Read-only share tokens: a scoped grant to view ONE device's track, clamped to
 -- a fixed viewable window. Same sha256-hash-at-rest scheme as km_sessions (raw
 -- token never stored). The window (view_from..view_to) is the authority for what

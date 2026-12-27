@@ -6,7 +6,7 @@ nav_order: 4
 
 # Identity & access
 
-> **Status (2026-07-07):** BUILT. Auth is km_session only; the WS relay uses the connection's service token + km_device_access (no per-user Traccar cookie). Single user-group deployment, NOT multi-tenant; fleet-wide h3/stat aggregates need a device grant (2026-12-10).
+> **Status (2026-07-07):** BUILT. People authenticate by km_session, programs by a read-only access key (see [Access keys](#access-keys)); the WS relay uses the connection's service token + km_device_access (no per-user Traccar cookie). Single user-group deployment, NOT multi-tenant; fleet-wide h3/stat aggregates need a device grant (2026-12-10).
 
 How KalaMaps owns its users, why Traccar became optional, and where
 multi-user isolation is enforced. Built 2026-06-11/12 on
@@ -38,6 +38,7 @@ All identity data lives in `kalamaps_db` (see the
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------- | ------------------- |
 | `km_users`         | accounts: local (scrypt hash) and OIDC-provisioned (`oidc_issuer`+`oidc_sub`); `is_admin`, `disabled`, `expires_at`       | `tc_users`          |
 | `km_sessions`      | sha256-hashed 256-bit tokens, fixed 7-day lifetime                                                                      | Traccar sessions    |
+| `km_api_keys`      | access keys for programs: sha256 of 256 random bits, last 4 characters, expiry                                          | (user token)        |
 | `km_devices`       | device registry: `tc_devices` mirror (name, disabled, refreshed on OIDC login) + KalaMaps-owned processing-consent flags | `tc_devices`        |
 | `km_device_access` | user↔device grants                                                                                                        | `tc_user_device`    |
 | `km_deleted_devices` | deleted-device markers: `(server_id, device_id)` the sync skips, with `unique_id`, `deleted_at`, `deleted_by`, `purged_at` (NULL while the loader's purge of the device's rows is pending) | (none)              |
@@ -48,7 +49,7 @@ callback provisions `km_users` by `(issuer, sub)`, imports the user's own
 Traccar device list into `km_devices` + `km_device_access` and their prefs
 (see Synced from Traccar), then **discards** the Traccar access token (used
 only for those imports). No Traccar token is
-persisted anywhere. Every request validates the `km_session` cookie against
+persisted anywhere. Every request without an access key validates the `km_session` cookie against
 the DB; Traccar can be down or absent. (Superseded 2026-07-07 / isolation
 step 10: the old model kept the Traccar token as a data-plane cookie for the
 WS relay: gone; the relay now uses the connection's service token, see
@@ -163,6 +164,18 @@ analytics pipelines (opt-in; opt-out purges that device's derived rows).
 The h3 heatmap is stored per device (purgeable) but **aggregated across all
 opted-in devices at read time**; reading it needs a device grant (see Open
 points).
+
+## Access keys
+
+A program sends `Authorization: Bearer kmk_...`; the hooks then use the key and nothing else (`security/apiKeyAuth.ts`). Decisions and reasons:
+
+- **Read only, by one list.** `api/catalog.ts` names each method and route id a key may call; the rest is 403. A route added later is closed until listed, and the API description comes from the same list. The role does not widen it: an administrator's key reads more devices, not more endpoints.
+- **No scopes, no tokens of its own.** A key is its owner: the account and its grants are read on each request, so disabling, expiry and revoked grants need no second mechanism.
+- **sha256, not scrypt.** The key is 256 random bits; there is nothing to guess.
+- **Ends with the sessions** where an administrator ends them (disable, password reset, lapsed account): a key made by whoever had the account must not survive the reset. A person's own password change keeps keys, so programs keep running; the list is theirs to prune.
+- **Making one needs a standing session**, rechecked under the account row lock; a key cannot manage keys.
+- **No write means** in answers: a phone's `uniqueId` is its credential at `/api/osmand`, so keys get the device list without it.
+- **The MCP tools call the endpoints** with the caller's header, so scope and rules are in one place.
 
 ## Traccar patterns: adopted and rejected
 

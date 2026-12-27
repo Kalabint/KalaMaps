@@ -11,6 +11,8 @@ declare global {
 		}
 		interface Locals {
 			user?: SessionUser;
+			/** Set when an access key, not a session, authenticated the request. */
+			apiKey?: { id: number };
 		}
 		// interface PageData {}
 		// interface PageState {}
