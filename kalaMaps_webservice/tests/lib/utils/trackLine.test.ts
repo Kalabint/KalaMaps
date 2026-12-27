@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { drivenLineLayers, drivenSegments, predictionLayers } from '$lib/utils/trackLine';
+import { drivenLineLayers, drivenSegments, predictionLayers, CASING_COLOR_DARK_MAP, onDarkMap, trackLineLayers } from '$lib/utils/trackLine';
 import { COORD_STEP_M, haversineM } from '$lib/utils/flybyCorridor';
 import { speedColorKmh } from '$lib/utils/colormap';
 
@@ -95,5 +95,21 @@ describe('drivenLineLayers', () => {
 		expect(casing.data.map(casing.getPath)).toEqual(segs.map((s) => s.path));
 		expect(core.id).toBe('p-core');
 		expect(core.data).toBe(segs);
+	});
+});
+
+describe('casing on the dark map', () => {
+	it('is light, and only the casing changes', () => {
+		const [casing, core] = trackLineLayers({
+			idPrefix: 't',
+			casingPath: [
+				[1, 2],
+				[3, 4]
+			],
+			segments: []
+		});
+		expect(onDarkMap(casing).getColor).toEqual(CASING_COLOR_DARK_MAP);
+		expect(onDarkMap(core)).toBe(core);
+		expect(casing.getColor).not.toEqual(CASING_COLOR_DARK_MAP);
 	});
 });
