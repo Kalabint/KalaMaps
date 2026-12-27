@@ -38,6 +38,10 @@
 		/** How dark it wants the map, 0..1, while it is on. The darkest request is drawn once (darkening.ts). */
 		dim?: number;
 		buildings3d?: boolean;
+		/** It draws light on the ground: the map is dark under it (darkening.ts). */
+		darkGround?: boolean;
+		/** It only writes names: the track cloud keeps its dark-map rim under it. */
+		namesOnly?: boolean;
 		/** Shown under its row in the Layers panel while it is on (a tab tool: as its tab's panel). */
 		controls?: Snippet;
 		/**
@@ -175,7 +179,7 @@
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { AddressSearchControl } from '$lib/utils/addressSearchControl';
-	import { darkBackdrop, mountDarkening, type Darkening } from '$lib/utils/darkening';
+	import { darkBackdrop, mountDarkening, type Darkening, groundHold } from '$lib/utils/darkening';
 	import { mapDark } from '$lib/theme';
 	import { layerScope, type LayerScope } from '$lib/utils/fade';
 	import { viewStateStore } from '$lib/stores/viewState';
@@ -504,6 +508,13 @@
 	let darkLevel = $derived(Math.max(0, ...enabledTools.map((t) => t.dim ?? 0)));
 	let darkening = $state<Darkening | null>(null);
 	$effect(() => darkening?.ground($mapDark));
+	// Under a tool that draws light, the map itself is dark, whatever the preference.
+	const holdGround = groundHold();
+	$effect(() => {
+		const on = enabledTools;
+		untrack(() => holdGround(on));
+	});
+	onDestroy(() => holdGround([]));
 	$effect(() => darkening?.set(darkLevel));
 
 	// Each enabled tool mounted once the map is up, keyed by name. Switched off,
@@ -639,7 +650,9 @@
 						url: trackUrl,
 						keys: trackKeys,
 						visible: tracksVisible,
-						color: trackColor
+						color: trackColor,
+						// Not under a tool that darkens the map or draws its own picture.
+						rim: enabledTools.every((t) => t.namesOnly)
 					})
 				]),
 		...toolLayers,

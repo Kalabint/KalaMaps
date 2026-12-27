@@ -16,6 +16,7 @@
  * under it stays to be seen.
  */
 import type maplibregl from 'maplibre-gl';
+import { holdDarkMap } from '$lib/theme';
 import { addFaded, FADE, fadeTo } from '$lib/utils/fade';
 import { DARK_GROUND, parseColour } from '$lib/utils/mapPalette';
 
@@ -36,6 +37,29 @@ export function darkBackdrop(level: number, dark = false): string {
 	const bg = dark ? DARK_BG : BASEMAP_BG;
 	const c = COLOUR.map((v, i) => Math.round(v * l + bg[i] * (1 - l)));
 	return `rgb(${c.join(', ')})`;
+}
+
+/** What of a tool (MapTool) says it needs the dark map under it. */
+export interface GroundTool {
+	darkGround?: boolean;
+}
+
+/**
+ * Keeps the dark palette up while any enabled tool draws light on the ground: a
+ * washed bright map keeps its black names on dark grey. A dim alone does not ask
+ * for it: the fog's veil is read against the bright map. Call it with the enabled
+ * tools each time they change, and with none when the map goes.
+ */
+export function groundHold(): (tools: GroundTool[]) => void {
+	let release: (() => void) | null = null;
+	return (tools) => {
+		const wanted = tools.some((t) => t.darkGround);
+		if (wanted) release ??= holdDarkMap();
+		else {
+			release?.();
+			release = null;
+		}
+	};
 }
 
 export type DarkMap = Pick<

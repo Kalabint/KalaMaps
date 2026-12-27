@@ -189,12 +189,13 @@ mv AS (SELECT row_number() OVER () gid, server_id sid, deviceid did, dt, v, n_v,
          FROM cls WHERE klass='move' AND (p_area IS NULL OR ST_Intersects(line, p_area))),
 -- 2 m sampling (was 5 m): a res-12 cell is ~19 m across; 5 m samples skipped
 -- corner-clipped cells (<5 m of line inside) — visible single-cell holes.
-cand AS (SELECT * FROM (
-           SELECT DISTINCT gid, sid, did, dt, v, n_v, line, len, tb, az, oft,
-                  h3_latlng_to_cell(point(ST_X((dp).geom),ST_Y((dp).geom)),12) c
-             FROM (SELECT gid,sid,did,dt,v,n_v,line,len,tb,az,oft,
-                          ST_DumpPoints(ST_Segmentize(line::geography,2)::geometry) dp FROM mv) q) x
-          WHERE p_cells9 IS NULL OR h3_cell_to_parent(c, 9)::bigint = ANY(p_cells9)),
+-- A segment's cells are made distinct segment by segment: one sort over every point of the
+-- chunk (millions of rows, each carrying its segment) took most of the chunk's time.
+cand AS (SELECT m.*, x.c FROM mv m CROSS JOIN LATERAL (
+           SELECT DISTINCT h3_latlng_to_cell(point(ST_X(d.geom),ST_Y(d.geom)),12) c
+             FROM ST_DumpPoints(ST_Segmentize(m.line::geography,2)::geometry) d
+            ORDER BY c) x
+          WHERE p_cells9 IS NULL OR h3_cell_to_parent(x.c, 9)::bigint = ANY(p_cells9)),
 pc AS (SELECT gid, sid, did, c cell, tb, az, oft, dt, v, n_v, len, ST_Length(cg::geography) d_c,
               ST_LineLocatePoint(line, ST_ClosestPoint(line, ST_Centroid(cg))) frac
        FROM (SELECT gid,sid,did,c,tb,az,oft,dt,v,n_v,len,line, ST_Intersection(line, ST_SetSRID(h3_cell_to_boundary(c)::geometry,4326)) cg FROM cand) z
@@ -210,9 +211,12 @@ contrib AS (
 ),
 kept AS (SELECT * FROM contrib
           WHERE p_cells9 IS NULL OR h3_cell_to_parent(cell, 9)::bigint = ANY(p_cells9)),
--- the direction bin (km_dir_bin), each cell's bins worked out once
-binned AS (SELECT k.*, km_dir_pick(b.starts, b.ids, degrees(k.az)) dir
-             FROM kept k, LATERAL km_dir_starts(k.cell) b)
+-- the direction bin (km_dir_bin), each cell's bins worked out once: from the distinct cells,
+-- as a LATERAL on the rows themselves runs for every one of them
+dirs AS MATERIALIZED (SELECT d.cell, b.starts, b.ids
+           FROM (SELECT DISTINCT cell FROM kept) d, LATERAL km_dir_starts(d.cell) b),
+binned AS (SELECT k.*, km_dir_pick(dirs.starts, dirs.ids, degrees(k.az)) dir
+             FROM kept k JOIN dirs USING (cell))
 SELECT sid, did, cell::bigint, tb, dir, count(*)::int, sum(t), sum(vmid*t),
   greatest(sum(vmid*vmid*t) - power(sum(vmid*t),2)/nullif(sum(t),0), 0),
   sum(cos(az)*t), sum(sin(az)*t), min(oft), max(oft),
@@ -225,7 +229,9 @@ SELECT sid, did, cell::bigint, tb, dir, count(*)::int, sum(t), sum(vmid*t),
   tdigest(a, greatest(round(t*10)::bigint,1), 100) FILTER (WHERE a IS NOT NULL),
   COALESCE(sum(dist),0), COALESCE(sum(a*t) FILTER (WHERE a IS NOT NULL),0), COALESCE(sum(a*a*t) FILTER (WHERE a IS NOT NULL),0),
   COALESCE(sum(t) FILTER (WHERE a < -2.5),0)
+-- in key order: the rollups add these rows up and merge their digests in the order they arrive
 FROM binned GROUP BY sid, did, cell, tb, dir
+ORDER BY sid, did, binned.cell, tb, dir
 $fn$;
 
 -- ── locks: several workers and several ingestor instances at once ──

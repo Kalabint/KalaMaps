@@ -121,7 +121,7 @@ describe('share link with a secret', () => {
 			cookies: c
 		});
 		expect(r.status).toBe(403);
-		expect(r.data.unlockError).toBe('Wrong secret.');
+		expect(r.data.unlockError).toBe('Wrong password.');
 		expect(c.set).not.toHaveBeenCalled();
 		expect(JSON.stringify(audit.mock.calls)).not.toContain('nope');
 	});

@@ -406,6 +406,7 @@
 			icon: 'local_fire_department',
 			buildings3d: false,
 			dim: heatSettings.dim,
+			darkGround: true,
 			legend: {
 				measure: 'Tracks per pixel',
 				gradient: heatScale(heatSettings.ramp),
@@ -428,8 +429,7 @@
 			label: 'Traffic map',
 			icon: 'grid_on',
 			buildings3d: false,
-			// The streams are light: they need the map darker than the cells do.
-			dim: $trafficShow === 'flow' ? 0.7 : 0,
+			darkGround: $trafficShow === 'flow',
 			layerConfigs: trafficLayers,
 			legend: {
 				measure: $trafficShow === 'flow' ? 'Usual speed (km/h)' : legendMeasure($colorMode),
@@ -505,6 +505,7 @@
 			label: 'Place names',
 			icon: 'label',
 			on: true,
+			namesOnly: true,
 			onmapready: (m) => {
 				const l = mountPlaceLabels(m);
 				l.set($places);

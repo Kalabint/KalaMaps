@@ -30,6 +30,8 @@ The server cuts. A field, position or name that a link leaves out is in no answe
 
 Access keys reach none of these: they are read only, by the list in `api/catalog.ts`.
 
+The app's answers name a link by its path (`/tripshare/{token}`) unless `PUBLIC_SHARE_BASE` is set: the browser adds the address it uses, since the server takes itself for https.
+
 ## The maker's right
 
 `km_share_tokens.created_by` is the account that made the link (NULL: a link from before, or made by a phone with its Traccar token). Such a link works only while that account is enabled, not expired, and holds the device (an administrator holds every device). This is part of the lookup every request does, so no path of taking a right away can miss it. Taking the device away (or administrator rights), disabling the account and a password reset also end that account's links for good (`revoked_at`), so that granting the device again does not bring an old link back. A lapsed expiry date only pauses them: a later date brings them back.
@@ -48,6 +50,7 @@ Stored as `km_share_tokens.shows`. NULL, on every link made otherwise, is: no na
 
 ## Windows
 
+- **From now** starts at the position the device has at that moment, at its own fix time however old, so a parked car shows at once and says when it was last seen. With the start hidden it starts at the present and shows nothing until the device has left the spot.
 - **Live**: from now or from the start of the running drive; until one hour on, a time today, or until ended. The link ends with the window.
 - **A drive**: the drive's window; the link lasts a week, a month or for ever.
 - A drive shared just after it ends is not archived yet: the track endpoint fills a finished window's own end from the raw fixes. Place names come from the archive alone.

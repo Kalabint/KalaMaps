@@ -3,6 +3,8 @@ import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { queryDrives } from '$lib/server/storage/drives';
 import { TRIP_GAP_S } from '$lib/server/storage/pulse';
 import { createShareToken } from '$lib/server/security/shareToken';
+import { queryLastFix } from '$lib/server/storage/lastFix';
+import { fetchTraccarWindow, resolveShareRelay } from '$lib/shared/relayDb';
 import { KEEP_DAYS, type ShareRequest } from '$lib/shared/shareRequest';
 
 const DAY_MS = 86_400_000;
@@ -23,6 +25,36 @@ export async function runningDriveStart(
 		new Date(now)
 	);
 	return newest && now - newest.endedAt < TRIP_GAP_S * 1000 ? newest.startedAt : null;
+}
+
+/** What Traccar holds and the loader has not brought over yet. */
+const UPSTREAM_LOOKBACK_MS = 30 * 60_000;
+const UPSTREAM_WAIT_MS = 3000;
+
+async function upstreamFixes(serverId: string, deviceId: number, now: number): Promise<number[]> {
+	const relay = await resolveShareRelay(serverId);
+	if (!relay) return [];
+	const since = new Date(now - UPSTREAM_LOOKBACK_MS);
+	const rows = await Promise.race([
+		fetchTraccarWindow(relay, [deviceId], since, new Date(now)),
+		new Promise<[]>((done) => setTimeout(done, UPSTREAM_WAIT_MS, []).unref())
+	]);
+	return rows.map((p) => Date.parse(p.fixTime)).filter(Number.isFinite);
+}
+
+/**
+ * Where a link from "now" starts: at the position the device has now, however old,
+ * so that a parked car shows at once. Just before it, since the track's readers
+ * take what is after the start. The present when there is no position at all.
+ */
+async function positionStart(serverId: string, deviceId: number): Promise<number> {
+	const now = Date.now();
+	const [stored, upstream] = await Promise.all([
+		queryLastFix(serverId, deviceId),
+		upstreamFixes(serverId, deviceId, now)
+	]);
+	const newest = Math.max(stored?.ts ?? 0, ...upstream);
+	return newest > 0 && newest <= now ? Math.floor(newest) - 1 : now;
 }
 
 const isTime = (v: unknown): v is number =>
@@ -82,8 +114,13 @@ export async function makeShare(
 	let viewTo: Date | null;
 	let expiresAt: Date | null;
 	if (w.kind === 'live') {
-		let from: number | null = Date.now();
-		if (w.start === 'drive') from = await runningDriveStart(serverId, deviceId);
+		// With the start hidden nothing is shown until the device has left this spot.
+		const from =
+			w.start === 'drive'
+				? await runningDriveStart(serverId, deviceId)
+				: shows.ends
+					? await positionStart(serverId, deviceId)
+					: Date.now();
 		if (from === null) return 'No drive is running.';
 		viewFrom = new Date(from);
 		// A live link ends with its window.

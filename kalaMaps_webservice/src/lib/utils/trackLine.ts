@@ -10,6 +10,7 @@ import { PathStyleExtension } from '@deck.gl/extensions';
 import type { TrackSegment } from '$lib/utils/follow/pathClick';
 import { speedColorKmh } from '$lib/utils/colormap';
 import { decimateIdx } from '$lib/utils/flybyCorridor';
+import { withPointRim } from '$lib/utils/pointRim';
 
 /**
  * Casing 8 px, core 5 px: the outline the eye sees is the MARGIN either side of
@@ -25,16 +26,80 @@ export const CORE_WIDTH = 5;
  */
 export const CASING_COLOR_DARK_MAP: [number, number, number, number] = [228, 231, 238, 220];
 
-/** A layer config as the dark map draws it: casings change colour, all else stays. */
+/**
+ * The edge on the dark map under a line that has no casing on the bright one, and
+ * under the forecast, whose translucent core a light casing turns pale. A quieter
+ * grey: contrast 4.9 to the ground, 5.1 to the Turbo colour of 0 km/h, 3.5 to
+ * that of 200.
+ */
+export const EDGE_COLOR_DARK_MAP: [number, number, number] = [138, 143, 153];
+/** A quarter of the way from the ground to the edge: under what is still ahead. */
+const EDGE_AHEAD: [number, number, number] = [59, 61, 66];
+/** The alpha of a core that is still ahead of the playhead, over that edge. */
+const AHEAD_ALPHA = 130;
+/** A core on an edge is at least this wide, to show its hue. */
+const EDGED_CORE_MIN_PX = 3;
+const EDGE_PX = 1.5;
+
+/**
+ * A line marked `darkEdge`: the edge and the core over it. The mark is true, or
+ * tells which segments are still ahead; those stay fainter in both.
+ */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function onDarkMap(config: any): any {
-	return config.casing
-		? {
-				...config,
-				getColor: CASING_COLOR_DARK_MAP,
-				updateTriggers: { ...config.updateTriggers, getColor: 'dark-map' }
+function edged(config: any): any[] {
+	const { props } = config;
+	const ahead = typeof config.darkEdge === 'function' ? config.darkEdge : () => false;
+	const core = Math.max(EDGED_CORE_MIN_PX, props.widthMinPixels);
+	// Flat: deck compares a trigger's own entries, so a nested list would differ on every build.
+	const updateTriggers = {
+		...config.updateTriggers,
+		getColor: [config.updateTriggers?.getColor, 'dark-map'].flat()
+	};
+	return [
+		{
+			...config,
+			id: `${config.id}-edge`,
+			pickable: false,
+			autoHighlight: false,
+			updateTriggers,
+			props: {
+				...props,
+				getColor: (d: TrackSegment) => (ahead(d) ? EDGE_AHEAD : EDGE_COLOR_DARK_MAP),
+				// A width in metres cannot take a margin in pixels: half as wide again.
+				getWidth: props.getWidth * 1.5,
+				widthMinPixels: core + 2 * EDGE_PX,
+				widthMaxPixels: props.widthMaxPixels + 2 * EDGE_PX
 			}
-		: config;
+		},
+		{
+			...config,
+			updateTriggers,
+			props: {
+				...props,
+				getColor: (d: TrackSegment) => {
+					const [r, g, b] = props.getColor(d);
+					return [r, g, b, ahead(d) ? AHEAD_ALPHA : 255];
+				},
+				widthMinPixels: core
+			}
+		}
+	];
+}
+
+/** A layer config as the dark map draws it: the layers that stand for it there. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function onDarkMap(config: any): any[] {
+	if (config.darkEdge) return edged(config);
+	if (config.darkRim) return [withPointRim(config, EDGE_COLOR_DARK_MAP)];
+	if (!config.casing) return [config];
+	const getColor =
+		config.casing === 'forecast'
+			? // Each vertex keeps its alpha: fainter where fewer drives went.
+				(d: { colors: number[][] }) => d.colors.map((c) => [...EDGE_COLOR_DARK_MAP, c[3]])
+			: CASING_COLOR_DARK_MAP;
+	return [
+		{ ...config, getColor, updateTriggers: { ...config.updateTriggers, getColor: 'dark-map' } }
+	];
 }
 
 /** No history is not slow: a column with n = 0 carries no distribution. */
@@ -193,7 +258,7 @@ function wayLayers(
 		...(dashed ? { extensions: DASHES, dashUnits: 'pixels', getDashArray: [12, 10] } : {})
 	});
 	return [
-		layer('casing', CASING_WIDTH, () => CASING_COLOR),
+		{ ...layer('casing', CASING_WIDTH, () => CASING_COLOR), casing: 'forecast' },
 		layer('core', CORE_WIDTH, (s) => speedColorKmh(s.speed))
 	];
 }

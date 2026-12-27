@@ -131,7 +131,7 @@ export const actions: Actions = {
 		const scope = await validateShareToken(params.token);
 		if (!scope) throw error(404, 'Not found');
 		const candidate = String((await request.formData()).get('secret') ?? '');
-		if (!candidate) return fail(400, { unlockError: 'Enter the secret.' });
+		if (!candidate) return fail(400, { unlockError: 'Enter the password.' });
 		const ip = clientKey(event);
 		const linkKey = `share:${createHash('sha256').update(params.token).digest('hex').slice(0, 16)}`;
 		// Counted as a failure in the same tick as the check, before the scrypt, so a
@@ -140,7 +140,7 @@ export const actions: Actions = {
 		if (beginPasswordAttempt(ip, linkKey) > 0)
 			return fail(429, { unlockError: 'Too many wrong attempts, try again later.' });
 		const value = await unlockShare(params.token, scope.secretHash, candidate);
-		if (!value) return fail(403, { unlockError: 'Wrong secret.' });
+		if (!value) return fail(403, { unlockError: 'Wrong password.' });
 		passwordAttemptOk(ip, linkKey);
 		cookies.set(shareUnlockCookieName(params.token), value, sessionCookieOptions(event));
 		throw redirect(303, `/tripshare/${encodeURIComponent(params.token)}`);
