@@ -1227,7 +1227,7 @@ export function rawTailFrom(afterTs: number, prunedFront: number | null, toMs: n
  * concatenated ascending then stride-downsampled (downsampleTail) to
  * LIVE_TAIL_MAX_POINTS:
  *
- *   Leg A — km_pruned, ALL depths, (afterTs, prunedFront]. The LOD result is
+ *   Leg A — km_pruned, ALL depths, (afterTs, min(prunedFront, to)]. The LOD result is
  *     anchored at the COARSE tier; a DWELLING device barely moves, so the pruner
  *     emits only fine-level keepalive beads and the coarse front can trail the
  *     true pruned front by days. Leg A closes that coarse-front → pruned-front
@@ -1286,7 +1286,12 @@ export async function queryLiveTail(
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 			ORDER BY fixtime DESC
 			LIMIT ${LIVE_TAIL_MAX_PRUNED}`,
-			[serverId, deviceId, new Date(afterTs).toISOString(), new Date(prunedFront).toISOString()]
+			[
+				serverId,
+				deviceId,
+				new Date(afterTs).toISOString(),
+				new Date(Math.min(prunedFront, to.getTime())).toISOString()
+			]
 		);
 		legA = rA.rows.reverse();
 	}
