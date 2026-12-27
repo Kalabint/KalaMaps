@@ -113,7 +113,8 @@ const data: ReviewData = {
 		['2026-11-03', 0, null]
 	],
 	hours: { weekday: { days: 21, s: [] }, weekend: { days: 9, s: [] } },
-	places: []
+	places: [],
+	stays: []
 };
 const ways = [line(0, 3000)];
 const picture = { data, ways, bounds: boundsOf(ways) };

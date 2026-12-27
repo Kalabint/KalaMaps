@@ -6,6 +6,7 @@
 import { cellArea, cellToLatLng, latLngToCell } from 'h3-js';
 import { logger } from '$lib/logger';
 import { parseReviewPeriod } from '$lib/shared/review';
+import { groupStays, usualTimes } from '$lib/shared/stays';
 import { placeAt, type NamedPlace } from '$lib/utils/places';
 
 /** Asks one endpoint as the caller: GET, or POST when a body is given. */
@@ -20,6 +21,7 @@ class ToolError extends Error {}
 const DRIVE_TRACK_POINTS = 200;
 const PASSES_MAX = 50;
 const DAY_MS = 86_400_000;
+const two = (n: number) => String(n).padStart(2, '0');
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- the endpoints' own answers */
 async function ask(api: ApiCall, path: string, body?: unknown): Promise<any> {
@@ -372,6 +374,66 @@ const DEFINITIONS: Tool[] = [
 					days_compared: r.before.days,
 					...figures(r.before)
 				}
+			};
+		}
+	},
+	{
+		name: 'time_at_places',
+		title: 'Time at places',
+		description:
+			'How long and how often one device stood in each place in a month ("2026-12") or a year ("2026"), most time first: seconds, stays, days, the average stay and the usual times of arriving and leaving on weekdays and weekends. Places carry the names the key owner gave them; other spots have their position, rare ones are summed as other stops. A stay is the time between two drives, so stops under 15 minutes are none. Answers "how many days was I at work in December, from when to when" and "how long does the car stand at home".',
+		properties: {
+			device: DEVICE_ARG,
+			period: { type: 'string', description: '"YYYY-MM" or "YYYY"' },
+			time_zone: ZONE_ARG
+		},
+		required: ['device', 'period'],
+		run: async (api, args) => {
+			const tz = zone(args);
+			if (typeof args.period !== 'string' || !parseReviewPeriod(args.period)) {
+				throw new ToolError('period must be YYYY-MM or YYYY.');
+			}
+			const d = await device(api, args);
+			const r = await ask(api, `/api/review?${query({ device: d.ref, period: args.period, tz })}`);
+			const period = { from: r.from, to: r.to, tz };
+			const clock = (m: number | null) =>
+				m === null ? null : `${two(Math.floor(m / 60))}:${two(m % 60)}`;
+			return {
+				device: d.ref,
+				name: d.name,
+				time_zone: tz,
+				period: r.period,
+				still_running: r.running,
+				first_day_on_record: r.since,
+				places: groupStays(r.stays, await namedPlaces(api), period).map((row) => {
+					const usual = usualTimes(row.stays, period);
+					const times = (t: (typeof usual)['weekday']) =>
+						t.arrive === null && t.leave === null
+							? null
+							: { arrives: clock(t.arrive), leaves: clock(t.leave) };
+					const now = row.stays.find((s) => s.running);
+					const unknown = row.stays.length - row.count;
+					return {
+						...(row.kind === 'other'
+							? { other_stops: true }
+							: {
+									name: row.place?.name ?? null,
+									lat: dp(row.at[1], 5),
+									lon: dp(row.at[0], 5)
+								}),
+						total_s: row.totalS,
+						stays: row.count,
+						days: row.days,
+						average_stay_s: row.avgS,
+						...(row.kind !== 'other' && {
+							usual_weekdays: times(usual.weekday),
+							usual_weekends: times(usual.weekend)
+						}),
+						...(now && { there_since: isoIn(tz, now.arrived!) }),
+						// Arrived or left without a record: in no total or average.
+						...(unknown && { stays_with_an_end_unknown: unknown })
+					};
+				})
 			};
 		}
 	},

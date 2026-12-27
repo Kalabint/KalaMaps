@@ -3,6 +3,8 @@
  * A period is a month ("2026-12") or a year ("2026"); its days are the viewer's.
  */
 
+import type { Stay } from './stays';
+
 export interface ReviewPeriod {
 	kind: 'month' | 'year';
 	year: number;
@@ -55,6 +57,8 @@ export interface ReviewData {
 	hours: { weekday: ReviewHours; weekend: ReviewHours };
 	/** Where drives start and end most often, [lon, lat], the most frequent first. */
 	places: [number, number][];
+	/** Where the device stood between drives, oldest first (stays.ts). */
+	stays: Stay[];
 }
 
 /** The track of a period: per unbroken run lon/lat in 1e-5 degrees, each pair after the first as a step. */
