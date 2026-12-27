@@ -8,6 +8,8 @@ import {
 	type GuardedLink,
 	type ShareGuardDeps
 } from '../../../src/lib/shared/shareGuard';
+import { fakeShareRows } from './fakeShareDb';
+import { areaOf, inCircles } from '../../../src/lib/shared/shareRules';
 import { publishShareChange } from '../../../src/lib/shared/shareBus';
 import { filterShareFrame } from '../../../src/lib/shared/relayFilter';
 import { RECHECK_MS } from '../../../src/lib/shared/relayRecheck';
@@ -63,11 +65,13 @@ const deps = (): ShareGuardDeps => ({
 	},
 	unlocked: (hash) => hash === null,
 	upstreamChanged: async () => false,
-	// The fixes all lie in the window: none before or after it.
-	query: async (sql) => ({
-		rows: /fixtime [<>] \$3/.test(sql) ? [] : /DESC/.test(sql) ? [...fixes].reverse() : fixes
+	// The device stood at its start before the window.
+	query: async (sql, params) => ({
+		rows: fakeShareRows([{ ...fixes[0], ts: T0 - 60_000 }, ...fixes], sql, params)
 	})
 });
+/** The first of `fixes` outside the hidden area of the start. */
+const leaves = () => fixes.find((p) => !inCircles(p, [areaOf(fixes[0])]))!.ts;
 
 async function open(over: Partial<GuardedLink> = {}) {
 	current = link(over);
@@ -202,12 +206,12 @@ describe('what a socket’s frames are cut to', () => {
 		expect(out).not.toMatch(/speed|name|deviceId|"id"|devices/);
 	});
 
-	it('starts 300 m on with the start hidden', async () => {
+	it('starts outside the area with the start hidden', async () => {
 		const v = await shareView(
 			link({ shows: { name: false, speed: true, ends: false, to: null } }),
 			deps().query
 		);
-		expect(v.viewFromMs).toBe(fixes[3].ts);
+		expect(v.viewFromMs).toBe(leaves());
 		expect(filterShareFrame(frame(fixes[1].ts), 3, v.viewToMs, v.viewFromMs)).toBeNull();
 	});
 
@@ -234,7 +238,7 @@ describe('what a socket’s frames are cut to', () => {
 		expect(s.view.viewFromMs).toBe(Infinity);
 		fixes = way(10);
 		await vi.advanceTimersByTimeAsync(5_100);
-		expect(s.view.viewFromMs).toBe(fixes[3].ts);
+		expect(s.view.viewFromMs).toBe(leaves());
 	});
 
 	it('passes nothing live of a finished window with the ends hidden', async () => {

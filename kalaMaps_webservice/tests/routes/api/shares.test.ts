@@ -156,6 +156,24 @@ describe('POST /api/shares', () => {
 	});
 });
 
+describe('a drive with its ends hidden', () => {
+	const window = { kind: 'drive', from: 1000, to: 2000, keep: 'week' };
+	const hidden = { name: false, speed: true, places: false, ends: false, to: null };
+
+	it('is refused when the link would show nothing', async () => {
+		await expect(post(live({ window, shows: hidden }))).rejects.toMatchObject({
+			status: 422,
+			body: { message: expect.stringContaining('Show start and end') }
+		});
+		expect(m.create).not.toHaveBeenCalled();
+	});
+
+	it('leaves a live link with a hidden start as it is', async () => {
+		await post(live({ shows: hidden }));
+		expect(m.create).toHaveBeenCalled();
+	});
+});
+
 describe('DELETE /api/shares/{id}', () => {
 	const del = () => DELETE({ locals: { user }, params: { id: 'abc' } } as never);
 

@@ -6,8 +6,12 @@ import { createShareToken } from '$lib/server/security/shareToken';
 import { queryLastFix } from '$lib/server/storage/lastFix';
 import { fetchTraccarWindow, resolveShareRelay } from '$lib/shared/relayDb';
 import { KEEP_DAYS, type ShareRequest } from '$lib/shared/shareRequest';
+import { isLiveWindow, visibleWindow } from '$lib/shared/shareRules';
 
 const DAY_MS = 86_400_000;
+/** makeShare's refusal of a drive whose link would show nothing. */
+export const NOTHING_VISIBLE =
+	'Nothing of this drive lies outside the hidden area. Show start and end to share it.';
 /** A drive older at its start than this is not offered as "this drive". */
 const RUNNING_LOOKBACK_MS = 2 * DAY_MS;
 
@@ -129,6 +133,10 @@ export async function makeShare(
 		viewFrom = new Date(w.from);
 		viewTo = new Date(w.to);
 		expiresAt = w.keep === null ? null : new Date(Date.now() + KEEP_DAYS[w.keep] * DAY_MS);
+		if (!shows.ends && !isLiveWindow(viewTo)) {
+			const seen = await visibleWindow(kmQuery, serverId, deviceId, viewFrom, viewTo, false);
+			if (!seen.from) return NOTHING_VISIBLE;
+		}
 	}
 	return createShareToken({
 		deviceId,

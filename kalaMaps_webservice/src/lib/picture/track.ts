@@ -23,11 +23,6 @@ export interface WayPoint extends PicturePoint {
 export const TRIM_M = 300;
 /** A short drive loses at most this share of its way at each end. */
 export const TRIM_SHARE = 0.2;
-/**
- * The part of a cut that is also asked for as the crow flies, and within which of a
- * hidden end a share link sends nothing.
- */
-export const AROUND_SHARE = 0.5;
 
 /** A silence longer than this, with ground covered across it, is a gap. */
 const GAP_S = 120;
