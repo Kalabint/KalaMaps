@@ -14,7 +14,11 @@ KalaMaps is a Traccar add-on that puts your entire position history on screen at
 - Travel-time isochrones and route analysis
 - Trip replay
 - A drive as a picture to send (story, square, transparent sticker), drawn in the browser; start and end hidden by default, device name, place names, coordinates and an OpenStreetMap map behind the line only when switched on
-- Live position updates via WebSocket alongside the history
+- Live position updates via WebSocket alongside the history, with the likely way ahead from earlier drives
+- Share links any user can make for a device or a drive, with a time limit, a password and a switch for each thing the page shows
+- Named places, messages when a device arrives, leaves, falls silent or runs low (webhook or ntfy), and a month or year in review
+- GPX, GeoJSON, Google Timeline and KalaMaps' own exports [imported](docs/import.md) into a device's history
+- Access keys, a described [HTTP API](docs/api.md) and an MCP server for assistants
 
 Built on SvelteKit 2 (Svelte 5) + PostgreSQL/PostGIS + H3, with Python data-plane services, all under Docker Compose.
 
