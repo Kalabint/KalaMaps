@@ -13,7 +13,7 @@ KalaMaps is a Traccar add-on that puts your entire position history on screen at
 - Traffic map: per-H3-cell speed, direction, and density statistics
 - Travel-time isochrones and route analysis
 - Trip replay
-- A drive as a picture to send (story, square, transparent sticker), drawn in the browser, start and end hidden by default
+- A drive as a picture to send (story, square, transparent sticker), drawn in the browser; start and end hidden by default, device name, place names and coordinates only when switched on
 - Live position updates via WebSocket alongside the history
 
 Built on SvelteKit 2 (Svelte 5) + PostgreSQL/PostGIS + H3, with Python data-plane services, all under Docker Compose.

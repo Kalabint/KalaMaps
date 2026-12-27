@@ -263,6 +263,27 @@ function mark(
 	write(ctx, name, x + icon + gap, m.mark.y, outline);
 }
 
+/** The parts joined, the longest cut with an ellipsis until the line fits `room`. */
+export function fitted(
+	ctx: Pick<CanvasRenderingContext2D, 'measureText'>,
+	parts: readonly string[],
+	join: string,
+	room: number
+): string {
+	// By code point, so a cut never halves a character.
+	const left = parts.map((p) => [...p]);
+	const cut = parts.map(() => false);
+	const text = () => left.map((p, i) => p.join('').trimEnd() + (cut[i] ? '…' : '')).join(join);
+	while (ctx.measureText(text()).width > room) {
+		let i = 0;
+		for (let k = 1; k < left.length; k++) if (left[k].length > left[i].length) i = k;
+		if (left[i].length <= 1) break;
+		left[i].pop();
+		cut[i] = true;
+	}
+	return text();
+}
+
 export function drawPicture(
 	ctx: CanvasRenderingContext2D,
 	m: PictureModel,
@@ -302,13 +323,12 @@ export function drawPicture(
 		if (m.format === 'square') room = f.align === 'center' ? 600 / wide - 16 : 330;
 		figure(ctx, f, ink, family, room, outline);
 	}
-	ctx.textAlign = m.day.align;
-	ctx.fillStyle = ink.text;
-	ctx.font = font(family, m.format === 'sticker' ? 600 : 700, m.day.size);
-	write(ctx, m.day.text, m.day.x, m.day.y, outline);
-	ctx.fillStyle = ink.muted;
-	ctx.font = font(family, 500, m.time.size);
-	write(ctx, m.time.text, m.time.x, m.time.y, outline);
+	for (const c of m.captions) {
+		ctx.textAlign = c.align;
+		ctx.fillStyle = c.strong ? ink.text : ink.muted;
+		ctx.font = font(family, c.strong ? (m.format === 'sticker' ? 600 : 700) : 500, c.size);
+		write(ctx, fitted(ctx, c.parts, c.join, c.room), c.x, c.y, outline);
+	}
 	mark(ctx, m, ink, family, logo, outline);
 	ctx.restore();
 }

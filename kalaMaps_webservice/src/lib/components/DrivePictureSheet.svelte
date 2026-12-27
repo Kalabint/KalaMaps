@@ -1,7 +1,8 @@
 <!--
   A drive as a picture to send (openPicture): a large preview, format, ground and
-  "Hide start and end", then Share and Save. Drawn here on a canvas at output
-  size and only scaled for the preview; nothing is sent to a server. A modal
+  switches for what it carries, then Share and Save. Drawn here on a canvas at output
+  size and only scaled for the preview. Only "Place names" asks another server
+  (lib/picture/places). A modal
   <dialog>, so Esc and focus are the browser's; the phone's back button closes it
   through a history entry of its own. Mounted once in the protected layout.
 -->
@@ -10,18 +11,21 @@
 	import { untrack } from 'svelte';
 	import { fetchDriveTrack } from '$lib/utils/tripReplayApi';
 	import { tripHref } from '$lib/utils/urlState';
-	import { FORMATS, GROUNDS, loadChoices, saveChoices } from '$lib/picture/choices';
+	import { FORMATS, GROUNDS, SWITCHES, loadChoices, saveChoices } from '$lib/picture/choices';
 	import { drawPicture, pictureInk } from '$lib/picture/draw';
 	import { buildPicture, type PictureChoices, type PictureStats } from '$lib/picture/model';
 	import { pictureDrive, type PictureDrive } from '$lib/picture/open';
+	import { lookupPlaces } from '$lib/picture/places';
 	import { canShareFile, pictureFileName, saveFile, shareFile } from '$lib/picture/share';
-	import type { PicturePoint } from '$lib/picture/track';
+	import { pictureEnds, type PicturePoint } from '$lib/picture/track';
 
 	interface Loaded {
 		drive: PictureDrive;
 		points: PicturePoint[];
 		stats: PictureStats | null;
 		logo: HTMLImageElement | null;
+		/** As the device lists name it; null when it cannot be read. */
+		device: string | null;
 	}
 
 	let dialog: HTMLDialogElement | undefined = $state();
@@ -49,17 +53,30 @@
 		}
 	}
 
+	async function deviceName(d: PictureDrive, signal: AbortSignal): Promise<string | null> {
+		try {
+			const res = await fetch('/api/devices', { signal });
+			const list: { serverId: string; id: number; name?: string }[] = res.ok
+				? await res.json()
+				: [];
+			return list.find((x) => x.serverId === d.serverId && x.id === d.deviceId)?.name ?? null;
+		} catch {
+			return null;
+		}
+	}
+
 	async function load(d: PictureDrive, signal: AbortSignal): Promise<void> {
 		try {
-			const [track, res, logo] = await Promise.all([
+			const [track, res, logo, device] = await Promise.all([
 				fetchDriveTrack(d.deviceId, d.serverId, d.from, d.to, signal),
 				fetch(tripHref('/api/drives/stats', d), { signal, cache: 'no-store' }),
 				loadLogo(),
+				deviceName(d, signal),
 				document.fonts?.ready
 			]);
 			if (!res.ok) throw new Error(`drive stats ${res.status}`);
 			const { stats } = await res.json();
-			if (!signal.aborted) loaded = { drive: d, points: track.positions, stats, logo };
+			if (!signal.aborted) loaded = { drive: d, points: track.positions, stats, logo, device };
 		} catch {
 			if (!signal.aborted) failed = true;
 		}
@@ -83,17 +100,52 @@
 		return () => {
 			ctl.abort();
 			loaded = null;
+			found = null;
 			file = null;
 			failed = false;
 			empty = false;
 		};
 	});
 
+	// The places are those of the drawn line's ends, so they follow "Hide start and
+	// end". An answer counts only for the ends it was asked for.
+	const hidden = $derived(choices.hideEnds);
+	const wantPlaces = $derived(choices.placeNames);
+	const ends = $derived(loaded ? pictureEnds(loaded.points, hidden) : null);
+	const endsKey = $derived(JSON.stringify(ends));
+	let found = $state.raw<{ key: string; names: [string, string] | null } | null>(null);
+	const answered = $derived(found?.key === endsKey ? found : null);
+	const looking = $derived(wantPlaces && !!ends && !answered);
+	const note = $derived(
+		!loaded
+			? ''
+			: looking
+				? 'Looking up place names…'
+				: wantPlaces && !answered?.names
+					? 'No place names found.'
+					: choices.deviceName && !loaded.device
+						? 'No device name found.'
+						: ''
+	);
+
+	$effect(() => {
+		const asked = ends;
+		const key = endsKey;
+		if (!wantPlaces || !asked) return;
+		const ctl = new AbortController();
+		void lookupPlaces(asked, ctl.signal).then((names) => {
+			if (!ctl.signal.aborted) found = { key, names };
+		});
+		return () => ctl.abort();
+	});
+
 	$effect(() => {
 		const l = loaded;
 		const c: PictureChoices = { ...choices };
+		const places = c.placeNames ? (answered?.names ?? null) : null;
+		const wait = looking;
 		if (!l || !canvas) return;
-		const model = buildPicture(l.points, l.stats, l.drive.from, c);
+		const model = buildPicture(l.points, l.stats, l.drive.from, c, { device: l.device, places });
 		canvas.width = model.width;
 		canvas.height = model.height;
 		const ctx = canvas.getContext('2d');
@@ -102,16 +154,22 @@
 		drawPicture(ctx, model, pictureInk(model), family, l.logo);
 		empty = !model.runs.length;
 		file = null;
-		if (empty) return;
+		// Not to be saved while a line is still on its way.
+		if (empty || wait) return;
+		const named = [(c.deviceName && l.device) || '', ...new Set(places ?? [])];
 		let stale = false;
 		canvas.toBlob((blob) => {
 			if (blob && !stale)
-				file = new File([blob], pictureFileName(l.drive.from, c.format), { type: 'image/png' });
+				file = new File([blob], pictureFileName(l.drive.from, c.format, named), {
+					type: 'image/png'
+				});
 		}, 'image/png');
 		return () => (stale = true);
 	});
 
 	function choose(patch: Partial<PictureChoices>): void {
+		// Switching the places on again asks again after no answer.
+		if (patch.placeNames && !found?.names) found = null;
 		choices = { ...choices, ...patch };
 		saveChoices(choices);
 	}
@@ -169,6 +227,8 @@
 				{:else if empty}
 					<p>This drive has no track to draw.</p>
 				{/if}
+				<!-- Over the preview's foot, so it never moves the choices. -->
+				<p class="note" role="status" hidden={!note}>{note}</p>
 			</div>
 
 			<div class="controls">
@@ -192,14 +252,18 @@
 						>
 					{/each}
 				</div>
-				<label>
-					<input
-						type="checkbox"
-						checked={choices.hideEnds}
-						onchange={(e) => choose({ hideEnds: e.currentTarget.checked })}
-					/>
-					Hide start and end
-				</label>
+				<div class="switches">
+					{#each SWITCHES as [key, label] (key)}
+						<label>
+							<input
+								type="checkbox"
+								checked={choices[key]}
+								onchange={(e) => choose({ [key]: e.currentTarget.checked })}
+							/>
+							{label}
+						</label>
+					{/each}
+				</div>
 				<div class="actions">
 					{#if shareable}
 						<button type="button" class="go" onclick={() => file && shareFile(file)}>
@@ -267,6 +331,7 @@
 		cursor: pointer;
 	}
 	.preview {
+		position: relative;
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -305,16 +370,32 @@
 		opacity: 0.4;
 		cursor: default;
 	}
+	.note {
+		position: absolute;
+		bottom: 14px;
+		margin: 0;
+		padding: 4px 10px;
+		border-radius: 6px;
+		background: var(--km-glass);
+		color: var(--km-text);
+		font-size: 12px;
+	}
+	.switches {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		column-gap: 8px;
+		padding: 0 16px;
+	}
 	label {
 		display: flex;
 		align-items: center;
-		gap: 10px;
-		min-height: 36px;
-		padding: 0 16px;
-		font-size: 14px;
+		gap: 8px;
+		min-height: 38px;
+		font-size: 13px;
 		cursor: pointer;
 	}
 	input {
+		flex: none;
 		width: 18px;
 		height: 18px;
 		accent-color: var(--km-primary);
