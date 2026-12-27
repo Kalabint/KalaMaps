@@ -17,6 +17,8 @@
 	export type MapTool = {
 		/** Its token in the `layers` URL key. */
 		name: string;
+		/** On unless the URL says otherwise. */
+		on?: boolean;
 		label: string;
 		/** A Material icon name. */
 		icon: string;
@@ -383,7 +385,11 @@
 	// ── What is switched on (the Layers panel, the `layers` URL key) ─────────────
 	/** The track cloud's row; on unless the URL says otherwise. */
 	const TRACKS = 'tracks';
-	const layerUrl = () => layerSet([TRACKS, ...tools.map((t) => t.name)], [TRACKS]);
+	const layerUrl = () =>
+		layerSet(
+			[TRACKS, ...tools.map((t) => t.name)],
+			[TRACKS, ...tools.filter((t) => t.on).map((t) => t.name)]
+		);
 	let layersOn = $state(layerUrl().read());
 	function toggleLayer(name: string): void {
 		const next = new Set(layersOn);

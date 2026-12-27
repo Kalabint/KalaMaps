@@ -26,6 +26,10 @@
 	import MapRouteStrip from '$lib/components/map/MapRouteStrip.svelte';
 	import { fupostaVisible, passesMode, showDisabledDevices } from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
+	import { nameSpot, places } from '$lib/stores/places';
+	import { mountPlaceLabels, type PlaceLabels } from '$lib/utils/placeLabels';
+	import { onLongPress } from '$lib/utils/longPress';
+	import { activeMapMode } from '$lib/stores/ui';
 	import { setLayerLoading } from '$lib/stores/mapLoading';
 	import {
 		clearPointRoute,
@@ -246,6 +250,12 @@
 			}, 300);
 		};
 
+		// A long press or right click on the ground names that spot; a mode that
+		// takes the map's clicks keeps them.
+		const offPress = onLongPress(m, (at) => {
+			if (!get(activeMapMode)) void nameSpot(at.lat, at.lng);
+		});
+
 		m.on('load', () => {
 			setTimeout(() => m.resize(), 100);
 			if (browser) {
@@ -261,6 +271,7 @@
 		});
 
 		return () => {
+			offPress();
 			if (resizeTimeout) clearTimeout(resizeTimeout);
 			destroyPointRoute();
 			map = null;
@@ -287,6 +298,10 @@
 		followDevice.set(null);
 		selectedDevices.setAll([link.device]);
 	});
+
+	// ── Place names: the user's own, on unless switched off ──────────────────
+	let placeLabels: PlaceLabels | null = null;
+	$: placeLabels?.set($places);
 
 	// ── Fog of war: an overlay (MapTool) over the map's devices and range ─────
 	const FOG_TUNING_KEY = 'km_fog_tuning';
@@ -484,6 +499,21 @@
 			layerConfigs: passesLayers,
 			controls: passesControls,
 			onmapready: (m) => passes.attach(m, true)
+		},
+		{
+			name: 'places',
+			label: 'Place names',
+			icon: 'label',
+			on: true,
+			onmapready: (m) => {
+				const l = mountPlaceLabels(m);
+				l.set($places);
+				placeLabels = l;
+				return () => {
+					l.destroy();
+					placeLabels = null;
+				};
+			}
 		}
 	];
 </script>

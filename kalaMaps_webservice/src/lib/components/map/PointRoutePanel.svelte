@@ -7,10 +7,12 @@
 		pointRouteStats,
 		pointRouteLoading,
 		pointRouteError,
+		pointRoutePath,
 		clearPointRoute
 	} from '$lib/stores/pointRoute';
 	import { qualityWarnings } from '$lib/utils/tripQuality';
 	import TripLinks from '$lib/components/TripLinks.svelte';
+	import PlaceEnds from '$lib/components/PlaceEnds.svelte';
 
 	/** The surface's device list. Matched on serverId AND id: ids repeat across servers. */
 	export let devices: { serverId: string; id?: number; deviceId?: number; name?: string }[] = [];
@@ -67,6 +69,8 @@
 		: '';
 	$: stoppedS = view ? Math.max(0, view.durationS - view.movingS) : 0;
 	$: warnings = qualityWarnings(stats?.quality);
+	$: first = $pointRoutePath[0];
+	$: last = $pointRoutePath[$pointRoutePath.length - 1];
 </script>
 
 {#if $pointRouteLoading || $pointRouteError || stats}
@@ -98,6 +102,11 @@
 			<p class="pr-error">{$pointRouteError}</p>
 		{:else if view}
 			<TripLinks trip={shell ? undefined : view} />
+			{#if !shell && first && last}
+				<PlaceEnds
+					ends={{ startLat: first.lat, startLon: first.lng, endLat: last.lat, endLon: last.lng }}
+				/>
+			{/if}
 			{#if short}
 				<div class="pr-line" class:sk={shell}>
 					{clock(view.from)} · {view.distanceKm.toFixed(1)} km · {hms(view.durationS)} · max

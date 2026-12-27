@@ -70,8 +70,9 @@ describe('Device card rows picker (preferences page)', () => {
 				username: 'u'
 			} as never
 		});
-	const saved = () =>
-		fetchMock.mock.calls.map((c) => JSON.parse(c[1].body).positionItems as string);
+	// The page also reads the places list; only the saves count here.
+	const saves = () => fetchMock.mock.calls.filter((c) => c[0] === '/api/user/prefs');
+	const saved = () => saves().map((c) => JSON.parse(c[1].body).positionItems as string);
 
 	beforeEach(() => {
 		fetchMock.mockReset().mockResolvedValue(new Response('{}', { status: 200 }));
@@ -89,8 +90,8 @@ describe('Device card rows picker (preferences page)', () => {
 		await open(container);
 		await fireEvent.click(opt(container, 'Odometer'));
 		expect(chips(container)).toEqual(['Speed', 'Fix time', 'Odometer']);
-		expect(fetchMock.mock.calls[0][0]).toBe('/api/user/prefs');
-		expect(fetchMock.mock.calls[0][1].method).toBe('PUT');
+		expect(saves()[0][0]).toBe('/api/user/prefs');
+		expect(saves()[0][1].method).toBe('PUT');
 		expect(saved()).toEqual(['speed,fixTime,odometer']);
 	});
 

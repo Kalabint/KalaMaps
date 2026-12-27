@@ -15,6 +15,8 @@
 	import { clockAt, longDay } from '$lib/utils/dateLabels';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 	import { slideMark } from '$lib/utils/slideMark';
+	import { places } from '$lib/stores/places';
+	import { routeLabel } from '$lib/utils/places';
 	import type { DriveMarks } from '$lib/utils/driveMarks';
 
 	let {
@@ -64,6 +66,7 @@
 			<span class="muted">{g.drives.length} · {fmtDistance(g.m)} · {fmtDuration(g.s)}</span>
 		</div>
 		{#each g.drives as d (keyOf(d))}
+			{@const route = routeLabel($places, d)}
 			<button
 				class="row"
 				data-start={d.startedAt}
@@ -79,7 +82,10 @@
 				<span class="when">{clockAt(d.startedAt)}–{clockAt(d.endedAt)}{d.cut ? '+' : ''}</span>
 				<span>{fmtDuration(d.durationS)}</span>
 				<span class="km">{fmtDistance(d.distanceM)}</span>
-				<span class="muted">Ø {avgKmh(d) ?? '–'} · max {d.maxKmh} km/h</span>
+				<span class="muted meta">
+					{#if route}<span class="route" title={route}>{route}</span>{/if}
+					<span class="speeds">Ø {avgKmh(d) ?? '–'} · max {d.maxKmh} km/h</span>
+				</span>
 				{#if tag}<span class="tag">{@render tag(d)}</span>{/if}
 			</button>
 			{#if isOpen(d) && detail}{@render detail(d)}{/if}
@@ -116,7 +122,7 @@
 	}
 	.row {
 		display: grid;
-		grid-template-columns: 12.5em 5em 5.5em 1fr;
+		grid-template-columns: 12.5em 5em 5.5em minmax(0, 1fr);
 		align-items: baseline;
 		gap: 8px;
 		margin: 0 calc(-1 * var(--drive-bleed, 0px));
@@ -134,8 +140,24 @@
 		user-select: none;
 		-webkit-touch-callout: none;
 	}
+	/* The places share the speeds' line: a name too long is cut, the row stays as tall. */
+	.meta {
+		display: flex;
+		align-items: baseline;
+		gap: 8px;
+		min-width: 0;
+		white-space: nowrap;
+	}
+	.route {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		color: var(--km-text-2);
+	}
+	.speeds {
+		flex: none;
+	}
 	.row.tagged {
-		grid-template-columns: 12.5em 5em 5.5em 1fr auto;
+		grid-template-columns: 12.5em 5em 5.5em minmax(0, 1fr) auto;
 	}
 	.row:hover,
 	.row.open {
@@ -164,7 +186,7 @@
 	@container (max-width: 560px) {
 		.row,
 		.row.tagged {
-			grid-template-columns: auto auto 1fr;
+			grid-template-columns: auto auto minmax(0, 1fr);
 			gap: 2px 10px;
 		}
 		.row .muted,

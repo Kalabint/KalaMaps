@@ -17,6 +17,8 @@
 	import { renderBasemap, type BasemapRequest } from '$lib/picture/basemap';
 	import { pictureDrive, type PictureDrive } from '$lib/picture/open';
 	import { lookupPlaces } from '$lib/picture/places';
+	import { loadPlaces } from '$lib/stores/places';
+	import { placeAt } from '$lib/utils/places';
 	import { canShareFile, pictureFileName, saveFile, shareFile } from '$lib/picture/share';
 	import { pictureEnds, type PicturePoint } from '$lib/picture/track';
 
@@ -173,10 +175,17 @@
 		const asked = ends;
 		const key = endsKey;
 		if (!wantPlaces || !asked) return;
+		// The user's own names are of where the drive began and ended, hidden ends or
+		// not: a name gives no position away. The map's names fill in the rest.
+		const drawn = untrack(() => loaded);
+		const whole = drawn && pictureEnds(drawn.points, false);
 		const ctl = new AbortController();
-		void lookupPlaces(asked, ctl.signal).then((names) => {
+		void (async () => {
+			const mine = (await loadPlaces()) ?? [];
+			const own = whole?.map((e) => placeAt(mine, e.lat, e.lng)?.name);
+			const names = await lookupPlaces(asked, ctl.signal, own);
 			if (!ctl.signal.aborted) found = { key, names };
-		});
+		})();
 		return () => ctl.abort();
 	});
 

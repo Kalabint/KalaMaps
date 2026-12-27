@@ -17,6 +17,8 @@
 	import { clockAt, longDay } from '$lib/utils/dateLabels';
 	import { replayHref } from '../helpers';
 	import type { PulseWidgetCtx } from '../types';
+	import { places } from '$lib/stores/places';
+	import { routeLabel } from '$lib/utils/places';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
 
@@ -42,6 +44,9 @@
 		})
 	);
 	const TICKS = [0, 6, 12, 18, 24];
+	const routes = $derived(new Map(dayTrips.map((t) => [t.startedAt, routeLabel($places, t)])));
+	/** With a named end on the day, the places stand where the length bars do. */
+	const named = $derived([...routes.values()].some(Boolean));
 	const dayTripMax = $derived(Math.max(1, ...dayTrips.map((t) => t.distanceM)));
 	const dayReplay = $derived(
 		dayTrips.length
@@ -87,9 +92,15 @@
 					onpointerleave={() => ctx.setHoverTrip(null)}
 				>
 					<span class="when">{clockAt(t.startedAt)}–{clockAt(t.endedAt)}</span>
-					<span class="meter"
-						><i style:width="{Math.max(4, (t.distanceM / dayTripMax) * 100)}%"></i></span
-					>
+					{#if named}
+						<span class="route" title={routes.get(t.startedAt)}
+							>{routes.get(t.startedAt) ?? ''}</span
+						>
+					{:else}
+						<span class="meter"
+							><i style:width="{Math.max(4, (t.distanceM / dayTripMax) * 100)}%"></i></span
+						>
+					{/if}
 					<span class="dur">{fmtDuration(t.durationS)}</span>
 					<span class="km">{fmtDistance(t.distanceM)}</span>
 					<span class="kmh">{t.maxKmh} km/h</span>
@@ -140,6 +151,13 @@
 	.trip .when {
 		min-width: 92px;
 		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+	.trip .route {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 	.trip .meter {

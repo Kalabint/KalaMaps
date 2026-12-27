@@ -37,6 +37,10 @@ import { rangeLabel } from '$lib/components/pulse/helpers';
 import type { PulseWidgetCtx, PulseWidgetDef } from '$lib/components/pulse/types';
 
 vi.mock('$lib/utils/mapInit', () => ({ createKalaMap: vi.fn() }));
+// The fake map here has no style for the name layer.
+vi.mock('$lib/utils/placeLabels', () => ({
+	mountPlaceLabels: () => ({ set: () => {}, destroy: () => {} })
+}));
 
 const def = (o: Partial<PulseWidgetDef> & { id: string }): PulseWidgetDef => ({
 	title: o.id,
@@ -623,7 +627,7 @@ describe('places map camera', () => {
 			fitBounds: vi.fn()
 		};
 		vi.mocked(createKalaMap).mockReturnValue(map as never);
-		const fetchMock = vi.fn(async () => ({
+		const fetchMock = vi.fn(async (_url?: string) => ({
 			ok: true,
 			json: async () => ({ cells: null, newPrev: 0, totalEver: 1, ...body })
 		}));
@@ -651,7 +655,9 @@ describe('places map camera', () => {
 		// The page re-creates ctx on every live fix: same device, zone and range.
 		await view.rerender({ ctx: ctx() });
 		await settle();
-		expect(fetchMock).toHaveBeenCalledOnce();
+		// Beside the widget's own read stands the one of the user's named places.
+		const reads = fetchMock.mock.calls.filter((c: unknown[]) => String(c[0]).includes('/pulse/'));
+		expect(reads).toHaveLength(1);
 		expect(map.fitBounds).toHaveBeenCalledOnce();
 	});
 
