@@ -7,9 +7,9 @@ import {
 	TRACK_MAX,
 	encodeTrack,
 	forgetReviews,
-	frequentPlaces,
 	queryReview,
 	queryReviewTrack,
+	usualPlace,
 	type Trip
 } from '$lib/server/storage/review';
 import { parseReviewPeriod } from '$lib/shared/review';
@@ -174,20 +174,14 @@ describe('the stays of a review', () => {
 	});
 });
 
-describe('frequentPlaces', () => {
+describe('usualPlace', () => {
 	const drive = (a: [number, number], b: [number, number]) => ({ ends: [a, b] }) as Trip;
-	it('puts ends a few metres apart together and drops the rare place', () => {
+	it('puts ends a few metres apart together and takes the most frequent place', () => {
 		const near: [number, number] = [HOME[0] + 0.001, HOME[1]];
-		const rare: [number, number] = [9, 46];
-		const places = frequentPlaces([
-			drive(HOME, WORK),
-			drive(WORK, near),
-			drive(HOME, WORK),
-			drive(HOME, rare)
-		]);
-		expect(places).toHaveLength(2);
-		expect(places[0][0]).toBeCloseTo(HOME[0], 2);
-		expect(places[1]).toEqual(WORK);
+		const at = usualPlace([drive(WORK, HOME), drive(near, WORK), drive(HOME, [9, 46])])!;
+		expect(at[0]).toBeCloseTo(HOME[0], 2);
+		expect(at[1]).toBe(HOME[1]);
+		expect(usualPlace([])).toBeNull();
 	});
 });
 

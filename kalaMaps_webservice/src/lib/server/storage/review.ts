@@ -240,8 +240,6 @@ async function readPeriods(
 // ── Figures ──────────────────────────────────────────────────────────────────
 
 const PLACE_M = 300;
-/** A place with this share of all starts and ends is one of the frequent ones. */
-const PLACE_SHARE = 0.2;
 
 function metres(a: [number, number], b: [number, number]): number {
 	const x = (b[0] - a[0]) * 111_320 * Math.cos((a[1] * Math.PI) / 180);
@@ -250,9 +248,9 @@ function metres(a: [number, number], b: [number, number]): number {
 
 /**
  * Where the drives start and end most often: ends within PLACE_M of each other
- * are one place. The first is the usual place; the others hold PLACE_SHARE.
+ * are one place. null without drives.
  */
-export function frequentPlaces(trips: readonly Trip[]): [number, number][] {
+export function usualPlace(trips: readonly Trip[]): [number, number] | null {
 	const places: { at: [number, number]; n: number }[] = [];
 	for (const end of trips.flatMap((t) => t.ends)) {
 		const near = places.find((p) => metres(p.at, end) <= PLACE_M);
@@ -266,7 +264,7 @@ export function frequentPlaces(trips: readonly Trip[]): [number, number][] {
 		}
 	}
 	places.sort((a, b) => b.n - a.n);
-	return places.filter((p, i) => i === 0 || p.n >= PLACE_SHARE * trips.length * 2).map((p) => p.at);
+	return places[0]?.at ?? null;
 }
 
 const driveOf = ({ startedAt, endedAt, distanceM }: Trip): ReviewDrive => ({
@@ -331,7 +329,7 @@ async function farthest(
 	deviceId: number,
 	from: Date,
 	to: Date,
-	place: [number, number] | undefined
+	place: [number, number] | null
 ): Promise<number | null> {
 	if (!place) return null;
 	const r = await kmQueryLong<{ m: number | null }>(
@@ -483,11 +481,11 @@ async function makeReview(
 				])
 			: [];
 
-	const places = frequentPlaces(digest.trips);
+	const usual = usualPlace(digest.trips);
 	const cut = Math.min(end.getTime(), now.getTime());
 	const [far, prevFar, cells] = await Promise.all([
-		farthest(serverId, deviceId, from, end, places[0]),
-		covered ? farthest(serverId, deviceId, prevFrom, new Date(prevCut), places[0]) : null,
+		farthest(serverId, deviceId, from, end, usual),
+		covered ? farthest(serverId, deviceId, prevFrom, new Date(prevCut), usual) : null,
 		since && days.length
 			? newCells(serverId, deviceId, from, new Date(cut), prevFrom, new Date(prevCut))
 			: null
@@ -541,7 +539,7 @@ async function makeReview(
 			.sort()
 			.map((day) => [day, cur.byDay.get(day)?.distanceM ?? 0, cur.byDay.get(day)?.first ?? null]),
 		hours,
-		places,
+		usualPlace: usual,
 		stays
 	};
 	// A later drive is what ends the last stay; without one that is still open.

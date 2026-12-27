@@ -170,7 +170,7 @@ const apart = (a: [number, number], b: [number, number]) =>
  */
 export function namedSpots(
 	ways: readonly Way[],
-	usual: [number, number] | undefined
+	usual: [number, number] | null
 ): [{ lat: number; lng: number }, { lat: number; lng: number }] | null {
 	const points = ways.flat();
 	if (!points.length || !usual) return null;

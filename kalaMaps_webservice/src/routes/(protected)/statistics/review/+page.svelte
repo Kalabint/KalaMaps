@@ -141,7 +141,7 @@
 	const before = $derived(review?.before ?? null);
 	// The user's own name for the place the review measures from.
 	const usualName = $derived.by(() => {
-		const at = review?.places[0];
+		const at = review?.usualPlace;
 		return at ? placeAt($places, at[1], at[0])?.name : undefined;
 	});
 	const title = $derived(periodTitle(period));
