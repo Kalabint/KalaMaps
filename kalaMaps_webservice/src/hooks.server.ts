@@ -10,13 +10,15 @@ import { bearerKey } from '$lib/server/security/apiKeys';
 import { keyAuth, keyRequired } from '$lib/server/security/apiKeyAuth';
 import { MCP_ROUTE } from '$lib/server/api/catalog';
 import { startDevicePoller } from '$lib/server/devicePoller';
+import { startNotifier } from '$lib/server/messages/notifier';
 import { ensureSchema } from '$lib/server/storage/kalamapsDb';
 
 // Module load = server startup. The tables first (the workers wait for them), then the
 // background device-freshness poller (keeps km_devices.last_fixtime = the loader's
-// catch-up target current); the poller is a no-op after the first call.
+// catch-up target current) and the message rules; both are a no-op after the first call.
 ensureSchema();
 startDevicePoller();
+startNotifier();
 
 /**
  * KalaMaps-owned session middleware.

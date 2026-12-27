@@ -304,6 +304,77 @@ CREATE TABLE IF NOT EXISTS km_workers (
 	version text NOT NULL DEFAULT '',
 	detail jsonb NOT NULL DEFAULT '{}'
 );
+
+-- Messages (server/messages, docs/contracts). Targets are an administrator's, rules a
+-- user's. A rule goes with its user, place, device and target.
+CREATE TABLE IF NOT EXISTS km_msg_targets (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	name text NOT NULL UNIQUE,
+	kind text NOT NULL CHECK (kind IN ('webhook', 'ntfy')),
+	url text NOT NULL,
+	token text,
+	created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS km_msg_rules (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
+	server_id text NOT NULL,
+	device_id bigint NOT NULL,
+	kind text NOT NULL CHECK (kind IN ('arrives', 'leaves', 'silent', 'battery')),
+	place_id bigint REFERENCES km_places(id) ON DELETE CASCADE,
+	hours integer,
+	percent integer,
+	target_id bigint NOT NULL REFERENCES km_msg_targets(id) ON DELETE CASCADE,
+	with_place boolean NOT NULL DEFAULT false,
+	with_link boolean NOT NULL DEFAULT false,
+	with_coords boolean NOT NULL DEFAULT false,
+	-- the maker's time zone and the address they reach this server by, for the text
+	tz text NOT NULL DEFAULT 'UTC',
+	origin text,
+	enabled boolean NOT NULL DEFAULT true,
+	-- nothing that happened before this is sent; NULL while the rule may not run
+	armed_at timestamptz DEFAULT now(),
+	state jsonb,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	FOREIGN KEY (server_id, device_id) REFERENCES km_devices (server_id, device_id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS km_msg_rules_one_idx
+	ON km_msg_rules (user_id, server_id, device_id, kind, COALESCE(place_id, 0));
+CREATE INDEX IF NOT EXISTS km_msg_rules_device_idx ON km_msg_rules (server_id, device_id);
+-- How far each device with rules has been read, and what was seen there
+CREATE TABLE IF NOT EXISTS km_msg_devices (
+	server_id text NOT NULL,
+	device_id bigint NOT NULL,
+	cursor_t timestamp without time zone NOT NULL,
+	cursor_id bigint NOT NULL DEFAULT 0,
+	state jsonb NOT NULL,
+	-- the clock has looked at the silence after the newest fix
+	quiet_done boolean NOT NULL DEFAULT false,
+	-- the longest silence the device has by itself, and when that was worked out
+	usual_s double precision,
+	usual_at timestamptz,
+	PRIMARY KEY (server_id, device_id),
+	FOREIGN KEY (server_id, device_id) REFERENCES km_devices (server_id, device_id) ON DELETE CASCADE
+);
+-- One row per thing that happened to a rule: what makes a message be sent once
+CREATE TABLE IF NOT EXISTS km_msg_events (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	rule_id bigint NOT NULL REFERENCES km_msg_rules(id) ON DELETE CASCADE,
+	event_at timestamptz NOT NULL,
+	lat double precision,
+	lon double precision,
+	drive_from timestamptz,
+	drive_to timestamptz,
+	status text NOT NULL DEFAULT 'pending'
+		CHECK (status IN ('pending', 'sent', 'failed', 'late', 'cancelled')),
+	attempts integer NOT NULL DEFAULT 0,
+	next_try_at timestamptz NOT NULL DEFAULT now(),
+	last_error text,
+	sent_at timestamptz,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	UNIQUE (rule_id, event_at)
+);
+CREATE INDEX IF NOT EXISTS km_msg_events_due_idx ON km_msg_events (next_try_at) WHERE status = 'pending';
 `;
 
 // Current 13-tier pyramid (the zoom->LOD source map; resolvePrunedTier reads it);
