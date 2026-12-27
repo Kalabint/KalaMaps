@@ -12,6 +12,7 @@
 	import ConfirmDialog from '$lib/confirm/ConfirmDialog.svelte';
 	import DrivePictureSheet from '$lib/components/DrivePictureSheet.svelte';
 	import PlaceSheet from '$lib/components/PlaceSheet.svelte';
+	import ShareSheet from '$lib/components/ShareSheet.svelte';
 
 	// SvelteKit passes `data` to every layout; this one renders chrome only, so
 	// the prop is intentionally not declared.
@@ -45,6 +46,7 @@
 	<ConfirmDialog />
 	<DrivePictureSheet />
 	<PlaceSheet />
+	<ShareSheet />
 	<slot />
 </div>
 

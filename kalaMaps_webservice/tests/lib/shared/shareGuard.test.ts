@@ -1,0 +1,208 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The socket lines of the table in docs/design/sharing.md: what a link's open
+// socket still sends, and when it ends.
+import {
+	guardShareSocket,
+	shareView,
+	type GuardedLink,
+	type ShareGuardDeps
+} from '../../../src/lib/shared/shareGuard';
+import { publishShareChange } from '../../../src/lib/shared/shareBus';
+import { filterShareFrame } from '../../../src/lib/shared/relayFilter';
+import { RECHECK_MS } from '../../../src/lib/shared/relayRecheck';
+
+const T0 = Date.parse('2025-03-01T10:00:00Z');
+const link = (over: Partial<GuardedLink> = {}): GuardedLink => ({
+	deviceId: 3,
+	serverId: 's',
+	viewFrom: new Date(T0),
+	viewTo: null,
+	secretHash: null,
+	shows: { name: false, speed: true, ends: true, to: null },
+	endsAt: null,
+	...over
+});
+
+/** Fixes 10 s and about 111 m apart, going north. */
+const way = (n: number) =>
+	Array.from({ length: n }, (_, i) => ({
+		ts: T0 + i * 10_000,
+		lat: 10 + i * 0.001,
+		lng: 20,
+		speed: 40
+	}));
+
+function socket() {
+	const sent: string[] = [];
+	const closed: number[] = [];
+	const onClose: (() => void)[] = [];
+	const ws = {
+		readyState: 1,
+		sent,
+		closed,
+		send: (f: string) => sent.push(f),
+		close(code: number) {
+			ws.readyState = 3;
+			closed.push(code);
+			onClose.forEach((f) => f());
+		},
+		on: (_: string, f: () => void) => onClose.push(f)
+	};
+	return ws;
+}
+
+let current: GuardedLink | null;
+/** The next lookups: what each does instead of answering at once. */
+let lookups: (() => Promise<void>)[];
+let fixes: ReturnType<typeof way>;
+const deps = (): ShareGuardDeps => ({
+	reload: async () => {
+		await lookups.shift()?.();
+		return current;
+	},
+	unlocked: (hash) => hash === null,
+	upstreamChanged: async () => false,
+	query: async (sql) => ({ rows: /DESC/.test(sql) ? [...fixes].reverse() : fixes })
+});
+
+async function open(over: Partial<GuardedLink> = {}) {
+	current = link(over);
+	const ws = socket();
+	const view = await shareView(current, deps().query);
+	const guard = guardShareSocket(ws, current, view, deps());
+	return { ws, view, ...guard };
+}
+
+beforeEach(() => {
+	vi.useFakeTimers({ now: T0 + 60_000 });
+	fixes = way(30);
+	lookups = [];
+});
+afterEach(() => vi.useRealTimers());
+
+describe('an open share socket', () => {
+	it('closes 1008 at once when the link is ended, and sends nothing meanwhile', async () => {
+		const s = await open();
+		s.send('a');
+		current = null;
+		publishShareChange();
+		s.send('b');
+		await vi.advanceTimersByTimeAsync(0);
+		s.send('c');
+		expect(s.ws.sent).toEqual(['a']);
+		expect(s.ws.closed).toEqual([1008]);
+	});
+
+	it('goes on after a change that leaves its link standing', async () => {
+		const s = await open();
+		publishShareChange();
+		await vi.advanceTimersByTimeAsync(0);
+		s.send('a');
+		expect(s.ws.sent).toEqual(['a']);
+		expect(s.ws.closed).toEqual([]);
+	});
+
+	it('closes at the link’s own end, not at the next re-check', async () => {
+		const s = await open({ endsAt: new Date(T0 + 65_000) });
+		current = null;
+		await vi.advanceTimersByTimeAsync(5_300);
+		expect(s.ws.closed).toEqual([1008]);
+	});
+
+	it('closes when a password is set on the link', async () => {
+		const s = await open();
+		current = link({ secretHash: 'scrypt:x' });
+		publishShareChange();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(s.ws.closed).toEqual([1008]);
+	});
+});
+
+describe('the gate after a change', () => {
+	it('opens again with the next check that goes through, when the first one failed', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const s = await open();
+		lookups.push(async () => {
+			throw new Error('database away');
+		});
+		publishShareChange();
+		await vi.advanceTimersByTimeAsync(0);
+		s.send('a');
+		expect(s.ws.sent).toEqual([]);
+		await vi.advanceTimersByTimeAsync(RECHECK_MS);
+		s.send('b');
+		expect(s.ws.sent).toEqual(['b']);
+		vi.restoreAllMocks();
+	});
+
+	it('stays shut until a check that began after the change', async () => {
+		const s = await open();
+		const release: (() => void)[] = [];
+		const held = () => new Promise<void>((done) => release.push(done));
+		lookups.push(held, held);
+		publishShareChange();
+		publishShareChange(); // while the first check runs
+		release[0]();
+		await vi.advanceTimersByTimeAsync(0);
+		s.send('a');
+		expect(s.ws.sent).toEqual([]);
+		release[1]();
+		await vi.advanceTimersByTimeAsync(0);
+		s.send('b');
+		expect(s.ws.sent).toEqual(['b']);
+	});
+});
+
+describe('what a socket’s frames are cut to', () => {
+	const frame = (ts: number) =>
+		JSON.stringify({
+			positions: [
+				{ deviceId: 3, id: 9, fixTime: new Date(ts).toISOString(), latitude: 1, speed: 20 }
+			],
+			devices: [{ id: 3, name: 'x' }]
+		});
+
+	it('keeps speed, names and ids out of a link without them', async () => {
+		const v = await shareView(
+			link({ shows: { name: false, speed: false, ends: true, to: null } }),
+			deps().query
+		);
+		const out = filterShareFrame(frame(T0 + 1000), 3, v.viewToMs, v.viewFromMs, v.speed)!;
+		expect(out).not.toMatch(/speed|name|deviceId|"id"|devices/);
+	});
+
+	it('starts 300 m on with the start hidden', async () => {
+		const v = await shareView(
+			link({ shows: { name: false, speed: true, ends: false, to: null } }),
+			deps().query
+		);
+		expect(v.viewFromMs).toBe(fixes[3].ts);
+		expect(filterShareFrame(frame(fixes[1].ts), 3, v.viewToMs, v.viewFromMs)).toBeNull();
+	});
+
+	it('passes nothing until the car has left, then passes it', async () => {
+		fixes = way(2);
+		const s = await open({ shows: { name: false, speed: true, ends: false, to: null } });
+		expect(s.view.viewFromMs).toBe(Infinity);
+		fixes = way(10);
+		await vi.advanceTimersByTimeAsync(5_100);
+		expect(s.view.viewFromMs).toBe(fixes[3].ts);
+	});
+
+	it('passes nothing live of a finished window with the ends hidden', async () => {
+		const v = await shareView(
+			link({
+				viewTo: new Date(T0 + 30_000),
+				shows: { name: false, speed: true, ends: false, to: null }
+			}),
+			deps().query
+		);
+		expect(v.viewFromMs).toBe(Infinity);
+	});
+
+	it('keeps an ordinary window’s own bounds', async () => {
+		const v = await shareView(link({ viewTo: new Date(T0 + 90_000) }), deps().query);
+		expect([v.viewFromMs, v.viewToMs]).toEqual([T0, T0 + 90_000]);
+	});
+});

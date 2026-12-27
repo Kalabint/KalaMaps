@@ -224,6 +224,43 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	},
 	{
 		method: 'GET',
+		route: '/(protected)/api/review',
+		summary: 'A month or a year of one device: totals, the period before, days and hours',
+		query: [DEVICE, req('period', 'string', 'YYYY-MM or YYYY'), TZ],
+		answer: {
+			from: 'First local day',
+			to: 'Last local day',
+			running: 'true: the period is not over',
+			since: 'First day on record',
+			figures: {
+				distanceM: 'Metres',
+				drives: 'Count',
+				drivingS: 'Seconds, sum of the drives',
+				daysDriven: 'Count',
+				longest: DRIVE,
+				farthestM: 'Metres from the usual place, or null',
+				newCells: 'H3 res-9 cells first visited, or null',
+				busiest: { day: 'Local day', distanceM: 'Metres', drives: 'Count' }
+			},
+			before:
+				'The period before as figures, to the same day and time while running; null unless recorded whole',
+			days: '[day, metres, first drive or null] per day with data',
+			hours: 'weekday and weekend: days, and seconds moving per local hour',
+			places: '[lon, lat] where drives start and end most often'
+		}
+	},
+	{
+		method: 'GET',
+		route: '/(protected)/api/review/track',
+		summary: 'The ways of a month or a year, from a coarse tier',
+		query: [DEVICE, req('period', 'string', 'YYYY-MM or YYYY'), TZ],
+		answer: {
+			runs: 'Per unbroken run lon, lat in 1e-5 degrees, each pair after the first as a step',
+			tier: 'Detail tier, log2 of metres'
+		}
+	},
+	{
+		method: 'GET',
 		route: '/(protected)/api/pulse',
 		summary: 'Distance per day; with a device also moving time, trips and detail',
 		query: [

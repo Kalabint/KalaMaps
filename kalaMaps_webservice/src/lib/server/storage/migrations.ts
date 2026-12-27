@@ -134,6 +134,17 @@ END $$;`
 		])
 	},
 	{
+		id: 'share-token-maker',
+		since: '2026-12-27',
+		what: 'km_share_tokens without created_by and shows → bigint referencing km_users and jsonb, both nullable',
+		removeWhen: REMOVE_WHEN,
+		runs: 'before-schema',
+		sql: addColumnsIfMissing('km_share_tokens', [
+			['created_by', 'bigint REFERENCES km_users(id) ON DELETE CASCADE'],
+			['shows', 'jsonb']
+		])
+	},
+	{
 		id: 'share-token-server-backfill',
 		since: '2026-12-02',
 		what: 'km_share_tokens.server_id NULL → the sole enabled data connection, only while exactly one exists (the only unambiguous case; otherwise the rows stay NULL)',

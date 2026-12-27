@@ -2,6 +2,15 @@ import { createHash, randomBytes } from 'node:crypto';
 import { env } from '$env/dynamic/public';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { resolveShareRelay } from '$lib/shared/relayDb';
+import {
+	isLiveWindow,
+	parseShows,
+	SHARE_ALIVE_SQL,
+	SHARE_HELD_SQL,
+	type ShareShows
+} from '$lib/shared/shareRules';
+import { publishShareChange } from '$lib/shared/shareBus';
+import type { OwnShare } from '$lib/shared/shareRequest';
 import { logger } from '$lib/logger';
 import { hashPassword, verifyPassword } from '$lib/server/security/password';
 import { shareUnlockValid, shareUnlockValue } from '$lib/shared/shareUnlock';
@@ -44,6 +53,12 @@ export interface ShareTokenScope {
 	secretHash: string | null;
 	/** Whose place names the link shows; null = none. */
 	placesUserId: number | null;
+	/** Who made the link; null = no account (see km_share_tokens.created_by). */
+	createdBy: number | null;
+	/** The maker's switches. */
+	shows: ShareShows;
+	/** When the link runs out, by its own end or its maker's account; null = no date. */
+	endsAt: Date | null;
 }
 
 interface CreateShareTokenArgs {
@@ -63,6 +78,10 @@ interface CreateShareTokenArgs {
 	secret?: string | null;
 	/** Show this user's place names; omitted = none. */
 	placesUserId?: number | null;
+	/** The account making the link: it then works only while that account holds the device. */
+	createdBy?: number | null;
+	/** Switches; omitted = a link without them (parseShows(null)). */
+	shows?: ShareShows;
 }
 
 /**
@@ -86,8 +105,8 @@ export async function createShareToken(
 	await kmQuery(
 		`INSERT INTO km_share_tokens
 		   (token_hash, token, server_id, device_id, view_from, view_to, expires_at, secret_hash,
-		    places_user_id)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		    places_user_id, created_by, shows)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 		[
 			hashToken(token),
 			token,
@@ -97,7 +116,9 @@ export async function createShareToken(
 			args.viewTo,
 			expiresAt,
 			secretHash,
-			args.placesUserId ?? null
+			args.placesUserId ?? null,
+			args.createdBy ?? null,
+			args.shows ? JSON.stringify(args.shows) : null
 		]
 	);
 	return { token, expiresAt };
@@ -110,20 +131,25 @@ interface ShareTokenRow {
 	view_to: Date | null;
 	secret_hash: string | null;
 	places_user_id: string | null;
+	created_by: string | null;
+	shows: unknown;
+	ends_at: Date | null;
 }
 
 /**
- * Resolve a raw token to its scope, or null when unknown, expired or revoked.
- * Validity = not revoked AND (eternal OR not yet past expiry). Read-only: no
+ * Resolve a raw token to its scope, or null when unknown or over.
+ * Validity (SHARE_ALIVE_SQL) = not revoked AND (eternal OR not yet past expiry) AND
+ * its maker still holds the device. Read-only: no
  * sliding expiry (a share token's lifetime is fixed at mint / refresh).
  */
 export async function validateShareToken(token: string): Promise<ShareTokenScope | null> {
 	const r = await kmQuery<ShareTokenRow>(
-		`SELECT device_id, server_id, view_from, view_to, secret_hash, places_user_id
-		   FROM km_share_tokens
-		  WHERE token_hash = $1
-		    AND revoked_at IS NULL
-		    AND (expires_at IS NULL OR expires_at > now())`,
+		`SELECT t.device_id, t.server_id, t.view_from, t.view_to, t.secret_hash, t.places_user_id,
+		        t.created_by, t.shows,
+		        LEAST(t.expires_at,
+		              (SELECT u.expires_at FROM km_users u WHERE u.id = t.created_by)) AS ends_at
+		   FROM km_share_tokens t
+		  WHERE t.token_hash = $1 AND ${SHARE_ALIVE_SQL}`,
 		[hashToken(token)]
 	);
 	if (r.rowCount === 0) return null;
@@ -134,8 +160,23 @@ export async function validateShareToken(token: string): Promise<ShareTokenScope
 		viewFrom: row.view_from,
 		viewTo: row.view_to,
 		secretHash: row.secret_hash ?? null,
-		placesUserId: row.places_user_id == null ? null : Number(row.places_user_id)
+		placesUserId: row.places_user_id == null ? null : Number(row.places_user_id),
+		createdBy: row.created_by == null ? null : Number(row.created_by),
+		shows: parseShows(row.shows),
+		endsAt: row.ends_at ?? null
 	};
+}
+
+/**
+ * Whether a token that did not validate names a link that is over (the page says
+ * so) rather than none. The token is 256 random bits, so the difference tells
+ * nothing to anyone who does not hold the link.
+ */
+export async function shareTokenOver(token: string): Promise<boolean> {
+	const r = await kmQuery('SELECT 1 FROM km_share_tokens WHERE token_hash = $1', [
+		hashToken(token)
+	]);
+	return !!r.rowCount;
 }
 
 /**
@@ -151,6 +192,7 @@ export async function setShareTokenSecret(
 		tokenHash,
 		secret ? await hashPassword(secret) : null
 	]);
+	publishShareChange();
 	return !!(r.rowCount && r.rowCount > 0);
 }
 
@@ -192,6 +234,7 @@ export async function setShareTokenExpiry(token: string, expiresAt: Date | null)
 		hashToken(token),
 		expiresAt
 	]);
+	publishShareChange();
 	return !!(r.rowCount && r.rowCount > 0);
 }
 
@@ -207,6 +250,7 @@ export async function setShareTokenWindowEnd(token: string, viewTo: Date | null)
 		hashToken(token),
 		viewTo
 	]);
+	publishShareChange();
 	return !!(r.rowCount && r.rowCount > 0);
 }
 
@@ -235,6 +279,7 @@ export async function revokeShareToken(token: string): Promise<void> {
 	await kmQuery('UPDATE km_share_tokens SET revoked_at = now() WHERE token_hash = $1', [
 		hashToken(token)
 	]);
+	publishShareChange();
 }
 
 /** Undo a revoke — the token works again (subject to its expiry, if any). */
@@ -278,4 +323,78 @@ export async function callerCanAccessDevice(
 		});
 		return false;
 	}
+}
+
+/**
+ * End for good this account's links to devices it no longer holds: the lookup
+ * already refuses them, this keeps a device granted again from bringing them back.
+ * Only the account that was edited: a lapsed one, whose links are merely refused,
+ * must get them back with a later expiry date.
+ */
+export async function endSharesWithoutRight(userId: number): Promise<void> {
+	await kmQuery(
+		`UPDATE km_share_tokens t SET revoked_at = now()
+		  WHERE t.created_by = $1 AND t.revoked_at IS NULL AND NOT ${SHARE_HELD_SQL}`,
+		[userId]
+	);
+	publishShareChange();
+}
+
+/** The links one account made, newest first. */
+export async function listOwnShares(userId: number, base: string): Promise<OwnShare[]> {
+	const r = await kmQuery<{
+		token_hash: string;
+		token: string;
+		server_id: string;
+		device_id: string;
+		name: string | null;
+		view_from: Date;
+		view_to: Date | null;
+		expires_at: Date | null;
+		alive: boolean;
+		protected: boolean;
+	}>(
+		`SELECT t.token_hash, t.token, t.server_id, t.device_id, d.name, t.view_from, t.view_to,
+		        t.expires_at, (${SHARE_ALIVE_SQL}) AS alive,
+		        (t.secret_hash IS NOT NULL) AS protected
+		   FROM km_share_tokens t
+		   LEFT JOIN km_devices d ON d.server_id = t.server_id AND d.device_id = t.device_id
+		  WHERE t.created_by = $1
+		  ORDER BY t.created_at DESC`,
+		[userId]
+	);
+	return r.rows.map((row) => ({
+		id: row.token_hash,
+		serverId: row.server_id,
+		deviceId: Number(row.device_id),
+		deviceName: row.name,
+		from: row.view_from.getTime(),
+		to: row.view_to?.getTime() ?? null,
+		expiresAt: row.expires_at?.getTime() ?? null,
+		live: isLiveWindow(row.view_to),
+		over: !row.alive,
+		protected: row.protected,
+		url: `${base}/tripshare/${row.token}`
+	}));
+}
+
+/**
+ * The maker's own "end": a working link stops, one that is already over is
+ * removed. null when the account made no link of this id.
+ */
+export async function endOwnShare(userId: number, id: string): Promise<'ended' | 'removed' | null> {
+	const ended = await kmQuery(
+		`UPDATE km_share_tokens t SET revoked_at = now()
+		  WHERE t.token_hash = $1 AND t.created_by = $2 AND ${SHARE_ALIVE_SQL}`,
+		[id, userId]
+	);
+	if (ended.rowCount) {
+		publishShareChange();
+		return 'ended';
+	}
+	const gone = await kmQuery(
+		'DELETE FROM km_share_tokens WHERE token_hash = $1 AND created_by = $2',
+		[id, userId]
+	);
+	return gone.rowCount ? 'removed' : null;
 }

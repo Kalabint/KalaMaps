@@ -111,14 +111,15 @@ const SHARE_POSITION_KEYS = [
  * Only positions of the share's device inside the [minFixTimeMs, maxFixTimeMs]
  * window (the same clamp as filterFrame, which owns it), each projected to
  * fixTime/latitude/longitude/speed/course/altitude. No devices, events or ids
- * leave the relay. A key absent in the source stays absent. Returns null when no
+ * leave the relay; speed only when the link shows it. A key absent in the source stays absent. Returns null when no
  * position survives or the input is not valid JSON.
  */
 export function filterShareFrame(
 	raw: string,
 	deviceId: number,
 	maxFixTimeMs?: number,
-	minFixTimeMs?: number
+	minFixTimeMs?: number,
+	showSpeed: boolean = true
 ): string | null {
 	const clamped = filterFrame(raw, new Set([deviceId]), maxFixTimeMs, minFixTimeMs);
 	if (clamped === null) return null;
@@ -127,7 +128,8 @@ export function filterShareFrame(
 	const out = positions.map((p) => {
 		const src = p as Record<string, unknown>;
 		const o: Record<string, unknown> = {};
-		for (const k of SHARE_POSITION_KEYS) if (src[k] !== undefined) o[k] = src[k];
+		for (const k of SHARE_POSITION_KEYS)
+			if (src[k] !== undefined && (showSpeed || k !== 'speed')) o[k] = src[k];
 		return o;
 	});
 	return JSON.stringify({ positions: out });

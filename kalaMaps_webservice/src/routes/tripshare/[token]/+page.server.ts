@@ -1,7 +1,15 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { createHash } from 'node:crypto';
 import type { Actions, PageServerLoad } from './$types';
-import { shareGateOpen, unlockShare, validateShareToken } from '$lib/server/security/shareToken';
+import {
+	shareGateOpen,
+	shareTokenOver,
+	unlockShare,
+	validateShareToken
+} from '$lib/server/security/shareToken';
+import { shareWindow } from '$lib/server/shareView';
+import { isLiveWindow } from '$lib/shared/shareRules';
+import { metresBetween } from '$lib/picture/track';
 import { sessionCookieOptions } from '$lib/server/security/session';
 import { beginPasswordAttempt, passwordAttemptOk } from '$lib/server/security/rateLimiter';
 import { clientAddress, clientKey } from '$lib/server/security/requestIdentity';
@@ -22,12 +30,23 @@ async function linkPlaces(scope: ShareTokenScope): Promise<NamedPlace[]> {
 		// a push device has no connection, and its names must not depend on one.
 		const serverId = scope.serverId ?? (await resolveShareRelay(null))?.serverId;
 		if (!serverId) return [];
-		return await sharedPlaces(
+		const seen = await shareWindow(scope, serverId);
+		if (!seen.from) return [];
+		const places = await sharedPlaces(
 			scope.placesUserId,
 			serverId,
 			scope.deviceId,
-			scope.viewFrom,
-			scope.viewTo ?? new Date()
+			seen.from,
+			seen.to
+		);
+		// A place holding a hidden position would give that position away.
+		return places.filter(
+			(p) =>
+				!seen.hidden.some(
+					(h) =>
+						metresBetween({ ts: 0, speed: 0, ...h }, { ts: 0, speed: 0, lat: p.lat, lng: p.lon }) <=
+						p.radiusM
+				)
 		);
 	} catch (e) {
 		logger.warn('share page: place names skipped', {
@@ -37,16 +56,29 @@ async function linkPlaces(scope: ShareTokenScope): Promise<NamedPlace[]> {
 	}
 }
 
+/** The device's name, only for a link that shows it. */
+async function linkName(scope: ShareTokenScope): Promise<string | null> {
+	if (!scope.shows.name || !scope.serverId) return null;
+	const r = await kmQuery<{ name: string }>(
+		'SELECT name FROM km_devices WHERE server_id = $1 AND device_id = $2',
+		[scope.serverId, scope.deviceId]
+	);
+	return r.rows[0]?.name ?? null;
+}
+
 /**
  * Token-gated view page (PUBLIC). Resolves the share token server-side and hands
  * the page only the scope it may show — the token itself stays in the URL and is
- * never re-emitted. An unknown/expired token is a 404 (indistinguishable from a
- * never-existent one).
+ * never re-emitted. An unknown token is a 404; a link that is over (expired, ended,
+ * or its maker without the device) is a 410 with nothing of it.
  */
 export const load: PageServerLoad = async (event) => {
 	const { params, request, cookies } = event;
 	const scope = await validateShareToken(params.token);
-	if (!scope) throw error(404, 'Not found');
+	if (!scope) {
+		if (await shareTokenOver(params.token)) throw error(410, 'This link is over');
+		throw error(404, 'Not found');
+	}
 
 	// A link with a secret serves nothing of the share (no device, window or track)
 	// until the unlock cookie is valid; the page then shows only the secret form.
@@ -78,6 +110,12 @@ export const load: PageServerLoad = async (event) => {
 		locked: false as const,
 		viewFrom: scope.viewFrom.toISOString(),
 		viewTo: scope.viewTo ? scope.viewTo.toISOString() : null,
+		live: isLiveWindow(scope.viewTo),
+		// The link stops working then: the page leaves the track at that moment.
+		endsAt: scope.endsAt ? scope.endsAt.getTime() : null,
+		name: await linkName(scope),
+		speed: scope.shows.speed,
+		startHidden: !scope.shows.ends,
 		// Zoom->LOD brackets for the client track loader (same pyramid as the map).
 		layerConfig: await getLayerConfig(),
 		places: await linkPlaces(scope)
