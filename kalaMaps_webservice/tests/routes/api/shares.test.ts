@@ -6,7 +6,15 @@ const m = vi.hoisted(() => ({
 	drives: vi.fn(),
 	create: vi.fn(),
 	end: vi.fn(),
-	list: vi.fn()
+	list: vi.fn(),
+	lastFix: vi.fn(),
+	relay: vi.fn(),
+	upstream: vi.fn()
+}));
+vi.mock('$lib/server/storage/lastFix', () => ({ queryLastFix: m.lastFix }));
+vi.mock('$lib/shared/relayDb', () => ({
+	resolveShareRelay: m.relay,
+	fetchTraccarWindow: m.upstream
 }));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery: m.query }));
 vi.mock('$lib/server/storage/drives', () => ({ queryDrives: m.drives }));
@@ -17,7 +25,7 @@ vi.mock('$lib/server/security/shareToken', () => ({
 	createShareToken: m.create,
 	endOwnShare: m.end,
 	listOwnShares: m.list,
-	shareBase: () => 'https://maps.example.org'
+	shareBase: () => process.env.PUBLIC_SHARE_BASE ?? ''
 }));
 
 import { GET, POST } from '../../../src/routes/(protected)/api/shares/+server';
@@ -56,12 +64,49 @@ beforeEach(() => {
 	}));
 	m.create.mockResolvedValue({ token: 'tok', expiresAt: null });
 	m.drives.mockResolvedValue([]);
+	m.lastFix.mockResolvedValue(null);
+	m.relay.mockResolvedValue(null);
+	m.upstream.mockResolvedValue([]);
 });
 
 describe('POST /api/shares', () => {
-	it('makes a link for a granted device, in the maker’s name', async () => {
+	it('names the public host in the link when one is set', async () => {
+		vi.stubEnv('PUBLIC_SHARE_BASE', 'https://maps.example.org');
 		const res = await post(live());
 		expect(await res.json()).toMatchObject({ url: 'https://maps.example.org/tripshare/tok' });
+		vi.unstubAllEnvs();
+	});
+
+	const startOf = async (over: object = {}) => {
+		await post(live(over));
+		return (m.create.mock.calls.at(-1)![0].viewFrom as Date).getTime();
+	};
+
+	it('starts a link from now at the position the device has, however old', async () => {
+		const ts = Date.now() - 72 * HOUR;
+		m.lastFix.mockResolvedValue({ ts });
+		expect(await startOf()).toBe(ts - 1);
+	});
+
+	it('takes what Traccar holds beyond the database as that position', async () => {
+		const newer = Date.now() - 60_000;
+		m.lastFix.mockResolvedValue({ ts: newer - HOUR });
+		m.relay.mockResolvedValue({ serverId: 's' });
+		m.upstream.mockResolvedValue([{ fixTime: new Date(newer).toISOString() }]);
+		expect(await startOf()).toBe(newer - 1);
+	});
+
+	it('starts at the present with no position, or with the start hidden', async () => {
+		const before = Date.now();
+		expect(await startOf()).toBeGreaterThanOrEqual(before);
+		m.lastFix.mockResolvedValue({ ts: before - HOUR });
+		const shows = { name: true, speed: false, places: false, ends: false, to: null };
+		expect(await startOf({ shows })).toBeGreaterThanOrEqual(before);
+	});
+
+	it('makes a link for a granted device, in the maker’s name', async () => {
+		const res = await post(live());
+		expect(await res.json()).toMatchObject({ url: '/tripshare/tok' });
 		expect(m.create.mock.calls[0][0]).toMatchObject({
 			deviceId: 3,
 			serverId: 's',
@@ -132,7 +177,7 @@ describe('GET /api/shares', () => {
 		const get = (q: string) =>
 			GET({ locals: { user }, url: new URL(`https://x/api/shares${q}`) } as never);
 		expect((await (await get('')).json()).shares).toHaveLength(2);
-		expect(m.list).toHaveBeenCalledWith(5, 'https://maps.example.org');
+		expect(m.list).toHaveBeenCalledWith(5, '');
 		const one = await (await get('?device=s:3')).json();
 		expect(one.shares.map((s: { id: string }) => s.id)).toEqual(['a']);
 		expect(one.driveStart).toBeNull();

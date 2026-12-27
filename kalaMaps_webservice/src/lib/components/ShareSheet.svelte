@@ -9,7 +9,7 @@
 	import { untrack } from 'svelte';
 	import { renderSVG } from 'uqr';
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
-	import { laterToday, shareTime } from '$lib/share/labels';
+	import { laterToday, shareTime, shareHref } from '$lib/share/labels';
 	import { places } from '$lib/stores/places';
 	import type { ShareRequest } from '$lib/shared/shareRequest';
 
@@ -64,13 +64,13 @@
 			start = 'now';
 			keep = 'week';
 			password = '';
-			made = null;
+			made = t.share ? { url: shareHref(t.share.url), expiresAt: t.share.expiresAt } : null;
 			copied = false;
 			err = '';
 			driveStart = null;
 			const later = new Date(Date.now() + 2 * HOUR_MS);
 			time = `${String(later.getHours()).padStart(2, '0')}:00`;
-			if (!t.drive) void readDrive(t.serverId, t.deviceId);
+			if (!t.drive && !t.share) void readDrive(t.serverId, t.deviceId);
 		});
 		if (!dialog.open) {
 			dialog.showModal();
@@ -136,7 +136,7 @@
 			});
 			const answer = await res.json().catch(() => null);
 			if (!res.ok) throw new Error(answer?.message ?? `HTTP ${res.status}`);
-			made = answer;
+			made = { ...answer, url: shareHref(answer.url) };
 			void loadOwnShares();
 		} catch (e) {
 			err = e instanceof Error ? e.message : String(e);
@@ -267,7 +267,13 @@
 						</div>
 					</div>
 					{#if length === 'time'}
-						<input class="time" type="time" bind:value={time} aria-label="Until when today" />
+						<input
+							class="time"
+							type="time"
+							bind:value={time}
+							oninput={() => (err = '')}
+							aria-label="Until when today"
+						/>
 					{/if}
 					<div class="row">
 						<span class="what">From</span>

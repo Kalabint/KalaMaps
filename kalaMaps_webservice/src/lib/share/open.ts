@@ -11,12 +11,14 @@ export interface ShareTarget {
 	name?: string;
 	/** A drive's window; absent = the live position. */
 	drive?: { from: number; to: number };
+	/** A link that exists: the sheet opens on it, to hand it to someone else. */
+	share?: OwnShare;
 }
 
 export const shareTarget = writable<ShareTarget | null>(null);
 
-export function openShare({ serverId, deviceId, name, drive }: ShareTarget): void {
-	shareTarget.set({ serverId, deviceId, name, drive });
+export function openShare({ serverId, deviceId, name, drive, share }: ShareTarget): void {
+	shareTarget.set({ serverId, deviceId, name, drive, share });
 }
 
 export const ownShares = writable<OwnShare[]>([]);

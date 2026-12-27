@@ -6,6 +6,7 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery: vi.fn() }));
 vi.mock('$lib/shared/relayDb', () => ({ resolveShareRelay: vi.fn() }));
 
 import { shareBase } from '../../../../src/lib/server/security/shareToken';
+import { shareHref } from '../../../../src/lib/share/labels';
 
 const REQUEST = new URL('https://maps.example.org/settings/shares?tab=active');
 
@@ -21,6 +22,12 @@ describe('shareBase', () => {
 		// The bug this guards: a hardcoded host here would send every deployment's
 		// share links to one server.
 		expect(shareBase(REQUEST)).toBe('https://maps.example.org');
+	});
+
+	it('is empty without a URL to fall back on: the browser resolves the path', () => {
+		expect(shareBase()).toBe('');
+		process.env.PUBLIC_SHARE_BASE = 'https://public.example.net/';
+		expect(shareBase()).toBe('https://public.example.net');
 	});
 
 	it('drops path, query and port-less host details, keeping only the origin', () => {
@@ -42,5 +49,14 @@ describe('shareBase', () => {
 	it('falls back to the origin when the override is empty', () => {
 		process.env.PUBLIC_SHARE_BASE = '';
 		expect(shareBase(REQUEST)).toBe('https://maps.example.org');
+	});
+});
+
+describe('shareHref', () => {
+	it('resolves a path against the address the browser uses, and leaves a full link', () => {
+		expect(shareHref('/tripshare/t')).toBe(`${location.origin}/tripshare/t`);
+		expect(shareHref('https://public.example.net/tripshare/t')).toBe(
+			'https://public.example.net/tripshare/t'
+		);
 	});
 });

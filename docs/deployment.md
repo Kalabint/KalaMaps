@@ -43,7 +43,7 @@ KalaMaps does not include a reverse proxy. Put your own (Traefik, nginx, Caddy) 
 
 ### Origin
 
-Absolute URLs the server generates, `/tripshare` links above all, come from the
+Absolute URLs the server generates come from the
 request origin. `adapter-node` builds that from the `Host` header and assumes
 `https` unless `PROTOCOL_HEADER` says otherwise, so a proxy that forwards `Host`
 unchanged needs no configuration for HTTPS.
@@ -56,9 +56,11 @@ Set one of these when that assumption does not hold:
 | Serving over plain HTTP | `PROTOCOL_HEADER=x-forwarded-proto`, or `ORIGIN=http://host` |
 | You want the origin pinned regardless of headers | `ORIGIN=https://maps.example.org` |
 
-`PUBLIC_SHARE_BASE` overrides the origin for share links only, for the case where
-the link must name a different public host than the one that minted it. It does
-not affect anything else the server emits.
+Share links made in the browser need none of this: the server answers a path and
+the browser adds the address it uses. A link a phone mints through
+`/api/share-tokens` takes the request origin. `PUBLIC_SHARE_BASE` fixes the host
+of every share link, for the case where it must differ from the one that minted
+it. It does not affect anything else the server emits.
 
 ### Host names and referrer policy
 

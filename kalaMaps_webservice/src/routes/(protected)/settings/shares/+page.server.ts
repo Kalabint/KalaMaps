@@ -45,9 +45,9 @@ interface ShareRow {
 	made_by: string | null;
 }
 
-export const load: PageServerLoad = async ({ locals, url }) => {
+export const load: PageServerLoad = async ({ locals }) => {
 	const viewer = requireAdmin(locals);
-	const base = shareBase(url);
+	const base = shareBase();
 	const r = await kmQuery<ShareRow>(
 		// The device name of (server, device). A link without a server names its device
 		// only when one server alone has that number.
@@ -136,7 +136,7 @@ export const actions: Actions = {
 	// Mint a new share link. The admin session is the authorization — no Traccar
 	// bearer (that gate is only for the machine API). ttlSeconds empty => eternal;
 	// viewTo empty => live (up to now).
-	create: async ({ request, locals, url }) => {
+	create: async ({ request, locals }) => {
 		const admin = requireAdmin(locals);
 		const form = await request.formData();
 
@@ -208,7 +208,7 @@ export const actions: Actions = {
 		});
 		return {
 			created: true,
-			createdUrl: `${shareBase(url)}/tripshare/${token}`,
+			createdUrl: `${shareBase()}/tripshare/${token}`,
 			createdExpiresAt: expiresAt ? expiresAt.toISOString() : null
 		};
 	},
@@ -374,7 +374,7 @@ export const actions: Actions = {
 		const tokenHash = String(form.get('tokenHash') ?? '').trim();
 		if (!tokenHash) return fail(400, { secretError: 'Missing token reference' });
 		const secret = String(form.get('secret') ?? '');
-		if (!secret) return fail(400, { secretError: 'Enter a secret.' });
+		if (!secret) return fail(400, { secretError: 'Enter a password.' });
 		if (!(await setShareTokenSecret(tokenHash, secret)))
 			return fail(404, { secretError: 'Share link not found' });
 		await audit(admin, 'share.setsecret', 'share-link', {

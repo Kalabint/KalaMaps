@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { endShare, loadOwnShares, ownShares } from '$lib/share/open';
-	import { shareTime } from '$lib/share/labels';
+	import { shareHref, shareTime } from '$lib/share/labels';
 	import type { OwnShare } from '$lib/shared/shareRequest';
 
 	let loaded = $state(false);
@@ -22,11 +22,11 @@
 
 	async function copy(s: OwnShare): Promise<void> {
 		try {
-			await navigator.clipboard.writeText(s.url);
+			await navigator.clipboard.writeText(shareHref(s.url));
 			copied = s.id;
 		} catch {
 			// Plain http has no clipboard: the link is there to select.
-			window.prompt('Copy the link', s.url);
+			window.prompt('Copy the link', shareHref(s.url));
 		}
 	}
 

@@ -11,7 +11,7 @@ import { makeShare, parseShareRequest, runningDriveStart } from '$lib/server/sha
 export async function GET(event: RequestEvent) {
 	const user = event.locals.user!;
 	const ref = event.url.searchParams.has('device') ? await requireDeviceParam(event) : null;
-	const all = await listOwnShares(user.id, shareBase(event.url));
+	const all = await listOwnShares(user.id, shareBase());
 	if (!ref) return json({ shares: all });
 	return json({
 		shares: all.filter((s) => s.serverId === ref.serverId && s.deviceId === ref.deviceId),
@@ -35,7 +35,7 @@ export async function POST(event: RequestEvent) {
 		protected: body.password !== null
 	});
 	return json({
-		url: `${shareBase(event.url)}/tripshare/${made.token}`,
+		url: `${shareBase()}/tripshare/${made.token}`,
 		expiresAt: made.expiresAt?.getTime() ?? null
 	});
 }

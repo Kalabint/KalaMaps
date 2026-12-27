@@ -128,9 +128,9 @@
 				(s.to === null || s.to > now)
 		)
 	);
-	/** The last of them to end; null = one stays until it is ended. */
-	let sharedUntil = $derived(
-		shared.some((s) => s.to === null) ? null : Math.max(...shared.map((s) => s.to!))
+	/** The one that ends last: one without an end before any with one. */
+	let last = $derived(
+		shared.toSorted((a, b) => (b.to ?? Infinity) - (a.to ?? Infinity))[0] ?? null
 	);
 	async function endAll(): Promise<void> {
 		for (const s of shared) await endShare(s.id);
@@ -307,22 +307,30 @@
 			</div>
 			{#if target}
 				<div class="dc-share">
-					{#if shared.length}
-						<button
-							type="button"
-							class="dc-shared"
-							title="Stop sharing"
-							data-share="stop"
-							onclick={() => void endAll()}
-						>
-							<span class="material-icons">sensors</span>
-							<span
-								>{sharedUntil === null
-									? 'Shared until you stop'
-									: `Shared until ${shareTime(sharedUntil, now)}`}</span
+					{#if last}
+						<div class="dc-shared">
+							<button
+								type="button"
+								class="dc-link"
+								title="Show the link"
+								data-share="show"
+								onclick={() => target && openShare({ ...target, name, share: last })}
 							>
-							<b>Stop</b>
-						</button>
+								<span class="material-icons">sensors</span>
+								<span
+									>{last.to === null
+										? 'Shared until you stop'
+										: `Shared until ${shareTime(last.to, now)}`}</span
+								>
+							</button>
+							<button
+								type="button"
+								class="dc-stop"
+								title="Stop sharing"
+								data-share="stop"
+								onclick={() => void endAll()}>Stop</button
+							>
+						</div>
 					{/if}
 					<button
 						type="button"
@@ -471,15 +479,30 @@
 	.dc-share .dc-do {
 		flex: 1;
 	}
-	.dc-share .dc-shared {
+	/* One frame, two targets: the text shows the link, only Stop ends it. */
+	.dc-shared {
+		display: flex;
 		flex: 3;
+		min-width: 0;
+		border: 1px solid var(--km-primary);
+		border-radius: 6px;
+		overflow: hidden;
+	}
+	.dc-share .dc-shared button {
+		border: 0;
+		border-radius: 0;
+	}
+	.dc-share .dc-link {
+		flex: 1;
 		justify-content: flex-start;
 		min-width: 0;
-		border-color: var(--km-primary);
 		text-align: left;
 	}
-	.dc-shared b {
-		margin-left: auto;
+	.dc-share .dc-stop {
+		flex: none;
+		justify-content: center;
+		min-width: 56px;
+		border-left: 1px solid var(--km-divider);
 		color: var(--km-danger);
 	}
 	.dc-close,

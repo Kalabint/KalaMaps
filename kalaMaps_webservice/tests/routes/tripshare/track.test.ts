@@ -10,8 +10,10 @@ const m = vi.hoisted(() => ({
 	lod: vi.fn(),
 	tail: vi.fn(),
 	stats: vi.fn(),
-	prefill: vi.fn()
+	prefill: vi.fn(),
+	lastFix: vi.fn()
 }));
+vi.mock('$lib/server/storage/lastFix', () => ({ queryLastFix: m.lastFix }));
 
 vi.mock('$lib/server/security/shareToken', () => ({
 	validateShareToken: m.validate,
@@ -71,6 +73,26 @@ beforeEach(() => {
 const zoomPassed = () => m.lod.mock.calls[0][4] as number;
 
 describe('GET /tripshare/[token]/track', () => {
+	it('shows a parked car its one fix, and nothing older than the window', async () => {
+		const from = Date.now() - 48 * 3_600_000;
+		const scope = {
+			deviceId: 7,
+			serverId: 'alpha',
+			viewFrom: new Date(from),
+			viewTo: null,
+			shows: ALL
+		};
+		m.validate.mockResolvedValue(scope);
+		const fix = { ts: from + 1, lat: 1, lon: 2, speedKmh: 0, courseDeg: null, altitudeM: null };
+		m.lastFix.mockResolvedValue(fix);
+		m.lod.mockImplementation(async () => ({ positions: [], level: 12, detail: '4096m' }));
+		let { positions } = await (await GET(event('zoom=4'))).json();
+		expect(positions).toEqual([{ ts: from + 1, lat: 1, lng: 2, speed: 0, course: 0, alt: 0 }]);
+		m.lastFix.mockResolvedValue({ ...fix, ts: from - 1000 });
+		({ positions } = await (await GET(event('zoom=4'))).json());
+		expect(positions).toEqual([]);
+	});
+
 	it('a bbox request skips the window totals and keeps its zoom', async () => {
 		for (const zoom of [4, 15]) {
 			m.lod.mockClear();
