@@ -620,7 +620,7 @@ Webservice only; no worker reads or writes them. When a rule fires: [Messages](m
 | `km_msg_targets` | An administrator's targets: `name` (unique), `kind` `webhook` or `ntfy`, `url`, `token` (stored plain, never returned) |
 | `km_msg_rules` | One per (user, device, kind, place). `armed_at`: nothing older is sent; NULL while the rule may not run. `state`: what the rule has seen. Goes with its user, place, device or target |
 | `km_msg_devices` | Per watched device: cursor `(cursor_t, cursor_id)` in `km_positions`, the trail of the parked rule, `quiet_done`, the usual longest silence `usual_s` |
-| `km_msg_events` | One per thing that happened, unique `(rule_id, event_at)`: `status` `pending`, `sent`, `failed`, `late` (too old) or `cancelled` (the rule may no longer run); `attempts`, `next_try_at` |
+| `km_msg_events` | One per thing that happened, unique `(rule_id, event_at)`: `status` `pending`, `sent`, `failed`, `late` (too old) or `cancelled` (the rule may no longer run); `attempts`, `next_try_at`. Deleted after 30 days, except pending, each rule's newest and its newest sent |
 
 A message is a JSON `POST`. To a webhook: `{id, event: arrived|left|silent|battery|test, device, time, title, text, place?, link?, lat?, lon?, hours?, percent?}`; `id` repeats on a retry. To ntfy: its publish form `{topic, title, message, click?}` to the server's root. With a token: `Authorization: Bearer`.
 

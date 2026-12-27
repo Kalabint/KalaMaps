@@ -7,7 +7,7 @@
 import type pg from 'pg';
 import { logger } from '$lib/logger';
 import { syncServerDevices } from '$lib/server/devices';
-import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
+import { kmQuery, kmQueryLong, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { RHYTHM_MIN_DAYS, RULE_MAY_RUN } from '$lib/server/storage/messages';
 import type { NamedPlace } from '$lib/utils/places';
 import type { RuleKind, TargetKind } from '$lib/utils/messages';
@@ -40,6 +40,8 @@ const POLL_MS = 60_000;
 const GRACE_MS = QUIET_STOP_MS;
 /** Waits after a failed attempt; the last one ends inside MAX_AGE_MS. */
 export const RETRY_MIN = [1, 5, 15, 60, 240];
+/** Events hold positions, so they are not kept: the newest of a rule excepted. */
+const KEEP_DAYS = 30;
 const LEASE_S = 120;
 
 const startedAt = Date.now();
@@ -320,7 +322,7 @@ export async function evaluateDevice(d: Device, up: boolean, now = Date.now()): 
  * longest gap of four weeks, so what happens about weekly is usual. null while there is
  * less than a week to judge by.
  */
-async function rhythm(d: Device): Promise<number | null> {
+export async function rhythm(d: Pick<Device, 'serverId' | 'deviceId'>): Promise<number | null> {
 	const key = [d.serverId, d.deviceId];
 	const held = await kmQuery<{ usual_s: number | null; fresh: boolean | null }>(
 		`SELECT usual_s, usual_at > now() - interval '1 day' AS fresh FROM km_msg_devices
@@ -328,20 +330,31 @@ async function rhythm(d: Device): Promise<number | null> {
 		key
 	);
 	if (held.rows[0]?.fresh) return held.rows[0].usual_s;
-	const r = await kmQuery<{ usual_s: number | null }>(
-		`WITH g AS (
-		   SELECT fixtime, extract(epoch FROM fixtime - lag(fixtime) OVER (ORDER BY fixtime)) AS gap
-		     FROM km_positions
-		    WHERE server_id = $1 AND deviceid = $2 AND is_spike IS NOT TRUE
-		      AND fixtime > (now() AT TIME ZONE 'UTC') - interval '28 days'
-		 )
-		 SELECT CASE WHEN (SELECT min(fixtime) FROM g)
-		                  <= (now() AT TIME ZONE 'UTC') - make_interval(days => $3)
-		        THEN (SELECT gap::float8 FROM g WHERE gap IS NOT NULL ORDER BY gap DESC
-		              OFFSET 3 LIMIT 1) END AS usual_s`,
-		[...key, RHYTHM_MIN_DAYS]
-	);
-	const usual = r.rows[0]?.usual_s ?? null;
+	let usual = held.rows[0]?.usual_s ?? null;
+	try {
+		// A busy device's four weeks take longer than the pool's ordinary limit allows.
+		const r = await kmQueryLong<{ usual_s: number | null }>(
+			`WITH g AS (
+			   SELECT fixtime, extract(epoch FROM fixtime - lag(fixtime) OVER (ORDER BY fixtime)) AS gap
+			     FROM km_positions
+			    WHERE server_id = $1 AND deviceid = $2 AND is_spike IS NOT TRUE
+			      AND fixtime > (now() AT TIME ZONE 'UTC') - interval '28 days'
+			 )
+			 SELECT CASE WHEN (SELECT min(fixtime) FROM g)
+			                  <= (now() AT TIME ZONE 'UTC') - make_interval(days => $3)
+			        THEN (SELECT gap::float8 FROM g WHERE gap IS NOT NULL ORDER BY gap DESC
+			              OFFSET 3 LIMIT 1) END AS usual_s`,
+			[...key, RHYTHM_MIN_DAYS]
+		);
+		usual = r.rows[0]?.usual_s ?? null;
+	} catch (e) {
+		// Noted below all the same: one try a day, and the last known rhythm stays.
+		logger.warn('messages: rhythm read failed', {
+			server: d.serverId,
+			device: d.deviceId,
+			message: e instanceof Error ? e.message : String(e)
+		});
+	}
 	await kmQuery(
 		`INSERT INTO km_msg_devices (server_id, device_id, cursor_t, state, usual_s, usual_at)
 		 VALUES ($1, $2, now() AT TIME ZONE 'UTC', $3, $4, now())
@@ -435,6 +448,10 @@ interface Due {
 	place: string | null;
 	hours: number | null;
 	percent: number | null;
+	targetId: number;
+	/** Past the age beyond which nothing is sent. */
+	expired: boolean;
+	lastError: string | null;
 	withPlace: boolean;
 	withLink: boolean;
 	withCoords: boolean;
@@ -467,7 +484,11 @@ export async function deliverOne(): Promise<boolean> {
 	const r = await kmQuery<Due>(
 		`SELECT e.id::int AS id, e.attempts, (${RULE_MAY_RUN}) AS runs, r.kind, d.name AS device,
 		        r.server_id AS "serverId", r.device_id::int AS "deviceId", ${ms('e.event_at')} AS at,
-		        r.tz, p.name AS place, r.hours, r.percent, r.with_place AS "withPlace",
+		        r.tz, p.name AS place, r.target_id::int AS "targetId", e.last_error AS "lastError",
+		        -- A silence's event carries the last report, which is old when it fires.
+		        CASE WHEN r.kind = 'silent' THEN e.created_at ELSE e.event_at END
+		          < now() - make_interval(secs => $2) AS expired,
+		        r.hours, r.percent, r.with_place AS "withPlace",
 		        r.with_link AS "withLink", r.with_coords AS "withCoords", r.origin, e.lat, e.lon,
 		        ${ms('e.drive_from')} AS "driveFrom", ${ms('e.drive_to')} AS "driveTo",
 		        t.kind AS "targetKind", t.url, t.token
@@ -477,12 +498,19 @@ export async function deliverOne(): Promise<boolean> {
 		   LEFT JOIN km_devices d ON d.server_id = r.server_id AND d.device_id = r.device_id
 		   LEFT JOIN km_places p ON p.id = r.place_id
 		  WHERE e.id = $1`,
-		[claimed.rows[0].id]
+		[claimed.rows[0].id, MAX_AGE_MS / 1000]
 	);
 	const e = r.rows[0];
 	if (!e) return true; // deleted with its rule
 	if (!e.runs) {
 		await kmQuery(`UPDATE km_msg_events SET status = 'cancelled' WHERE id = $1`, [e.id]);
+		return true;
+	}
+	if (e.expired) {
+		await kmQuery('UPDATE km_msg_events SET status = $2 WHERE id = $1', [
+			e.id,
+			e.lastError === null ? 'late' : 'failed'
+		]);
 		return true;
 	}
 	const m = message({
@@ -510,7 +538,30 @@ export async function deliverOne(): Promise<boolean> {
 			wait ?? 0
 		]
 	);
+	if (answer.status === null) {
+		// A dead target costs one timeout, not one for each event waiting on it, which
+		// would hold up every other target. No attempt is counted for those.
+		await kmQuery(
+			`UPDATE km_msg_events e SET next_try_at =
+			        greatest(e.next_try_at, now() + make_interval(mins => $3)), last_error = 'no answer'
+			   FROM km_msg_rules r
+			  WHERE r.id = e.rule_id AND r.target_id = $2 AND e.status = 'pending' AND e.id <> $1`,
+			[e.id, e.targetId, wait ?? RETRY_MIN[0]]
+		);
+	}
 	return true;
+}
+
+/** The newest event of a rule, and the newest sent one, are what the list reads. */
+export async function dropOldEvents(): Promise<void> {
+	await kmQuery(
+		`DELETE FROM km_msg_events
+		  WHERE event_at < now() - make_interval(days => $1) AND status <> 'pending'
+		    AND id NOT IN (SELECT max(id) FROM km_msg_events GROUP BY rule_id)
+		    AND id NOT IN (SELECT DISTINCT ON (rule_id) id FROM km_msg_events
+		                    WHERE sent_at IS NOT NULL ORDER BY rule_id, sent_at DESC)`,
+		[KEEP_DAYS]
+	);
 }
 
 let started = false;
@@ -541,5 +592,6 @@ export function startNotifier(): void {
 		},
 		5_000
 	);
+	loop('retention', dropOldEvents, 24 * 3600_000);
 	logger.info('message rules started', { everyMs: TICK_MS });
 }
