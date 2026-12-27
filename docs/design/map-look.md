@@ -39,4 +39,7 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
 - **Darkening by tools** (`darkening.ts`) is chosen on the bright map; the dark one gets a share
   of the level. Fog of war takes the whole level and lifts what has been seen, as a veil alone
   does not part it from a dark ground.
+- **Controls on the map follow the map**, not the app: zoom, scale, attribution and the address
+  search. The search is the app's own and takes its colours from the theme, so `theme.css` sets
+  its `color-scheme` from the map.
 - The drive picture draws its own map ([Drive picture](drive-picture.html)) and does not follow.
