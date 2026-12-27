@@ -42,6 +42,8 @@ export interface ShareTokenScope {
 	viewTo: Date | null;
 	/** scrypt hash of the link's secret; null = the link is not protected. */
 	secretHash: string | null;
+	/** Whose place names the link shows; null = none. */
+	placesUserId: number | null;
 }
 
 interface CreateShareTokenArgs {
@@ -59,6 +61,8 @@ interface CreateShareTokenArgs {
 	expiresAt?: Date | null;
 	/** Optional secret the viewer must enter first. Free text; stored only as a hash. */
 	secret?: string | null;
+	/** Show this user's place names; omitted = none. */
+	placesUserId?: number | null;
 }
 
 /**
@@ -81,8 +85,9 @@ export async function createShareToken(
 	const secretHash = args.secret ? await hashPassword(args.secret) : null;
 	await kmQuery(
 		`INSERT INTO km_share_tokens
-		   (token_hash, token, server_id, device_id, view_from, view_to, expires_at, secret_hash)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		   (token_hash, token, server_id, device_id, view_from, view_to, expires_at, secret_hash,
+		    places_user_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		[
 			hashToken(token),
 			token,
@@ -91,7 +96,8 @@ export async function createShareToken(
 			args.viewFrom,
 			args.viewTo,
 			expiresAt,
-			secretHash
+			secretHash,
+			args.placesUserId ?? null
 		]
 	);
 	return { token, expiresAt };
@@ -103,6 +109,7 @@ interface ShareTokenRow {
 	view_from: Date;
 	view_to: Date | null;
 	secret_hash: string | null;
+	places_user_id: string | null;
 }
 
 /**
@@ -112,7 +119,7 @@ interface ShareTokenRow {
  */
 export async function validateShareToken(token: string): Promise<ShareTokenScope | null> {
 	const r = await kmQuery<ShareTokenRow>(
-		`SELECT device_id, server_id, view_from, view_to, secret_hash
+		`SELECT device_id, server_id, view_from, view_to, secret_hash, places_user_id
 		   FROM km_share_tokens
 		  WHERE token_hash = $1
 		    AND revoked_at IS NULL
@@ -126,7 +133,8 @@ export async function validateShareToken(token: string): Promise<ShareTokenScope
 		serverId: row.server_id ?? null,
 		viewFrom: row.view_from,
 		viewTo: row.view_to,
-		secretHash: row.secret_hash ?? null
+		secretHash: row.secret_hash ?? null,
+		placesUserId: row.places_user_id == null ? null : Number(row.places_user_id)
 	};
 }
 

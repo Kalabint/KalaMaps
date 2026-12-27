@@ -32,6 +32,8 @@
 	import { ParkedWatch, wayThereHref, type Parked } from '$lib/utils/parked';
 	import { clampOffset } from '$lib/utils/cardPlacement';
 	import { statsAccess } from '$lib/stores/statsAccess';
+	import { nameSpot, places } from '$lib/stores/places';
+	import { PLACE_ICONS, placeAt } from '$lib/utils/places';
 	import { STATS_TOOLS } from '$lib/components/stats/tools';
 
 	let {
@@ -104,6 +106,9 @@
 		const at = position;
 		watch?.see(at, now);
 	});
+
+	// The place it stands in, by the same answer.
+	let here = $derived(parked ? placeAt($places, parked.lat, parked.lon) : null);
 
 	let rows = $derived(
 		buildCardRows(parsePositionItems(prefs.positionItems), {
@@ -250,6 +255,11 @@
 				</button>
 			</div>
 			<div class="dc-body km-scroll">
+				{#if here}
+					<p class="dc-here">
+						<span class="material-icons">{PLACE_ICONS[here.icon]}</span>At {here.name}
+					</p>
+				{/if}
 				{#if rows.length}
 					<table>
 						<tbody>
@@ -276,6 +286,16 @@
 					</a>
 				{/each}
 				{#if parked}
+					<button
+						type="button"
+						class="dc-place"
+						title={here ? 'Edit place' : 'Name this place'}
+						aria-label={here ? 'Edit place' : 'Name this place'}
+						data-action="Name this place"
+						onclick={() => parked && void nameSpot(parked.lat, parked.lon)}
+					>
+						<span class="material-icons">{here ? 'edit_location_alt' : 'add_location_alt'}</span>
+					</button>
 					<!-- Out of the app: the phone's own map app, or openstreetmap.org. -->
 					<a
 						class="dc-way"
@@ -354,7 +374,22 @@
 		font-size: 14px;
 		font-weight: 600;
 	}
+	.dc-here {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin: 0;
+		padding: 4px 12px;
+		font-size: 13px;
+		font-weight: 600;
+		overflow-wrap: anywhere;
+	}
+	.dc-here .material-icons {
+		font-size: 16px;
+		color: var(--km-text-muted);
+	}
 	.dc-close,
+	.dc-foot button,
 	.dc-foot a {
 		display: inline-flex;
 		align-items: center;
@@ -369,10 +404,11 @@
 		text-decoration: none;
 	}
 	/* Apart from the pages of this app, at the foot's other end. */
-	.dc-foot .dc-way {
+	.dc-foot .dc-place {
 		margin-left: auto;
 	}
 	.dc-close:hover,
+	.dc-foot button:hover,
 	.dc-foot a:hover {
 		background: var(--km-tint-10);
 		color: var(--km-text-strong);

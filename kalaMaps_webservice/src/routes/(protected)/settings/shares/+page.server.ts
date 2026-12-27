@@ -38,10 +38,11 @@ interface ShareRow {
 	expired: boolean;
 	revoked: boolean;
 	secret_set: boolean;
+	places_user_id: string | null;
 }
 
 export const load: PageServerLoad = async ({ locals, url }) => {
-	requireAdmin(locals);
+	const viewer = requireAdmin(locals);
 	const base = shareBase(url);
 	const r = await kmQuery<ShareRow>(
 		// The device name of (server, device). A link without a server names its device
@@ -62,7 +63,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		        t.visit_count, t.last_visit_at, t.created_at,
 		        (t.expires_at IS NOT NULL AND t.expires_at <= now()) AS expired,
 		        (t.revoked_at IS NOT NULL) AS revoked,
-		        (t.secret_hash IS NOT NULL) AS secret_set
+		        (t.secret_hash IS NOT NULL) AS secret_set,
+		        t.places_user_id
 		   FROM km_share_tokens t
 		   LEFT JOIN km_connections c ON c.server_id = t.server_id
 		  ORDER BY t.created_at DESC`
@@ -96,6 +98,13 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			revoked: row.revoked,
 			// whether the link asks for a secret; the secret itself is never readable
 			protected: row.secret_set,
+			// whose place names the link shows: the viewer's own, another account's, or none
+			places:
+				row.places_user_id === null
+					? null
+					: Number(row.places_user_id) === viewer.id
+						? ('mine' as const)
+						: ('other' as const),
 			// null when the row predates raw-token storage (nothing copyable to show)
 			url: row.token ? `${base}/tripshare/${row.token}` : null
 		})),
@@ -175,7 +184,8 @@ export const actions: Actions = {
 			viewTo,
 			ttlSeconds,
 			expiresAt: expiresAtArg,
-			secret
+			secret,
+			placesUserId: form.get('places') === 'on' ? admin.id : null
 		});
 		await audit(admin, 'share.create', `device:${deviceId}`, {
 			serverId,
@@ -254,6 +264,25 @@ export const actions: Actions = {
 			serverId: r.rows[0].server_id
 		});
 		return { deleted: true };
+	},
+
+	// "Show place names": on shows the names of whoever switches it on, never another's.
+	setPlaces: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		const tokenHash = String(form.get('tokenHash') ?? '').trim();
+		if (!tokenHash) return fail(400, { placesError: 'Missing token reference' });
+		const on = form.get('places') === 'on';
+		const r = await kmQuery<{ device_id: string }>(
+			`UPDATE km_share_tokens SET places_user_id = $2 WHERE token_hash = $1 RETURNING device_id`,
+			[tokenHash, on ? admin.id : null]
+		);
+		if (r.rowCount === 0) return fail(404, { placesError: 'Share link not found' });
+		await audit(admin, 'share.setplaces', `device:${r.rows[0].device_id}`, {
+			token_hash_prefix: tokenHash.slice(0, 12),
+			on
+		});
+		return { placesSet: true };
 	},
 
 	// Change an existing link's validity in place (same token/URL): a preset ttl

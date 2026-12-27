@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { DARKEN, darkBackdrop, mountDarkening } from '$lib/utils/darkening';
+import { DARKEN, DARK_SHARE, darkBackdrop, mountDarkening } from '$lib/utils/darkening';
 import { FADE } from '$lib/utils/fade';
 import { fakeMap } from './fakeMap';
 
@@ -7,10 +7,25 @@ describe('darkBackdrop', () => {
 	it('composites the darkening over the basemap background', () => {
 		expect(darkBackdrop(0.75)).toBe('rgb(71, 72, 77)');
 		expect(darkBackdrop(0)).toBe('rgb(248, 244, 240)');
+		expect(darkBackdrop(0, true)).toBe('rgb(32, 34, 37)');
 	});
 });
 
 describe('mountDarkening', () => {
+	it('lays only a share of the level on the dark map, and the whole of it on the bright one', () => {
+		const f = fakeMap(true);
+		const d = mountDarkening(f.map);
+		const seen: number[] = [];
+		d.onlevel((l) => seen.push(l));
+		d.ground(true);
+		d.set(0.8);
+		expect(f.layers.get(DARKEN)!['background-opacity']).toBeCloseTo(0.8 * DARK_SHARE);
+		d.ground(false);
+		expect(f.layers.get(DARKEN)!['background-opacity']).toBe(0.8);
+		expect(seen).toEqual([0.8 * DARK_SHARE, 0.8]);
+		d.destroy();
+	});
+
 	it('is one layer that fades in, follows the level, and fades out and goes at 0', () => {
 		vi.useFakeTimers();
 		try {

@@ -25,6 +25,9 @@
 	import { haversineM } from '$lib/utils/pulseRoutine';
 	import { placesHeader, type PulsePlaces } from '$lib/utils/pulsePlaces';
 	import type { PulseWidgetCtx } from '../types';
+	import { nameSpot, places } from '$lib/stores/places';
+	import { placeAt } from '$lib/utils/places';
+	import { mountPlaceLabels, type PlaceLabels } from '$lib/utils/placeLabels';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
 
@@ -43,6 +46,8 @@
 	let mapEl = $state<HTMLDivElement>();
 	let map: maplibregl.Map | null = null;
 	let styleReady = $state(false);
+	let labels = $state.raw<PlaceLabels | null>(null);
+	$effect(() => labels?.set($places));
 
 	const keyOf = (p: { lon: number; lat: number }) => `${p.lon},${p.lat}`;
 	const sel = $derived(
@@ -169,11 +174,14 @@
 			});
 			m.on('mouseenter', 'pm-places', () => (m.getCanvas().style.cursor = 'pointer'));
 			m.on('mouseleave', 'pm-places', () => (m.getCanvas().style.cursor = ''));
+			labels = mountPlaceLabels(m);
 			styleReady = true;
 		});
 		return () => {
 			dead = true;
 			styleReady = false;
+			labels?.destroy();
+			labels = null;
 			m.remove();
 			map = null;
 		};
@@ -323,7 +331,11 @@
 			{ padding: 30, maxZoom: 15, duration: 0 }
 		);
 	}
-	const label = (i: number) => `place ${i + 1}`;
+	/** The viewer's name for a place found here, else its rank. */
+	const label = (i: number) => {
+		const p = data?.places[i];
+		return (p && placeAt($places, p.lat, p.lon)?.name) ?? `place ${i + 1}`;
+	};
 
 	// Hour strip: W over B, scaled to the busiest hour.
 	const peak = $derived(place ? Math.max(1, ...place.w.map((v, h) => v + place.b[h])) : 1);
@@ -368,6 +380,9 @@
 			<div class="kv two">
 				<span>{label(sel)}</span><b>{total} drives from here</b>
 			</div>
+			<button type="button" class="txt name-it" onclick={() => void nameSpot(place.lat, place.lon)}>
+				{placeAt($places, place.lat, place.lon) ? 'Edit place' : 'Name this place'}
+			</button>
 			<svg
 				class="strip"
 				viewBox="0 0 240 56"
@@ -447,6 +462,9 @@
 		font: inherit;
 		font-size: 12px;
 		cursor: pointer;
+	}
+	.name-it {
+		min-height: 28px;
 	}
 	.link {
 		padding: 0;

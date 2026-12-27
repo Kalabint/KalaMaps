@@ -16,6 +16,15 @@
 	import type { PulseWidgetCtx } from '../types';
 
 	import type { TripEnds } from '$lib/utils/pulseRoutine';
+	import { places } from '$lib/stores/places';
+	import { placeAt } from '$lib/utils/places';
+
+	/** The node's name, cut to what fits over a circle; else its rank. */
+	function label(n: { id: number; lat: number; lon: number }): string {
+		const name = placeAt($places, n.lat, n.lon)?.name;
+		if (!name) return `#${n.id + 1}`;
+		return name.length > 14 ? `${name.slice(0, 13)}…` : name;
+	}
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
 
@@ -213,7 +222,7 @@
 							y={n.py - n.r - 3}
 							class="n-lbl"
 							fill="var(--km-text-muted)"
-							text-anchor="middle">#{n.id + 1}</text
+							text-anchor="middle">{label(n)}</text
 						>
 					{/each}
 				</svg>

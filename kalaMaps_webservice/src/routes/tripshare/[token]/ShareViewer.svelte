@@ -14,6 +14,7 @@
 	import maplibregl from 'maplibre-gl';
 	import { page } from '$app/state';
 	import MapShell from '$lib/components/map/MapShell.svelte';
+	import { mountPlaceLabels } from '$lib/utils/placeLabels';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import { turboColor } from '$lib/utils/colormap';
@@ -1001,12 +1002,16 @@
 		mapEl = container;
 		container.classList.add('tripshare-map');
 		applyCtrlOffset();
+		// The link owner's names, when the link shows them.
+		const labels = data.places.length ? mountPlaceLabels(m) : null;
+		labels?.set(data.places);
 		m.on('load', () => {
 			m.resize();
 			void loadOverview().then(() => connectWs());
 			startPoll();
 		});
 		return () => {
+			labels?.destroy();
 			refineScheduler.cancel();
 			viewportManager?.destroy();
 			viewportManager = null;

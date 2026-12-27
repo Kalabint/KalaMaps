@@ -290,6 +290,11 @@
 	--km-banner-degraded: #8a5a0a;
 	--km-banner-local: #444444;
 
+	/* ── MapLibre's controls on the dark map (app.css), whatever the app's mode ── */
+	--km-map-ctrl: #2a2a2a;
+	--km-map-ctrl-line: #444444;
+	--km-map-ctrl-text: #bbbbbb;
+
 	/* ── Paper: white in every mode (QR code, box-plot card, notes over the map) ── */
 	--km-paper: #ffffff;
 	--km-paper-ink: #000000;

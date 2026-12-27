@@ -11,6 +11,7 @@
 	import ReviewMap from '$lib/components/stats/ReviewMap.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { places } from '$lib/stores/places';
 	import {
 		dayAfter,
 		daysBetween,
@@ -33,6 +34,7 @@
 		type Way
 	} from '$lib/picture/reviewTrack';
 	import { turboColor } from '$lib/utils/colormap';
+	import { placeAt } from '$lib/utils/places';
 	import { fmtKm } from '$lib/utils/pulseCurves';
 	import { fmtDuration } from '$lib/utils/route_eta.js';
 	import { tripHref, urlSlice } from '$lib/utils/urlState';
@@ -136,6 +138,11 @@
 
 	const f = $derived(review?.figures ?? null);
 	const before = $derived(review?.before ?? null);
+	// The user's own name for the place the review measures from.
+	const usualName = $derived.by(() => {
+		const at = review?.places[0];
+		return at ? placeAt($places, at[1], at[0])?.name : undefined;
+	});
 	const title = $derived(periodTitle(period));
 	const beforeTitle = $derived(
 		periodTitle(shiftPeriod(period, -1)).replace(
@@ -224,7 +231,7 @@
 			f.farthestM !== null && {
 				label: 'Furthest away',
 				value: km(f.farthestM),
-				note: 'from the usual place',
+				note: `from ${usualName ?? 'the usual place'}`,
 				diff: change(f.farthestM, before?.farthestM, km)
 			},
 			f.newCells !== null && {

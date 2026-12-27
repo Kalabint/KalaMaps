@@ -2,11 +2,14 @@
 	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import MultiSelect, { type Item } from '$lib/components/MultiSelect.svelte';
+	import PlaceList from '$lib/components/PlaceList.svelte';
 	import {
 		DEFAULT_POSITION_ITEMS,
+		MAP_LOOKS,
 		parsePositionItems,
 		THEMES,
 		type DeviceSecondaryField,
+		type MapLook,
 		type Theme
 	} from '$lib/userPrefs';
 	import { KNOWN_POSITION_ITEMS } from '$lib/utils/deviceCardRows';
@@ -40,6 +43,14 @@
 		theme = t;
 		// apiFetch refreshes the data, from which the root layout switches the page.
 		if (!(await save({ theme: t }))) theme = stored;
+	}
+
+	let mapLook = data.prefs.mapLook as MapLook;
+
+	async function setMapLook(m: MapLook) {
+		const stored = mapLook;
+		mapLook = m;
+		if (!(await save({ mapLook: m }))) mapLook = stored;
 	}
 
 	// The stored value is one comma-separated string; the picker holds the keys in that
@@ -132,7 +143,7 @@
 		<div class="set-row">
 			<div class="set-info">
 				<div class="keyline"><span class="kkey">Colours</span></div>
-				<div class="desc">Auto follows the system. Maps and data colours stay the same.</div>
+				<div class="desc">Auto follows the system. Data colours stay the same.</div>
 			</div>
 			<div class="set-ctl">
 				<div class="seg" role="group" aria-label="Colours">
@@ -151,6 +162,37 @@
 				</div>
 			</div>
 		</div>
+
+		<div class="set-row">
+			<div class="set-info">
+				<div class="keyline"><span class="kkey">Map</span></div>
+			</div>
+			<div class="set-ctl">
+				<div class="seg" role="group" aria-label="Map">
+					{#each MAP_LOOKS as m (m.value)}
+						<button
+							type="button"
+							class:on={mapLook === m.value}
+							aria-pressed={mapLook === m.value}
+							disabled={busy}
+							on:click={() => setMapLook(m.value)}
+						>
+							{m.label}
+						</button>
+					{/each}
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Places</h4>
+				<span class="src">km_places</span>
+			</div>
+		</div>
+		<div class="set-row"><div class="set-info"><PlaceList /></div></div>
 	</div>
 
 	<div class="blk">

@@ -185,6 +185,7 @@ describe('every route and method of the app', () => {
 			'GET /api/heat',
 			'GET /api/openapi.json',
 			'GET /api/passes',
+			'GET /api/places',
 			'GET /api/predict-path',
 			'GET /api/pulse',
 			'GET /api/pulse/places',

@@ -56,11 +56,13 @@ export type LayerMap = Pick<maplibregl.Map, 'getLayer' | 'getPaintProperty' | 's
 
 /**
  * The paint property that carries a layer's opacity: `${type}-opacity`
- * (background, raster, heatmap, fill, line, circle, fill-extrusion); null without the layer.
+ * (background, raster, heatmap, fill, line, circle, fill-extrusion), a symbol layer's text-opacity;
+ * null without the layer.
  */
 export function opacityOf(m: Pick<LayerMap, 'getLayer'>, id: string): string | null {
 	const type = m.getLayer(id)?.type;
-	return type ? `${type}-opacity` : null;
+	// A symbol layer has no symbol-opacity; ours carry text alone.
+	return type ? `${type === 'symbol' ? 'text' : type}-opacity` : null;
 }
 
 /** Moves a layer's opacity to value over ms, from what is drawn now (MapLibre's paint transition). */

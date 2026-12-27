@@ -45,9 +45,12 @@ beforeEach(() => {
 
 describe('DeviceCard', () => {
 	it('a standing device gets "Parked since" and the way there', async () => {
-		const fetchSpy = vi.fn(
-			async () =>
-				new Response(JSON.stringify({ parked: { since: Date.now() - 3_600_000, lat: 46, lon: 7 } }))
+		const fetchSpy = vi.fn(async (url: string) =>
+			Response.json(
+				url === '/api/places'
+					? { places: [{ id: 1, name: 'Home', icon: 'home', lat: 46, lon: 7, radiusM: 100 }] }
+					: { parked: { since: Date.now() - 3_600_000, lat: 46, lon: 7 } }
+			)
 		);
 		vi.stubGlobal('fetch', fetchSpy);
 		try {
@@ -59,6 +62,7 @@ describe('DeviceCard', () => {
 			await vi.waitFor(() => expect(queryByLabelText('Way there')).not.toBeNull());
 			const card = getByTestId('device-card');
 			expect(card.querySelector('[data-row=parkedSince] td')?.textContent).toContain('(1h ago)');
+			await vi.waitFor(() => expect(card.textContent).toContain('At Home'));
 			// Moving off takes both away.
 			LiveData.update((d) => ({
 				...d,
@@ -67,7 +71,8 @@ describe('DeviceCard', () => {
 			await tick();
 			expect(queryByLabelText('Way there')).toBeNull();
 			expect(card.querySelector('[data-row=parkedSince]')).toBeNull();
-			expect(fetchSpy).toHaveBeenCalledTimes(1);
+			expect(card.textContent).not.toContain('At Home');
+			expect(fetchSpy.mock.calls.filter(([u]) => u.includes('/parked'))).toHaveLength(1);
 		} finally {
 			vi.unstubAllGlobals();
 		}

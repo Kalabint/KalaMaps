@@ -5,7 +5,7 @@
 	import { browser } from '$app/environment';
 	import { afterNavigate, preloadData } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { applyTheme } from '$lib/theme';
+	import { applyMapLook, applyTheme } from '$lib/theme';
 	import { USER_PREFS_DEFAULTS, type Theme } from '$lib/userPrefs';
 	import { forgetRetries } from '$lib/utils/reconnect';
 
@@ -23,6 +23,8 @@
 	$: theme = $page.data.user?.prefs.theme ?? USER_PREFS_DEFAULTS.theme;
 	// An error page's data may lack the user the server knew: its mode stays as it is.
 	$: if (browser && !$page.error) applyTheme(theme);
+	$: mapLook = $page.data.user?.prefs.mapLook ?? USER_PREFS_DEFAULTS.mapLook;
+	$: if (browser && !$page.error) applyMapLook(mapLook);
 </script>
 
 <div class="min-h-dvh bg-[color:var(--km-page-under)]">

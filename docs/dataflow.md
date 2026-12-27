@@ -442,6 +442,10 @@ Both are open to access keys; the MCP tool `review` reads the first. Decisions: 
 
 **Response:** `{ok: true, coverage: <mode>}`; an invalid `mode` → 400. The write is a declarative demand: no job is queued, the loader and pruner reconcile to it on their next tick. Each call writes a `device-coverage-update` row to `km_audit` (target `device:<serverId>:<id>`, detail `{mode}`). An unknown `(serverId, id)` updates no row and still answers `ok` (`setCoverage` does not check the row count).
 
+### Places
+
+`GET /api/places` (session or key) answers `{places: [{id, name, icon, lat, lon, radiusM}]}`, the caller's own. Session only: `POST /api/places` `{name, icon?, lat, lon, radiusM?}` (201; 409 at 200 places), `PUT /api/places/[id]` (the whole place), `DELETE` (204); another user's id answers 404. `name` 1 to 40 characters; `icon` one of `home work school shopping sports family place`; `radiusM` 50 to 1000, default 300 ([design](design/places.md)). `/api/drives` and the trips of `/api/pulse` carry `startLat`, `startLon`, `endLat`, `endLon` for matching them.
+
 ### Track import
 
 Admin only. The webservice stores files; the loader parses them and writes `km_positions` ([Track import](design/track-import.md)).
@@ -463,6 +467,8 @@ Status: `uploading` → `stored` → `checking` → `checked` → `go` → `load
 
 **Secret (optional, per link):** `km_share_tokens.secret_hash` (scrypt, NULL = open link). Set at creation (admin form field, or `secret` in the `POST /api/share-tokens` body: free text, non-empty, kept exactly as typed) and later set, replaced or removed from Settings → Share links. A link with a secret serves nothing (no device, window, track or live feed) until the viewer enters it on `/tripshare/{token}`; a right entry sets the cookie `kmsh_<16 hex of sha256(token)>` (HttpOnly, SameSite=Lax, Path=/, so it reaches the socket upgrade too; Secure follows `sessionCookieOptions`). Gates: page load, `/track` (403) and the `?token=` socket upgrade (401).
 
+**Place names (optional, per link):** `km_share_tokens.places_user_id`, set by the "Show place names" switch to the administrator who turns it on, NULL = none; links from the machine API have none. The page load sends that user's places that hold the window's first or last `km_pruned` point or a rest (next point 5 min later within 200 m); it is not re-sent while a live link stays open.
+
 Gotchas: one cookie per link, so several links coexist in a browser. The cookie value is an HMAC over the token hash keyed by `secret_hash`, so setting, changing or clearing the secret signs viewers out (open sockets are closed by the recheck). Setting the same text again also does, as the hash is re-salted. A logged-in viewer's own socket is not gated: it only ever carries what their session may see. Wrong entries are limited: the `unlock` action counts each attempt before the scrypt (`beginPasswordAttempt`, `rateLimiter.ts`) per client address (20 per 15 min) and per link (5 free, then 15 s doubling to 15 min); a right entry clears the link's back-off, and the 429 is answered before any scrypt.
 
 ### User Preferences
@@ -476,6 +482,7 @@ Gotchas: one cookie per link, so several links coexist in a browser. The cookie 
 | Key | Accepts | Default | Meaning |
 |-----|---------|---------|---------|
 | `theme` | `dark`, `auto`, `bright` | `dark` | Interface colours, `auto` following the system; written by the server as `<html data-theme>`, `dark` on pages without a user |
+| `mapLook` | `app`, `bright`, `dark` | `app` | Base map mode, `app` following `theme`; written by the server as `<html data-map>`; see [Map look](design/map-look.html) |
 | `deviceSecondary` | `none`, `uniqueId`, `phone`, `model`, `contact`, `category` | `uniqueId` | Field on the second line of a sidebar device row |
 | `deviceBatteryText` | boolean | `true` | Numeric charge under the battery icon |
 | `hideDisabledDevices` | boolean | `true` | Hide Traccar-disabled devices from the sidebar and live layer |
@@ -540,6 +547,7 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 |-------|----------|
 | `km_connections` | Traccar data sources and/or OIDC IdPs; the loader reads enabled data-source rows for creds |
 | `km_devices` | Device registry (server-manager synced); `h3_enabled` opts a device into H3 ingestion. `coverage_window` is the per-device coverage **demand** (NULL = full history, interval = rolling window): the loader reconciles actual raw depth toward it, it is not a passive cap |
+| `km_places` | Places a user has named, deleted with the user ([Places](#places)) |
 | `km_tiers` | The LOD ladder (log2_m, distance_m, time_min, min_zoom): read by pruner and MVT/trip-replay zoom resolution |
 | `km_settings` | Runtime overrides (`fuposta.h3_mode`, `loader.*`, `pruner.*`); defaults live in consumer code |
 | `km_jobs` | Job queue (`pruner.rebuild`, `fuposta.rebuild`, `loader.fetch`, …), claimed with `FOR UPDATE SKIP LOCKED` |

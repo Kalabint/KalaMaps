@@ -37,6 +37,8 @@
 		reachesFurther
 	} from '$lib/picture/reviewTrack';
 	import { lookupPlaces } from '$lib/picture/places';
+	import { loadPlaces } from '$lib/stores/places';
+	import { placeAt } from '$lib/utils/places';
 	import {
 		canShareFile,
 		pictureFileName,
@@ -163,6 +165,13 @@
 		const bounds = r.all || !further ? everywhere : mostly;
 		return { data: r.review, ways, bounds };
 	});
+	/** The spots the own names are looked up at: nothing hidden. */
+	function wholeSpots(l: Loaded): ReturnType<typeof namedSpots> {
+		if (!l.review) return pictureEnds(l.points, false);
+		const usual = l.review.review.places[0];
+		const spots = namedSpots(l.review.ways, usual);
+		return spots && [{ lat: usual[1], lng: usual[0] }, spots[1]];
+	}
 	const ends = $derived(
 		!loaded
 			? null
@@ -240,10 +249,18 @@
 		const asked = ends;
 		const key = endsKey;
 		if (!wantPlaces || !asked) return;
+		// The user's own names are of where the drive began and ended, or of a
+		// review's usual place and far end, hidden or not: a name gives no position
+		// away. The map's names fill in the rest.
+		const drawn = untrack(() => loaded);
+		const whole = drawn && wholeSpots(drawn);
 		const ctl = new AbortController();
-		void lookupPlaces(asked, ctl.signal).then((names) => {
+		void (async () => {
+			const mine = (await loadPlaces()) ?? [];
+			const own = whole?.map((e) => placeAt(mine, e.lat, e.lng)?.name);
+			const names = await lookupPlaces(asked, ctl.signal, own);
 			if (!ctl.signal.aborted) found = { key, names };
-		});
+		})();
 		return () => ctl.abort();
 	});
 

@@ -72,7 +72,14 @@
 		d.setHours(0, 0, 0, 0);
 		return d;
 	};
-	onMount(() => setFrom(new Date()));
+	// "Show place names" for the next link: off at first, then as last chosen.
+	const PLACES_KEY = 'km_share_places';
+	let showPlaces = false;
+	onMount(() => {
+		setFrom(new Date());
+		showPlaces = localStorage.getItem(PLACES_KEY) === '1';
+	});
+	const rememberPlaces = () => localStorage.setItem(PLACES_KEY, showPlaces ? '1' : '0');
 
 	// Validity mode of the create form: '' = unlimited, a number = preset ttl (s),
 	// 'date' = a specific expiry date (reveals the datetime field).
@@ -185,7 +192,9 @@
 			use:enhance={() => {
 				return async ({ result, update }) => {
 					if (lostSubmit(result)) return;
+					// The form is reset by update; the switch keeps its choice.
 					await update();
+					showPlaces = localStorage.getItem(PLACES_KEY) === '1';
 					setFrom(new Date());
 					if (result.type === 'success') {
 						picked = null;
@@ -279,6 +288,15 @@
 					<span>Secret <em>(optional)</em></span>
 					<input name="secret" type="text" autocomplete="off" placeholder="open link" />
 				</label>
+				<label class="fld places-fld">
+					<span>Show place names</span>
+					<input
+						type="checkbox"
+						name="places"
+						bind:checked={showPlaces}
+						on:change={rememberPlaces}
+					/>
+				</label>
 				<button type="submit" class="create-btn">Create</button>
 			</div>
 			<p class="quick">
@@ -326,6 +344,9 @@
 	{/if}
 	{#if form && 'secretSet' in form && form.secretSet}
 		<p class="form-ok">Secret set. Viewers of that link have to enter it again.</p>
+	{/if}
+	{#if form && 'placesError' in form && form.placesError}
+		<p class="form-error">{form.placesError}</p>
 	{/if}
 	{#if form && 'secretCleared' in form && form.secretCleared}
 		<p class="form-ok">Secret removed.</p>
@@ -487,6 +508,23 @@
 								<!-- Flex lives on this wrapper, not the <td>: display:flex on a table cell
 								     drops its table-cell box and the row borders stop lining up. -->
 								<div class="actions">
+									<form method="POST" action="?/setPlaces" use:enhance={keepPage}>
+										<input type="hidden" name="tokenHash" value={s.tokenHash} />
+										<label
+											class="places-switch"
+											title={s.places === 'other'
+												? "Another account's place names are shown"
+												: 'Show your place names on this link'}
+										>
+											<input
+												type="checkbox"
+												name="places"
+												checked={s.places !== null}
+												on:change={(e) => e.currentTarget.form?.requestSubmit()}
+											/>
+											Show place names
+										</label>
+									</form>
 									{#if s.url}
 										<a href={s.url} target="_blank" rel="noopener noreferrer" class="abtn">Open</a>
 										<button
@@ -1124,5 +1162,18 @@
 		.create-btn {
 			min-height: 34px;
 		}
+	}
+	.places-fld input {
+		width: 20px;
+		height: 20px;
+		accent-color: var(--km-primary);
+	}
+	.places-switch {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		font-size: 12px;
+		white-space: nowrap;
+		cursor: pointer;
 	}
 </style>

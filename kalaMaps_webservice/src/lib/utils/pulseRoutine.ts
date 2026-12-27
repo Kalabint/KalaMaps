@@ -254,6 +254,8 @@ export interface UsualPlaces {
 	visited: number;
 	/** The biggest cells' share of the baseline, in [0, 1]. */
 	top: number[];
+	/** Those cells, as the rollup names them: decimal H3 indexes. */
+	topCells: string[];
 }
 
 export interface UsualCell {
@@ -290,7 +292,8 @@ export function usualPlaces(B: Share, W: Share): UsualPlaces | null {
 	return {
 		size: usual.length,
 		visited: usual.filter((c) => c.visited).length,
-		top: usual.slice(0, 2).map((c) => c.share)
+		top: usual.slice(0, 2).map((c) => c.share),
+		topCells: usual.slice(0, 2).map((c) => c.cell)
 	};
 }
 
@@ -325,9 +328,12 @@ export const MAX_NODES = 8;
 export interface EndNode {
 	/** Rank by baseline ends, 0 = biggest. */
 	id: number;
-	/** Metres east / north of the centroid of the shown nodes. Relative only, never absolute. */
+	/** Metres east / north of the centroid of the shown nodes, for the plot. */
 	x: number;
 	y: number;
+	/** Where the place is, for the name the viewer gave it. */
+	lat: number;
+	lon: number;
 	/** Baseline starts + ends. */
 	ends: number;
 	/** Range trips that started and ended here. */
@@ -381,6 +387,8 @@ export function tripEnds(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripEnds
 		id,
 		x: Math.round((p.lon - lon0) * kx),
 		y: Math.round((p.lat - lat0) * M_PER_DEG),
+		lat: Math.round(p.lat * 1e5) / 1e5,
+		lon: Math.round(p.lon * 1e5) / 1e5,
 		ends: p.ends,
 		loops: 0,
 		elsewhere: 0

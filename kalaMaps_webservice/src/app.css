@@ -16,6 +16,29 @@
 	color: var(--km-paper-ink);
 }
 
+/* A dark map's container: what shows while its canvas has not drawn (mapPalette.ts).
+   A page that darkens the map sets its own inline background over this. */
+.maplibregl-map.km-map-dark {
+	background-color: var(--km-map-ground);
+}
+/* MapLibre's own controls are white; on the dark map they are not, in either mode. */
+.maplibregl-map.km-map-dark :is(.maplibregl-ctrl-group, .maplibregl-ctrl-attrib),
+.maplibregl-map.km-map-dark .maplibregl-ctrl-scale {
+	background-color: var(--km-map-ctrl);
+	border-color: var(--km-map-ctrl-text);
+	color: var(--km-map-ctrl-text);
+}
+.maplibregl-map.km-map-dark .maplibregl-ctrl-group button + button {
+	border-top-color: var(--km-map-ctrl-line);
+}
+.maplibregl-map.km-map-dark .maplibregl-ctrl-attrib a {
+	color: var(--km-map-ctrl-text);
+}
+.maplibregl-map.km-map-dark
+	:is(.maplibregl-ctrl-group button .maplibregl-ctrl-icon, .maplibregl-ctrl-attrib-button) {
+	filter: invert(0.85);
+}
+
 /* The app's default dropdown: the one look and the one default width for every
    select, so the menus stop disagreeing. Wear it on a <select> (or on a field
    that picks from a list) that fills no fixed column and anchors to no field.

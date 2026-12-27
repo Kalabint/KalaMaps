@@ -38,11 +38,16 @@ synthesized (MUST 4). Deterministic, single forward scan.
                     plane is already fast at cruise and never brackets back
                     to one staypoint)
             edge  — peak displacement RATE from the dwell: max over the
-                    excursion of dist(frozen centre, q)/(q.t - prev_in.t)
-                    > edge_kmh. Subsumes the classic teleport (34 km in
-                    138 s = 896 km/h) and still fires when another pass has
-                    thinned the buffer (S6 after P0: 3.5 km reached ~75 s
-                    after leaving = 168 km/h from standstill). Long gaps
+                    excursion of dist(frozen centre, q)/(q.t - t0)
+                    > edge_kmh, t0 = the last accepted fix inside the bar.
+                    A dwell is only recognised after anchor_span_sec, so
+                    after a short stop the car is often well out by then;
+                    the fixes it sent in between stay accepted and count as
+                    the excursion's lead (ramp, edge and snap read
+                    them). Subsumes the classic teleport (34 km in 138 s =
+                    896 km/h) and still fires when another pass has thinned
+                    the buffer (S6 after P0: 3.5 km reached ~75 s after
+                    leaving = 168 km/h from standstill). Long gaps
                     self-protect: big dt -> low rate. 147 km/h is the
                     measured real-travel max; the threshold sits above it.
           No rule fired -> legit short out-and-back (the S2 side lobe), kept.
@@ -213,7 +218,8 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
     # precedes the first unflagged far fix)
     exc_log: list = []
     frozen = None  # (clat, clon, bar) at candidacy open
-    prev_in = None  # last accepted point before the excursion opened
+    left = None  # last accepted fix inside the bar of the frozen dwell
+    lead: list = []  # accepted fixes after it, already beyond the bar
 
     def trim(t):
         while len(win) > 1 and t - win[0].t > cfg.window_sec:
@@ -232,18 +238,18 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
         return clat, clon, cfg.bar_k * max(scat, cfg.scatter_floor_m)
 
     def classify(ret=None, edges=True):
-        """Judge an excursion. exc holds the keep-candidates; ramp and edge
-        draw on exc+shadow (evidence); drift's median uses exc only (the
-        verdict applies to what would be kept). ret = the returning point.
+        """Judge an excursion. exc holds the keep-candidates; ramp, edge and
+        snap draw on lead+exc+shadow (evidence); drift's median uses exc only
+        (the verdict applies to what would be kept). ret = the returning point.
         edges=False at the move-hatch: a REAL departure (a plane) shows a huge
         displacement rate too — the edge tests are only valid on a closed
         bracket, the ramp test is dwell-anchored and safe everywhere (a plane
         taxis first; nothing departs a parking spot at >150 km/h in 30 s)."""
         clat, clon, bar = frozen
-        ev = sorted(exc + shadow, key=lambda q: q.t)
+        ev = sorted(lead + exc + shadow, key=lambda q: q.t)
         if median(q.speed for q in exc) < cfg.jitter_gate_kmh:
             return "drift"
-        t0 = prev_in.t if prev_in is not None else ev[0].t
+        t0 = left.t
         if any(q.speed > cfg.ramp_kmh and q.t - t0 <= cfg.ramp_sec for q in ev):
             return "ramp"
         if not edges:
@@ -271,7 +277,9 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
         # with no driven return). A real out-and-back covers the leg twice.
         disp = max(_m(clat, clon, q.lat, q.lon) for q in ev)
         if disp > 2 * bar:
-            path = sum(_m(a.lat, a.lon, b.lat, b.lon) for a, b in zip(ev, ev[1:]))
+            # with a lead the way out started at the last fix inside the bar
+            legs = [left, *ev] if lead else ev
+            path = sum(_m(a.lat, a.lon, b.lat, b.lon) for a, b in zip(legs, legs[1:]))
             if path < cfg.snap_path_frac * disp:
                 return "snap"
         return None
@@ -316,7 +324,6 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
                 win.append(p)
                 trim(p.t)
                 kept.append(p)
-                prev_in = p
             elif p.t - (exc or shadow)[0].t > cfg.real_move_sec:
                 # outlasted the bracket window. Drift with no real speed is
                 # still drift however long it wanders (S2's 10-min device~0
@@ -336,7 +343,6 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
                 win = deque([p])
                 trim(p.t)
                 kept.append(p)
-                prev_in = p
             else:
                 exc.append(p)
             continue
@@ -347,6 +353,13 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
         a = anchor()
         if a is not None and _m(p.lat, p.lon, a[0], a[1]) > a[2]:
             frozen = a
+            # at least half of the window lies within the scatter, so within the bar
+            lead = []
+            for q in reversed(win):
+                if _m(q.lat, q.lon, a[0], a[1]) <= a[2]:
+                    left = q
+                    break
+                lead.append(q)
             exc = [p]
             shadow = [q for q in pre_flagged if _m(q.lat, q.lon, a[0], a[1]) > a[2]]
             pre_flagged = []
@@ -354,7 +367,6 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
         win.append(p)
         trim(p.t)
         kept.append(p)
-        prev_in = p
         pre_flagged = []
 
     unresolved = len(exc)

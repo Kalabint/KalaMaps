@@ -1,0 +1,29 @@
+---
+title: Map look
+parent: Design
+nav_order: 16
+---
+
+# Map look (bright and dark base map)
+
+The base map follows the app's mode, or the `mapLook` preference where that is not `app`
+(`mapDark` in `src/lib/theme.ts`). `src/lib/utils/mapPalette.ts` owns what dark looks like;
+`createKalaMap` mounts it on every map.
+
+- **One style, two palettes.** The dark form is the tile host's style with other paint values,
+  not a second style: loading another one drops every source and layer the tools have added, and
+  moves labels and roads. A switch sets paint properties on the style's own layers only.
+- **Dark from the first frame:** the style is changed before the map gets it (`transformStyle`).
+  The bright map gets the style untouched.
+- **A table by layer id**, and for layers it does not know (the style is not ours and may grow) a
+  rule that turns lightness round. Images (sprite icons, patterns, relief) are dimmed, not
+  recoloured.
+- **Roads are nearly grey**, lighter than the ground, motorway first: the speed colours lie on
+  them.
+- **Track casings turn light.** On the dark ground the two ends of the Turbo scale have next to
+  no contrast, and a black casing adds none. A deck layer config marked `casing` changes colour in
+  `DeckGLOverlay`; the point cloud has no casing and stays as it is.
+- **Darkening by tools** (`darkening.ts`) is chosen on the bright map; the dark one gets a share
+  of the level. Fog of war takes the whole level and lifts what has been seen, as a veil alone
+  does not part it from a dark ground.
+- The drive picture draws its own map ([Drive picture](drive-picture.html)) and does not follow.

@@ -6,6 +6,7 @@
 	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
 	import DriveChart, { driveSeries } from '$lib/components/stats/DriveChart.svelte';
 	import TripLinks from '$lib/components/TripLinks.svelte';
+	import PlaceEnds from '$lib/components/PlaceEnds.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { statsAccess } from '$lib/stores/statsAccess';
@@ -291,6 +292,7 @@
 					</div>
 					{#if t}
 						<TripLinks trip={t} />
+						<PlaceEnds ends={d} />
 						{#if compare.has(d.startedAt)}
 							{@const c = compare.get(d.startedAt)}
 							<p class="cmp">

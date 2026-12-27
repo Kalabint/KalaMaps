@@ -5,7 +5,7 @@
  */
 
 import { readable } from 'svelte/store';
-import type { Theme } from '$lib/userPrefs';
+import type { MapLook, Theme } from '$lib/userPrefs';
 
 const SYSTEM_DARK = '(prefers-color-scheme: dark)';
 
@@ -20,8 +20,27 @@ function resolvedMode(system: MediaQueryList): 'dark' | 'bright' {
 	return t === 'bright' ? 'bright' : 'dark';
 }
 
-/** The mode the page shows at the moment; read it again when themeVersion counts up. */
-export const themeMode = () => resolvedMode(window.matchMedia(SYSTEM_DARK));
+export function applyMapLook(look: MapLook): void {
+	document.documentElement.dataset.map = look;
+}
+
+/** Whether the base map is drawn dark (mapPalette.ts): the `mapLook` preference, else the mode. */
+export const mapDark = readable(false, (set) => {
+	if (typeof document === 'undefined') return;
+	const system = window.matchMedia(SYSTEM_DARK);
+	const check = () => {
+		const look = document.documentElement.dataset.map;
+		set(look === 'dark' || (look !== 'bright' && resolvedMode(system) === 'dark'));
+	};
+	check();
+	const observer = new MutationObserver(check);
+	observer.observe(document.documentElement, { attributeFilter: ['data-theme', 'data-map'] });
+	system.addEventListener('change', check);
+	return () => {
+		observer.disconnect();
+		system.removeEventListener('change', check);
+	};
+});
 
 let version = 0;
 

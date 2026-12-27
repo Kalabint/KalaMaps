@@ -5,12 +5,13 @@
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { get } from 'svelte/store';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import type maplibregl from 'maplibre-gl';
 	import { MAP_CREDIT, quietMapStyle } from '$lib/picture/basemap';
 	import { WEB_TOKENS } from '$lib/picture/draw';
 	import { LEVELS, cellFor, countWays, type Bounds, type Way } from '$lib/picture/reviewTrack';
-	import { cssColour, themeMode, themeVersion } from '$lib/theme';
+	import { cssColour, mapDark } from '$lib/theme';
 
 	let {
 		ways,
@@ -31,7 +32,7 @@
 	let drawn = $state(0);
 	let failed = $state(false);
 
-	const ground = () => (themeMode() === 'dark' ? 'night' : 'day');
+	const ground = () => (get(mapDark) ? 'night' : 'day');
 
 	function addLines(m: maplibregl.Map) {
 		const g = ground();
@@ -84,7 +85,7 @@
 					addLines(m);
 					map = m;
 					let first = true;
-					unsubscribe = themeVersion.subscribe(() => {
+					unsubscribe = mapDark.subscribe(() => {
 						if (!first) void restyle(m, ctl.signal);
 						first = false;
 					});

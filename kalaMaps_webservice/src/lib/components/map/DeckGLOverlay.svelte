@@ -19,6 +19,8 @@
 	const FLAT_PARAMETERS = { depthCompare: 'always', depthWriteEnabled: false } as const;
 	import { loadTile, recordDeckTile } from '$lib/utils/tileCache';
 	import { deckFader, stackedAlpha } from '$lib/utils/fade';
+	import { onDarkMap } from '$lib/utils/trackLine';
+	import { mapDark } from '$lib/theme';
 
 	import { TrackChevronLayer } from '$lib/utils/chevronLayer';
 
@@ -68,10 +70,14 @@
 	const fader = deckFader();
 	let frame: number | null = null;
 	let beginQueued = false;
-	function draw(configs = layerConfigs, suppressPicking = userMoving || !picking): void {
+	function draw(
+		configs = layerConfigs,
+		suppressPicking = userMoving || !picking,
+		onDark = $mapDark
+	): void {
 		if (frame !== null) cancelAnimationFrame(frame);
 		frame = null;
-		const f = fader.frame(configs, performance.now());
+		const f = fader.frame(onDark ? configs.map(onDarkMap) : configs, performance.now());
 		layers = f.layers
 			.map(({ config, alpha, leaving }) => {
 				const layer = createLayer(config, suppressPicking || leaving);
@@ -110,8 +116,8 @@
 	function schedule(): void {
 		if (frame === null && deckOverlay) frame = requestAnimationFrame(() => draw());
 	}
-	// Runs whenever layerConfigs or either picking gate changes.
-	$: draw(layerConfigs, userMoving || !picking);
+	// Runs whenever layerConfigs, either picking gate or the map's mode changes.
+	$: draw(layerConfigs, userMoving || !picking, $mapDark);
 
 	// --- Layer Factory Function ---
 	// Creates a Deck.GL layer instance based on a config object
