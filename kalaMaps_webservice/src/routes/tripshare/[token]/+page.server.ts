@@ -69,8 +69,8 @@ async function linkName(scope: ShareTokenScope): Promise<string | null> {
 /**
  * Token-gated view page (PUBLIC). Resolves the share token server-side and hands
  * the page only the scope it may show — the token itself stays in the URL and is
- * never re-emitted. An unknown/expired token is a 404 (indistinguishable from a
- * never-existent one).
+ * never re-emitted. An unknown token is a 404; a link that is over (expired, ended,
+ * or its maker without the device) is a 410 with nothing of it.
  */
 export const load: PageServerLoad = async (event) => {
 	const { params, request, cookies } = event;

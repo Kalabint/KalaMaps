@@ -34,6 +34,11 @@ const positions = Array.from({ length: 60 }, (_, i) => ({
 
 const data = {
 	locked: false as const,
+	live: false,
+	speed: true,
+	startHidden: false,
+	endsAt: null,
+	name: null,
 	viewFrom: new Date(START).toISOString(),
 	viewTo: new Date(positions[positions.length - 1].ts).toISOString(),
 	layerConfig: [],
@@ -64,8 +69,8 @@ describe('Tripshare playback speed', () => {
 		};
 
 		render(ShareViewer, { data: data as never });
-		const play = await waitFor(() => screen.getByRole('button', { name: 'Abspielen' }));
-		const chip = screen.getByRole('button', { name: 'Wiedergabe-Tempo' });
+		const play = await waitFor(() => screen.getByRole('button', { name: 'Play' }));
+		const chip = screen.getByRole('button', { name: 'Playback speed' });
 		const shown = parseInt(chip.textContent ?? '', 10);
 		expect(shown).toBe(10);
 

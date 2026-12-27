@@ -20,7 +20,8 @@ vi.mock('$lib/server/security/shareToken', () => ({
 	shareBase: () => 'https://maps.example.org'
 }));
 
-import { POST } from '../../../src/routes/(protected)/api/shares/+server';
+import { GET, POST } from '../../../src/routes/(protected)/api/shares/+server';
+import { ENDPOINTS } from '../../../src/lib/server/api/catalog';
 import { DELETE } from '../../../src/routes/(protected)/api/shares/[id]/+server';
 
 const user = { id: 5, username: 'u', isAdmin: false };
@@ -119,5 +120,28 @@ describe('DELETE /api/shares/{id}', () => {
 		expect(m.end).toHaveBeenCalledWith(5, 'abc');
 		m.end.mockResolvedValue(null);
 		await expect(del()).rejects.toMatchObject({ status: 404 });
+	});
+});
+
+describe('GET /api/shares', () => {
+	it('lists the caller’s own links, of one device when asked', async () => {
+		m.list.mockResolvedValue([
+			{ id: 'a', serverId: 's', deviceId: 3 },
+			{ id: 'b', serverId: 's', deviceId: 8 }
+		]);
+		const get = (q: string) =>
+			GET({ locals: { user }, url: new URL(`https://x/api/shares${q}`) } as never);
+		expect((await (await get('')).json()).shares).toHaveLength(2);
+		expect(m.list).toHaveBeenCalledWith(5, 'https://maps.example.org');
+		const one = await (await get('?device=s:3')).json();
+		expect(one.shares.map((s: { id: string }) => s.id)).toEqual(['a']);
+		expect(one.driveStart).toBeNull();
+		await expect(get('?device=s:4')).rejects.toMatchObject({ status: 403 });
+	});
+});
+
+describe('access keys', () => {
+	it('reach no share endpoint', () => {
+		expect(ENDPOINTS.some((e) => e.route.includes('/api/shares'))).toBe(false);
 	});
 });

@@ -211,7 +211,7 @@ export async function GET(event: RequestEvent) {
 
 		const { speed } = scope.shows;
 		let ahead: Ahead | null = null;
-		if (overview && seen.live && scope.shows.to !== null) {
+		if (event.url.searchParams.has('ahead') && seen.live && scope.shows.to !== null) {
 			try {
 				// The maker's place as it is now; deleted = no way ahead.
 				const place = await kmQuery<{ lat: number; lon: number; radiusM: number }>(

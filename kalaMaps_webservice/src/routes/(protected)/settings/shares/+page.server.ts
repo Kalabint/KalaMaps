@@ -42,6 +42,7 @@ interface ShareRow {
 	revoked: boolean;
 	secret_set: boolean;
 	places_user_id: string | null;
+	made_by: string | null;
 }
 
 export const load: PageServerLoad = async ({ locals, url }) => {
@@ -70,7 +71,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		        (t.expires_at IS NOT NULL AND t.expires_at <= now()) AS expired,
 		        (t.revoked_at IS NOT NULL) AS revoked,
 		        (t.secret_hash IS NOT NULL) AS secret_set,
-		        t.places_user_id
+		        t.places_user_id,
+		        (SELECT u.username FROM km_users u WHERE u.id = t.created_by) AS made_by
 		   FROM km_share_tokens t
 		   LEFT JOIN km_connections c ON c.server_id = t.server_id
 		  ORDER BY t.created_at DESC`
@@ -94,6 +96,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			deviceId: parseInt(row.device_id),
 			deviceName: row.device_name,
 			problem: problem(row),
+			madeBy: row.made_by ?? null,
 			viewFrom: row.view_from.toISOString(),
 			viewTo: row.view_to ? row.view_to.toISOString() : null,
 			// null = eternal (never expires)
@@ -192,7 +195,8 @@ export const actions: Actions = {
 			ttlSeconds,
 			expiresAt: expiresAtArg,
 			secret,
-			placesUserId: form.get('places') === 'on' ? admin.id : null
+			placesUserId: form.get('places') === 'on' ? admin.id : null,
+			createdBy: admin.id
 		});
 		await audit(admin, 'share.create', `device:${deviceId}`, {
 			serverId,

@@ -403,6 +403,7 @@
 								<span class="dev-id internal">#{s.deviceId}</span>
 								<span class="tag {statusOf(s)}">{statusOf(s)}</span>
 								{#if s.protected}<span class="tag protected">secret</span>{/if}
+								{#if s.madeBy}<span class="dev-id">by {s.madeBy}</span>{/if}
 								{#if data.multiServer && s.serverId}
 									<span class="dev-server">{serverLabel(s.serverId)}</span>
 								{/if}
