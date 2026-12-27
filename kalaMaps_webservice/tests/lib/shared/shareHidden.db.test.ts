@@ -81,8 +81,9 @@ run('hidden ends in the database', () => {
 		// Only 5 to 6 and 7 to 8: the step to home and the one from it add nothing.
 		expect(cut!.distanceKm).toBeCloseTo(0.222, 2);
 		expect(cut!.maxKmh).toBeCloseTo(20 * 1.852, 5);
-		// A numeric of the database arrives as text.
-		expect(Number(cut!.movingS)).toBe(20);
+		// Numbers, not the text the driver makes of a numeric.
+		expect(all!.durationS).toBe(40);
+		expect(cut!.movingS).toBe(20);
 		expect(await queryTripStats('s', 1, at(0), at(100), [{ ...home, m: 2000 }])).toBeNull();
 	});
 

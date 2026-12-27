@@ -1070,10 +1070,10 @@ export async function queryTripStats(
 		)
 		SELECT (count(*) FILTER (WHERE NOT hidden))::int            AS points,
 		       sum(ST_DistanceSphere(geom, prev_geom)) FILTER (WHERE NOT cut) AS distance_m,
-		       extract(epoch FROM max(fixtime) - min(fixtime))      AS duration_s,
-		       sum(CASE WHEN kmh >= ${MOVING_KMH}
-		                THEN extract(epoch FROM fixtime - prev_ft) END)
-		           FILTER (WHERE NOT cut)                           AS moving_s,
+		       extract(epoch FROM max(fixtime) - min(fixtime))::float8 AS duration_s,
+		       (sum(CASE WHEN kmh >= ${MOVING_KMH}
+		                 THEN extract(epoch FROM fixtime - prev_ft) END)
+		           FILTER (WHERE NOT cut))::float8                  AS moving_s,
 		       max(kmh) FILTER (WHERE NOT hidden)                   AS max_kmh
 		FROM steps`,
 		[serverId, deviceId, from.toISOString(), to.toISOString(), ...circleParams(around)]
