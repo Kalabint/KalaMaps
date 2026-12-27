@@ -116,6 +116,22 @@ run('hidden ends in the database', () => {
 		expect(await names(true)).toEqual([]);
 	});
 
+	it('takes the points where hidden ends are cut for no stop', async () => {
+		await place('Cut in', 3);
+		await place('Cut out', 17);
+		for (let i = 0; i <= 20; i++) await pruned(i * 10, i);
+		const around: Circle[] = [0, 20].map((steps) => ({ lat: lat(steps), lng: 20, m: 150 }));
+		const drive = async (hidden: Circle[]) =>
+			(await sharedPlaces(user, 's', 1, at(30), at(170), false, hidden)).map((p) => p.name).sort();
+		expect(await drive(around)).toEqual([]);
+		expect(await drive([])).toEqual(['Cut in', 'Cut out']);
+		// A live link's last point still counts while the car stands there.
+		await kmQuery('DELETE FROM km_pruned WHERE fixtime > $1', [at(170).toISOString()]);
+		await kmQuery('UPDATE km_pruned SET speed = 0 WHERE fixtime = $1', [at(170).toISOString()]);
+		const live = await sharedPlaces(user, 's', 1, at(30), new Date(), true, around.slice(0, 1));
+		expect(live.map((p) => p.name)).toEqual(['Cut out']);
+	});
+
 	it('names nothing for a stop in a circle', async () => {
 		await place('Start', 0);
 		await pruned(0, 0, 0);

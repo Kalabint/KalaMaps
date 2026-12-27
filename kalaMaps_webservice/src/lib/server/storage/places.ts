@@ -65,7 +65,9 @@ export async function deletePlace(userId: number, id: number): Promise<boolean> 
 /**
  * The user's places where the track of a window starts, ends or rests: a share
  * link names these only, so that it tells nothing of a place its track did not
- * stop at. A rest is STOP_S without moving on. In a live window ($11, the newest
+ * stop at. A rest is STOP_S without moving on. With hidden ends ($8 not empty) the
+ * window's first and last point are where the track was cut, which the car drives
+ * past: the first names nothing, a last one only of a live window. In a live window ($11, the newest
  * instant a standstill can have begun; else NULL) the newest point ends nothing
  * unless the car is still there: it may only be driving past. A stop in a circle
  * of a hidden end ($8 to $10) names nothing.
@@ -93,8 +95,9 @@ export const SHARED_PLACES_SQL = `
 		ORDER BY fixtime DESC LIMIT 1
 	), rest AS MATERIALIZED (
 		SELECT geom FROM seq
-		WHERE (prev_ft IS NULL
-		   OR (next_ft IS NULL AND ($11::timestamptz IS NULL OR (fixtime <= $11::timestamptz
+		WHERE ((prev_ft IS NULL AND cardinality($8::float8[]) = 0)
+		   OR (next_ft IS NULL AND (($11::timestamptz IS NULL AND cardinality($8::float8[]) = 0)
+		       OR (fixtime <= $11::timestamptz
 		       AND EXISTS (SELECT 1 FROM newest n WHERE ST_DistanceSphere(n.geom, seq.geom) <= $7
 		                    AND (n.kmh IS NULL OR n.kmh < $12)))))
 		   OR (next_ft - fixtime >= make_interval(secs => $6)
