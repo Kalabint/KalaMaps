@@ -406,6 +406,7 @@
 			icon: 'local_fire_department',
 			buildings3d: false,
 			dim: heatSettings.dim,
+			darkGround: true,
 			legend: {
 				measure: 'Tracks per pixel',
 				gradient: heatScale(heatSettings.ramp),
@@ -428,6 +429,7 @@
 			label: 'Traffic map',
 			icon: 'grid_on',
 			buildings3d: false,
+			darkGround: $trafficShow === 'flow',
 			layerConfigs: trafficLayers,
 			legend: {
 				measure: $trafficShow === 'flow' ? 'Usual speed (km/h)' : legendMeasure($colorMode),
