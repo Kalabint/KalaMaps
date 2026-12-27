@@ -144,7 +144,7 @@ export async function setUserDevices(userId: number, deviceIds: number[]): Promi
 			[userId, deviceIds]
 		);
 	}
-	await endSharesWithoutRight();
+	await endSharesWithoutRight(userId);
 }
 
 /** Set or clear a per-user block on a device (deny-override; non-admin only). */
@@ -166,7 +166,7 @@ export async function setUserDeviceBlock(
 			[userId, deviceId]
 		);
 	}
-	await endSharesWithoutRight();
+	await endSharesWithoutRight(userId);
 }
 
 /**

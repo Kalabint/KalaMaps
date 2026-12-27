@@ -64,27 +64,33 @@ export function guardShareSocket(
 	view: ShareView,
 	deps: ShareGuardDeps
 ): { send(frame: string): void } {
+	// Changes heard of, and how many the last check that went through had seen: while
+	// they differ nothing goes out. Kept by the check itself, so that any later one
+	// (the periodic one after a database hiccup) opens the gate again.
+	let changes = 0;
+	let checked = 0;
 	const check = recheckSocket(ws, async () => {
+		const change = changes;
 		const now = await deps.reload();
 		// Or its secret was changed or cleared: this socket's unlock cookie is stale.
 		if (!now || !deps.unlocked(now.secretHash))
 			return { code: CLOSE_UNAUTHORISED, reason: 'Share link no longer valid' };
 		if (await deps.upstreamChanged(now)) return { code: 1012, reason: 'Upstream changed' };
 		Object.assign(view, await shareView(now, deps.query));
+		checked = Math.max(checked, change);
 		return null;
 	});
-	// A change in the app: nothing goes out until the link is checked again.
-	let changes = 0;
-	let checked = 0;
-	const recheckNow = async () => {
-		const change = ++changes;
-		if (await check()) checked = change;
-	};
-	const unsubscribe = subscribeShareChange(() => void recheckNow());
+	const unsubscribe = subscribeShareChange(() => {
+		changes++;
+		void check();
+	});
 	// The link's own end, to the second.
 	const dueAt = link.endsAt
 		? setTimeout(
-				() => void recheckNow(),
+				() => {
+					changes++;
+					void check();
+				},
 				Math.min(link.endsAt.getTime() - Date.now() + 200, 2 ** 31 - 1)
 			)
 		: undefined;

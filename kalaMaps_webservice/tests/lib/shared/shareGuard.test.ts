@@ -10,6 +10,7 @@ import {
 } from '../../../src/lib/shared/shareGuard';
 import { publishShareChange } from '../../../src/lib/shared/shareBus';
 import { filterShareFrame } from '../../../src/lib/shared/relayFilter';
+import { RECHECK_MS } from '../../../src/lib/shared/relayRecheck';
 
 const T0 = Date.parse('2025-03-01T10:00:00Z');
 const link = (over: Partial<GuardedLink> = {}): GuardedLink => ({
@@ -52,9 +53,14 @@ function socket() {
 }
 
 let current: GuardedLink | null;
+/** The next lookups: what each does instead of answering at once. */
+let lookups: (() => Promise<void>)[];
 let fixes: ReturnType<typeof way>;
 const deps = (): ShareGuardDeps => ({
-	reload: async () => current,
+	reload: async () => {
+		await lookups.shift()?.();
+		return current;
+	},
 	unlocked: (hash) => hash === null,
 	upstreamChanged: async () => false,
 	query: async (sql) => ({ rows: /DESC/.test(sql) ? [...fixes].reverse() : fixes })
@@ -71,6 +77,7 @@ async function open(over: Partial<GuardedLink> = {}) {
 beforeEach(() => {
 	vi.useFakeTimers({ now: T0 + 60_000 });
 	fixes = way(30);
+	lookups = [];
 });
 afterEach(() => vi.useRealTimers());
 
@@ -109,6 +116,41 @@ describe('an open share socket', () => {
 		publishShareChange();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(s.ws.closed).toEqual([1008]);
+	});
+});
+
+describe('the gate after a change', () => {
+	it('opens again with the next check that goes through, when the first one failed', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const s = await open();
+		lookups.push(async () => {
+			throw new Error('database away');
+		});
+		publishShareChange();
+		await vi.advanceTimersByTimeAsync(0);
+		s.send('a');
+		expect(s.ws.sent).toEqual([]);
+		await vi.advanceTimersByTimeAsync(RECHECK_MS);
+		s.send('b');
+		expect(s.ws.sent).toEqual(['b']);
+		vi.restoreAllMocks();
+	});
+
+	it('stays shut until a check that began after the change', async () => {
+		const s = await open();
+		const release: (() => void)[] = [];
+		const held = () => new Promise<void>((done) => release.push(done));
+		lookups.push(held, held);
+		publishShareChange();
+		publishShareChange(); // while the first check runs
+		release[0]();
+		await vi.advanceTimersByTimeAsync(0);
+		s.send('a');
+		expect(s.ws.sent).toEqual([]);
+		release[1]();
+		await vi.advanceTimersByTimeAsync(0);
+		s.send('b');
+		expect(s.ws.sent).toEqual(['b']);
 	});
 });
 

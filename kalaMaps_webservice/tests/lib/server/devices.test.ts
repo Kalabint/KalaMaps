@@ -11,7 +11,7 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 }));
 
 const endShares = vi.fn();
-vi.mock('$lib/server/security/shareToken', () => ({ endSharesWithoutRight: () => endShares() }));
+vi.mock('$lib/server/security/shareToken', () => ({ endSharesWithoutRight: (id: number) => endShares(id) }));
 
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import {
@@ -108,7 +108,7 @@ describe('setUserDevices (replace the ALLOW set, preserve blocks)', () => {
 		expect(insertSql).toContain("'allow'");
 		expect(paramsOf(1)).toEqual([7, [1, 2]]);
 		// after the write: share links of a device taken away end here
-		expect(endShares).toHaveBeenCalledTimes(1);
+		expect(endShares.mock.calls).toEqual([[7]]);
 	});
 
 	it('issues only the DELETE when the id list is empty', async () => {
@@ -131,7 +131,7 @@ describe('setUserDeviceBlock (per-user deny override)', () => {
 		expect(sql).toContain('INSERT INTO km_device_access');
 		expect(sql).toContain("'block'");
 		expect(paramsOf(0)).toEqual([7, 99]);
-		expect(endShares).toHaveBeenCalledTimes(1);
+		expect(endShares.mock.calls).toEqual([[7]]);
 	});
 
 	it('blocked=false DELETEs the block row, scoped to kind=block', async () => {

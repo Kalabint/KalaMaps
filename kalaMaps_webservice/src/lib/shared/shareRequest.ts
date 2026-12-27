@@ -29,3 +29,21 @@ export interface ShareRequest {
 }
 
 export const KEEP_DAYS = { week: 7, month: 30 } as const;
+
+/** One of the caller's links, as GET /api/shares lists them. */
+export interface OwnShare {
+	/** The token's hash: names the link without giving it away. */
+	id: string;
+	serverId: string;
+	deviceId: number;
+	deviceName: string | null;
+	/** Epoch ms. */
+	from: number;
+	/** null = no end. */
+	to: number | null;
+	expiresAt: number | null;
+	live: boolean;
+	over: boolean;
+	protected: boolean;
+	url: string;
+}

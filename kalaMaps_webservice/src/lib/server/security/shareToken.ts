@@ -6,10 +6,11 @@ import {
 	isLiveWindow,
 	parseShows,
 	SHARE_ALIVE_SQL,
-	SHARE_RIGHT_SQL,
+	SHARE_HELD_SQL,
 	type ShareShows
 } from '$lib/shared/shareRules';
 import { publishShareChange } from '$lib/shared/shareBus';
+import type { OwnShare } from '$lib/shared/shareRequest';
 import { logger } from '$lib/logger';
 import { hashPassword, verifyPassword } from '$lib/server/security/password';
 import { shareUnlockValid, shareUnlockValue } from '$lib/shared/shareUnlock';
@@ -325,33 +326,18 @@ export async function callerCanAccessDevice(
 }
 
 /**
- * End for good the links whose maker lost the right to the device: the lookup
- * already refuses them, this keeps a right granted again from bringing them back.
- * Called wherever rights are taken away.
+ * End for good this account's links to devices it no longer holds: the lookup
+ * already refuses them, this keeps a device granted again from bringing them back.
+ * Only the account that was edited: a lapsed one, whose links are merely refused,
+ * must get them back with a later expiry date.
  */
-export async function endSharesWithoutRight(): Promise<void> {
+export async function endSharesWithoutRight(userId: number): Promise<void> {
 	await kmQuery(
 		`UPDATE km_share_tokens t SET revoked_at = now()
-		  WHERE t.revoked_at IS NULL AND NOT ${SHARE_RIGHT_SQL}`
+		  WHERE t.created_by = $1 AND t.revoked_at IS NULL AND NOT ${SHARE_HELD_SQL}`,
+		[userId]
 	);
 	publishShareChange();
-}
-
-export interface OwnShare {
-	/** The token's hash: names the link without giving it away. */
-	id: string;
-	serverId: string;
-	deviceId: number;
-	deviceName: string | null;
-	/** Epoch ms. */
-	from: number;
-	/** null = no end. */
-	to: number | null;
-	expiresAt: number | null;
-	live: boolean;
-	over: boolean;
-	protected: boolean;
-	url: string;
 }
 
 /** The links one account made, newest first. */

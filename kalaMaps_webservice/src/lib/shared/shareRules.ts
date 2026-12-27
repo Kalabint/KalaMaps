@@ -10,6 +10,16 @@ import {
 	type PicturePoint
 } from '../picture/track.js';
 
+// Account `u` holds link `t`'s device: every one for an administrator.
+const HOLDS = `(u.is_admin OR (
+	         EXISTS (SELECT 1 FROM km_device_access a WHERE a.user_id = u.id
+	                  AND a.server_id = t.server_id AND a.device_id = t.device_id AND a.kind = 'allow')
+	     AND NOT EXISTS (SELECT 1 FROM km_device_access b WHERE b.user_id = u.id
+	                  AND b.server_id = t.server_id AND b.device_id = t.device_id AND b.kind = 'block')))`;
+
+/** Whether the maker of link `t` holds its device, whatever state the account is in. */
+export const SHARE_HELD_SQL = `EXISTS (SELECT 1 FROM km_users u WHERE u.id = t.created_by AND ${HOLDS})`;
+
 /**
  * Whether the account that made link `t` may still show its device: enabled, not
  * expired and holding the device. A link without a maker (made by a phone with its
@@ -17,12 +27,7 @@ import {
  */
 export const SHARE_RIGHT_SQL = `(t.created_by IS NULL OR EXISTS (
 	SELECT 1 FROM km_users u WHERE u.id = t.created_by AND NOT u.disabled
-	   AND (u.expires_at IS NULL OR u.expires_at > now())
-	   AND (u.is_admin OR (
-	         EXISTS (SELECT 1 FROM km_device_access a WHERE a.user_id = u.id
-	                  AND a.server_id = t.server_id AND a.device_id = t.device_id AND a.kind = 'allow')
-	     AND NOT EXISTS (SELECT 1 FROM km_device_access b WHERE b.user_id = u.id
-	                  AND b.server_id = t.server_id AND b.device_id = t.device_id AND b.kind = 'block')))))`;
+	   AND (u.expires_at IS NULL OR u.expires_at > now()) AND ${HOLDS}))`;
 
 /** A link of `km_share_tokens t` that works. */
 export const SHARE_ALIVE_SQL = `t.revoked_at IS NULL

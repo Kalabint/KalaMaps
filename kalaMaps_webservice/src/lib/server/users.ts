@@ -220,7 +220,10 @@ export async function updateUser(
 			// The same for access keys: one made by whoever had the account must not
 			// outlive an administrator's reset.
 			await c.query('DELETE FROM km_api_keys WHERE user_id = $1', [id]);
-			// And share links: whoever had the account made them.
+		}
+		// Share links end with a disable and a password reset. An expiry only pauses
+		// them (the lookup refuses them), so that a later date brings them back.
+		if (fields.passwordHash || fields.disabled) {
 			await c.query(
 				'UPDATE km_share_tokens SET revoked_at = now() WHERE created_by = $1 AND revoked_at IS NULL',
 				[id]
@@ -228,7 +231,7 @@ export async function updateUser(
 		}
 	});
 	// Also ends those of an administrator who no longer is one.
-	await endSharesWithoutRight();
+	await endSharesWithoutRight(id);
 }
 
 export async function deleteUser(id: number): Promise<void> {

@@ -32,7 +32,7 @@ Access keys reach none of these: they are read only, by the list in `api/catalog
 
 ## The maker's right
 
-`km_share_tokens.created_by` is the account that made the link (NULL: a link from before, or made by a phone with its Traccar token). Such a link works only while that account is enabled, not expired, and holds the device (an administrator holds every device). This is part of the lookup every request does, so no path of taking a right away can miss it. A change of rights, a disabled account and a password reset also end the links for good (`revoked_at`), so that granting the device again does not bring an old link back.
+`km_share_tokens.created_by` is the account that made the link (NULL: a link from before, or made by a phone with its Traccar token). Such a link works only while that account is enabled, not expired, and holds the device (an administrator holds every device). This is part of the lookup every request does, so no path of taking a right away can miss it. Taking the device away (or administrator rights), disabling the account and a password reset also end that account's links for good (`revoked_at`), so that granting the device again does not bring an old link back. A lapsed expiry date only pauses them: a later date brings them back.
 
 An open socket is told at once (`shareBus.ts`, in process) and checks again before it sends anything more; the periodic re-check (`KM_WS_RECHECK_S`) covers changes made past this process.
 
