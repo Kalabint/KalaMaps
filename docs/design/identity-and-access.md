@@ -196,6 +196,7 @@ password (Traccar/OIDC) has nothing to change here.
   at least one device grant; admins always pass
   (`requireStatsAccess`). The aggregates have no device dimension, so a grant
   is the whole entitlement, not a per-device filter.
+  predict-path first reads earlier drives, and those only of the granted devices.
   The UI hides those tools for an account without that entitlement (traffic and
   travel-time layers, route ETA, the fuposta card, the Route analysis and Live
   delta tools) by the same rule, `shared/statsAccess.ts`, so it does not trigger

@@ -22,7 +22,7 @@ says what comes next; these say how and why.
 - [OsmAnd ingest](osmand-ingest.html): phones/trackers into `km_positions` without Traccar; Traccar-parity protocol, id = epoch ms, 200 only after commit, auto-registration as disabled and capped; receiver in the webservice, housekeeping in the loader
 - [Pulse widgets](pulse-widgets.html): the Pulse Device tab as per-user widgets: one file and definition per widget, the registry, the column layout (list order kept, a computed split that stays put), drag and drop and widths, the `pulseWidgets` layout pref and its resolution, `needs` and query gating
 - [LOD tier ladder](lod-tier-ladder.html): `km_tiers` keyed by `log2(distance_m)`, one tier per zoom, what inserting a tier costs, why a tier row must hold rows
-- [Path prediction](path-prediction.html): `/predict-path` as a walk over the `km_h3_agg` flow field: fixed-distance steps, mode scoring, the dwell-speed gate, tile cache
+- [Path prediction](path-prediction.html): `/predict-path` reads the way ahead off earlier drives through the spot, with a share for each way, and walks the `km_h3_agg` flow field only where nobody drove: the measured comparison, matching, shares, limits of the read; the walk's fixed-distance steps, mode scoring, dwell-speed gate, tile cache
 
 Retired designs (dev sim, trip-replay worker, pipeline-coordination drafts,
 data-and-viz) live in git history; their surviving decisions were folded into

@@ -79,9 +79,9 @@ v1.)
 KalaMaps-owned and **never clobbered**. No live per-request Traccar check.
 
 **Threat-model assumption (recorded, not a bug):** the aggregate/derived
-endpoints (`h3-cells`, `fuposta`, `reachability`, `predict-path`, `route-eta`)
-are device-agnostic and do not intersect `km_device_access`; they are gated by
-`requireStatsAccess` (admin, or at least one device grant). So **any account
+endpoints (`h3-cells`, `fuposta`, `reachability`, the statistics behind
+`predict-path`, `route-eta`) are device-agnostic and do not intersect
+`km_device_access`; they are gated by `requireStatsAccess` (admin, or at least one device grant). So **any account
 holding a grant sees all-device aggregates**; fine while every account is
 trusted; it returns the day a restricted user (granted only their own device)
 exists. Per-device authz cannot fix device-agnostic aggregates; that needs a
