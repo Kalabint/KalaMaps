@@ -27,7 +27,9 @@ identifier, so a restart continues where it stopped. The data has tunnels, parki
 garages, jumps and scatter. A parked car reports only now and then, so the device list can
 show it as last seen a while ago.
 
-The first start takes MEASURE.
+The first start fills in stages (measured on 12 cores with a load above 25 from other work):
+the positions are in after about 3 minutes, tracks and drives are complete after about 13, the
+H3 speed statistics after about 20.
 
 Places named Home and Work are added where the four rest, when their devices are first added.
 
