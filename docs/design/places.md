@@ -17,4 +17,4 @@ A user names a spot ("Home", "Work") and the app says it where it would otherwis
 
 Arrival and departure messages for a place: [Messages](messages.html).
 
-Left out: statistics per place, address lookup from outside.
+Time and stays per place: [Review](review.html). Left out: address lookup from outside.

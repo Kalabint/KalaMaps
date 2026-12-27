@@ -370,11 +370,11 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 
 ### Review
 
-`GET /api/review?device=serverId:deviceId&period=YYYY-MM|YYYY[&tz=]`: the figures of a month or a year, the period before (`before`, null unless the records cover it whole; a running period is compared to the same day and time), every day with data, moving seconds per local hour for weekdays and weekends, and the frequent places.
+`GET /api/review?device=serverId:deviceId&period=YYYY-MM|YYYY[&tz=]`: the figures of a month or a year, the period before (`before`, null unless the records cover it whole; a running period is compared to the same day and time), every day with data, moving seconds per local hour for weekdays and weekends, the frequent places, and `stays`: where the device stood between drives (`arrived`, `left`, the arriving `drive`, `lengthS`, `insideS` for the part inside the period; null where an end is not on record).
 
 `GET /api/review/track?…` (same parameters): the period's ways from a coarse tier, per run `lon, lat` in 1e-5 degrees, each pair after the first as a step.
 
-Both are open to access keys; the MCP tool `review` reads the first. Decisions: [Review](design/review.html).
+Both are open to access keys; the MCP tools `review` and `time_at_places` read the first. Decisions: [Review](design/review.html).
 
 ### Pulse routine
 

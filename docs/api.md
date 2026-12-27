@@ -64,6 +64,7 @@ Other clients that take a remote server with headers:
 | `activity`         | distance, moving time, drives per day, up to 31 days       |
 | `drives`           | drives in a range: start, end, distance, top speed, places |
 | `review`           | a month or a year: totals and the period before            |
+| `time_at_places`   | time, stays, days and usual times per place                |
 | `drive_track`      | path of up to 24 h, thinned to 200 points                  |
 | `passes`           | which drives went past a place                             |
 | `usual_speed`      | historical speed at a place, direction and hour (UTC)      |
