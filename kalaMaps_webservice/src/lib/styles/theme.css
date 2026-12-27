@@ -20,6 +20,13 @@
 .km-on-bright {
 	color-scheme: light;
 }
+/* The address search lies on the map among its controls and takes the map's mode (mapPalette.ts). */
+.maplibregl-map .km-place {
+	color-scheme: light;
+}
+.maplibregl-map.km-map-dark .km-place {
+	color-scheme: dark;
+}
 /* light-dark() only takes colours: a length that differs by mode is set by selector. */
 :root {
 	--flow-line: 2px;

@@ -254,6 +254,7 @@
 					{
 						id: 'track',
 						type: 'PathLayer',
+						darkEdge: true,
 						visible: true,
 						pickable: true, // click-to-scrub (onPathClick); overlay widens the pick radius
 						props: {

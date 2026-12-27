@@ -2,9 +2,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { get } from 'svelte/store';
 import { fakeMap } from './fakeMap';
 import { mountTraffic, nextPlayBin, TRAFFIC_LAYER, weekWarmOrder } from '$lib/utils/trafficLayer';
-import { collapseMode, selectedTimeBin, colorMode } from '$lib/stores/h3HeatmapStore';
+import { collapseMode, selectedTimeBin, colorMode, trafficShow } from '$lib/stores/h3HeatmapStore';
+import { mapDark } from '$lib/theme';
 import { setMapMode } from '$lib/stores/ui';
 import { recordDeckTile } from '$lib/utils/tileCache';
+
+// The streams want a real map and a worker; flowLayer.test.ts has them.
+vi.mock('$lib/utils/flow/flowLayer', () => ({
+	mountFlow: () => ({ setHour: () => {}, setPaused: () => {}, destroy: () => {} })
+}));
 
 type Cfg = {
 	id: string;
@@ -146,5 +152,22 @@ describe('player order', () => {
 		const o = weekWarmOrder(9);
 		expect(o.slice(0, 7)).toEqual([0, 1, 2, 3, 4, 5, 6].map((d) => d * 24 + 9));
 		expect(new Set(o).size).toBe(168);
+	});
+});
+
+describe('the ground under Flow', () => {
+	it('is dark while the streams are on and back to the preference after', () => {
+		document.documentElement.dataset.theme = 'bright';
+		const { t } = mount();
+		expect(get(mapDark)).toBe(false);
+		trafficShow.set('flow');
+		expect(get(mapDark)).toBe(true);
+		trafficShow.set('cells');
+		expect(get(mapDark)).toBe(false);
+		trafficShow.set('flow');
+		t.destroy();
+		expect(get(mapDark)).toBe(false);
+		trafficShow.set('cells');
+		delete document.documentElement.dataset.theme;
 	});
 });

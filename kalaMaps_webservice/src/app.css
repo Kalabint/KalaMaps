@@ -28,6 +28,10 @@
 	border-color: var(--km-map-ctrl-text);
 	color: var(--km-map-ctrl-text);
 }
+/* The address search's button is one of them (addressSearchControl.ts). */
+.maplibregl-map.km-map-dark .km-place-open {
+	background-color: var(--km-map-ctrl);
+}
 .maplibregl-map.km-map-dark .maplibregl-ctrl-group button + button {
 	border-top-color: var(--km-map-ctrl-line);
 }

@@ -41,5 +41,6 @@ period with no repeated geometry and no seam, and a frame is a map repaint with 
 busier half of the roads get wider lines and shorter periods.
 
 Each build has its own layer ids, so the overlay's fade crosses it over the one before. The map
-darkens under the streams, in both colour modes. The scale is the app's Turbo scale with its dark
-end lifted, or crawling traffic would be invisible on the darkened map.
+under the streams is the dark palette, whatever the map preference says (`holdDarkMap`), with no
+wash over it: a washed bright map keeps black place names on dark grey. The scale is the app's
+Turbo scale with its dark end lifted, or crawling traffic would be invisible on that ground.
