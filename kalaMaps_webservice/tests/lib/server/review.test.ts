@@ -76,7 +76,8 @@ describe('queryReview', () => {
 			return answer(sql, p);
 		});
 		await review('2026', '2027-01-10T00:00:00Z');
-		expect(months).toBe(24);
+		// Both years, the month after, and back to the first record for the drive before.
+		expect(months).toBe(24 + 1 + 4);
 		expect(most).toBe(6);
 	});
 
@@ -141,6 +142,38 @@ describe('queryReview', () => {
 	});
 });
 
+describe('the stays of a review', () => {
+	it('walks past empty months for the drive before and the one after', async () => {
+		const trips = [
+			trip('2026-08-20T08:00:00Z', 5, [HOME, WORK]),
+			trip('2027-01-05T08:00:00Z', 5, [WORK, HOME])
+		];
+		since = '2026-08-01T00:00:00Z';
+		const answer = long.getMockImplementation()!;
+		long.mockImplementation(async (sql: string, p: unknown[]) => {
+			if (!sql.includes('g0') || sql.includes('AS hour')) return answer(sql, p);
+			const [a, b] = [at(p[3] as string), at(p[4] as string)];
+			return { rows: trips.filter((t) => t.started_at >= a && t.started_at < b) };
+		});
+		const r = await review('2026-11', '2027-02-10T00:00:00Z');
+		expect(r.stays).toEqual([
+			expect.objectContaining({
+				arrived: at('2026-08-20T09:00:00Z'),
+				left: at('2027-01-05T08:00:00Z'),
+				insideS: 30 * 86_400
+			})
+		]);
+	});
+
+	it('does not keep a period that is over while the device still stands', async () => {
+		await review('2026-12', '2027-02-10T00:00:00Z');
+		const reads = long.mock.calls.length;
+		const r = await review('2026-12', '2027-02-10T00:00:00Z');
+		expect(r.stays.at(-1)!.running).toBe(true);
+		expect(long.mock.calls.length).toBeGreaterThan(reads);
+	});
+});
+
 describe('frequentPlaces', () => {
 	const drive = (a: [number, number], b: [number, number]) => ({ ends: [a, b] }) as Trip;
 	it('puts ends a few metres apart together and drops the rare place', () => {
@@ -186,6 +219,53 @@ describe('the track', () => {
 		const r = await queryReviewTrack('UTC', 'srv', 1, parseReviewPeriod('2026-11')!);
 		expect(r.tier).toBe(8);
 		expect(r.runs).toHaveLength(1);
+	});
+});
+
+describe('the MCP tool time_at_places', () => {
+	const stay = (day: number, at_ = [8, 47]) => ({
+		at: at_,
+		arrived: at(`2026-12-0${day}T07:40:00+01:00`),
+		left: at(`2026-12-0${day}T17:05:00+01:00`),
+		drive: null,
+		lengthS: 33_900,
+		insideS: 33_900
+	});
+	const api = vi.fn(async (path: string) => ({
+		status: 200,
+		data: path.startsWith('/api/devices')
+			? [{ serverId: 'srv', id: 1, name: 'Test van' }]
+			: path === '/api/places'
+				? { places: [{ id: 1, name: 'Work', icon: 'work', lat: 47, lon: 8, radiusM: 300 }] }
+				: {
+						period: '2026-12',
+						from: '2026-12-01',
+						to: '2026-12-31',
+						running: false,
+						since: '2026-01-01',
+						stays: [stay(1), stay(2), stay(3), { ...stay(4), left: null, insideS: null }]
+					}
+	}));
+
+	it('names the places and says when one is usually there, in the asked zone', async () => {
+		const r = await callTool(
+			'time_at_places',
+			{ device: 'srv:1', period: '2026-12', time_zone: 'Europe/Zurich' },
+			api
+		);
+		expect(r.structuredContent).toMatchObject({
+			places: [
+				{
+					name: 'Work',
+					total_s: 3 * 33_900,
+					stays: 3,
+					days: 3,
+					usual_weekdays: { arrives: '07:40', leaves: '17:05' },
+					usual_weekends: null,
+					stays_with_an_end_unknown: 1
+				}
+			]
+		});
 	});
 });
 

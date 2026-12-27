@@ -3,7 +3,8 @@
  * (PULSE_TRIPS_SQL), so the figures are those of the Drives list; nothing
  * aggregates them, so a period is read month by month from km_pruned and a
  * closed month is kept in memory. New ground comes from km_device_hour_cells,
- * as on Pulse's "Explored"; the track comes from a coarse tier.
+ * as on Pulse's "Explored"; the track comes from a coarse tier. Stays are the
+ * time between the drives of those months (shared/stays.ts).
  */
 import { kmQueryLong } from './kalamapsDb';
 import {
@@ -22,6 +23,7 @@ import { deviceRefKey } from '$lib/deviceRef';
 import {
 	daysBetween,
 	periodBounds,
+	parseReviewPeriod,
 	periodKey,
 	shiftPeriod,
 	weekday,
@@ -31,6 +33,7 @@ import {
 	type ReviewPeriod,
 	type ReviewTrack
 } from '$lib/shared/review';
+import { staysOf } from '$lib/shared/stays';
 
 /** Read this far past both ends of a month, so a drive over the edge comes whole (drives.ts). */
 const PAD_MS = 6 * 3_600_000;
@@ -133,13 +136,16 @@ onHistoryChange((changes) => {
 /**
  * `make`'s value, kept while [from, to] is closed history that nothing has
  * rewritten. An open one is only shared by those who ask while it is read.
+ * `drawnFrom` names the history a value turned out to rest on beyond that range;
+ * null: on history still open, so it is not kept.
  */
 async function keep<T>(
 	key: string,
 	device: string,
 	from: number,
 	to: number,
-	make: () => Promise<T>
+	make: () => Promise<T>,
+	drawnFrom?: (value: T) => [number, number] | null
 ): Promise<T> {
 	if (to + FINAL_AFTER_MS > Date.now()) {
 		let value = reading.get(key) as Promise<T> | undefined;
@@ -153,9 +159,21 @@ async function keep<T>(
 	const hit = kept.get(key);
 	if (hit && Date.now() - hit.at < KEEP_MS) return hit.value as Promise<T>;
 	const value = make();
+	const entry = { value, at: Date.now(), device, from, to };
 	kept.delete(key);
-	kept.set(key, { value, at: Date.now(), device, from, to });
-	value.catch(() => kept.delete(key));
+	kept.set(key, entry);
+	value.then(
+		(v) => {
+			if (!drawnFrom || kept.get(key) !== entry) return;
+			const span = drawnFrom(v);
+			if (!span || span[1] + FINAL_AFTER_MS > Date.now()) kept.delete(key);
+			else {
+				entry.from = Math.min(entry.from, span[0]);
+				entry.to = Math.max(entry.to, span[1]);
+			}
+		},
+		() => kept.delete(key)
+	);
 	for (const k of kept.keys()) {
 		if (kept.size <= KEEP_MAX) break;
 		kept.delete(k);
@@ -374,9 +392,41 @@ export function queryReview(
 	const device = deviceRefKey({ serverId, deviceId });
 	const from = zonedMidnight(tz, periodBounds(shiftPeriod(period, -1)).first)!.getTime();
 	const to = zonedMidnight(tz, periodBounds(period).next)!.getTime();
-	return keep(`r|${device}|${tz}|${periodKey(period)}`, device, from, to, () =>
-		makeReview(tz, serverId, deviceId, period, now)
-	);
+	return keep(
+		`r|${device}|${tz}|${periodKey(period)}`,
+		device,
+		from,
+		to,
+		() => makeReview(tz, serverId, deviceId, period, now),
+		(r) => r.drawnFrom
+	).then((r) => r.data);
+}
+
+const monthOf = (day: string): ReviewPeriod => parseReviewPeriod(day.slice(0, 7))!;
+
+/**
+ * The first drive on record beyond `month`, going back (-1) or on (1) month by
+ * month; `month` itself is read already and has `held`.
+ */
+async function driveBeyond(
+	tz: string,
+	serverId: string,
+	deviceId: number,
+	month: ReviewPeriod,
+	held: Trip[],
+	step: -1 | 1,
+	since: Date,
+	now: Date
+): Promise<Trip | undefined> {
+	const [first, last] = [isoDate(tz, since), isoDate(tz, now)];
+	let trips = held;
+	while (!trips.length) {
+		month = shiftPeriod(month, step);
+		const bounds = periodBounds(month);
+		if (bounds.next <= first || bounds.first > last) return undefined;
+		[{ trips }] = await readPeriods(tz, serverId, deviceId, [month], since, now);
+	}
+	return trips.at(step === 1 ? 0 : -1);
 }
 
 async function makeReview(
@@ -385,7 +435,7 @@ async function makeReview(
 	deviceId: number,
 	period: ReviewPeriod,
 	now: Date
-): Promise<ReviewData> {
+): Promise<{ data: ReviewData; drawnFrom: [number, number] | null }> {
 	const { first, next } = periodBounds(period);
 	const from = zonedMidnight(tz, first)!;
 	const end = zonedMidnight(tz, next)!;
@@ -408,16 +458,30 @@ async function makeReview(
 		? zonedMidnight(tz, prevDays[days.length - 1] ?? prev.first)!.getTime() + intoDay(tz, now)
 		: from.getTime();
 
-	const [digest = { trips: [], hours: [] }, before = null] = since
-		? await readPeriods(
-				tz,
-				serverId,
-				deviceId,
-				covered ? [period, prevPeriod] : [period],
-				since,
-				now
-			)
-		: [];
+	// The stays at both edges need the drives on either side of the period.
+	const lead = covered ? prevPeriod : shiftPeriod(monthOf(first), -1);
+	const tail = monthOf(next);
+	const none: MonthDigest = { trips: [], hours: [] };
+	const [digest, leading, trailing] = since
+		? await readPeriods(tz, serverId, deviceId, [period, lead, tail], since, now)
+		: [none, none, none];
+	const before = since && covered ? leading : null;
+	const [drivePrior, driveAfter] =
+		since && since < end && from <= now
+			? await Promise.all([
+					driveBeyond(
+						tz,
+						serverId,
+						deviceId,
+						monthOf(periodBounds(lead).first),
+						leading.trips,
+						-1,
+						since,
+						now
+					),
+					driveBeyond(tz, serverId, deviceId, tail, trailing.trips, 1, since, now)
+				])
+			: [];
 
 	const places = frequentPlaces(digest.trips);
 	const cut = Math.min(end.getTime(), now.getTime());
@@ -452,7 +516,13 @@ async function makeReview(
 		};
 	}
 
-	return {
+	const stays = staysOf(
+		[...(drivePrior ? [drivePrior] : []), ...digest.trips, ...(driveAfter ? [driveAfter] : [])],
+		{ from: from.getTime(), end: end.getTime(), now: now.getTime() },
+		TRIP_GAP_S * 1000
+	);
+
+	const data: ReviewData = {
 		period: periodKey(period),
 		tz,
 		from: first,
@@ -471,8 +541,14 @@ async function makeReview(
 			.sort()
 			.map((day) => [day, cur.byDay.get(day)?.distanceM ?? 0, cur.byDay.get(day)?.first ?? null]),
 		hours,
-		places
+		places,
+		stays
 	};
+	// A later drive is what ends the last stay; without one that is still open.
+	const drawnFrom: [number, number] | null = driveAfter
+		? [(drivePrior?.endedAt ?? from.getTime()) - PAD_MS, driveAfter.startedAt + PAD_MS]
+		: null;
+	return { data, drawnFrom };
 }
 
 // ── Track ────────────────────────────────────────────────────────────────────

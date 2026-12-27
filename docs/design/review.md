@@ -6,7 +6,7 @@ nav_order: 18
 
 # Review
 
-`/statistics/review?device=&period=YYYY-MM|YYYY`: a month or a year of one device. Code: `server/storage/review.ts` (reads and figures), `shared/review.ts` (periods, answers), `picture/reviewTrack.ts` (geometry of the ways), the page with `ReviewMap.svelte`.
+`/statistics/review?device=&period=YYYY-MM|YYYY`: a month or a year of one device. Code: `server/storage/review.ts` (reads and figures), `shared/review.ts` (periods, answers), `shared/stays.ts` with `PlaceTimes.svelte` (time at places), `picture/reviewTrack.ts` (geometry of the ways), the page with `ReviewMap.svelte`.
 
 ## Figures
 
@@ -15,6 +15,15 @@ nav_order: 18
 - **The period before** is given only where the device's first record lies before it, and only that: a gap inside it is not detected. A running period is set against as many days of the one before, up to the same time of day; where that one is shorter, against nothing.
 - **New ground** is `km_device_hour_cells`, as on Pulse's "Explored" (cells of UTC hours): missing for a device without statistics and where the records begin inside the period.
 - **Usual place:** the most frequent spot drives start and end at (ends within 300 m are one). "Furthest away" is measured from it over the 512 m tier; the period before from the same spot.
+
+## Time at places
+
+- **A stay is the time between two of Pulse's drives**, from the end of one to the start of the next, so a stop shorter than the trip gap is none. It is taken from the month digests: no other read of `km_pruned`, and no rollup or table, which would be a second copy of what a drive is, to rebuild on every reprune.
+- **Both ends must be one spot** (300 m). Where the next drive starts elsewhere the device was moved without a record: an arrival with no end and a departure with no arrival, both listed and in no total or average. The first drive on record has no arrival either. A silence with the device still at the spot counts as standing.
+- **A stay crosses months.** The month after the period is read with it, and further months both ways until one holds a drive. The answer of a period that is over is kept only once a later drive has ended its last stay.
+- **A total is the part inside the period**, a single stay shows its real times. The last one counts to now, and only from a trip gap after the drive on: sooner it may still be going on.
+- **Rows:** the user's own place decides first (`placeAt` on where the device stood), then spots of 300 m. A spot without a name has a row from 3 stays or a day in all, the rest are "Other stops". Names are applied to the stays when they are shown, so a new name needs no reload.
+- **Usual times** are the middle value of at least 3 arrivals or departures, weekdays and weekends apart, on a day cut at its widest empty stretch (23:50 and 00:10 make midnight).
 
 ## Reads
 

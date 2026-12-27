@@ -35,7 +35,19 @@ const ANSWERS: Record<string, unknown> = {
 	'/api/review': {
 		period: '2026-03',
 		running: false,
+		from: '2026-03-01',
+		to: '2026-03-31',
 		since: '2026-01-01',
+		stays: [
+			{
+				at: [20, 10],
+				arrived: T0,
+				left: T0 + 3_600_000,
+				drive: T0 - 600_000,
+				lengthS: 3600,
+				insideS: 3600
+			}
+		],
 		figures: {
 			distanceM: 12345,
 			drives: 2,
@@ -180,6 +192,7 @@ describe('handshake (up to 2025-11-25)', () => {
 			'activity',
 			'drives',
 			'review',
+			'time_at_places',
 			'drive_track',
 			'passes',
 			'usual_speed',
@@ -274,6 +287,7 @@ describe('tools', () => {
 		drives: { device: 'a:1', ...range },
 		drive_track: { device: 'a:1', ...range },
 		review: { device: 'a:1', period: '2026-03' },
+		time_at_places: { device: 'a:1', period: '2026-03' },
 		passes: { lat: 10, lon: 20, ...range },
 		usual_speed: { lat: 10, lon: 20, heading_deg: 90, hour_utc: 7 },
 		travel_time_area: { lat: 10, lon: 20, minutes: 5 }
