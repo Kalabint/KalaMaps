@@ -1,15 +1,21 @@
 /**
- * future_path.js — throttled predict-path fetcher.
+ * future_path.js: predict-path fetcher.
  *
- * Call update(position) on each LiveData tick.  Fires /api/predict-path at most
- * once per MIN_MOVE_M metres of device movement, then writes segments to the
- * futurePathData store for the DeckGL PathLayer.
+ * Call updateFuturePath(position) on each LiveData tick. It holds the last answer,
+ * cuts off what lies behind the car, and asks again only when asksAgain says so.
  */
-import { futurePathData } from '$lib/stores/shared';
+import { futurePathData, futurePathForecast } from '$lib/stores/shared';
 import { KNOTS_TO_KMH } from '$lib/shared/units';
+import { haversineM, projectOnto } from '$lib/utils/flybyCorridor';
 
 const MIN_MOVE_M = 50; // minimum movement before re-fetching
-const EARTH_R = 6_371_000;
+/** Further than this beside the driven way the car is on another road. */
+const OFF_WAY_M = 35;
+/** A way that parted is decided this many hops (25 m each) behind the fork. */
+const DECIDED_HOPS = 3;
+/** The car's own way sent along: its length, and the least distance between two points. */
+const TRAIL_M = 325;
+const TRAIL_STEP_M = 20;
 
 /** Prediction horizon in seconds; null = the endpoint's default (120 s, max 300). */
 /** @type {number | null} */
@@ -24,29 +30,116 @@ export function setFuturePathHorizon(s) {
 	_horizonS = s;
 }
 
-/** @type {number | null} */
-let _lastLon = null;
-/** @type {number | null} */
-let _lastLat = null;
+/**
+ * The answer being shown.
+ * @typedef {object} HeldPath
+ * @property {'driven' | 'statistics'} source
+ * @property {import('$lib/stores/shared').PathHop[]} hops the most likely way, whole
+ * @property {number[]} eta_s seconds each hop takes
+ * @property {{ at: number, hops: import('$lib/stores/shared').PathHop[] }[]} branches
+ *   the other ways and the hop at which they part
+ */
+
+/** @type {HeldPath | null} */
+let _held = null;
+/** The first hop of it in the stores; null before an answer is shown. @type {number | null} */
+let _shownFrom = null;
+/** @type {[number, number] | null} */
+let _askedAt = null;
+/** The car's own way, newest first. @type {[number, number][]} */
+let _trail = [];
+/** The answer to a request made before a clear belongs to another car. */
+let _epoch = 0;
 let _inflight = false;
+
+/**
+ * Where the car is on the held way: the first hop it has not finished, and the
+ * distance beside it.
+ * @param {HeldPath} held
+ * @param {[number, number]} here
+ */
+function placeOn(held, here) {
+	const line = /** @type {[number, number][]} */ ([
+		held.hops[0].path[0],
+		...held.hops.map((h) => h.path[1])
+	]);
+	const { first, offM } = projectOnto(here, line);
+	return { hop: Math.max(0, first - 1), offM };
+}
+
+/**
+ * Whether the car needs a new answer. The statistics are asked every MIN_MOVE_M:
+ * they carry no more than the next stretch. A driven way holds while the car is on
+ * it, until half of its time is used up or a fork on it is decided, which changes
+ * the shares of everything behind the fork.
+ * @param {HeldPath | null} held
+ * @param {[number, number]} here
+ * @param {number} movedM distance from where the last question was asked
+ */
+export function asksAgain(held, here, movedM) {
+	if (movedM < MIN_MOVE_M) return false;
+	if (!held || held.source !== 'driven' || !held.hops.length) return true;
+	const { hop, offM } = placeOn(held, here);
+	if (offM > OFF_WAY_M) return true;
+	const total = held.eta_s.reduce((a, b) => a + b, 0);
+	const left = held.eta_s.slice(hop).reduce((a, b) => a + b, 0);
+	return left < total / 2 || held.branches.some((b) => hop >= b.at + DECIDED_HOPS);
+}
+
+/**
+ * Puts what lies ahead of `here` into the stores, when that is another stretch
+ * than the one they hold.
+ * @param {[number, number]} here
+ */
+function show(here) {
+	if (!_held) return;
+	const hop = _held.hops.length ? placeOn(_held, here).hop : 0;
+	if (hop === _shownFrom) return;
+	_shownFrom = hop;
+	futurePathForecast.set({
+		source: _held.source,
+		branches: _held.branches.filter((b) => b.at >= hop).map((b) => b.hops)
+	});
+	futurePathData.set(_held.hops.slice(hop));
+}
+
+/**
+ * @param {{ lon: number, lat: number, speed_kmh: number, share?: number }[]} segs
+ * @returns {import('$lib/stores/shared').PathHop[]}
+ */
+const hopsOf = (segs) =>
+	segs.slice(1).map((next, i) => ({
+		path: [
+			[segs[i].lon, segs[i].lat],
+			[next.lon, next.lat]
+		],
+		speed_kmh: segs[i].speed_kmh,
+		share: next.share
+	}));
 
 /**
  * @param {{ longitude: number, latitude: number, course?: number, speed?: number }} position
  *   speed is the raw Traccar field, i.e. KNOTS -- converted here, since the endpoint takes km/h.
+ * @param {string | null} [device] the car's deviceRefKey: its own earlier drives count more
  */
-export async function updateFuturePath(position) {
+export async function updateFuturePath(position, device) {
 	const { longitude, latitude, course, speed } = position;
 	if (longitude == null || latitude == null) return;
+	/** @type {[number, number]} */
+	const here = [longitude, latitude];
 
-	// Throttle: only re-fetch after MIN_MOVE_M metres of movement
-	if (_lastLon != null && _lastLat != null) {
-		if (_haversine(_lastLon, _lastLat, longitude, latitude) < MIN_MOVE_M) return;
+	if (!_trail.length || _distM(_trail[0], here) >= TRAIL_STEP_M) {
+		_trail.unshift(here);
+		let m = 0;
+		const end = _trail.findIndex((p, i) => i > 0 && (m += _distM(_trail[i - 1], p)) > TRAIL_M);
+		if (end > 0) _trail.length = end + 1;
 	}
+	show(here);
 
-	if (_inflight) return;
+	if (_inflight || !asksAgain(_held, here, _askedAt ? _distM(_askedAt, here) : Infinity)) return;
 	_inflight = true;
-	_lastLon = longitude;
-	_lastLat = latitude;
+	_askedAt = here;
+	const epoch = _epoch;
 
 	try {
 		const url = new URL('/api/predict-path', window.location.origin);
@@ -57,38 +150,29 @@ export async function updateFuturePath(position) {
 		// cell's historical mean, is what stops the first seconds of the path being paced by a guess.
 		if (speed != null) url.searchParams.set('speed', (speed * KNOTS_TO_KMH).toString());
 		if (_horizonS != null) url.searchParams.set('horizon', _horizonS.toString());
+		if (device) url.searchParams.set('device', device);
+		if (_trail.length > 1)
+			url.searchParams.set('trail', _trail.map((p) => p.map((v) => v.toFixed(5)).join()).join(';'));
 
 		const res = await fetch(url.toString());
-		if (!res.ok) return;
+		if (!res.ok || epoch !== _epoch) return;
 
 		const data = await res.json();
-		/** @type {{ lon: number, lat: number, speed_kmh: number }[]} */
+		if (epoch !== _epoch) return;
 		const segs = data.segments ?? [];
-
-		if (segs.length === 0) {
-			futurePathData.set([]);
-			return;
-		}
-
-		// Convert segments to PathLayer format: pairs of consecutive [lon, lat] points
-		const pathSegments = segs
-			.map((seg, i) => {
-				const next = segs[i + 1];
-				return {
-					path: next
-						? [
-								[seg.lon, seg.lat],
-								[next.lon, next.lat]
-							]
-						: [[seg.lon, seg.lat]],
-					speed_kmh: seg.speed_kmh
-				};
-			})
-			.filter((s) => s.path.length === 2);
-
-		futurePathData.set(pathSegments);
+		_held = {
+			source: data.source === 'driven' ? 'driven' : 'statistics',
+			hops: hopsOf(segs),
+			eta_s: segs.slice(0, -1).map((/** @type {{ eta_s: number }} */ s) => s.eta_s),
+			branches: (data.branches ?? []).map((/** @type {{ at: number, segments: any[] }} */ b) => ({
+				at: b.at,
+				hops: hopsOf(b.segments)
+			}))
+		};
+		_shownFrom = null;
+		show(_trail[0]);
 	} catch {
-		// silently ignore — predict-path is best-effort
+		// silently ignore: predict-path is best-effort
 	} finally {
 		_inflight = false;
 	}
@@ -97,21 +181,16 @@ export async function updateFuturePath(position) {
 /** Clear the future path (e.g. when device is stopped or deselected). */
 export function clearFuturePath() {
 	futurePathData.set([]);
-	_lastLon = null;
-	_lastLat = null;
+	futurePathForecast.set(null);
+	_held = null;
+	_shownFrom = null;
+	_askedAt = null;
+	_trail = [];
+	_epoch++;
 }
 
 /**
- * @param {number} lon1
- * @param {number} lat1
- * @param {number} lon2
- * @param {number} lat2
+ * @param {[number, number]} a
+ * @param {[number, number]} b
  */
-function _haversine(lon1, lat1, lon2, lat2) {
-	const phi1 = (lat1 * Math.PI) / 180;
-	const phi2 = (lat2 * Math.PI) / 180;
-	const a =
-		Math.sin(((lat2 - lat1) * Math.PI) / 180 / 2) ** 2 +
-		Math.cos(phi1) * Math.cos(phi2) * Math.sin(((lon2 - lon1) * Math.PI) / 180 / 2) ** 2;
-	return EARTH_R * 2 * Math.asin(Math.sqrt(a));
-}
+const _distM = (a, b) => haversineM(a[0], a[1], b[0], b[1]);

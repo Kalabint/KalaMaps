@@ -203,7 +203,16 @@ Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta
 
 ### Predict Path
 
-**Path:** `GET /api/predict-path?lat=&lon=&course=&speed=&horizon=&steps=` → `bp_predict_path.py`. `speed` (km/h) seeds the integrator; without it the start cell's historical pace is used. `horizon` is seconds (default 120, clamped 10–300); `steps` is the legacy form (× 10 s) and applies only when `horizon` is absent. Algorithm: [Path prediction](design/path-prediction.html). It always reads `km_h3_agg`, also in heavy mode: `km_h3_stats` is per device and would only follow roads that device has driven. Response: `{segments: [{lon, lat, speed_kmh, heading, t_s, n, flow_heading, eta_s}], horizon_s, requested_horizon_s, complete, tiles_loaded}`; `t_s` is the cumulative offset, `eta_s` the segment's own duration, `complete` is false when the walk stopped short of the requested horizon.
+**Path:** `GET /api/predict-path?lat=&lon=&course=&speed=&horizon=&steps=&trail=&device=`, in the webservice. Algorithm and numbers: [Path prediction](design/path-prediction.html). Two sources, asked in this order:
+
+1. `source: "driven"`: earlier drives through this spot in this direction, from `km_pruned`, of the devices the caller is granted (`authorizeDevices`); see `queryPassTracks` in `storage/passes.ts` and `drivenWay.ts`.
+2. `source: "statistics"`: the walk through `km_h3_agg` (`bp_predict_path.py`, proxied), when no such drive exists or reading them takes over a second. It always reads `km_h3_agg`, also in heavy mode: `km_h3_stats` is per device and would only follow roads that device has driven.
+
+`speed` (km/h) sets the pace at the start; without it the pace of the past is used. `horizon` is seconds (default 120, clamped 10–300); `steps` is the legacy form (× 10 s) and applies only when `horizon` is absent. `trail` is the car's own way so far, `lon,lat` joined by `;`, newest first, at most 40 points: it gives the direction before `course` does, and keeps drives from the road beside out. `device` (`serverId:deviceId`) names the car, whose own drives count more; it grants nothing.
+
+Response: `{source, segments: [{lon, lat, speed_kmh, heading, t_s, eta_s}], horizon_s, requested_horizon_s, complete}`; `t_s` is the cumulative offset, `eta_s` the segment's own duration, `complete` is false when the way stops short of the requested horizon. A driven answer adds `share` per segment (of the earlier drives, how many went on to there), `passes` (drives it rests on), `branches: [{at, share, segments}]` (at most 2 other ways, `at` the index in `segments` where they part) and `ends: [{lon, lat, share}]` (where drives stopped for good). The statistics add `n` and `flow_heading` per segment and `tiles_loaded`.
+
+The page holds an answer rather than polling: `future_path.js` cuts off what is behind the car and asks again when the car leaves a driven way, half of its time is used up, or a fork is decided; the statistics are asked every 50 m.
 
 ### Route Stats
 

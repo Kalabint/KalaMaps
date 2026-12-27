@@ -359,12 +359,15 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		state.update(live);
 		if (fix !== merged[merged.length - 1]) return; // a late fix of the past
 
-		updateFuturePath({
-			longitude: p.longitude,
-			latitude: p.latitude,
-			course: p.course ?? undefined,
-			speed: p.speed ?? undefined
-		});
+		updateFuturePath(
+			{
+				longitude: p.longitude,
+				latitude: p.latitude,
+				course: p.course ?? undefined,
+				speed: p.speed ?? undefined
+			},
+			engine.device
+		);
 
 		const cur = get(state);
 		const withPrediction = cur.corridor !== null && cur.predictionFromKm !== null;
@@ -413,7 +416,7 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		};
 	}
 
-	return {
+	const engine: FlyByEngine = {
 		subscribe: state.subscribe,
 		status: { subscribe: status.subscribe },
 		tick,
@@ -433,4 +436,5 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 			return source;
 		}
 	};
+	return engine;
 }

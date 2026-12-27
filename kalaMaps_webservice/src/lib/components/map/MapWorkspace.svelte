@@ -157,8 +157,10 @@
 		followDevice,
 		routeLayerData,
 		futurePathData,
+		futurePathForecast,
 		scatterplot_data,
 		pendingTrail_data,
+		type PathHop,
 		type ScatterEntry
 	} from '$lib/stores/shared';
 	import {
@@ -603,14 +605,12 @@
 		trackDevices ? new Set(trackDevices.map(deviceRefKey)) : $selectedDeviceKeys
 	);
 	let drawnPointRoute = $derived(pointRouteLine ?? $pointRoutePath);
-	// The prediction is asked for again only every 50 m (future_path.js); in
-	// between it is drawn from the followed car's newest fix, not from behind it.
+	const forecastSegments = (hops: PathHop[]) =>
+		hops.map((h, idx) => ({ idx, path: h.path, speed: h.speed_kmh, share: h.share }));
+	// The prediction is held while the car stays on it (future_path.js); it is
+	// drawn from the followed car's newest fix, not from behind it.
 	let drawnPrediction = $derived.by(() => {
-		const segments = $futurePathData.map((seg, i) => ({
-			idx: i,
-			path: seg.path,
-			speed: seg.speed_kmh
-		}));
+		const segments = forecastSegments($futurePathData);
 		const p = $followDevice === null ? undefined : $LiveData.positions?.[$followDevice];
 		if (!p || !Number.isFinite(p.longitude) || !Number.isFinite(p.latitude)) return segments;
 		return anchorPrediction(segments, [p.longitude, p.latitude]);
@@ -630,7 +630,12 @@
 				]),
 		...toolLayers,
 		...(g.plannedRoute ? $routeLayerData.map((c) => ({ ...c, type: 'PathLayer' })) : []),
-		...(g.prediction ? predictionLayers('future-path', drawnPrediction) : []),
+		...(g.prediction
+			? predictionLayers('future-path', drawnPrediction, {
+					guess: $futurePathForecast?.source === 'statistics',
+					branches: $futurePathForecast?.branches.map(forecastSegments)
+				})
+			: []),
 		...(g.pointRoute && drawnPointRoute.length > 1
 			? trackLineLayers({
 					idPrefix: 'point-route',
@@ -802,12 +807,15 @@
 		if (id === null) return;
 		const p = $LiveData.positions?.[id];
 		if (p?.longitude != null && p?.latitude != null) {
-			updateFuturePath({
-				longitude: p.longitude,
-				latitude: p.latitude,
-				course: p.course,
-				speed: p.speed
-			});
+			updateFuturePath(
+				{
+					longitude: p.longitude,
+					latitude: p.latitude,
+					course: p.course,
+					speed: p.speed
+				},
+				id
+			);
 		}
 		pushFix(p);
 	});

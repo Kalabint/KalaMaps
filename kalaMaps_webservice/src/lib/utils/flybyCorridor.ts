@@ -270,7 +270,7 @@ export function firstAhead(p: [number, number], path: [number, number][]): numbe
 }
 
 /** firstAhead's index, and the distance from `p` to the projection, metres. */
-function projectOnto(p: [number, number], path: [number, number][]) {
+export function projectOnto(p: [number, number], path: [number, number][]) {
 	if (path.length < 2) {
 		const offM = path.length ? haversineM(p[0], p[1], path[0][0], path[0][1]) : Infinity;
 		return { first: 0, offM };
