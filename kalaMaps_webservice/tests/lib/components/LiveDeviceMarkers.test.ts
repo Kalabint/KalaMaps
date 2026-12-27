@@ -54,7 +54,8 @@ const map = {
 	getCenter: () => ({ lng: 0, lat: 0 }),
 	transform: { width: 3000, height: 600 },
 	on() {},
-	off() {}
+	off() {},
+	doubleClickZoom: { enable: vi.fn(), disable: vi.fn() }
 };
 /** `map` over other ground: x is where longitude 0 stands on screen, px. */
 function movable(pxPerDegree: number, zoom: number) {
@@ -227,5 +228,54 @@ describe('LiveDeviceMarkers', () => {
 		changes.push(...seen.takeRecords());
 		expect(changes.length).toBeGreaterThan(0);
 		seen.disconnect();
+	});
+
+	it('lets a press through to the map, which pans, and keeps the tap', async () => {
+		render(LiveDeviceMarkers, { map: map as never });
+		iconLayer_data.set([entry('trc', 'A', 1)]);
+		await tick();
+		const marker = document.querySelector<HTMLElement>('.ldm')!;
+		const seen: string[] = [];
+		const types = ['mousedown', 'touchstart', 'pointerdown', 'click', 'dblclick'];
+		const hear = (ev: Event) => seen.push(ev.type);
+		for (const t of types) document.body.addEventListener(t, hear);
+		for (const t of types) marker.dispatchEvent(new MouseEvent(t, { bubbles: true }));
+		for (const t of types) document.body.removeEventListener(t, hear);
+		expect(seen).toEqual(['mousedown', 'touchstart', 'pointerdown']);
+		expect(get(followDevice)).toBe('trc:1');
+	});
+
+	it('takes a mouse drag that starts on a marker for no tap', async () => {
+		render(LiveDeviceMarkers, { map: map as never });
+		iconLayer_data.set([entry('trc', 'A', 1)]);
+		await tick();
+		const marker = document.querySelector<HTMLElement>('.ldm')!;
+		const mouse = (type: string, clientX: number) =>
+			marker.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX }));
+		mouse('mousedown', 10);
+		mouse('click', 40);
+		expect(get(followDevice)).toBeNull();
+		mouse('mousedown', 40);
+		mouse('click', 41);
+		expect(get(followDevice)).toBe('trc:1');
+	});
+
+	it('keeps the touched marker on the map and double-tap zoom off until the finger lifts', async () => {
+		const m = movable(1000, 18);
+		render(LiveDeviceMarkers, { map: m as never });
+		iconLayer_data.set([entry('trc', 'near', 1)]);
+		await tick();
+		const marker = document.querySelector<HTMLElement>('.ldm')!;
+		m.doubleClickZoom.disable.mockClear();
+		m.doubleClickZoom.enable.mockClear();
+		marker.dispatchEvent(new TouchEvent('touchstart', { bubbles: true }));
+		expect(m.doubleClickZoom.disable).toHaveBeenCalled();
+		m.panTo(-19000);
+		await new Promise((r) => requestAnimationFrame(r));
+		await new Promise((r) => requestAnimationFrame(r));
+		expect(names()).toEqual(['near']);
+		marker.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
+		await vi.waitFor(() => expect(names()).toEqual([]));
+		expect(m.doubleClickZoom.enable).toHaveBeenCalled();
 	});
 });

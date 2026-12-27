@@ -70,3 +70,25 @@ export function cardCoverTop(map: Box, card: Box | null | undefined): number {
 	const high = card.top + card.bottom < map.top + map.bottom;
 	return wide && high ? Math.max(0, Math.round(card.bottom - map.top)) : 0;
 }
+
+/**
+ * How far above its resting place the gauge stands so that it sits directly on
+ * an open device card, or null where there is no room for it: it would leave the
+ * map at the top or lie on one of `blockers` (top bar, map buttons). Zero with no
+ * card, or one that is not under it. `home` is the gauge's box at rest.
+ */
+export function gaugeLift(
+	home: Box,
+	card: Box | null | undefined,
+	blockers: Box[],
+	top: number,
+	gap = 8
+): number | null {
+	const across = (b: Box) => b.left < home.right && b.right > home.left;
+	if (!card || !across(card) || card.top >= home.bottom + gap || card.bottom <= home.top) return 0;
+	const lift = Math.ceil(home.bottom - card.top + gap);
+	const high = home.top - lift;
+	const low = home.bottom - lift;
+	const blocked = blockers.some((b) => across(b) && b.top < low && b.bottom > high);
+	return high < top || blocked ? null : lift;
+}
