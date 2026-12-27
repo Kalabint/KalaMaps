@@ -5,6 +5,7 @@
  */
 import { cellArea, cellToLatLng, latLngToCell } from 'h3-js';
 import { logger } from '$lib/logger';
+import { parseReviewPeriod } from '$lib/shared/review';
 
 /** Asks one endpoint as the caller: GET, or POST when a body is given. */
 export type ApiCall = (path: string, body?: unknown) => Promise<{ status: number; data: unknown }>;
@@ -305,6 +306,57 @@ const DEFINITIONS: Tool[] = [
 					top_speed_kmh: x.maxKmh,
 					...(x.cut && { cut_off: true })
 				}))
+			};
+		}
+	},
+	{
+		name: 'review',
+		title: 'A month or a year',
+		description:
+			'The totals of one device in a month ("2026-12") or a year ("2026"): distance, drives, time at the wheel, days driven, longest drive, furthest from the usual place, new ground and busiest day, with the period before where it is recorded whole. A running period is compared over the same number of days. Answers "how much did I drive in December".',
+		properties: {
+			device: DEVICE_ARG,
+			period: { type: 'string', description: '"YYYY-MM" or "YYYY"' },
+			time_zone: ZONE_ARG
+		},
+		required: ['device', 'period'],
+		run: async (api, args) => {
+			const tz = zone(args);
+			if (typeof args.period !== 'string' || !parseReviewPeriod(args.period)) {
+				throw new ToolError('period must be YYYY-MM or YYYY.');
+			}
+			const d = await device(api, args);
+			const r = await ask(api, `/api/review?${query({ device: d.ref, period: args.period, tz })}`);
+			const figures = (f: any) => ({
+				distance_km: km(f.distanceM),
+				drives: f.drives,
+				driving_s: f.drivingS,
+				days_driven: f.daysDriven,
+				longest_drive: f.longest && {
+					start: isoIn(tz, f.longest.startedAt),
+					distance_km: km(f.longest.distanceM)
+				},
+				farthest_from_usual_place_km: f.farthestM === null ? null : km(f.farthestM),
+				new_cells: f.newCells,
+				busiest_day: f.busiest && {
+					day: f.busiest.day,
+					distance_km: km(f.busiest.distanceM),
+					drives: f.busiest.drives
+				}
+			});
+			return {
+				device: d.ref,
+				name: d.name,
+				time_zone: tz,
+				period: r.period,
+				still_running: r.running,
+				first_day_on_record: r.since,
+				...figures(r.figures),
+				before: r.before && {
+					period: r.before.period,
+					days_compared: r.before.days,
+					...figures(r.before)
+				}
 			};
 		}
 	},

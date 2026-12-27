@@ -190,6 +190,8 @@ describe('every route and method of the app', () => {
 			'GET /api/pulse/places',
 			'GET /api/pulse/routine',
 			'GET /api/reachability',
+			'GET /api/review',
+			'GET /api/review/track',
 			'GET /api/status/{kind}',
 			'GET /api/trip-replay/{deviceId}',
 			'GET /api/trip-replay/{deviceId}/extent',

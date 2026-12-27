@@ -3,7 +3,11 @@
  * totals and choices in; draw.ts paints the result and adds nothing of its own.
  */
 import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
+import { fmtKm } from '$lib/utils/pulseCurves';
+import { dayAfter, daysBetween, periodTitle, parseReviewPeriod, weekday } from '$lib/shared/review';
+import type { ReviewData } from '$lib/shared/review';
 import { hideEnds, pictureEnds, splitRuns, thin, type PicturePoint, type WayPoint } from './track';
+import { cellFor, countWays, type Bounds, type Way } from './reviewTrack';
 
 export type PictureFormat = 'story' | 'square' | 'sticker';
 export type PictureGround = 'night' | 'day';
@@ -17,6 +21,8 @@ export interface PictureChoices {
 	deviceName: boolean;
 	placeNames: boolean;
 	coordinates: boolean;
+	/** A review without what lies round the places it starts and ends most often. */
+	hideUsual: boolean;
 	/** The map behind the line; a sticker is transparent and has none. */
 	map: boolean;
 }
@@ -113,6 +119,15 @@ export interface PictureModel {
 	view: MapView | null;
 	/** Where the map's credit goes; drawn only when there is a map. */
 	credit: Spot;
+	/** A review's ways by how often they were driven, once to most (countWays). */
+	web?: Dot[][][];
+	/**
+	 * A review's days; `t` is the day's share of the longest, null on record
+	 * without a drive, absent without data.
+	 */
+	calendar?: (Box & { t?: number | null })[];
+	/** Where the web may be drawn: it reaches past the area it is fitted to. */
+	clip?: Box;
 }
 
 type Value = Pick<Figure, 'value' | 'unit' | 'label'>;
@@ -351,8 +366,10 @@ interface Layout {
 /** What the captions say; null or empty lines are not laid out. */
 interface Words {
 	day: string;
-	year: string;
-	clock: string;
+	/** Under the title, before the device name. */
+	sub: string;
+	/** The sticker's one line. */
+	line: string;
 	device: string | null;
 	places: string[] | null;
 	coords: string[] | null;
@@ -435,11 +452,7 @@ function story(aspect: number, n: number, words: Words): Layout {
 		ribbon,
 		captions: [
 			caption(spot(80, y0 + 62, 64), [words.day], 920, true),
-			caption(
-				spot(80, y0 + 122, 42),
-				[`${words.year} · ${words.clock}`, ...(words.device ? [words.device] : [])],
-				920
-			),
+			caption(spot(80, y0 + 122, 42), [words.sub, ...(words.device ? [words.device] : [])], 920),
 			...routeLines(words, 80, y0 + 126, 'left', 920).out
 		],
 		figures: n ? [spot(540, heroY, 220, 'center'), ...row(n - 1, 50, 980, heroY + 142, 84)] : [],
@@ -456,11 +469,7 @@ function square(aspect: number, n: number, words: Words): Layout {
 	const extra = route.used;
 	const captions = [
 		caption(spot(64, 108, 50), [words.day], 700, true),
-		caption(
-			spot(64, 160, 34),
-			[`${words.year} · ${words.clock}`, ...(words.device ? [words.device] : [])],
-			952
-		),
+		caption(spot(64, 160, 34), [words.sub, ...(words.device ? [words.device] : [])], 952),
 		...route.out
 	];
 	const mark = spot(1016, 108, 34, 'right');
@@ -509,12 +518,7 @@ function sticker(aspect: number, n: number, words: Words): Layout {
 		ribbon: null,
 		figures: n ? [spot(540, heroY, 170, 'center'), ...row(n - 1, 40, 1000, restY + 8, 80)] : [],
 		captions: [
-			caption(
-				spot(540, footY, 40, 'center'),
-				[`${words.day} ${words.year} · ${words.clock}`],
-				980,
-				true
-			),
+			caption(spot(540, footY, 40, 'center'), [words.line], 980, true),
 			...(words.device
 				? [caption(spot(540, footY + device, 40, 'center'), [words.device], 980, true)]
 				: []),
@@ -547,10 +551,17 @@ export function buildPicture(
 		choices.coordinates && ends
 			? ends.map((e) => `${e.lat.toFixed(5)}, ${e.lng.toFixed(5)}`)
 			: null;
+	const day = when.toLocaleDateString(undefined, {
+		weekday: 'long',
+		day: 'numeric',
+		month: 'long'
+	});
+	const year = String(when.getFullYear());
+	const clock = when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 	const words: Words = {
-		day: when.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }),
-		year: String(when.getFullYear()),
-		clock: when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+		day,
+		sub: `${year} · ${clock}`,
+		line: `${day} ${year} · ${clock}`,
 		device: (choices.deviceName && names.device) || null,
 		places: said ? once(said) : null,
 		coords: coords && once(coords)
@@ -601,5 +612,118 @@ export function buildPicture(
 		view: choices.format === 'sticker' ? null : (fitted?.view(1080, layout.height) ?? null),
 		// In the lower right corner, under everything.
 		credit: spot(1064, layout.height - 14, 22, 'right')
+	};
+}
+
+export interface ReviewPicture {
+	data: ReviewData;
+	/** The ways as they are to be drawn: with the frequent places cut out when hiding. */
+	ways: readonly Way[];
+	/** What the line art is fitted to. */
+	bounds: Bounds | null;
+}
+
+/** Widths of the web's lines, once to most, px. */
+export const WEB_WIDTHS = [5, 6, 7.5, 9];
+
+/** The figures a review's picture carries, distance first. */
+export function reviewFigures({ figures: f }: ReviewData): Value[] {
+	if (!f.drives) return [];
+	return [
+		{ value: fmtKm(f.distanceM / 1000), unit: 'km', label: 'Distance' },
+		{ value: String(f.drives), unit: '', label: f.drives === 1 ? 'Drive' : 'Drives' },
+		{ value: fmtDuration(f.drivingS), unit: '', label: 'At the wheel' },
+		{ value: String(f.daysDriven), unit: '', label: 'Days driven' }
+	];
+}
+
+/** The period's days inside `box`: a strip for a month, weeks in columns for a year. */
+function calendarOf(data: ReviewData, box: Box): NonNullable<PictureModel['calendar']> {
+	const year = parseReviewPeriod(data.period)?.kind === 'year';
+	const all = daysBetween(data.from, dayAfter(data.to));
+	const driven = new Map(data.days.map(([day, m, first]) => [day, first ? m : null]));
+	const max = Math.max(1, ...data.days.map((d) => d[1]));
+	const lead = year ? weekday(all[0]) : 0;
+	const cols = year ? Math.ceil((lead + all.length) / 7) : all.length;
+	const rows = year ? 7 : 1;
+	const step = Math.min(box.w / cols, box.h / rows);
+	const x0 = box.x + (box.w - cols * step) / 2;
+	const y0 = box.y + (box.h - rows * step) / 2;
+	const side = step * 0.82;
+	return all.map((day, i) => {
+		const m = driven.get(day);
+		const col = year ? Math.floor((lead + i) / 7) : i;
+		const row = year ? (lead + i) % 7 : 0;
+		const at = { x: x0 + col * step, y: y0 + row * step, w: side, h: side };
+		// A day without data stays empty.
+		return m === undefined ? at : { ...at, t: m === null ? null : m / max };
+	});
+}
+
+/** A month or a year as a picture, through the same layouts and drawing as a drive. */
+export function buildReview(
+	{ data, ways, bounds }: ReviewPicture,
+	choices: Pick<PictureChoices, 'format' | 'ground' | 'deviceName' | 'placeNames'>,
+	names: { device?: string | null; places?: string | null } = {}
+): PictureModel {
+	const period = parseReviewPeriod(data.period)!;
+	const title = periodTitle(period);
+	const sub = data.running
+		? `so far, to ${new Date(`${data.today}T12:00:00Z`).toLocaleDateString(undefined, { day: 'numeric', month: 'long', timeZone: 'UTC' })}`
+		: 'in review';
+	const values = reviewFigures(data);
+	const words: Words = {
+		day: title,
+		sub,
+		line: data.running ? `${title} · so far` : title,
+		device: (choices.deviceName && names.device) || null,
+		places: choices.placeNames && names.places ? [names.places] : null,
+		coords: null
+	};
+	const corners = bounds?.map(([lng, lat]) => ({ lng, lat, ts: 0, speed: 0, way: 0 }));
+	const plane = project(corners ? [corners] : []);
+	const layout = LAYOUTS[choices.format](corners ? plane.aspect : 1, values.length, words);
+	const pad = 30;
+	const fitted = corners
+		? fit(plane, {
+				x: layout.track.x + pad,
+				y: layout.track.y + pad,
+				w: layout.track.w - 2 * pad,
+				h: layout.track.h - 2 * pad
+			})
+		: null;
+	const web =
+		bounds && fitted
+			? countWays(ways, cellFor(bounds)).map((level) =>
+					level.map((way) =>
+						way.map(([lng, lat]) => fitted.at(mercator(lat, lng)) as { x: number; y: number })
+					)
+				)
+			: [];
+	return {
+		format: choices.format,
+		ground: choices.ground,
+		width: 1080,
+		height: layout.height,
+		lineWidth: WEB_WIDTHS[0],
+		runs: [],
+		start: null,
+		end: null,
+		stops: [],
+		ribbon: null,
+		captions: layout.captions,
+		figures: values.map((v, i) => ({ ...v, ...layout.figures[i], hero: i === 0 })),
+		mark: layout.mark,
+		view: choices.format === 'sticker' ? null : (fitted?.view(1080, layout.height) ?? null),
+		credit: spot(1064, layout.height - 14, 22, 'right'),
+		web,
+		calendar: layout.ribbon ? calendarOf(data, layout.ribbon) : undefined,
+		// The column of figures beside a tall track is not to be drawn over.
+		clip: {
+			x: 0,
+			y: layout.track.y - 10,
+			w: layout.figures.some((f) => f.align === 'right') ? layout.track.x + layout.track.w : 1080,
+			h: layout.track.h + 20
+		}
 	};
 }

@@ -127,7 +127,7 @@ describe('DrivePictureSheet', () => {
 
 	it('hides start and end unless told otherwise, and remembers the choices', async () => {
 		const off = { deviceName: false, placeNames: false, coordinates: false, map: false };
-		expect(loadChoices()).toEqual({ format: 'story', ground: 'night', hideEnds: true, ...off });
+		expect(loadChoices()).toEqual({ format: 'story', ground: 'night', hideEnds: true, hideUsual: true, ...off });
 		const { getByRole } = await open();
 		await fireEvent.click(getByRole('checkbox', { name: 'Hide start and end' }));
 		await fireEvent.click(getByRole('button', { name: 'Sticker' }));
@@ -136,6 +136,7 @@ describe('DrivePictureSheet', () => {
 			format: 'sticker',
 			ground: 'night',
 			hideEnds: false,
+			hideUsual: true,
 			...off,
 			coordinates: true
 		});

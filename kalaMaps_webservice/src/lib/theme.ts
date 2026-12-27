@@ -20,6 +20,9 @@ function resolvedMode(system: MediaQueryList): 'dark' | 'bright' {
 	return t === 'bright' ? 'bright' : 'dark';
 }
 
+/** The mode the page shows at the moment; read it again when themeVersion counts up. */
+export const themeMode = () => resolvedMode(window.matchMedia(SYSTEM_DARK));
+
 let version = 0;
 
 /** Counts up each time the resolved mode (dark or bright) changes. */

@@ -50,6 +50,17 @@ export function quietStyle(
 	};
 }
 
+/** The quiet style of a ground, as the picture and the review's map draw it. */
+export async function quietMapStyle(
+	ground: PictureGround,
+	placeNames: boolean,
+	signal: AbortSignal
+): Promise<StyleSpecification> {
+	const res = await fetch(new URL(STYLES[ground], MAP_STYLE_URL), { signal });
+	if (!res.ok) throw new Error(`map style ${res.status}`);
+	return quietStyle(await res.json(), placeNames, ground);
+}
+
 /**
  * The map as a canvas of the output size; null when it cannot be had: no answer,
  * a tile missing (a map with holes is no map), no WebGL, or given up on.
@@ -66,12 +77,10 @@ export async function renderBasemap(
 	let map: import('maplibre-gl').Map | undefined;
 	try {
 		if (signal.aborted) return null;
-		const [{ default: maplibregl }, res] = await Promise.all([
+		const [{ default: maplibregl }, style] = await Promise.all([
 			import('maplibre-gl'),
-			fetch(new URL(STYLES[req.ground], MAP_STYLE_URL), { signal: ctl.signal })
+			quietMapStyle(req.ground, req.placeNames, ctl.signal)
 		]);
-		if (!res.ok) return null;
-		const style = quietStyle(await res.json(), req.placeNames, req.ground);
 		if (ctl.signal.aborted) return null;
 
 		const width = req.width / MAP_RATIO;

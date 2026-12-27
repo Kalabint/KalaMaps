@@ -25,6 +25,7 @@ says what comes next; these say how and why.
 - [LOD tier ladder](lod-tier-ladder.html): `km_tiers` keyed by `log2(distance_m)`, one tier per zoom, what inserting a tier costs, why a tier row must hold rows
 - [Path prediction](path-prediction.html): `/predict-path` reads the way ahead off earlier drives through the spot, with a share for each way, and walks the `km_h3_agg` flow field only where nobody drove: the measured comparison, matching, shares, limits of the read; the walk's fixed-distance steps, mode scoring, dwell-speed gate, tile cache
 - [Drive picture](drive-picture.html): the shareable picture of one drive: drawn in the browser, what it carries, where the line breaks
+- [Review](review.html): a month or a year of one device: which figures, what the period before must cover, month-wise reads, counted ways, what its picture hides
 - [Traffic flow](traffic-flow.html): the Traffic map's moving streams: what counts as traffic, the walk over the direction modes, particles drawn without per-frame work
 - [Track direction](track-direction.html): the chevrons and end marks of a drawn drive: spacing, stability under pans and patches, where there are none
 

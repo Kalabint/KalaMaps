@@ -1,5 +1,6 @@
 <!--
-  A drive as a picture to send (openPicture): a large preview, format, ground and
+  A drive (openPicture) or a review of a month or year (openReviewPicture) as a
+  picture to send: a large preview, format, ground and
   switches for what it carries, then Share and Save. Drawn here on a canvas at output
   size and only scaled for the preview. Only "Place names" and "Map" ask another
   server (lib/picture/places, basemap). A modal
@@ -11,23 +12,48 @@
 	import { untrack } from 'svelte';
 	import { fetchDriveTrack } from '$lib/utils/tripReplayApi';
 	import { tripHref } from '$lib/utils/urlState';
-	import { FORMATS, GROUNDS, SWITCHES, loadChoices, saveChoices } from '$lib/picture/choices';
+	import {
+		FORMATS,
+		GROUNDS,
+		REVIEW_SWITCHES,
+		SWITCHES,
+		loadChoices,
+		saveChoices
+	} from '$lib/picture/choices';
 	import { drawPicture, pictureInk } from '$lib/picture/draw';
-	import { buildPicture, type PictureChoices, type PictureStats } from '$lib/picture/model';
+	import {
+		buildPicture,
+		buildReview,
+		type PictureChoices,
+		type PictureStats
+	} from '$lib/picture/model';
 	import { renderBasemap, type BasemapRequest } from '$lib/picture/basemap';
-	import { pictureDrive, type PictureDrive } from '$lib/picture/open';
+	import { pictureDrive, type PictureDrive, type PictureReview } from '$lib/picture/open';
+	import {
+		MOSTLY_TRIM,
+		boundsOf,
+		hidePlaces,
+		namedSpots,
+		reachesFurther
+	} from '$lib/picture/reviewTrack';
 	import { lookupPlaces } from '$lib/picture/places';
-	import { canShareFile, pictureFileName, saveFile, shareFile } from '$lib/picture/share';
+	import {
+		canShareFile,
+		pictureFileName,
+		reviewFileName,
+		saveFile,
+		shareFile
+	} from '$lib/picture/share';
 	import { pictureEnds, type PicturePoint } from '$lib/picture/track';
 
-	interface Loaded {
-		drive: PictureDrive;
-		points: PicturePoint[];
-		stats: PictureStats | null;
+	type Loaded = {
 		logo: HTMLImageElement | null;
 		/** As the device lists name it; null when it cannot be read. */
 		device: string | null;
-	}
+	} & (
+		| { drive: PictureDrive; points: PicturePoint[]; stats: PictureStats | null; review?: never }
+		| { review: PictureReview }
+	);
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let canvas: HTMLCanvasElement | undefined = $state();
@@ -40,7 +66,7 @@
 	/** Whether the history holds the entry this sheet pushed. */
 	let entry = false;
 
-	const drive = $derived($pictureDrive);
+	const subject = $derived($pictureDrive);
 	const shareable = $derived(!!file && canShareFile(file));
 
 	async function loadLogo(): Promise<HTMLImageElement | null> {
@@ -54,7 +80,10 @@
 		}
 	}
 
-	async function deviceName(d: PictureDrive, signal: AbortSignal): Promise<string | null> {
+	async function deviceName(
+		d: { serverId: string; deviceId: number },
+		signal: AbortSignal
+	): Promise<string | null> {
 		try {
 			const res = await fetch('/api/devices', { signal });
 			const list: { serverId: string; id: number; name?: string }[] = res.ok
@@ -66,8 +95,18 @@
 		}
 	}
 
-	async function load(d: PictureDrive, signal: AbortSignal): Promise<void> {
+	async function load(d: PictureDrive | PictureReview, signal: AbortSignal): Promise<void> {
 		try {
+			if ('review' in d) {
+				// The page has read everything already.
+				const [logo, device] = await Promise.all([
+					loadLogo(),
+					deviceName(d, signal),
+					document.fonts?.ready
+				]);
+				if (!signal.aborted) loaded = { review: d, logo, device };
+				return;
+			}
 			const [track, res, logo, device] = await Promise.all([
 				fetchDriveTrack(d.deviceId, d.serverId, d.from, d.to, signal),
 				fetch(tripHref('/api/drives/stats', d), { signal, cache: 'no-store' }),
@@ -84,7 +123,7 @@
 	}
 
 	$effect(() => {
-		const d = drive;
+		const d = subject;
 		if (!dialog) return;
 		if (!d) {
 			if (dialog.open) dialog.close();
@@ -113,7 +152,26 @@
 	// end". An answer counts only for the ends it was asked for.
 	const hidden = $derived(choices.hideEnds);
 	const wantPlaces = $derived(choices.placeNames);
-	const ends = $derived(loaded ? pictureEnds(loaded.points, hidden) : null);
+	/** A review's ways as they are drawn, and what the line art is fitted to. */
+	const review = $derived.by(() => {
+		const r = loaded?.review;
+		if (!r) return null;
+		const ways = choices.hideUsual ? hidePlaces(r.ways, r.review.places) : r.ways;
+		const everywhere = boundsOf(ways);
+		const mostly = boundsOf(ways, MOSTLY_TRIM);
+		const further = !!mostly && !!everywhere && reachesFurther(mostly, everywhere);
+		const bounds = r.all || !further ? everywhere : mostly;
+		return { data: r.review, ways, bounds };
+	});
+	const ends = $derived(
+		!loaded
+			? null
+			: review
+				? namedSpots(review.ways, review.data.places[0])
+				: !loaded.review
+					? pictureEnds(loaded.points, hidden)
+					: null
+	);
 	const endsKey = $derived(JSON.stringify(ends));
 	let found = $state.raw<{ key: string; names: [string, string] | null } | null>(null);
 	const answered = $derived(found?.key === endsKey ? found : null);
@@ -121,6 +179,15 @@
 	const model = $derived.by(() => {
 		if (!loaded) return null;
 		const places = choices.placeNames ? (answered?.names ?? null) : null;
+		if (review) {
+			const said = places
+				? places[0] === places[1]
+					? `Around ${places[0]}`
+					: `From ${places[0]} as far as ${places[1]}`
+				: null;
+			return buildReview(review, choices, { device: loaded.device, places: said });
+		}
+		if (loaded.review) return null;
 		const names = { device: loaded.device, places };
 		return buildPicture(loaded.points, loaded.stats, loaded.drive.from, choices, names);
 	});
@@ -187,6 +254,7 @@
 		const places = c.placeNames ? (answered?.names ?? null) : null;
 		const map = drawnMap?.image ?? null;
 		const wait = looking || mapping;
+		const period = review?.data.period;
 		if (!l || !m || !canvas) return;
 		canvas.width = m.width;
 		canvas.height = m.height;
@@ -194,7 +262,7 @@
 		if (!ctx) return;
 		const family = getComputedStyle(document.body).fontFamily;
 		drawPicture(ctx, m, pictureInk(m), family, l.logo, map);
-		empty = !m.runs.length;
+		empty = m.web ? !m.figures.length : !m.runs.length;
 		file = null;
 		// Not to be saved while a line or the map is still on its way.
 		if (empty || wait) return;
@@ -202,9 +270,13 @@
 		let stale = false;
 		canvas.toBlob((blob) => {
 			if (blob && !stale)
-				file = new File([blob], pictureFileName(l.drive.from, c.format, named), {
-					type: 'image/png'
-				});
+				file = new File(
+					[blob],
+					l.review
+						? reviewFileName(period!, c.format, named)
+						: pictureFileName(l.drive.from, c.format, named),
+					{ type: 'image/png' }
+				);
 		}, 'image/png');
 		return () => (stale = true);
 	});
@@ -247,7 +319,7 @@
 		if (e.target === dialog) close();
 	}}
 >
-	{#if drive}
+	{#if subject}
 		<div class="sheet">
 			<header>
 				<h4 id="km-picture-title">Picture</h4>
@@ -268,7 +340,7 @@
 				{:else if !loaded}
 					<p>Loading…</p>
 				{:else if empty}
-					<p>This drive has no track to draw.</p>
+					<p>{review ? 'No drives to draw.' : 'This drive has no track to draw.'}</p>
 				{/if}
 				<!-- Over the preview's foot, so it never moves the choices. -->
 				<p class="note" role="status" hidden={!note}>{note}</p>
@@ -296,8 +368,8 @@
 					{/each}
 				</div>
 				<div class="switches">
-					{#each SWITCHES as [key, label] (key)}
-						<label>
+					{#each subject && 'review' in subject ? REVIEW_SWITCHES : SWITCHES as [key, label] (key)}
+						<label class:wide={key === 'hideUsual'}>
 							<input
 								type="checkbox"
 								checked={choices[key] && !(key === 'map' && choices.format === 'sticker')}
@@ -437,6 +509,9 @@
 		min-height: 38px;
 		font-size: 13px;
 		cursor: pointer;
+	}
+	label.wide {
+		grid-column: 1 / -1;
 	}
 	label:has(:disabled) {
 		color: var(--km-text-5);

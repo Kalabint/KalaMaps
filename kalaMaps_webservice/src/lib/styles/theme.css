@@ -308,6 +308,17 @@
 	/* The preview's checks behind a sticker, which do follow the mode. */
 	--km-picture-check: light-dark(#ffffff, #3a3a3a);
 	--km-picture-check-2: light-dark(#d4d8de, #2a2a2a);
+	/* A review's ways, once to most often, and the ink on a calendar's Turbo days. */
+	--km-pic-night-web-1: #b0622a;
+	--km-pic-night-web-2: #ee8f2a;
+	--km-pic-night-web-3: #ffc552;
+	--km-pic-night-web-4: #fff3d2;
+	--km-pic-day-web-1: #e8843c;
+	--km-pic-day-web-2: #d0500f;
+	--km-pic-day-web-3: #a0220a;
+	--km-pic-day-web-4: #74041c;
+	--km-day-ink-light: #ffffff;
+	--km-day-ink-dark: #111418;
 	--km-pic-night-ground: #161616;
 	--km-pic-night-lift: #2a2a2a;
 	--km-pic-night-text: #ffffff;

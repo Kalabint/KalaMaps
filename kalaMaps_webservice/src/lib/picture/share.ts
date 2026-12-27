@@ -15,6 +15,16 @@ export function pictureFileName(from: number, format: PictureFormat, names: stri
 	return `kalamaps-drive-${parts.join('-')}.png`;
 }
 
+/** The period, the names that are on the picture, the format. */
+export function reviewFileName(
+	period: string,
+	format: PictureFormat,
+	names: string[] = []
+): string {
+	const parts = [period, ...names.map(safe).filter(Boolean), format];
+	return `kalamaps-review-${parts.join('-')}.png`;
+}
+
 export function canShareFile(file: File): boolean {
 	return typeof navigator.share === 'function' && !!navigator.canShare?.({ files: [file] });
 }

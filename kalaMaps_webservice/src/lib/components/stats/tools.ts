@@ -27,6 +27,12 @@ export const STATS_TOOLS: StatsTool[] = [
 		desc: 'Every trip, picked on a timeline'
 	},
 	{
+		href: '/statistics/review',
+		icon: 'calendar_month',
+		name: 'Review',
+		desc: 'A month or a year on the road'
+	},
+	{
 		href: '/statistics/route-analysis',
 		icon: 'route',
 		name: 'Route analysis',
