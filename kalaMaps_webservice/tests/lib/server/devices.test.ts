@@ -82,11 +82,18 @@ describe('getUserDeviceRefs (allow MINUS block)', () => {
 	});
 });
 
+// One number on two servers, and one device of the number 99.
+const TWO = [
+	{ serverId: 'north', deviceId: 1 },
+	{ serverId: 'south', deviceId: 1 }
+];
+const ONE = { serverId: 'north', deviceId: 99 };
+
 describe('setUserDevices (replace the ALLOW set, preserve blocks)', () => {
 	it('first issues a DELETE scoped to kind=allow (never wipes blocks)', async () => {
 		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
 
-		await setUserDevices(7, [1, 2]);
+		await setUserDevices(7, TWO);
 
 		const deleteSql = sqlOf(0);
 		expect(deleteSql).toContain('DELETE FROM km_device_access');
@@ -97,21 +104,22 @@ describe('setUserDevices (replace the ALLOW set, preserve blocks)', () => {
 		expect(paramsOf(0)).toEqual([7]);
 	});
 
-	it('then INSERTs allow rows for a non-empty id list', async () => {
+	it('then INSERTs allow rows for a non-empty list', async () => {
 		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
 
-		await setUserDevices(7, [1, 2]);
+		await setUserDevices(7, TWO);
 		expect(kmQueryMock).toHaveBeenCalledTimes(2);
 
 		const insertSql = sqlOf(1);
 		expect(insertSql).toContain('INSERT INTO km_device_access');
 		expect(insertSql).toContain("'allow'");
-		expect(paramsOf(1)).toEqual([7, [1, 2]]);
+		expect(insertSql).toContain('(d.server_id, d.device_id) IN');
+		expect(paramsOf(1)).toEqual([7, ['north', 'south'], [1, 1]]);
 		// after the write: share links of a device taken away end here
 		expect(endShares.mock.calls).toEqual([[7]]);
 	});
 
-	it('issues only the DELETE when the id list is empty', async () => {
+	it('issues only the DELETE when the list is empty', async () => {
 		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
 
 		await setUserDevices(7, []);
@@ -124,20 +132,20 @@ describe('setUserDeviceBlock (per-user deny override)', () => {
 	it('blocked=true INSERTs a block row', async () => {
 		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
 
-		await setUserDeviceBlock(7, 99, true);
+		await setUserDeviceBlock(7, ONE, true);
 		expect(kmQueryMock).toHaveBeenCalledTimes(1);
 
 		const sql = sqlOf(0);
 		expect(sql).toContain('INSERT INTO km_device_access');
 		expect(sql).toContain("'block'");
-		expect(paramsOf(0)).toEqual([7, 99]);
+		expect(paramsOf(0)).toEqual([7, 'north', 99]);
 		expect(endShares.mock.calls).toEqual([[7]]);
 	});
 
 	it('blocked=false DELETEs the block row, scoped to kind=block', async () => {
 		kmQueryMock.mockResolvedValue({ rowCount: 0, rows: [] } as never);
 
-		await setUserDeviceBlock(7, 99, false);
+		await setUserDeviceBlock(7, ONE, false);
 		expect(kmQueryMock).toHaveBeenCalledTimes(1);
 
 		const sql = sqlOf(0);
@@ -145,7 +153,7 @@ describe('setUserDeviceBlock (per-user deny override)', () => {
 		expect(sql).toContain("kind = 'block'");
 		// Clearing a block must not touch the allow grant.
 		expect(sql).not.toContain("kind = 'allow'");
-		expect(paramsOf(0)).toEqual([7, 99]);
+		expect(paramsOf(0)).toEqual([7, 'north', 99]);
 	});
 });
 

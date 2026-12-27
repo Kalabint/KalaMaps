@@ -138,7 +138,9 @@ Authorisation is **rights-based, never path-based**, no admin URL namespace;
 each endpoint enforces its requirement in code via `security/permissions.ts`
 (`authorizeDevices` / `requireDeviceAccess` / `requireAdmin`, plain functions,
 no service class). The isolation unit is the **device**;
-`km_device_access` is the sole source of "who sees what".
+`km_device_access` is the sole source of "who sees what". A grant, a block and every
+filter built from them name the pair (server, number), never the number alone: the
+same number on two servers is two devices.
 
 | Path                                     | Enforcement                                                                                                                                |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
