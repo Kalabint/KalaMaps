@@ -152,6 +152,7 @@
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
 	import { pointRoutePath, type TrackPoint } from '$lib/stores/pointRoute';
+	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { browser } from '$app/environment';
 	import {
 		followDevice,
@@ -605,6 +606,11 @@
 		trackDevices ? new Set(trackDevices.map(deviceRefKey)) : $selectedDeviceKeys
 	);
 	let drawnPointRoute = $derived(pointRouteLine ?? $pointRoutePath);
+	// Apart from allLayers, which live fixes rebuild: the trip's chevrons and its line
+	// are built again only when the trip is.
+	let pointRouteSegments = $derived(
+		drawnPointRoute.length > 1 ? buildTrackSegments(drawnPointRoute) : []
+	);
 	const forecastSegments = (hops: PathHop[]) =>
 		hops.map((h, idx) => ({ idx, path: h.path, speed: h.speed_kmh, share: h.share }));
 	// The prediction is held while the car stays on it (future_path.js); it is
@@ -637,11 +643,19 @@
 				})
 			: []),
 		...(g.pointRoute && drawnPointRoute.length > 1
-			? trackLineLayers({
-					idPrefix: 'point-route',
-					casingPath: drawnPointRoute.map((pt) => [pt.lng, pt.lat]),
-					segments: buildTrackSegments(drawnPointRoute)
-				})
+			? [
+					...trackLineLayers({
+						idPrefix: 'point-route',
+						casingPath: drawnPointRoute.map((pt) => [pt.lng, pt.lat]),
+						segments: pointRouteSegments
+					}),
+					chevronConfig('point-route-chevrons', {
+						data: pointRouteSegments,
+						positions: drawnPointRoute,
+						// A page's refined copy (pointRouteLine) keeps the loaded trip's chevrons.
+						base: $pointRoutePath
+					})
+				]
 			: []),
 		...layerConfigs,
 		// Last: deck draws in array order, and the live trail goes over every other layer.
