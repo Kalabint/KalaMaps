@@ -18,6 +18,8 @@ export type LegendSpec = {
 	gradient: string;
 	minLabel: string;
 	maxLabel: string;
+	/** One short line under the scale, on the map. */
+	note?: string;
 	/** Shown as the tooltip. */
 	hint?: string;
 	/** Stack position, lowest first; ties keep the order they were added in. */

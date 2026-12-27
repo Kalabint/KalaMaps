@@ -17,6 +17,7 @@ nav_order: 9
 - Worker adoption of the control-plane DB face (`km_workers`/`km_jobs`:
   heartbeats, job claim, settings snapshot)
 - Traffic map, the H3 cell statistics tool (speed, direction, density)
+- Traffic-map Flow view, moving streams per direction at the usual speed
 - Traffic-map cell inspector, tap-to-pin card with a windrose from
   `km_h3_agg_by_dir`
 - Route analysis, speed and clock-face timing folded along an OSRM route
@@ -48,5 +49,4 @@ nav_order: 9
 
 ## Planned
 
-- Flow-direction layer, nullschool-style particle advection per direction bin
 - Mobility analysis, a side branch, not wired into the main stack

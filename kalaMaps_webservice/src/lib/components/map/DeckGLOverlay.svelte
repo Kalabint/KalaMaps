@@ -236,7 +236,11 @@
 				return new PathLayer({ ...commonProps, ...config, ...pickOverride });
 
 			case 'TripsLayer':
-				return new TripsLayer({ ...commonProps, ...config, ...pickOverride });
+				return new (config.layerClass ?? TripsLayer)({
+					...commonProps,
+					...config,
+					...pickOverride
+				});
 
 			// TileLayer wrapping H3HexagonLayer — server returns [{h3_index, n, p50, mean_speed}] JSON,
 			// DeckGL computes hex boundaries client-side (no PostGIS geometry needed).

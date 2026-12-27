@@ -51,7 +51,10 @@
 		 * on and taken off when it is not. Null while there is nothing to read the
 		 * scale against; a changing one just returns a new spec.
 		 */
-		legend?: Pick<LegendSpec, 'measure' | 'gradient' | 'minLabel' | 'maxLabel' | 'hint'> | null;
+		legend?: Pick<
+			LegendSpec,
+			'measure' | 'gradient' | 'minLabel' | 'maxLabel' | 'note' | 'hint'
+		> | null;
 		/** Drawn over the map while it is on: cards. */
 		overlay?: Snippet;
 	};
