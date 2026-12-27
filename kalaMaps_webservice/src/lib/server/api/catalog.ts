@@ -246,7 +246,7 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				'The period before as figures, to the same day and time while running; null unless recorded whole',
 			days: '[day, metres, first drive or null] per day with data',
 			hours: 'weekday and weekend: days, and seconds moving per local hour',
-			places: '[lon, lat] where drives start and end most often',
+			usualPlace: '[lon, lat] where drives start and end most often; null without drives',
 			stays: {
 				at: '[lon, lat] where the device stood between drives',
 				arrived: 'Epoch ms; null: no drive on record ends here',

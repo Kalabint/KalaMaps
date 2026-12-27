@@ -55,8 +55,8 @@ export interface ReviewData {
 	/** Every day with data: [day, metres driven, first drive of the day or null]. */
 	days: [string, number, ReviewDrive | null][];
 	hours: { weekday: ReviewHours; weekend: ReviewHours };
-	/** Where drives start and end most often, [lon, lat], the most frequent first. */
-	places: [number, number][];
+	/** Where drives start and end most often, [lon, lat]; null without drives. */
+	usualPlace: [number, number] | null;
 	/** Where the device stood between drives, oldest first (stays.ts). */
 	stays: Stay[];
 }

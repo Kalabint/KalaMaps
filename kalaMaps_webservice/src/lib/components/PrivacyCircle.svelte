@@ -64,17 +64,17 @@
 	<p class="hint">Its edge can be made out, so don't centre it on your door.</p>
 	<div class="actions">
 		<button type="button" class="btn btn-run" onclick={() => void store(draft)}>Save</button>
-		<button type="button" class="btn" onclick={() => (draft = null)}>Cancel</button>
+		<button type="button" class="btn btn-ghost" onclick={() => (draft = null)}>Cancel</button>
 	</div>
 {:else if circle}
 	<div class="actions">
 		<span>Radius {circle.radiusM} m</span>
-		<button type="button" class="btn" onclick={edit}>Change</button>
-		<button type="button" class="btn" onclick={() => void store(null)}>Remove</button>
+		<button type="button" onclick={edit}>Change</button>
+		<button type="button" class="del" onclick={() => void store(null)}>Remove</button>
 	</div>
 {:else}
 	<div class="actions">
-		<button type="button" class="btn" onclick={edit}>Set</button>
+		<button type="button" onclick={edit}>Set</button>
 	</div>
 {/if}
 
@@ -106,5 +106,20 @@
 		flex-wrap: wrap;
 		gap: 8px;
 		font-size: 13px;
+	}
+	/* The frame of the Places list's buttons, right above. */
+	.actions button:not(.btn) {
+		min-height: 32px;
+		padding: 2px 10px;
+		background: none;
+		border: 1px solid var(--km-line-soft);
+		border-radius: 6px;
+		color: var(--km-text);
+		font: inherit;
+		font-size: 12px;
+		cursor: pointer;
+	}
+	.actions button.del {
+		color: var(--km-danger);
 	}
 </style>

@@ -203,15 +203,15 @@
 	/** The spots the own names are looked up at: those of the whole track. */
 	function wholeSpots(l: Loaded): ReturnType<typeof namedSpots> {
 		if (!l.review) return pictureEnds(l.points);
-		const usual = l.review.review.places[0];
+		const usual = l.review.review.usualPlace;
 		const spots = namedSpots(l.review.ways, usual);
-		return spots && [{ lat: usual[1], lng: usual[0] }, spots[1]];
+		return spots && [{ lat: usual![1], lng: usual![0] }, spots[1]];
 	}
 	const ends = $derived(
 		!loaded
 			? null
 			: review
-				? namedSpots(review.ways, review.data.places[0])
+				? namedSpots(review.ways, review.data.usualPlace)
 				: !loaded.review
 					? pictureEnds(loaded.points, around)
 					: null

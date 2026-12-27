@@ -220,7 +220,7 @@ describe('DrivePictureSheet', () => {
 				running: false,
 				figures,
 				days: [],
-				places: [[8, 47]]
+				usualPlace: [8, 47]
 			} as unknown as ReviewData,
 			ways: [
 				[
