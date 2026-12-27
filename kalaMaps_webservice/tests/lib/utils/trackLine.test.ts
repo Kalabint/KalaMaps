@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { drivenLineLayers, drivenSegments, predictionLayers, CASING_COLOR_DARK_MAP, onDarkMap, trackLineLayers } from '$lib/utils/trackLine';
+import { drivenLineLayers, drivenSegments, predictionLayers, CASING_COLOR_DARK_MAP, onDarkMap, trackLineLayers, EDGE_COLOR_DARK_MAP } from '$lib/utils/trackLine';
 import { COORD_STEP_M, haversineM } from '$lib/utils/flybyCorridor';
 import { speedColorKmh } from '$lib/utils/colormap';
 
@@ -141,8 +141,76 @@ describe('casing on the dark map', () => {
 			],
 			segments: []
 		});
-		expect(onDarkMap(casing).getColor).toEqual(CASING_COLOR_DARK_MAP);
-		expect(onDarkMap(core)).toBe(core);
+		expect(onDarkMap(casing)[0].getColor).toEqual(CASING_COLOR_DARK_MAP);
+		expect(onDarkMap(core)[0]).toBe(core);
 		expect(casing.getColor).not.toEqual(CASING_COLOR_DARK_MAP);
+	});
+});
+
+describe('onDarkMap', () => {
+	it("greys a forecast's casing and keeps each vertex's strength", () => {
+		const hops = [
+			{ idx: 0, path: [[7.4, 47.19], [7.401, 47.19]], speed: 0, share: 1 },
+			{ idx: 1, path: [[7.401, 47.19], [7.402, 47.19]], speed: 200, share: 0.2 }
+		];
+		const [casing, core] = predictionLayers('p', hops);
+		const [dark] = onDarkMap(casing);
+		const bright = casing.getColor(casing.data[0]);
+		expect(dark.getColor(dark.data[0])).toEqual(
+			bright.map((c: number[]) => [...EDGE_COLOR_DARK_MAP, c[3]])
+		);
+		expect(onDarkMap(core)).toEqual([core]);
+	});
+
+	const driven = { idx: 0, speed: 0 };
+	const ahead = { idx: 1, speed: 0 };
+	const line = (darkEdge: unknown) => ({
+		id: 'route',
+		type: 'PathLayer',
+		darkEdge,
+		props: {
+			getColor: (d: { idx: number }) => [48, 18, 59, d.idx ? 50 : 180],
+			getWidth: 3,
+			widthMinPixels: 2,
+			widthMaxPixels: 24
+		},
+		updateTriggers: { getColor: [7, 200] }
+	});
+
+	it('lays an edge under a bare line, what is ahead fainter in both', () => {
+		const [edge, core] = onDarkMap(line((d: { idx: number }) => d.idx >= 1));
+		expect([edge.id, core.id, edge.pickable]).toEqual(['route-edge', 'route', false]);
+		expect(edge.props.widthMinPixels).toBeGreaterThan(core.props.widthMinPixels);
+		expect(edge.props.getWidth).toBeGreaterThan(core.props.getWidth);
+		// The hue stays the speed's.
+		expect(core.props.getColor(driven)).toEqual([48, 18, 59, 255]);
+		expect(core.props.getColor(ahead).slice(0, 3)).toEqual([48, 18, 59]);
+		expect(core.props.getColor(ahead)[3]).toBeLessThan(200);
+		expect(edge.props.getColor(driven)).toEqual(EDGE_COLOR_DARK_MAP);
+		expect(edge.props.getColor(ahead)[0]).toBeLessThan(EDGE_COLOR_DARK_MAP[0]);
+		// Flat: deck compares a trigger's entries one by one.
+		expect(core.updateTriggers.getColor).toEqual([7, 200, 'dark-map']);
+		expect(edge.updateTriggers.getColor).toEqual([7, 200, 'dark-map']);
+	});
+
+	it('takes a line with no part ahead as driven', () => {
+		const [edge, core] = onDarkMap(line(true));
+		expect(edge.props.getColor(ahead)).toEqual(EDGE_COLOR_DARK_MAP);
+		expect(core.props.getColor(ahead)[3]).toBe(255);
+	});
+
+	it('rims a point cloud in its one layer, the points that much wider', () => {
+		const cloud = {
+			id: 'cloud',
+			darkRim: true,
+			extensions: [],
+			props: { pointRadiusMinPixels: 2 }
+		};
+		const drawn = onDarkMap(cloud);
+		expect(drawn).toHaveLength(1);
+		expect(drawn[0].props.pointRadiusMinPixels).toBe(3);
+		expect(drawn[0].depthTest).toBe(true);
+		expect(drawn[0].extensions).toHaveLength(1);
+		expect(onDarkMap({ ...cloud, darkRim: false })[0].props).toBe(cloud.props);
 	});
 });

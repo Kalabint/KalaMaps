@@ -8,6 +8,7 @@
 	import { untrack } from 'svelte';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import type maplibregl from 'maplibre-gl';
+	import TellMe from '$lib/components/TellMe.svelte';
 	import { createKalaMap } from '$lib/utils/mapInit';
 	import { placeSheet, removePlace, savePlace } from '$lib/stores/places';
 	import {
@@ -227,6 +228,9 @@
 					<span class="material-icons">close</span>
 				</button>
 			</header>
+			<!-- First: on a phone it is in reach without scrolling, and a place opened for
+			     a message needs one tap. -->
+			{#if edited}<TellMe placeId={edited.id} />{/if}
 			<input
 				type="text"
 				class="name"

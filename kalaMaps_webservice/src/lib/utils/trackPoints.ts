@@ -108,9 +108,11 @@ export function buildTrackPointsConfig(opts: {
 	keys: Set<string>;
 	visible: boolean;
 	color?: TrackColor;
+	/** A grey rim round the cloud on the dark map (pointRim.ts). */
+	rim?: boolean;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 }): any {
-	const { url, keys, visible, color = 'speed' } = opts;
+	const { url, keys, visible, color = 'speed', rim = false } = opts;
 	// Deck calls each accessor once per point; selection and device colour are
 	// per device, so they are computed once per (server_id, deviceid) here.
 	const devices = new Map<string | undefined, Map<number | undefined, DeviceStyle>>();
@@ -138,6 +140,7 @@ export function buildTrackPointsConfig(opts: {
 		layerClass: FadeMVTLayer,
 		// The points lie on each other: DeckGLOverlay fades the layer on stackedAlpha.
 		stacked: true,
+		darkRim: rim,
 		visible: visible && !!url,
 		props: {
 			data: url,
