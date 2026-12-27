@@ -1104,15 +1104,17 @@
 		}
 		.dtable thead tr {
 			display: flex;
-			justify-content: flex-end;
 			background: var(--km-surface-sunk);
 		}
 		.dtable thead th:not(:last-child),
 		.dtable thead .gdef {
 			display: none;
 		}
+		/* The one head left spans the row, so its line runs across. */
 		.dtable thead th {
+			flex: 1;
 			display: flex;
+			justify-content: flex-end;
 			align-items: center;
 			gap: 0.4rem;
 		}

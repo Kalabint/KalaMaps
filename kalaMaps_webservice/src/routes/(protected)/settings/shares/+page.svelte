@@ -1021,14 +1021,6 @@
 		font-style: normal;
 		color: var(--km-text-muted);
 	}
-	.window-edit input {
-		padding: 0.2rem 0.3rem;
-		font-size: 0.72rem;
-		border: 1px solid var(--km-border);
-		border-radius: 6px;
-		color: var(--km-text-strong);
-		background: var(--km-surface-sunk);
-	}
 	.window-actions {
 		display: flex;
 		gap: 0.3rem;
