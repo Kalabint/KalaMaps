@@ -126,8 +126,22 @@ export const routeActivatedAt = writable<number | null>(null);
 // when the planner cleared the route rather than drawing one.
 export const routingError = writable<string | null>(null);
 
-// Future path prediction segments from /api/predict-path
-export const futurePathData = writable<{ path: number[][]; speed_kmh: number }[]>([]);
+/** One hop of a predicted way. `share`: of the earlier drives, how many went on over it (0 to 1). */
+export interface PathHop {
+	path: number[][];
+	speed_kmh: number;
+	share?: number;
+}
+
+// Future path prediction segments from /api/predict-path: the most likely way
+export const futurePathData = writable<PathHop[]>([]);
+
+/** What else that answer says: driven before or worked out from the statistics, and the other ways. */
+export interface PathForecast {
+	source: 'driven' | 'statistics';
+	branches: PathHop[][];
+}
+export const futurePathForecast = writable<PathForecast | null>(null);
 
 /** One /api/live-bridge fix. */
 export interface BridgeFix {

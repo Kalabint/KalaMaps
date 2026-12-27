@@ -6,6 +6,7 @@
  * /map, /trip-replay and /tripshare, so the segments and the chord gate stay
  * that module's business and only the deck config lives here.
  */
+import { PathStyleExtension } from '@deck.gl/extensions';
 import type { TrackSegment } from '$lib/utils/follow/pathClick';
 import { speedColorKmh } from '$lib/utils/colormap';
 import { decimateIdx } from '$lib/utils/flybyCorridor';
@@ -138,19 +139,67 @@ export function drivenLineLayers(
 	];
 }
 
+/** Dashes along the whole path, not begun again at every vertex. */
+const DASHES = [new PathStyleExtension({ dash: true, dashMode: 'path' })];
+
+/** A hop of a forecast; `share` of the earlier drives went on over it (0 to 1). */
+export type ForecastSegment = TrackSegment & { share?: number };
+
+/** A way few drives took is fainter, never gone. */
+const shareAlpha = (share = 1) => 0.3 + 0.7 * share;
+
+/**
+ * One forecast way: the trip line's pair, translucent, fainter where fewer drives
+ * went. Casing and core are one path each with a colour per vertex: segments laid
+ * end to end would each start their dashes afresh.
+ */
+function wayLayers(
+	id: string,
+	segments: ForecastSegment[],
+	{ width = 1, dashed = false }: { width?: number; dashed?: boolean } = {}
+) {
+	const path = [...segments.map((s) => s.path[0]), segments[segments.length - 1].path[1]];
+	const faded = (color: (s: ForecastSegment) => number[]) =>
+		[...segments, segments[segments.length - 1]].map((s) => {
+			const [r, g, b, a = 255] = color(s);
+			return [r, g, b, Math.round(a * shareAlpha(s.share))];
+		});
+	const layer = (part: string, px: number, color: (s: ForecastSegment) => number[]) => ({
+		...SHARED,
+		id: `${id}-${part}`,
+		data: [{ path, colors: faded(color) }],
+		getPath: (d: { path: number[][] }) => d.path,
+		getColor: (d: { colors: number[][] }) => d.colors,
+		getWidth: px * width,
+		opacity: 0.6,
+		...(dashed ? { extensions: DASHES, dashUnits: 'pixels', getDashArray: [12, 10] } : {})
+	});
+	return [
+		layer('casing', CASING_WIDTH, () => CASING_COLOR),
+		layer('core', CORE_WIDTH, (s) => speedColorKmh(s.speed))
+	];
+}
+
 /**
  * A predicted path: the trip line in its speed colours, translucent, a forecast
  * drawn like the track it continues. `segments` are consecutive [from, to]
  * pairs. /map draws predict-path's answer through here, and so does a page that
  * holds the same prediction in its own geometry (live delta's corridor).
+ * `guess`: worked out from the statistics, no drive went this way as a whole, so
+ * the line is dashed. `branches`: other ways, thin and dashed, under the main one.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function predictionLayers(idPrefix: string, segments: TrackSegment[]): any[] {
+export function predictionLayers(
+	idPrefix: string,
+	segments: ForecastSegment[],
+	{ guess = false, branches = [] }: { guess?: boolean; branches?: ForecastSegment[][] } = {}
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+): any[] {
 	if (!segments.length) return [];
-	return trackLineLayers({
-		idPrefix,
-		casingPath: [...segments.map((s) => s.path[0]), segments[segments.length - 1].path[1]],
-		segments,
-		extra: { opacity: 0.6 }
-	});
+	return [
+		...branches.flatMap((b, i) =>
+			b.length ? wayLayers(`${idPrefix}-branch-${i}`, b, { width: 0.6, dashed: true }) : []
+		),
+		// An id of its own: deck.gl does not add the dash attributes to a layer that lives.
+		...wayLayers(guess ? `${idPrefix}-guess` : idPrefix, segments, { dashed: guess })
+	];
 }

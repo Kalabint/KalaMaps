@@ -12,18 +12,51 @@ describe('predictionLayers', () => {
 
 	it('draws the trip line in speed colours, translucent, cased along the whole path', () => {
 		const [casing, core] = predictionLayers('p', segments);
-		expect(casing.id).toBe('p-casing');
-		expect(casing.data[0].path).toEqual([
+		const whole = [
 			[7.4, 47.19],
 			[7.401, 47.19],
 			[7.402, 47.19]
+		];
+		for (const layer of [casing, core]) {
+			expect(layer.getPath(layer.data[0])).toEqual(whole);
+			expect(layer.opacity).toBe(0.6);
+			expect(layer.extensions).toBeUndefined();
+		}
+		expect([casing.id, core.id]).toEqual(['p-casing', 'p-core']);
+		// A vertex has the colour of the hop that begins there.
+		const colours = core.getColor(core.data[0]);
+		expect(colours.map((c: number[]) => c.slice(0, 3))).toEqual(
+			[30, 120, 120].map((v) => speedColorKmh(v).slice(0, 3))
+		);
+	});
+
+	it('is fainter where fewer of the earlier drives went, casing and core alike', () => {
+		const shared = [
+			{ ...segments[0], share: 1 },
+			{ ...segments[1], share: 0.2 }
+		];
+		for (const layer of predictionLayers('p', shared)) {
+			const [near, far] = layer.getColor(layer.data[0]).map((c: number[]) => c[3]);
+			expect(far).toBeLessThan(near / 2);
+			expect(far).toBeGreaterThan(0);
+		}
+	});
+
+	it('dashes a guess, and other ways thin and dashed under the main one', () => {
+		const guess = predictionLayers('p', segments, { guess: true });
+		expect(guess.every((l) => l.extensions.length === 1)).toBe(true);
+		// Dashes are added when a layer is made: a guess is another layer than a driven way.
+		expect(guess.map((l) => l.id)).not.toContain('p-core');
+
+		const layers = predictionLayers('p', segments, { branches: [segments] });
+		expect(layers.map((l) => l.id)).toEqual([
+			'p-branch-0-casing',
+			'p-branch-0-core',
+			'p-casing',
+			'p-core'
 		]);
-		expect(core.id).toBe('p-core');
-		expect(core.data).toBe(segments);
-		expect(core.getColor(segments[0])).toEqual(speedColorKmh(30));
-		expect(core.getColor(segments[1])).toEqual(speedColorKmh(120));
-		expect(casing.opacity).toBe(0.6);
-		expect(core.opacity).toBe(0.6);
+		expect(layers[1].extensions).toHaveLength(1);
+		expect(layers[1].getWidth).toBeLessThan(layers[3].getWidth);
 	});
 
 	it('draws nothing without segments', () => {
