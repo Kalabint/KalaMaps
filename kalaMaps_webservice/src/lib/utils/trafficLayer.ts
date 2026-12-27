@@ -31,7 +31,6 @@ import {
 	type ColorMode,
 	type TrafficShow
 } from '$lib/stores/h3HeatmapStore';
-import { holdDarkMap } from '$lib/theme';
 import { mountFlow, type Flow, type FlowMap, type FlowState } from '$lib/utils/flow/flowLayer';
 import { dirResolution, type CellScalars, type DirBin } from '$lib/components/stats/cellInspector';
 
@@ -457,8 +456,6 @@ export function mountTraffic(
 
 	// ── Flow ────────────────────────────────────────────────────────────────
 	let flow: Flow | null = null;
-	/** The streams are light: the map is dark under them, whatever its preference. */
-	let releaseDark: (() => void) | null = null;
 
 	/** The streams in place of the cells; the player and the inspector belong to the cells. */
 	function showFlow(f: Filters): void {
@@ -469,7 +466,6 @@ export function mountTraffic(
 			if (warmRetry) clearTimeout(warmRetry);
 			prefetcher.cancel();
 			warmKey = null;
-			releaseDark = holdDarkMap();
 			flow = mountFlow(m, onlayers, (s) => {
 				state.flow = s;
 				emit();
@@ -484,8 +480,6 @@ export function mountTraffic(
 		if (!flow) return false;
 		flow.destroy();
 		flow = null;
-		releaseDark?.();
-		releaseDark = null;
 		state.flow = null;
 		emit();
 		return true;

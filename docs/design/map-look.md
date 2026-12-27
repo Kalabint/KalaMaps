@@ -39,7 +39,10 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
 - **Darkening by tools** (`darkening.ts`) is chosen on the bright map; the dark one gets a share
   of the level. Fog of war takes the whole level and lifts what has been seen, as a veil alone
   does not part it from a dark ground.
-- **Flow holds the map dark** while it is on, whatever the preference ([Traffic flow](traffic-flow.html)).
+- **A tool that draws light holds the map dark** while it is on, whatever the preference: Heatmap
+  and Flow ([Traffic flow](traffic-flow.html)). A washed bright map keeps black place names on dark
+  grey. `groundHold` in `darkening.ts` decides it for both. Fog of war keeps the preference: its
+  bright corridor against the veil is what says "explored", and the dark palette loses that contrast.
 - **Controls on the map follow the map**, not the app: zoom, scale, attribution and the address
   search. The search is the app's own and takes its colours from the theme, so `theme.css` sets
   its `color-scheme` from the map.
