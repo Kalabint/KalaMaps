@@ -1154,19 +1154,52 @@ def _rows_before(km, server_id, device, epoch):
     return row is not None
 
 
+def _newest_row(km, server_id, device):
+    """Epoch of the device's newest source row, checked for jumps or not; None without rows."""
+    with km.cursor() as cur:
+        cur.execute(
+            f"SELECT EXTRACT(EPOCH FROM max(fixtime)) FROM {SRC_TABLE} "
+            "WHERE server_id = %s AND deviceid = %s",
+            (server_id, device),
+        )
+        row = cur.fetchone()
+    km.commit()
+    return float(row[0]) if row and row[0] is not None else None
+
+
+def _backfill_reach(km, server_id, device, from_ts, horizon, now_ts):
+    """(top, share) of one device's backfill. top: where its walk begins, the ceiling of the
+    incremental path (commit_ceiling), so the stored front never passes rows the loader has
+    still to check; from_ts when there is nothing to walk. share: how much of the device's
+    rows in the job's range the check has reached, the `frac` of a completed walk."""
+    despiked = loader_despiked(km, server_id, device)
+    top = from_ts
+    if despiked is not None:
+        _, state = load_state(km, server_id, device)
+        # the idle clock is read only: the incremental path owns it
+        top = max(from_ts, commit_ceiling(despiked, state, now_ts)[0])
+    newest = _newest_row(km, server_id, device)
+    end = from_ts if newest is None else min(horizon, newest)
+    if end <= from_ts:
+        return top, 1.0
+    checked = from_ts if despiked is None else max(from_ts, despiked)
+    return top, 1.0 - max(0.0, end - checked) / (end - from_ts)
+
+
 def _device_backfill(args):
     """Pool worker: one device, NEWEST-first chunks, own DB connections (never
     share the parent's across a fork). Newest-first so the recent data a user
     watches fills first. Every chunk: checks cancel, and writes the device's share of its
     range walked into the job's progress (job_progress, which also refreshes the shared
     worker heartbeat), so a long device shows progress before it completes. Returns
-    (unit, kept, finished): finished = walked down to from_ts, not stopped by a cancel."""
+    (unit, kept, frac): frac is None when a cancel stopped the walk above from_ts."""
     server_id, device, from_ts, horizon, chunk, tiers, job_id, now_ts = args
     km = connect()
     kept = 0
     key = f"{server_id}/{device}"
     try:
-        hi = horizon
+        top, share = _backfill_reach(km, server_id, device, from_ts, horizon, now_ts)
+        hi = top
         while hi > from_ts:
             with km.cursor() as cur:
                 cur.execute("SELECT status FROM km_jobs WHERE id = %s", (job_id,))
@@ -1188,18 +1221,20 @@ def _device_backfill(args):
             save_state(km, server_id, device, max_id, hi, {"last_run": now_ts, "backfill": True})
             kept += n
             hi = lo
-            walked = (horizon - lo) / (horizon - from_ts)
+            walked = share * (top - lo) / (top - from_ts)
             job_progress(km, job_id, {}, device=(key, {"frac": round(walked, 4), "kept": kept}))
     finally:
         km.close()
-    return (server_id, device), kept, hi <= from_ts
+    return (server_id, device), kept, round(share, 4) if hi <= from_ts else None
 
 
 def run_backfill(km, job_id, params, tiers, now_ts):
     """Parallel by device (devices are independent): a pool of PARALLELISM
     processes, each owning one device end-to-end, newest-first. All cores fill
     different devices' recent data at once instead of one device at a time on one
-    core. Each worker self-checks cancel + writes its device's progress per chunk;
+    core. Each device is walked from its own ceiling down (_backfill_reach): one with
+    nothing checked yet is left alone, its front unset. Each worker self-checks cancel +
+    writes its device's progress per chunk;
     the parent aggregates as devices complete and terminates the pool on cancel. A failed
     progress write ends the job with an error that names the devices already completed."""
     horizon = now_ts - HORIZON_S
@@ -1224,10 +1259,11 @@ def run_backfill(km, job_id, params, tiers, now_ts):
     # connections to corrupt — each worker opens its own in _device_backfill.
     # _worker_init so terminate() on cancel can actually kill workers.
     with mp.get_context("spawn").Pool(n_proc, initializer=_worker_init) as pool:
-        for unit, kept, finished in pool.imap_unordered(_device_backfill, tasks):
+        for unit, kept, frac in pool.imap_unordered(_device_backfill, tasks):
             total_kept += kept
             done += 1
-            entry = (f"{unit[0]}/{unit[1]}", {"frac": 1.0, "kept": kept}) if finished else None
+            key = f"{unit[0]}/{unit[1]}"
+            entry = None if frac is None else (key, {"frac": frac, "kept": kept})
             top = {"devices_done": done, "of": len(units), "kept": total_kept, "last_device": unit}
             try:
                 job_progress(km, job_id, top, device=entry)
