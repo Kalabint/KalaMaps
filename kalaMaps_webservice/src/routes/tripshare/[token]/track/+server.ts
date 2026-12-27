@@ -2,7 +2,6 @@ import { error, json, type RequestEvent } from '@sveltejs/kit';
 import { shareGateOpen, shareTokenOver, validateShareToken } from '$lib/server/security/shareToken';
 import { shareSource, shareWindow } from '$lib/server/shareView';
 import { aheadTo, type Ahead } from '$lib/server/shareAhead';
-import { inCircles } from '$lib/shared/shareRules';
 import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
 import { queryLastFix } from '$lib/server/storage/lastFix';
 import {
@@ -224,9 +223,6 @@ export async function GET(event: RequestEvent) {
 		}
 
 		const { speed } = scope.shows;
-		// The one filter for the maker's circle, over everything gathered above.
-		const shown = positions.filter((p) => !inCircles(p, scope.around));
-
 		let ahead: Omit<Ahead, 'at'> | null = null;
 		if (event.url.searchParams.has('ahead') && seen.live && scope.shows.to !== null) {
 			try {
@@ -242,14 +238,9 @@ export async function GET(event: RequestEvent) {
 				if (
 					found &&
 					found.at.ts >= windowFrom &&
-					(!scope.viewTo || found.at.ts <= scope.viewTo.getTime()) &&
-					!inCircles(found.at, scope.around)
+					(!scope.viewTo || found.at.ts <= scope.viewTo.getTime())
 				)
-					ahead = {
-						arrivesAt: found.arrivesAt,
-						// Its line is from earlier drives, which may run through the circle.
-						line: found.line.filter(([lng, lat]) => !inCircles({ lat, lng }, scope.around))
-					};
+					ahead = { arrivesAt: found.arrivesAt, line: found.line };
 			} catch (e) {
 				logger.warn('share track: way ahead failed', {
 					message: e instanceof Error ? e.message : String(e)
@@ -258,7 +249,7 @@ export async function GET(event: RequestEvent) {
 		}
 
 		logger.debug(
-			`share track: ${shown.length} pts for device ${scope.deviceId} (lod<=${level}, zoom ${tierZoom})`
+			`share track: ${positions.length} pts for device ${scope.deviceId} (lod<=${level}, zoom ${tierZoom})`
 		);
 		// Distance and top speed of the WHOLE share window (not this LOD sub-request),
 		// measured on the full-detail track, so the client shows stable figures instead
@@ -288,8 +279,8 @@ export async function GET(event: RequestEvent) {
 
 		return json(
 			{
-				metadata: { detail, pointCount: shown.length, distanceKm, maxKmh },
-				positions: speed ? shown : shown.map(({ speed: _, ...rest }) => rest),
+				metadata: { detail, pointCount: positions.length, distanceKm, maxKmh },
+				positions: speed ? positions : positions.map(({ speed: _, ...rest }) => rest),
 				...(ahead ? { ahead } : {})
 			},
 			{ headers: { 'Cache-Control': 'no-store' } }

@@ -4,8 +4,6 @@
 // on the live feed: with a shared service token upstream, the relay must strip
 // every device the viewer is not allowed to see before forwarding.
 
-import { inCircles, type Circle } from './shareRules.js';
-
 export interface TraccarFrame {
 	devices?: Array<{ id?: unknown }>;
 	positions?: Array<{ deviceId?: unknown; fixTime?: unknown }>;
@@ -111,8 +109,7 @@ const SHARE_POSITION_KEYS = [
 /**
  * Frame for a trip-share viewer: the minimum needed to extend the drawn track.
  * Only positions of the share's device inside the [minFixTimeMs, maxFixTimeMs]
- * window (the same clamp as filterFrame, which owns it) and outside the maker's
- * circle, each projected to
+ * window (the same clamp as filterFrame, which owns it), each projected to
  * fixTime/latitude/longitude/speed/course/altitude. No devices, events or ids
  * leave the relay; speed only when the link shows it. A key absent in the source stays absent. Returns null when no
  * position survives or the input is not valid JSON.
@@ -122,19 +119,12 @@ export function filterShareFrame(
 	deviceId: number,
 	maxFixTimeMs?: number,
 	minFixTimeMs?: number,
-	showSpeed: boolean = true,
-	around: readonly Circle[] = []
+	showSpeed: boolean = true
 ): string | null {
 	const clamped = filterFrame(raw, new Set([deviceId]), maxFixTimeMs, minFixTimeMs);
 	if (clamped === null) return null;
-	let positions = (JSON.parse(clamped) as TraccarFrame).positions ?? [];
-	// A position without coordinates cannot be shown to lie outside: it is left out.
-	if (around.length)
-		positions = positions.filter((p) => {
-			const { latitude: lat, longitude: lng } = p as { latitude?: unknown; longitude?: unknown };
-			return typeof lat === 'number' && typeof lng === 'number' && !inCircles({ lat, lng }, around);
-		});
-	if (!positions.length) return null;
+	const positions = (JSON.parse(clamped) as TraccarFrame).positions;
+	if (!positions?.length) return null;
 	const out = positions.map((p) => {
 		const src = p as Record<string, unknown>;
 		const o: Record<string, unknown> = {};

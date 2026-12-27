@@ -19,8 +19,7 @@ const link = (over: Partial<GuardedLink> = {}): GuardedLink => ({
 	viewFrom: new Date(T0),
 	viewTo: null,
 	secretHash: null,
-	shows: { name: false, speed: true, circle: true, to: null },
-	around: [],
+	shows: { name: false, speed: true, to: null },
 	endsAt: null,
 	...over
 });
@@ -171,14 +170,14 @@ describe('the gate after a change', () => {
 });
 
 describe('what a socket’s frames are cut to', () => {
-	const frame = (ts: number, latitude = 10) =>
+	const frame = (ts: number) =>
 		JSON.stringify({
 			positions: [
 				{
 					deviceId: 3,
 					id: 9,
 					fixTime: new Date(ts).toISOString(),
-					latitude,
+					latitude: 10,
 					longitude: 20,
 					speed: 20
 				}
@@ -186,26 +185,10 @@ describe('what a socket’s frames are cut to', () => {
 			devices: [{ id: 3, name: 'x' }]
 		});
 	const cut = (v: ReturnType<typeof shareView>, raw: string) =>
-		filterShareFrame(raw, 3, v.viewToMs, v.viewFromMs, v.speed, v.around);
-	const circle = { lat: 10, lon: 20, radiusM: 300 };
-
+		filterShareFrame(raw, 3, v.viewToMs, v.viewFromMs, v.speed);
 	it('keeps speed, names and ids out of a link without them', () => {
-		const v = shareView(link({ shows: { name: false, speed: false, circle: true, to: null } }));
+		const v = shareView(link({ shows: { name: false, speed: false, to: null } }));
 		expect(cut(v, frame(T0 + 1000))).not.toMatch(/speed|name|deviceId|"id"|devices/);
-	});
-
-	it('passes nothing from inside the circle', () => {
-		const v = shareView(link({ around: [circle] }));
-		expect(cut(v, frame(T0 + 1000, 10.001))).toBeNull();
-		expect(cut(v, frame(T0 + 1000, 10.02))).not.toBeNull();
-	});
-
-	it('takes up a circle set while the socket is open', async () => {
-		const s = await open();
-		current = link({ around: [circle] });
-		publishShareChange();
-		await vi.advanceTimersByTimeAsync(0);
-		expect(s.view.around).toEqual([circle]);
 	});
 
 	it('keeps the window’s own bounds', () => {

@@ -5,11 +5,9 @@ import {
 	decodeTrack,
 	namedSpots,
 	reachesFurther,
-	without,
 	type Way
 } from '$lib/picture/reviewTrack';
 import { buildReview } from '$lib/picture/model';
-import { inCircles } from '$lib/picture/track';
 import {
 	dayAfter,
 	daysBetween,
@@ -50,13 +48,6 @@ describe('the ways of a review', () => {
 			[8, 47],
 			[8.001, 46.9995]
 		]);
-	});
-
-	it('splits a way where it passes through the circle', () => {
-		const circle = { lat: 47, lon: 8, radiusM: 300 };
-		const out = without([line(-3000, 3000)], ([lng, lat]) => inCircles({ lat, lng }, [circle]));
-		expect(out).toHaveLength(2);
-		for (const q of out.flat()) expect(metres(q, p(0, 0))).toBeGreaterThan(300);
 	});
 
 	it('names spots of the drawn ways only', () => {

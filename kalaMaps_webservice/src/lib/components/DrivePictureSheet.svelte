@@ -33,13 +33,7 @@
 	} from '$lib/picture/model';
 	import { renderBasemap, type BasemapRequest } from '$lib/picture/basemap';
 	import { pictureDrive, type PictureDrive, type PictureReview } from '$lib/picture/open';
-	import {
-		MOSTLY_TRIM,
-		boundsOf,
-		namedSpots,
-		reachesFurther,
-		without
-	} from '$lib/picture/reviewTrack';
+	import { MOSTLY_TRIM, boundsOf, namedSpots, reachesFurther } from '$lib/picture/reviewTrack';
 	import { lookupPlaces } from '$lib/picture/places';
 	import { loadPlaces } from '$lib/stores/places';
 	import { placeAt } from '$lib/utils/places';
@@ -50,19 +44,7 @@
 		saveFile,
 		shareFile
 	} from '$lib/picture/share';
-	import {
-		inCircles,
-		pictureEnds,
-		splitRuns,
-		type Circle,
-		type PicturePoint
-	} from '$lib/picture/track';
-
-	/** The user's Privacy circle; null = none set, and no switch. */
-	let { circle = null }: { circle?: Circle | null } = $props();
-	/** On every time the sheet opens. */
-	let circleOn = $state(true);
-	const around = $derived(circle && circleOn ? [circle] : []);
+	import { pictureEnds, splitRuns, type PicturePoint } from '$lib/picture/track';
 
 	type Loaded = {
 		logo: HTMLImageElement | null;
@@ -182,38 +164,28 @@
 			interrupted = false;
 			videoFailed = false;
 			retries = 0;
-			circleOn = true;
 		};
 	});
 
-	// The places are those of the drawn line's ends, so they follow the circle. An
-	// answer counts only for the ends it was asked for.
+	// An answer counts only for the ends it was asked for.
 	const wantPlaces = $derived(choices.placeNames);
 	/** A review's ways as they are drawn, and what the line art is fitted to. */
 	const review = $derived.by(() => {
 		const r = loaded?.review;
 		if (!r) return null;
-		const ways = without(r.ways, ([lng, lat]) => inCircles({ lat, lng }, around));
-		const everywhere = boundsOf(ways);
-		const mostly = boundsOf(ways, MOSTLY_TRIM);
+		const everywhere = boundsOf(r.ways);
+		const mostly = boundsOf(r.ways, MOSTLY_TRIM);
 		const further = !!mostly && !!everywhere && reachesFurther(mostly, everywhere);
 		const bounds = r.all || !further ? everywhere : mostly;
-		return { data: r.review, ways, bounds };
+		return { data: r.review, ways: r.ways, bounds };
 	});
-	/** The spots the own names are looked up at: those of the whole track. */
-	function wholeSpots(l: Loaded): ReturnType<typeof namedSpots> {
-		if (!l.review) return pictureEnds(l.points);
-		const usual = l.review.review.usualPlace;
-		const spots = namedSpots(l.review.ways, usual);
-		return spots && [{ lat: usual![1], lng: usual![0] }, spots[1]];
-	}
 	const ends = $derived(
 		!loaded
 			? null
 			: review
 				? namedSpots(review.ways, review.data.usualPlace)
 				: !loaded.review
-					? pictureEnds(loaded.points, around)
+					? pictureEnds(loaded.points)
 					: null
 	);
 	const endsKey = $derived(JSON.stringify(ends));
@@ -234,7 +206,7 @@
 		if (loaded.review) return null;
 		const names = { device: loaded.device, places };
 		const as = { ...choices, format };
-		return buildPicture(loaded.points, loaded.stats, loaded.drive.from, as, names, around);
+		return buildPicture(loaded.points, loaded.stats, loaded.drive.from, as, names);
 	});
 
 	// The map is drawn for one camera, ground and labelling. It waits for the place
@@ -302,16 +274,13 @@
 		const key = endsKey;
 		if (!wantPlaces || !asked) return;
 		// The user's own names are of where the drive began and ended, or of a
-		// review's usual place and far end, but none whose middle lies in the circle.
-		// The map's names fill in the rest.
-		const cut = around;
-		const drawn = untrack(() => loaded);
-		const whole = drawn && wholeSpots(drawn);
+		// review's usual place and far end. The map's names fill in the rest.
+		const usual = untrack(() => loaded)?.review?.review.usualPlace;
+		const spots = usual ? [{ lat: usual[1], lng: usual[0] }, asked[1]] : asked;
 		const ctl = new AbortController();
 		void (async () => {
 			const mine = (await loadPlaces()) ?? [];
-			const free = mine.filter((p) => !inCircles({ lat: p.lat, lng: p.lon }, cut));
-			const own = whole?.map((e) => placeAt(free, e.lat, e.lng)?.name);
+			const own = spots.map((e) => placeAt(mine, e.lat, e.lng)?.name);
 			const names = await lookupPlaces(asked, ctl.signal, own);
 			if (!ctl.signal.aborted) found = { key, names };
 		})();
@@ -354,7 +323,7 @@
 
 		if (mime && !l.review) {
 			if (!shown) return;
-			const timeline = timelineOf(splitRuns(l.points, around));
+			const timeline = timelineOf(splitRuns(l.points));
 			const paint = pictureFilm(m, timeline, ink, family, l.logo, map);
 			const ctl = new AbortController();
 			const { type, extension } = containerOf(mime);
@@ -512,12 +481,6 @@
 							{label}
 						</label>
 					{/each}
-					{#if circle}
-						<label>
-							<input type="checkbox" bind:checked={circleOn} />
-							Privacy circle
-						</label>
-					{/if}
 				</div>
 				<div class="actions">
 					{#if shareable}

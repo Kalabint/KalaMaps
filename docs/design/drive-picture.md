@@ -6,20 +6,19 @@ nav_order: 15
 
 # Drive picture
 
-The Picture button beside a drive's links (`TripLinks`) makes an image or a short video of that drive to send. Code: `src/lib/picture/` (`track.ts` breaks, the circle, thinning; `model.ts` layout; `draw.ts` canvas; `basemap.ts` the map; `timeline.ts`, `film.ts`, `record.ts` the video) and `DrivePictureSheet.svelte`.
+The Picture button beside a drive's links (`TripLinks`) makes an image or a short video of that drive to send. Code: `src/lib/picture/` (`track.ts` breaks, thinning; `model.ts` layout; `draw.ts` canvas; `basemap.ts` the map; `timeline.ts`, `film.ts`, `record.ts` the video) and `DrivePictureSheet.svelte`.
 
 ## Decisions
 
 - **Drawn in the browser.** The picture goes nowhere until its maker sends it.
 - **What it carries is its maker's choice:** three switches, each off until turned on and remembered on the device. "Device name" puts the name from `/api/devices` with the date; "Place names" the names at start and end; "Coordinates" both ends to five decimals. Device and place names also go into the file name. Off, none of it is in the pixels, the file name or metadata.
-- **Place and coordinates are those of the drawn line's ends** (`pictureEnds`): with the Privacy circle on, those outside it.
+- **Place and coordinates are those of the drawn line's ends** (`pictureEnds`).
 - **The user's own names come first** ([Places](places.html)); what follows is for an end without one.
 - **Place names come from the map's vector tiles** (`places.ts`: source `openmaptiles` of the style, layer `place`), no further service. Only with the switch on does the tile provider see which tiles around the two ends are asked for. Zoom 12 is the first with suburbs.
 - **Nearest place by reach:** distance over a reach per class (suburb, village, town, city; a bigger one reaches further), so the village someone is in wins over a city some way off; hamlets and beyond 1.5 reaches name nothing. It is nearest label, not a boundary test. A name missing at either end leaves the line out.
-- **Privacy circle, on whenever the sheet opens** (shown only to a user who has one): the positions inside are left out of line, ribbon, profile and video, the line breaks there, and marks and coordinates are those of what is drawn. A review's picture leaves them out of its ways. The figures stay those of the whole drive, and the circle's edge can be made out (see [Sharing](sharing.html)).
 - **Figures come from the server** (`/api/drives/stats`), never off the drawn line. A missing one is left out.
 - **Gaps:** the map pages' chord gate depends on the camera and never fires with the whole drive in view, so the picture breaks the line by the fixes: a silence over 120 s (and over five times the drive's median spacing) with 200 m covered, or a step over 400 km/h that the reported speeds do not bear out. The latter adds no way, which drops a lone far position.
-- **Map is a switch, off at first,** for Story and Square; the sticker is transparent. It fills the picture: the `dark` (Night) or `positron` (Day) style of the host the app's map already uses, drawn once offscreen at output size by MapLibre, loaded on first use and removed with its WebGL context. Only with the switch on does that host see which area the picture shows, the circle included.
+- **Map is a switch, off at first,** for Story and Square; the sticker is transparent. It fills the picture: the `dark` (Night) or `positron` (Day) style of the host the app's map already uses, drawn once offscreen at output size by MapLibre, loaded on first use and removed with its WebGL context. Only with the switch on does that host see which area the picture shows.
 - **Same projection as the line:** `model.view` is the camera (Web Mercator) computed from the fit that places the track, so the line lies on its road. It is rendered at half size with pixel ratio 2, which doubles roads and labels.
 - **The map stays in the background:** no raster relief and no labels but places, those only with "Place names" on; the map is laid over itself (screen at night, multiply by day) so roads and water survive shrinking to a phone; a gradient in the ground colour runs under captions, ribbon and figures; the line's casing is doubled.
 - **"© OpenStreetMap · © OpenMapTiles · OpenFreeMap" is on every picture with a map**, as the licences ask. No map to be had (no answer, a missing tile, no WebGL, 20 s): the plain ground, and the sheet says so.
@@ -30,7 +29,7 @@ The Picture button beside a drive's links (`TripLinks`) makes an image or a shor
 
 - **The picture moving, not a second design:** same model, layouts and switches; the last 2 of its 12 s are the picture. Drives only. No sticker: a video cannot be transparent on every phone.
 - **Time is the time driven**, over 10 s: a stand or silence (under 3 km/h over the ground between fixes) lasts at most 0.35 s, all of them together 2.5 s, and none opens or closes the video.
-- **The distance counts to the picture's own figure** by the share of the drawn line reached, so what the circle leaves out adds nothing to it. The other figures stand from the start.
+- **The distance counts to the picture's own figure** by the share of the drawn line reached. The other figures stand from the start.
 - **Recorded by `MediaRecorder` from the canvas**, in real time: MP4 (H.264) where the browser records it, else WebM; neither, no choice shown. WebCodecs would be faster but needs a container writer, a package.
 - **720 px across.** With the CPU slowed fourfold in a desktop Chrome, 1080 recorded about 13 frames a second, 720 24 to 27.
 - **No video with a hole:** a page sent to the background or a wait over 1 s between frames discards the recording, which starts over.

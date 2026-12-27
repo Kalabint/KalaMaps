@@ -145,8 +145,7 @@ describe('DrivePictureSheet', () => {
 		};
 		const first = { format: 'story', ground: 'night', ...off };
 		expect(loadChoices()).toEqual(first);
-		const { getByRole, queryByRole } = await open();
-		expect(queryByRole('checkbox', { name: 'Privacy circle' })).toBeNull();
+		const { getByRole } = await open();
 		await fireEvent.click(getByRole('button', { name: 'Sticker' }));
 		await fireEvent.click(getByRole('checkbox', { name: 'Coordinates' }));
 		expect(loadChoices()).toEqual({ ...first, format: 'sticker', coordinates: true });
@@ -172,32 +171,7 @@ describe('DrivePictureSheet', () => {
 		expect(lookupPlaces).toHaveBeenCalledTimes(1);
 	});
 
-	it('leaves the circle out until it is switched off, and has it on again next time', async () => {
-		localStorage.setItem('km-picture', '{"coordinates":true,"placeNames":true}');
-		// Around the drive's start: 30 fixes, 100 m apart.
-		const circle = { lat: 47, lon: 1, radiusM: 250 };
-		const view = render(DrivePictureSheet, { circle });
-		openPicture(DRIVE);
-		await waitFor(() => expect(said()).toContain('Bigton'));
-		const box = () => view.getByRole('checkbox', { name: 'Privacy circle' });
-		expect(box()).toBeChecked();
-		const coords = () => said().join(' ');
-		expect(coords()).not.toContain('47.00000, ');
-		const cut = vi.mocked(lookupPlaces).mock.calls[0][0];
-		await fireEvent.click(box());
-		await waitFor(() => expect(coords()).toContain('47.00000, '));
-		await waitFor(() => expect(lookupPlaces).toHaveBeenCalledTimes(2));
-		expect(vi.mocked(lookupPlaces).mock.calls[1][0][0].lat).toBeLessThan(cut[0].lat);
-		pictureDrive.set(null);
-		await waitFor(() => expect(view.queryByRole('checkbox', { name: 'Privacy circle' })).toBeNull());
-		openPicture(DRIVE);
-		await waitFor(() => expect(box()).toBeChecked());
-	});
-
-	it.each([
-		['by the user’s own name', null, ['Yard', undefined], 47],
-		['not at all inside the circle', { lat: 47, lon: 8, radiusM: 500 }, [undefined, undefined], 47.05]
-	])('names a review’s usual place %s', async (_, circle, names, drawnFrom) => {
+	it('names a review’s usual place by the user’s own name', async () => {
 		const place = { id: 1, name: 'Yard', icon: 'place', lat: 47, lon: 8, radiusM: 200 };
 		vi.stubGlobal(
 			'fetch',
@@ -207,7 +181,7 @@ describe('DrivePictureSheet', () => {
 			}))
 		);
 		localStorage.setItem('km-picture', '{"placeNames":true}');
-		render(DrivePictureSheet, { circle });
+		render(DrivePictureSheet);
 		const figures = { distanceM: 0, drives: 1, drivingS: 0, daysDriven: 1 };
 		openReviewPicture({
 			serverId: 'a1b2',
@@ -233,9 +207,9 @@ describe('DrivePictureSheet', () => {
 		});
 		await waitFor(() => expect(lookupPlaces).toHaveBeenCalled());
 		const [asked, , own] = vi.mocked(lookupPlaces).mock.calls[0];
-		expect(own).toEqual(names);
+		expect(own).toEqual(['Yard', undefined]);
 		// What the map is asked about is a point of the drawn ways.
-		expect(asked[0].lat).toBe(drawnFrom);
+		expect(asked[0].lat).toBe(47);
 	});
 
 	it('says so and still saves when no place is known', async () => {

@@ -23,30 +23,6 @@ describe('mainDevice pref', () => {
 	});
 });
 
-describe('privacyCircle pref', () => {
-	const circle = { lat: 10, lon: 20, radiusM: 500 };
-
-	it('accepts a circle of 100 m to 5 km or null', () => {
-		const ok = USER_PREFS_GUARDS.privacyCircle;
-		for (const v of [circle, { ...circle, radiusM: 100 }, { ...circle, radiusM: 5000 }, null])
-			expect(ok(v)).toBe(true);
-		for (const v of [
-			{ ...circle, radiusM: 99 },
-			{ ...circle, radiusM: 5001 },
-			{ ...circle, lat: 91 },
-			{ ...circle, lon: '20' },
-			{ lat: 10, lon: 20 },
-			undefined
-		])
-			expect(ok(v)).toBe(false);
-	});
-
-	it('defaults to null', () => {
-		expect(normalizeUserPrefs({}).privacyCircle).toBeNull();
-		expect(normalizeUserPrefs({ privacyCircle: { lat: 1 } }).privacyCircle).toBeNull();
-	});
-});
-
 describe('mapDefault pref', () => {
 	it('accepts a view or null, rejects out-of-range or partial values', () => {
 		const ok = USER_PREFS_GUARDS.mapDefault;

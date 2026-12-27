@@ -19,9 +19,9 @@ The server cuts. A field, position or name that a link leaves out is in no answe
 | | open | window, whether it is live and until when, zoom brackets; device name, place names: only when switched on; whether speed is on |
 | `POST /tripshare/{token}?/unlock` | has a password | the cookie, or 403/429 |
 | `GET /tripshare/{token}/track` | unknown / over / locked | 404 / 410 / 403 |
-| | open | positions `ts, lat, lng, course, alt` inside the link's window and outside the maker's circle, `speed` only when on; distance, top speed only when on; the way ahead and arrival only when on and the link is live |
+| | open | positions `ts, lat, lng, course, alt` inside the link's window, `speed` only when on; distance, top speed only when on; the way ahead and arrival only when on and the link is live |
 | socket `/ws/traccar?token=` | unknown, over, locked | refused (401) |
-| | open | `{positions}` only, each `fixTime, latitude, longitude, course, altitude`, `speed` only when on, inside the window and outside the circle; no device, no id, no name, no event |
+| | open | `{positions}` only, each `fixTime, latitude, longitude, course, altitude`, `speed` only when on, inside the window; no device, no id, no name, no event |
 | | ends while open | closed with 1008 at once, nothing sent meanwhile; an end set, moved or removed while open (the link's own, or the maker's account expiry) counts from the next check, which every change starts |
 | `GET /api/shares` | session | the caller's own links, nobody else's |
 | `POST /api/shares` | session, device granted to the caller | a new link; 403 for any other device |
@@ -40,12 +40,12 @@ An open socket is told at once (`shareBus.ts`, in process) and checks again befo
 
 ## What the switches mean
 
-Stored as `km_share_tokens.shows`. NULL, on every link made otherwise, is: no name, speed, the Privacy circle, no way ahead.
+Stored as `km_share_tokens.shows`. NULL, on every link made otherwise, is: no name, speed, whole window, no way ahead.
 
 - **Device name**: in the page only, never in the link preview, which says nothing about who.
 - **Speed**: hides the figures, the colours and the gauge. A track with times still lets a reader work out how fast it went; only the figures are left out.
-- **Place names**: the maker's own places where the track starts, ends or rests (`km_share_tokens.places_user_id`, see [Places](places.html)). A place whose middle lies in the Privacy circle is left out.
-- **Privacy circle** (`circle`, on unless switched off, also on older links): the maker's one circle (`km_users.prefs.privacyCircle`, set on Settings → Preferences) is read with the token lookup, and no position inside it is sent: track, socket, the way ahead (none while the car is inside, its line without the part inside) and place names whose middle lies inside. Saving the preference reaches open sockets at once. It covers positions only: distance, times and top speed stay those of the whole window, the arrival time of a way ahead counts to the chosen place wherever it is, and the edge can be made out from where tracks break off, so it should not be centred on the door. A link without a maker has none. The drive picture and video leave the same positions out in the browser ([Drive picture](drive-picture.html)). There is no automatic hiding of starts and ends.
+- **Place names**: the maker's own places where the track starts, ends or rests (`km_share_tokens.places_user_id`, see [Places](places.html)).
+- **Nothing hides places in a share:** automatic hiding and a circle per user were both built and dropped, since the first can be worked out from two shares and the second goes stale with a move.
 - **Way ahead and arrival** (live only, off at first): the maker picks one of their places. The estimate is read from the device's own earlier drives that came past here in this direction and reached that place; the middle one gives the time and the line. No such drive, no estimate. Nothing is asked of an outside router. It shows where the place is. The estimate is kept per car and place, so it says when and where the car was that it was computed for, and a link gets it only if it may show that position.
 
 ## Windows

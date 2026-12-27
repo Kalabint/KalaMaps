@@ -85,13 +85,10 @@ const link = (shows: object | null, over: object = {}) => ({
 	created_by: '2',
 	shows,
 	ends_at: null,
-	circle: null,
 	...over
 });
-const EVERYTHING = { name: true, speed: true, circle: true, to: 7 };
-const NOTHING = { name: false, speed: false, circle: true, to: null };
-/** Around the start of the way. */
-const CIRCLE = { lat: 10, lon: 20, radiusM: 300 };
+const EVERYTHING = { name: true, speed: true, to: 7 };
+const NOTHING = { name: false, speed: false, to: null };
 
 beforeEach(() => {
 	_resetForTests();
@@ -159,28 +156,6 @@ describe('page and track of a link', () => {
 		const { body } = await track();
 		expect(body.positions[0].speed).toBe(40);
 		expect(body.metadata.maxKmh).toBe(40);
-	});
-
-	const DRIVEN = [
-		{ id: 1, name: 'Home', lat: 10, lon: 20, radiusM: 100 },
-		{ id: 2, name: 'Depot', lat: 10.02, lon: 20, radiusM: 100 }
-	];
-	const names = async () => (await page()).places.map((p: { name: string }) => p.name);
-
-	it('leaves the maker’s circle out of the track and the place names', async () => {
-		row = link(NOTHING, { places_user_id: '2', circle: CIRCLE });
-		m.places.mockResolvedValue(DRIVEN);
-		const lats = (await track('zoom=14')).body.positions.map((p: { lat: number }) => p.lat);
-		expect(Math.min(...lats)).toBeGreaterThanOrEqual(10.0027);
-		expect(await names()).toEqual(['Depot']);
-		expect(sql.find((s) => /FROM km_share_tokens t/.test(s))).toContain("'privacyCircle'");
-	});
-
-	it('leaves nothing out with the switch off', async () => {
-		row = link({ ...NOTHING, circle: false }, { places_user_id: '2', circle: CIRCLE });
-		m.places.mockResolvedValue(DRIVEN);
-		expect((await track('zoom=14')).body.positions).toHaveLength(41);
-		expect(await names()).toEqual(['Home', 'Depot']);
 	});
 
 	it('reads no places for a link without them', async () => {

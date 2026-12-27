@@ -6,15 +6,12 @@
 import { deviceRefKey } from '../deviceRef.js';
 import { createPushRelay, type PushLatestRow, type PushRelayDeps } from './pushRelay.js';
 import { filterShareFrame } from './relayFilter.js';
-import type { Circle } from './shareRules.js';
 
 /** The cut a socket's frames get: nothing before viewFromMs or past viewToMs. */
 export interface ShareView {
 	viewFromMs?: number;
 	viewToMs?: number;
 	speed: boolean;
-	/** Positions in here are not sent: the maker's Privacy circle. */
-	around?: Circle[];
 }
 
 export interface SharePushDeps {
@@ -35,8 +32,8 @@ export function createSharePush(deps: SharePushDeps): { start(): Promise<void>; 
 		loadAllowed: async (server) => new Set(server === serverId ? [deviceId] : []),
 		loadLatest: deps.loadLatest,
 		send: (frame) => {
-			const { viewFromMs, viewToMs, speed, around } = deps.view();
-			const out = filterShareFrame(frame, deviceId, viewToMs, viewFromMs, speed, around);
+			const { viewFromMs, viewToMs, speed } = deps.view();
+			const out = filterShareFrame(frame, deviceId, viewToMs, viewFromMs, speed);
 			if (out !== null) deps.send(out);
 		},
 		view: () => ({})
