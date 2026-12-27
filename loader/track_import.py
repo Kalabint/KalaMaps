@@ -42,6 +42,16 @@ class Refused(Exception):
     """Why the file cannot go on, in the words the list shows."""
 
 
+# A bead (alias b) that is all that is left of its fix: no input row, and not one that was
+# taken out on purpose (pruner.py TAKEN_OUT, the same rule).
+ARCHIVE_ONLY = """(NOT EXISTS (SELECT 1 FROM km_positions p WHERE p.server_id = b.server_id
+                      AND p.deviceid = b.deviceid AND p.id = b.id)
+    AND NOT (coalesce(b.attributes, '') LIKE '%%"import"%%' AND NOT EXISTS (
+        SELECT 1 FROM km_file_import f
+         WHERE f.id = substring(b.attributes FROM '"import":"f([0-9]+)"')::bigint
+           AND f.status NOT IN ('remove', 'removing', 'removed'))))"""
+
+
 def mark(file_id):
     return f'%"import":"f{file_id}"%'
 
@@ -178,16 +188,17 @@ def target(km, server_id, device):
     return source
 
 
-def archived_before(km, server_id, device):
+def archived_before(km, server_id, device, file_id):
     """Fixtimes older than this (epoch ms) have only their archive left, or None: the input
-    rows there are gone, so nothing can be compared or re-pruned."""
+    rows there are gone, so nothing can be compared or re-pruned. The file's own beads do
+    not count: loading it brings their rows back."""
     with km.cursor() as cur:
         cur.execute("SELECT to_regclass('km_pruned') IS NOT NULL")
         if not cur.fetchone()[0]:
             km.commit()
             return None
         cur.execute(
-            """SELECT extract(epoch FROM coalesce(r.m,
+            f"""SELECT extract(epoch FROM coalesce(r.m,
                         (SELECT max(fixtime) + interval '1 ms' FROM km_pruned
                           WHERE server_id = %(s)s AND deviceid = %(d)s))) * 1000
                  FROM (SELECT (SELECT fixtime FROM km_positions
@@ -197,8 +208,9 @@ def archived_before(km, server_id, device):
                 WHERE EXISTS (SELECT 1 FROM km_pruned b
                                WHERE b.server_id = %(s)s AND b.deviceid = %(d)s
                                  AND (r.m IS NULL OR b.fixtime < r.m)
-                                 AND coalesce(b.attributes, '') NOT LIKE %(i)s)""",
-            {"s": server_id, "d": device, "i": IMPORTED},
+                                 AND coalesce(b.attributes, '') NOT LIKE %(m)s
+                                 AND {ARCHIVE_ONLY})""",
+            {"s": server_id, "d": device, "i": IMPORTED, "m": mark(file_id)},
         )
         row = cur.fetchone()
     km.commit()
@@ -239,7 +251,7 @@ def compare(km, server_id, device, file_id, track, write=None):
     new ones, and measures the seams: a new fix against the device's fix right before or
     after it, with no other new fix in between. `write` gets each batch of new fixes."""
     out = {"added": 0, "present": 0, "archived": 0, "farthest": None, "fastest": None, "jumps": 0}
-    floor = archived_before(km, server_id, device)
+    floor = archived_before(km, server_id, device, file_id)
     prev = None  # the last new fix, whose seam to a later device fix waits for the next one
 
     def seam(fix, n):
@@ -381,9 +393,9 @@ def _remove(km, server_id, device, file_id, first, last):
     with km.cursor() as cur:
         cur.execute("SELECT to_regclass('km_pruned') IS NOT NULL")
         if cur.fetchone()[0]:
-            # pruner.py _span_reaped, before anything is deleted, and the file's own rows
+            # pruner.py _span_reaped, asked before anything is deleted
             cur.execute(
-                """WITH lo AS (SELECT fixtime FROM km_pruned WHERE server_id = %(s)s
+                f"""WITH lo AS (SELECT fixtime FROM km_pruned WHERE server_id = %(s)s
                                 AND deviceid = %(d)s AND fixtime < %(a)s
                                 ORDER BY fixtime DESC LIMIT 1),
                         hi AS (SELECT fixtime FROM km_pruned WHERE server_id = %(s)s
@@ -393,16 +405,12 @@ def _remove(km, server_id, device, file_id, first, last):
                      WHERE b.server_id = %(s)s AND b.deviceid = %(d)s
                        AND b.fixtime >= coalesce((SELECT fixtime FROM lo), '-infinity')
                        AND b.fixtime <= coalesce((SELECT fixtime FROM hi), 'infinity')
-                       AND (coalesce(b.attributes, '') NOT LIKE %(i)s OR b.attributes LIKE %(m)s)
-                       AND NOT EXISTS (SELECT 1 FROM km_positions p WHERE p.server_id = b.server_id
-                             AND p.deviceid = b.deviceid AND p.id = b.id))""",
+                       AND {ARCHIVE_ONLY})""",
                 {
                     "s": server_id,
                     "d": device,
                     "a": first,
                     "b": last,
-                    "i": IMPORTED,
-                    "m": mark(file_id),
                 },
             )
             if cur.fetchone()[0]:

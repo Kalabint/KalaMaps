@@ -82,6 +82,7 @@
 	}
 
 	const count = (n: number) => n.toLocaleString('en-GB');
+	const counted = (n: number, what: string) => `${count(n)} ${what}${n === 1 ? '' : 's'}`;
 	const dayFmt = new Intl.DateTimeFormat('en-GB', {
 		day: '2-digit',
 		month: '2-digit',
@@ -165,15 +166,15 @@
 				</div>
 				<div class="fl-state" role="status">
 					{STATE[f.status]}{WORKING.includes(f.status) && f.progress
-						? `: ${count(f.progress)} points`
+						? `: ${counted(f.progress, 'point')}`
 						: ''}
 				</div>
 				{#if f.error}<div class="fl-warn">{f.error}</div>{/if}
 				{#if c.points !== undefined}
 					<div>
-						{count(c.points)} points{c.tracks
-							? `, ${count(c.tracks)} ${c.tracks === 1 ? 'track' : 'tracks'}`
-							: ''}{c.points ? `, ${km(c.km ?? 0)}` : ''}
+						{counted(c.points, 'point')}{c.tracks ? `, ${counted(c.tracks, 'track')}` : ''}{c.points
+							? `, ${km(c.km ?? 0)}`
+							: ''}
 					</div>
 					{#if c.points}<div>{when(c.first)} to {when(c.last)}</div>{/if}
 					{#if c.added !== undefined}

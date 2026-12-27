@@ -6,6 +6,7 @@ Runs only against a throwaway database (KM_TEST_THROWAWAY_DB=1 and KM_DB=kmi_...
 creates and drops. All coordinates are invented."""
 
 import gzip
+import json
 import os
 import re
 import sys
@@ -402,3 +403,77 @@ def test_the_loop_runs_a_file_in_its_own_process(km):
     finally:
         loader._shutdown_pool()
     assert status[-1] == "checked"
+
+
+def import_beads(km, file_id):
+    return rows(
+        km,
+        "SELECT id, fixtime FROM km_pruned WHERE deviceid=%s AND attributes LIKE %s "
+        "ORDER BY fixtime",
+        DEV,
+        track_import.mark(file_id),
+    )
+
+
+def load(km, fixes):
+    file_id = store(km, gpx(fixes), status="go")
+    content = work(km, "loaded")
+    pruner_jobs(km)
+    return file_id, content
+
+
+def test_a_reaped_import_is_kept_when_another_file_covers_its_time(km):
+    a, _ = load(km, drive(9, range(0, 120)))
+    kept = import_beads(km, a)
+    assert kept
+    # a history window: the loader drops A's input rows, which the archive holds
+    now = datetime.now(timezone.utc).timestamp()
+    rows(
+        km,
+        "UPDATE km_pruner_state SET state = coalesce(state, '{}'::jsonb) || %s::jsonb",
+        json.dumps({"verified_to": now, "verified_since": now + 60}),
+    )
+    assert loader.reap_below(km, SID, DEV, at(10, -3600))[0] == 120
+    assert import_beads(km, a) == kept
+
+    # the window is gone again and B covers the same time
+    b = store(km, gpx(drive(9, range(2, 60))), status="go")
+    track_import.process(km, track_import.claim(km))
+    rows(km, "UPDATE km_jobs SET status='done' WHERE status='queued' AND kind <> 'pruner.reprune'")
+    for (params,) in rows(
+        km,
+        "UPDATE km_jobs SET status='done' WHERE kind='pruner.reprune' AND status='queued' "
+        "RETURNING params",
+    ):
+        pruner.run_reprune(km, 0, params, pruner.load_tiers(km), now)
+    assert import_beads(km, a) == kept
+    tiers = pruner.load_tiers(km)
+    span = [at(9, 0).replace(tzinfo=timezone.utc), at(9, 119).replace(tzinfo=timezone.utc)]
+    assert pruner.reprune_span(km, SID, DEV, tiers, *(t.timestamp() for t in span), now) is None
+
+    say(km, b, "remove")
+    track_import.process(km, track_import.claim(km))
+    [(status, error)] = rows(km, "SELECT status, error FROM km_file_import WHERE id=%s", b)
+    assert status == "failed" and "archive" in error
+    pruner_jobs(km)
+    assert import_beads(km, a) == kept
+
+
+def test_files_taken_out_before_the_re_prune_ran(km):
+    own = beads(km)
+    a, first = load(km, drive(9, range(0, 120, 4)))
+    b, _ = load(km, drive(9, range(2, 120, 4)))
+    say(km, a, "remove")
+    work(km, "removed")
+    # A's beads have no input rows until the re-prune runs: it can still go back in
+    say(km, a, "go")
+    assert work(km, "loaded")["added"] == first["added"]
+    pruner_jobs(km)
+    say(km, a, "remove")
+    work(km, "removed")
+    say(km, b, "remove")
+    work(km, "removed")
+    pruner_jobs(km)
+    assert [i for i, _ in beads(km) if i < 0] == []
+    assert set(beads(km)) >= {own[0], own[-1]}
+    assert not wrong_gaps(km)

@@ -1319,16 +1319,25 @@ def _first_bead_after(km, server_id, device, after):
     return (row[0], row[1]) if row else None
 
 
+# Beads (alias b) whose input rows were taken out on purpose: an import's, while its file is
+# being or has been taken out, or is gone. Any other bead without an input row is all that
+# is left of that fix, an import's too (the loader reaps a history window).
+TAKEN_OUT = """(coalesce(b.attributes, '') LIKE '%%"import"%%' AND NOT EXISTS (
+    SELECT 1 FROM km_file_import f
+     WHERE f.id = substring(b.attributes FROM '"import":"f([0-9]+)"')::bigint
+       AND f.status NOT IN ('remove', 'removing', 'removed')))"""
+
+
 def _span_reaped(km, server_id, device, start, end):
-    """Whether a bead in [start, end] (None: unbounded) that no import brought has lost its
-    input row. Re-pruning such a span would replace archive rows nothing can rebuild."""
+    """Whether a bead in [start, end] (None: unbounded) has only the archive left of it.
+    Re-pruning such a span would replace archive rows nothing can rebuild."""
     with km.cursor() as cur:
         cur.execute(
             f"""SELECT EXISTS (SELECT 1 FROM km_pruned b
                  WHERE b.server_id = %s AND b.deviceid = %s
                    AND b.fixtime >= coalesce(%s, '-infinity'::timestamp)
                    AND b.fixtime <= coalesce(%s, 'infinity'::timestamp)
-                   AND coalesce(b.attributes, '') NOT LIKE '%%"import"%%'
+                   AND NOT {TAKEN_OUT}
                    AND NOT EXISTS (SELECT 1 FROM {SRC_TABLE} p WHERE p.server_id = b.server_id
                          AND p.deviceid = b.deviceid AND p.id = b.id))""",
             (server_id, device, start and start[0], end and end[0]),
