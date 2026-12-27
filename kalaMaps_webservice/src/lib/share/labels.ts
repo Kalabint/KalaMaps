@@ -18,3 +18,8 @@ export function laterToday(value: string, now: number = Date.now()): number | nu
 	d.setHours(Number(m[1]), Number(m[2]), 0, 0);
 	return d.getTime() > now ? d.getTime() : null;
 }
+
+/** A link as this browser can open it: a bare path means this server. */
+export function shareHref(url: string): string {
+	return typeof location === 'undefined' ? url : new URL(url, location.origin).href;
+}

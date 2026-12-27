@@ -25,8 +25,8 @@
 			<div class="logo">
 				<img src="/images/logo.svg?v=4" alt="KalaMaps Logo" />
 			</div>
-			<h1>This link needs a secret</h1>
-			<p class="body">Enter the secret you were given along with the link.</p>
+			<h1>This link needs a password</h1>
+			<p class="body">Enter the password you were given along with the link.</p>
 			<form
 				method="POST"
 				action="?/unlock"
@@ -42,8 +42,8 @@
 					type="password"
 					name="secret"
 					autocomplete="off"
-					placeholder="Secret"
-					aria-label="Secret"
+					placeholder="Password"
+					aria-label="Password"
 					required
 				/>
 				{#if lost || form?.unlockError}

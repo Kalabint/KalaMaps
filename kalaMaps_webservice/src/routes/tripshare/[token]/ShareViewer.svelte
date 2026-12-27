@@ -248,7 +248,7 @@
 	}
 
 	const deckLayerConfigs = $derived(
-		positions.length < 2
+		positions.length === 0
 			? []
 			: [
 					{
@@ -1339,9 +1339,11 @@
 					<span class="lserr">No data available</span>
 				{:else}
 					<span
-						>{data.startHidden && data.live
-							? 'Not far enough from the start yet'
-							: 'No positions to show'}</span
+						>{!data.live
+							? 'No positions to show'
+							: data.startHidden
+								? 'Not far enough from the start yet'
+								: 'Waiting for the first position'}</span
 					>
 				{/if}
 			</div>

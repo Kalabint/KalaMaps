@@ -1,3 +1,4 @@
+import { get } from 'svelte/store';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
@@ -10,6 +11,7 @@ vi.mock('$app/stores', async () => {
 });
 
 import { page as pageStore } from '$app/stores';
+import { shareTarget } from '$lib/share/open';
 import DeviceCard from '$lib/components/map/DeviceCard.svelte';
 import { LiveData, followDevice } from '$lib/stores/shared';
 import { cardOpen } from '$lib/stores/cardDismissed';
@@ -185,7 +187,10 @@ describe('DeviceCard', () => {
 					: {
 							shares: fetches.mock.calls.some((c) => c[1]?.method === 'DELETE')
 								? []
-								: [{ id: 'x', serverId: 'a1b2', deviceId: 7, to: end, live: true, over: false }]
+								: [
+										{ id: 'short', to: end - 1_800_000, url: 'https://x/tripshare/short' },
+										{ id: 'x', to: end, url: 'https://x/tripshare/long' }
+									].map((s) => ({ ...s, serverId: 'a1b2', deviceId: 7, live: true, over: false }))
 						}
 			)
 		);
@@ -196,12 +201,18 @@ describe('DeviceCard', () => {
 		const card = getByTestId('device-card');
 		const stop = await vi.waitFor(() => {
 			const b = card.querySelector('[data-share=stop]');
-			expect(b).toHaveTextContent('Shared until');
+			expect(card.querySelector('[data-share=show]')).toHaveTextContent('Shared until');
 			return b!;
 		});
+		// A tap on the text shows the link that ends last and ends nothing.
+		await fireEvent.click(card.querySelector('[data-share=show]')!);
+		expect(get(shareTarget)?.share?.url).toBe('https://x/tripshare/long');
+		expect(fetches.mock.calls.some((c) => c[1]?.method === 'DELETE')).toBe(false);
+		shareTarget.set(null);
 		await fireEvent.click(stop);
 		await vi.waitFor(() => expect(card.querySelector('[data-share=stop]')).toBeNull());
 		expect(fetches).toHaveBeenCalledWith('/api/shares/x', { method: 'DELETE' });
+		expect(fetches).toHaveBeenCalledWith('/api/shares/short', { method: 'DELETE' });
 		vi.unstubAllGlobals();
 	});
 

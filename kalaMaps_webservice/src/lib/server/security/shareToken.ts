@@ -29,13 +29,14 @@ function hashToken(token: string): string {
 }
 
 /**
- * Base URL for a /tripshare link. The request origin is right for every ordinary
- * deployment, so it is the default; PUBLIC_SHARE_BASE overrides it when the link
- * must name a different public host than the one that minted it (a proxy in
- * front, or an internal hostname the outside world cannot resolve).
+ * Base URL for a /tripshare link: PUBLIC_SHARE_BASE when the link must name one
+ * public host. Without it a browser gets '' (a bare path, resolved against the
+ * address it uses, lib/share/labels shareHref): the request's own origin claims
+ * https on a plain-http server unless ORIGIN is set. A caller with no browser
+ * passes the request's URL to fall back on.
  */
-export function shareBase(url: URL): string {
-	return (env.PUBLIC_SHARE_BASE || url.origin).replace(/\/+$/, '');
+export function shareBase(url?: URL): string {
+	return (env.PUBLIC_SHARE_BASE || url?.origin || '').replace(/\/+$/, '');
 }
 
 export interface ShareTokenScope {

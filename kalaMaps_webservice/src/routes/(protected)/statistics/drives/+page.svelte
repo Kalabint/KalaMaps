@@ -424,6 +424,7 @@
 	}
 	@media (max-width: 600px) {
 		.wrap {
+			--drive-bleed: 10px;
 			padding: 10px 10px 24px;
 		}
 		select {

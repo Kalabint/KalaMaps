@@ -3,6 +3,7 @@ import { shareGateOpen, shareTokenOver, validateShareToken } from '$lib/server/s
 import { shareSource, shareWindow } from '$lib/server/shareView';
 import { aheadTo, type Ahead } from '$lib/server/shareAhead';
 import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
+import { queryLastFix } from '$lib/server/storage/lastFix';
 import {
 	queryLodTrack,
 	queryLiveTail,
@@ -209,6 +210,20 @@ export async function GET(event: RequestEvent) {
 						message: e instanceof Error ? e.message : String(e)
 					});
 				}
+		}
+
+		// A parked car's one fix can be too old for the live tail's raw leg.
+		if (!bbox && seen.live && !positions.length) {
+			const fix = await queryLastFix(serverId, scope.deviceId);
+			if (fix && fix.ts >= from.getTime() && fix.ts <= to.getTime())
+				positions.push({
+					ts: fix.ts,
+					lat: fix.lat,
+					lng: fix.lon,
+					speed: fix.speedKmh ?? 0,
+					course: fix.courseDeg ?? 0,
+					alt: fix.altitudeM ?? 0
+				});
 		}
 
 		const { speed } = scope.shows;
