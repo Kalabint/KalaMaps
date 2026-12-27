@@ -18,6 +18,16 @@ KalaMaps is a Traccar add-on that puts your entire position history on screen at
 
 Built on SvelteKit 2 (Svelte 5) + PostgreSQL/PostGIS + H3, with Python data-plane services, all under Docker Compose.
 
+## Try it
+
+Four made-up people with half a year of drives, statistics and live movement, without a Traccar:
+
+```bash
+docker compose -p kalamaps_demodata -f docker-compose.yml -f demo/docker-compose.demo.yml up -d --build
+```
+
+Then open `http://<your-host>:27195` and log in as `demo` / `kalamaps-demo`. See [demo/README.md](demo/README.md).
+
 ## Quick Start
 
 Needs Docker with Compose and an existing Traccar installation.

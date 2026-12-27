@@ -1,0 +1,137 @@
+"""The demo's people (demo/): their files laid on the calendar and handed out in time."""
+
+import gzip
+import sys
+from datetime import date, datetime, timedelta
+from itertools import islice
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "demo"))
+
+import cars  # noqa: E402
+
+ZURICH = ZoneInfo("Europe/Zurich")
+HEADER = (
+    "s,lat,lon,speed_kmh,course,altitude_m,accuracy_m,ignition,rpm,throttle,load,coolant_c,volt"
+)
+
+
+def write(tmp_path, *rows):
+    path = tmp_path / "x.csv.gz"
+    with gzip.open(path, "wt") as f:
+        f.write("\n".join((HEADER, *rows)) + "\n")
+    return path
+
+
+def local(ms):
+    return datetime.fromtimestamp(ms // 1000, ZURICH).replace(tzinfo=None)
+
+
+def ms_of(*wall):
+    return int(datetime(*wall, tzinfo=ZURICH).timestamp() * 1000)
+
+
+def test_differences_add_up_and_empty_fields_are_left_out(tmp_path):
+    path = write(
+        tmp_path,
+        "60,4700000,800000,36,0,500,0,1,900,,20,80,14.1",
+        "30,5,-3,,,,0,0,,,,,",
+    )
+    (first_ms, first), (second_ms, second) = islice(cars.fixes(path, date(2026, 3, 2)), 2)
+    assert local(first_ms) == datetime(2026, 3, 2, 0, 1)
+    assert second_ms - first_ms == 30_000
+    assert first["coords"] == {
+        "latitude": 47.0,
+        "longitude": 8.0,
+        "speed": 10.0,
+        "heading": 0,
+        "altitude": 500,
+    }
+    assert first["extras"] == {
+        "io36": 900,
+        "io31": 20,
+        "io32": 80,
+        "power": 14.1,
+        "ignition": True,
+    }
+    assert second["coords"] == {"latitude": 47.00005, "longitude": 7.99997}
+    assert second["extras"] == {"ignition": False}
+    assert "is_moving" not in second
+
+
+def test_fixes_of_one_second_keep_apart(tmp_path):
+    path = write(
+        tmp_path,
+        "60,4700000,800000,0,0,0,0,1,,,,,",
+        "0,1,0,0,0,0,0,1,,,,,",
+        "1,1,0,0,0,0,0,1,,,,,",
+    )
+    a, b, c = (ms for ms, _ in islice(cars.fixes(path, date(2026, 3, 2)), 3))
+    assert (b - a, c - a) == (1, 1000)
+
+
+@pytest.mark.parametrize("monday", [date(2026, 3, 23), date(2026, 10, 19)])
+def test_the_local_clock_is_kept_over_a_change_of_summer_time(tmp_path, monday):
+    # Sunday 08:00 before the change, and the Monday after it.
+    path = write(
+        tmp_path,
+        f"{6 * 86400 + 8 * 3600},4700000,800000,0,0,0,0,0,,,,,",
+        "86400,0,0,0,0,0,0,0,,,,,",
+    )
+    got = [local(ms) for ms, _ in islice(cars.fixes(path, monday), 2)]
+    sunday = datetime(monday.year, monday.month, monday.day, 8) + timedelta(days=6)
+    assert got == [sunday, sunday + timedelta(days=1)]
+
+
+def test_a_time_the_spring_change_skips_is_left_out(tmp_path):
+    two_thirty = 6 * 86400 + 2 * 3600 + 1800
+    path = write(
+        tmp_path,
+        f"{two_thirty},4700000,800000,0,0,0,0,0,,,,,",
+        "3600,0,0,0,0,0,0,0,,,,,",
+    )
+    ms, _ = next(cars.fixes(path, date(2026, 3, 23)))
+    assert local(ms) == datetime(2026, 3, 29, 3, 30)
+
+
+@pytest.mark.parametrize("today", [date(2026, 12, 21), date(2026, 12, 27)])
+def test_the_weeks_end_with_the_current_one(today):
+    monday = cars.first_monday(today)
+    assert monday == date(2026, 6, 29)
+    assert monday + timedelta(weeks=cars.WEEKS) == date(2026, 12, 28)
+
+
+def test_the_file_starts_over_after_its_weeks(tmp_path):
+    path = write(tmp_path, "3600,4700000,800000,0,0,0,0,0,,,,,")
+    got = [local(ms) for ms, _ in islice(cars.fixes(path, date(2026, 6, 29)), 3)]
+    assert got == [datetime(2026, 6, 29, 1), datetime(2026, 12, 28, 1), datetime(2027, 6, 28, 1)]
+    # A restart goes on after what is stored, in whichever turn that is.
+    ms, _ = next(cars.fixes(path, date(2026, 6, 29), ms_of(2026, 12, 28, 1)))
+    assert local(ms) == datetime(2027, 6, 28, 1)
+
+
+class Receiver:
+    def __init__(self):
+        self.up, self.taken = True, []
+
+    def send(self, person, chunk):
+        if self.up:
+            self.taken += [f["timestamp"] for f in chunk]
+        return self.up
+
+
+def test_history_goes_at_once_and_later_fixes_in_their_time(tmp_path):
+    path = write(tmp_path, "60,4700000,800000,0,0,0,0,0,,,,,", "60,0,0,0,0,0,0,0,,,,,")
+    feed = cars.Feed(cars.PEOPLE[0], cars.fixes(path, date(2026, 6, 29)))
+    km = Receiver()
+    first = ms_of(2026, 6, 29, 0, 1)
+    assert feed.flush(km, first) == 1
+    assert feed.flush(km, first + 59_999) == 0
+    km.up = False
+    assert feed.flush(km, first + 60_000) == 0
+    km.up = True
+    assert feed.flush(km, first + 60_000) == 1
+    assert km.taken == [first, first + 60_000]

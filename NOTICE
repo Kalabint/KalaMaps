@@ -11,5 +11,8 @@ This product:
   - uses Uber H3 (https://h3geo.org/), (c) Uber Technologies, Apache License 2.0.
   - depends on MapLibre GL JS (BSD-3-Clause) and deck.gl (MIT), fetched as
     packages at build time.
+  - carries, for the demo stack, simulated positions (demo/people/) on roads and
+    places from OpenStreetMap data (c) OpenStreetMap contributors, Open Database
+    License 1.0.
   - bundles the Material Icons font (Apache License 2.0, via the material-icons
     package) into the web client at build time.
