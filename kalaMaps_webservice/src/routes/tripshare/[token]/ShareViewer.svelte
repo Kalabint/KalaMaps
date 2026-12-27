@@ -890,7 +890,9 @@
 		overviewInFlight = true;
 		try {
 			const pos = await loader.loadOverview(
-				new Date(data.viewFrom),
+				// With a hidden start the page is told the first visible fix only, or the
+				// present: a later answer may reach back before that, so ask for all of it.
+				data.live && data.startHidden ? new Date(0) : new Date(data.viewFrom),
 				data.live ? null : new Date(data.viewTo!)
 			);
 			if (pos === null) return; // superseded by a newer load

@@ -119,11 +119,12 @@ run('hidden ends in the database', () => {
 
 	it('hides home when a round trip passes it in the middle', async () => {
 		const out = steps(15, 100);
-		await drive([0, ...out, ...[...out].reverse(), 0, ...out.map((n) => -n)]);
+		// Far enough on for the two minutes before the silence that follows.
+		await drive([0, ...out, ...[...out].reverse(), 0, ...steps(30, 100).map((n) => -n)]);
 		const shown = await sent(false);
 		hidesHome(shown);
 		expect(shown.some((p) => p.lat > 10) && shown.some((p) => p.lat < 10)).toBe(true);
-		for (const p of shown) expect(metresBetween(spot(-1500), p)).toBeGreaterThan(150);
+		for (const p of shown) expect(metresBetween(spot(-3000), p)).toBeGreaterThan(150);
 	});
 
 	it('hides home at both ends of a loop', async () => {
@@ -139,7 +140,7 @@ run('hidden ends in the database', () => {
 			// A minute 450 m off, then at home, then away.
 			for (const s of steps(6, first, 10)) await pruned(s, spot(450));
 			for (const s of steps(5, first + 60, 10)) await pruned(s, home, { knots: 0 });
-			for (const [i, n] of steps(30, 100).entries()) await pruned(first + 115 + i * 5, spot(n));
+			for (const [i, n] of steps(60, 100).entries()) await pruned(first + 115 + i * 5, spot(n));
 		};
 
 		it.each([
@@ -172,6 +173,55 @@ run('hidden ends in the database', () => {
 				hidesHome(await sent(true));
 			}
 		});
+	});
+
+	/** A drive home whose last fix is bad, 500 m short; then the tracker is off. */
+	const badArrival = async () => {
+		for (const [i, n] of steps(20).entries()) await pruned(i * 10, spot(2000 - n));
+		for (const s of steps(6, 200, 10)) await pruned(s, home, { knots: 0 });
+		await pruned(260, spot(500, 400));
+	};
+
+	it('hides where it was in its last two minutes when the last fix is bad and then none', async () => {
+		await pruned(-600, spot(2000), { knots: 0 });
+		await badArrival();
+		hidesHome(await sent(false, 260));
+		// The same when it is next heard of elsewhere, long after.
+		await pruned(4000, spot(6000, 6000));
+		hidesHome(await sent(false, 260));
+	});
+
+	it('takes a fix within two minutes beyond an end for a receiver that was awake', async () => {
+		// A link made on the road: the fix before is a minute back, the car 1 km on.
+		await pruned(-60, spot(-1000));
+		for (const [i, n] of steps(20).entries()) await pruned(i * 10, spot(n));
+		const first = async () => (await visibleWindow(kmQuery, 's', 1, at(0), at(190), true)).from!;
+		expect((await first()).getTime() - at(0).getTime()).toBeLessThan(60_000);
+		await kmQuery('UPDATE km_pruned SET fixtime = $1 WHERE fixtime = $2', [
+			at(-200).toISOString(),
+			at(-60).toISOString()
+		]);
+		expect((await first()).getTime() - at(0).getTime()).toBeGreaterThan(120_000);
+		// And past the end: the last two minutes are shown.
+		await pruned(250, spot(2500));
+		const seen = await visibleWindow(kmQuery, 's', 1, at(0), at(190), false);
+		expect(seen.to!.getTime()).toBeGreaterThan(at(100).getTime());
+	});
+
+	it('makes no link for a drive of which one position would show', async () => {
+		await drive([0, 0, 500, 0, 0]);
+		await pruned(100, home, { knots: 0 });
+		const seen = await visibleWindow(kmQuery, 's', 1, at(0), at(40), false);
+		expect(seen.from).not.toBeNull();
+		expect(seen.from).toEqual(seen.to);
+		const request = {
+			serverId: 's',
+			deviceId: 1,
+			window: { kind: 'drive' as const, from: at(0).getTime(), to: at(40).getTime(), keep: null },
+			shows: { name: false, speed: true, places: false, ends: false, to: null },
+			password: null
+		};
+		expect(await makeShare(user, request)).toBe(NOTHING_VISIBLE);
 	});
 
 	it('takes a spike for a spot, and the first fix without it as well', async () => {

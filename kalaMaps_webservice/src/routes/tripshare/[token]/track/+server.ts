@@ -241,7 +241,13 @@ export async function GET(event: RequestEvent) {
 					`SELECT lat, lon, radius_m AS "radiusM" FROM km_places WHERE id = $1 AND user_id = $2`,
 					[scope.shows.to, scope.createdBy]
 				);
-				const found = place.rows[0] && (await aheadTo(serverId, scope.deviceId, place.rows[0]));
+				// No way to a place in a hidden area: the arrival time would tell how far
+				// beyond the end of the line it is.
+				const to = place.rows[0];
+				const found =
+					to &&
+					!inCircles({ lat: to.lat, lng: to.lon }, seen.around) &&
+					(await aheadTo(serverId, scope.deviceId, to));
 				// Computed for the car's newest position, perhaps for another link of the car:
 				// sent only when this one may show that position.
 				if (
