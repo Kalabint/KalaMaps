@@ -24,7 +24,7 @@
 -->
 <script lang="ts">
 	import { LiveData, followDevice } from '$lib/stores/shared';
-	import { cardOpen } from '$lib/stores/cardDismissed';
+	import { cardNode, cardOpen } from '$lib/stores/cardDismissed';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
@@ -111,6 +111,11 @@
 			: []),
 		{ icon: 'settings', label: 'Device settings', href: `/settings/devices${device}` }
 	]);
+
+	$effect(() => {
+		cardNode.set(cardEl ?? null);
+		return () => cardNode.set(null);
+	});
 
 	// The map's attribution strip lies along the container's bottom edge: the card
 	// clears it, wherever MapLibre puts it (it grows when expanded).

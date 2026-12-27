@@ -3,7 +3,7 @@
 // with at least one device that has a position (two close ones for the group).
 // Phone: a swipe moves the map and ends follow, a pinch zooms, a tap selects and
 // is not also a map click (no route point), a double tap does not zoom, a tap on
-// a group zooms to it. Desktop: a mouse drag moves the map and selects nothing.
+// a group zooms to it, the speed gauge stays off the open card. Desktop: a mouse drag moves the map and selects nothing.
 // Usage: node tests/ui/marker_touch.cjs [base]
 const ui = require('./harness.cjs');
 
@@ -130,6 +130,15 @@ ui.run(
 		await tap(await dot(ONE));
 		s = await state();
 		check(s.card && s.followed, 'a tap selects the device: card open, followed');
+		await sleep(500);
+		const under = await page.evaluate(() => {
+			const g = document.querySelector('#speed-gauge');
+			const c = document.querySelector('[data-testid="device-card"]').getBoundingClientRect();
+			const r = g.getBoundingClientRect();
+			const hidden = getComputedStyle(g).visibility === 'hidden';
+			return { hidden, ok: hidden || !r.height || r.bottom <= c.top || r.right <= c.left, bottom: Math.round(r.bottom), top: Math.round(c.top) };
+		});
+		check(under.ok, 'the speed gauge stands clear of the open card, or is not drawn', under.hidden ? 'not drawn' : `gauge ends ${under.bottom}, card starts ${under.top}`);
 
 		// Two taps in quick succession: the card's device is let go and picked again.
 		await ui.cameraSettled(page);

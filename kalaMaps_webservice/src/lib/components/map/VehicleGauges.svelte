@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { turboHex } from '$lib/utils/colormap';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, tick } from 'svelte';
 	import { browser } from '$app/environment';
 	import { followDevice, LiveData } from '$lib/stores/shared';
 	import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
 	import { RPM_DIAL_START, rpmDialStep, type RpmSample } from '$lib/utils/rpmDial';
 	import Dial from './Dial.svelte';
+	import { cardNode } from '$lib/stores/cardDismissed';
+	import { gaugeLift } from '$lib/utils/cardPlacement';
 
 	// Optional prop: when set, drives the gauge directly (replay mode).
 	// When null/undefined the component falls back to the live-tracking stores.
@@ -41,6 +43,54 @@
 		rpmShouldDisplay = window.innerWidth > 800;
 	}
 
+	// --- Clear of the device card ----------------------------------------------
+	/** What the gauges must not cover on their way up: the top bar and the map's buttons. */
+	const BLOCKERS =
+		'.sidebar-header, .strip, .maplibregl-ctrl-top-left > *, .maplibregl-ctrl-top-right > *';
+	let row: HTMLDivElement;
+	/** px above the resting place; null: no room, not drawn. */
+	let lift: number | null = 0;
+
+	function place() {
+		const card = $cardNode;
+		const map = row?.offsetParent;
+		if (!card || !map || !row.offsetHeight) {
+			lift = 0;
+			return;
+		}
+		// offsetTop and offsetLeft leave the lift itself out.
+		const area = map.getBoundingClientRect();
+		const home = {
+			left: area.left + row.offsetLeft,
+			top: area.top + row.offsetTop,
+			right: area.left + row.offsetLeft + row.offsetWidth,
+			bottom: area.top + row.offsetTop + row.offsetHeight
+		};
+		const blockers = [...document.querySelectorAll(BLOCKERS)].map((e) => e.getBoundingClientRect());
+		lift = gaugeLift(home, card.getBoundingClientRect(), blockers, area.top);
+	}
+
+	/** Follows the card: its size, its place in the wrapper and a drag (its style). */
+	function watchCard(card: HTMLElement | null) {
+		unwatch();
+		if (!card || !row) return place();
+		const sizes = new ResizeObserver(place);
+		for (const el of [card, card.parentElement, row, row.offsetParent]) if (el) sizes.observe(el);
+		const moves = new MutationObserver(place);
+		moves.observe(card, { attributes: true, attributeFilter: ['style'] });
+		unwatch = () => {
+			sizes.disconnect();
+			moves.disconnect();
+			unwatch = () => {};
+		};
+		place();
+	}
+	let unwatch = () => {};
+
+	$: if (mounted) watchCard($cardNode);
+	// The map's buttons and the route strip arrive on their own time: looked at with each fix.
+	$: if (mounted && liveDataValue) tick().then(place);
+
 	onMount(() => {
 		mounted = true;
 		updateDisplayConditions();
@@ -48,6 +98,7 @@
 	});
 
 	onDestroy(() => {
+		unwatch();
 		if (browser) {
 			window.removeEventListener('resize', updateDisplayConditions);
 		}
@@ -113,7 +164,13 @@
 </script>
 
 <!-- --------------------------- MARKUP ------------------------------------- -->
-<div class="gauges" class:hidden={speed === null && !$followDevice}>
+<div
+	class="gauges"
+	class:hidden={speed === null && !$followDevice}
+	class:no-room={lift === null}
+	style:translate={lift ? `0 ${-lift}px` : undefined}
+	bind:this={row}
+>
 	<div id="speed-gauge" class="gauge">
 		{#if speedShown !== null}
 			<Dial
@@ -163,6 +220,22 @@
 	/* Shift the SVG upwards to align the gauge arc with the top of the container */
 	:global(.gauge svg) {
 		transform: translateY(-15%);
+	}
+
+	/* A low window (a phone held sideways): small, and left of the map's buttons. */
+	@media (max-height: 500px) {
+		.gauges {
+			right: 56px;
+		}
+		.gauge {
+			width: 130px;
+			height: 130px;
+		}
+	}
+
+	/* Out of sight but measured, so it comes back when there is room. */
+	.no-room {
+		visibility: hidden;
 	}
 
 	/* For single gauge view */
