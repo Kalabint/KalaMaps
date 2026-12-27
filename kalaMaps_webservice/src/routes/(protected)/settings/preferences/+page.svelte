@@ -3,6 +3,7 @@
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import MultiSelect, { type Item } from '$lib/components/MultiSelect.svelte';
 	import PlaceList from '$lib/components/PlaceList.svelte';
+	import RuleList from '$lib/components/RuleList.svelte';
 	import {
 		DEFAULT_POSITION_ITEMS,
 		MAP_LOOKS,
@@ -193,6 +194,16 @@
 			</div>
 		</div>
 		<div class="set-row"><div class="set-info"><PlaceList /></div></div>
+	</div>
+
+	<div class="blk" id="messages">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Messages</h4>
+				<span class="src">km_msg_rules</span>
+			</div>
+		</div>
+		<div class="set-row"><div class="set-info"><RuleList /></div></div>
 	</div>
 
 	<div class="blk">
