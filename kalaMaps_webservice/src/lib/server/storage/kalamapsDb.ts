@@ -1137,6 +1137,15 @@ export function projectTraccarTail(raw: TraccarPosition[], afterTs: number): Lod
 }
 
 /**
+ * Where the raw leg of the live tail starts: at the pruned front, but never before
+ * `afterTs`. A device whose front is older than the window of a share link would
+ * otherwise send the fixes from before it.
+ */
+export function rawTailFrom(afterTs: number, prunedFront: number | null, toMs: number): number {
+	return Math.max(afterTs, prunedFront ?? afterTs, toMs - LIVE_TAIL_MAX_MS);
+}
+
+/**
  * Live-edge filler for (afterTs, to], where afterTs is the LOD result's LAST
  * point — the fixes newer than what queryLodTrack already returned. TWO legs,
  * concatenated ascending then stride-downsampled (downsampleTail) to
@@ -1209,7 +1218,7 @@ export async function queryLiveTail(
 	// Leg B — raw fixes fresher than the pruned front. When prunedFront is null
 	// (device has no pruned rows) fall back to afterTs; the 6 h clamp then bites
 	// as the outer bound, matching the old single-leg behaviour.
-	const legBFromMs = Math.max(prunedFront ?? afterTs, to.getTime() - LIVE_TAIL_MAX_MS);
+	const legBFromMs = rawTailFrom(afterTs, prunedFront, to.getTime());
 	let legB: LodTrackPoint[] = [];
 	if (legBFromMs < to.getTime()) {
 		const rB = await kmQuery<LodTrackPoint>(
