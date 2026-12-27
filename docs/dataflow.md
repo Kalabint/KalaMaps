@@ -262,6 +262,14 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 
 **Caching:** none set, unlike the track endpoint.
 
+### Drive stats
+
+**Path:** `GET /api/drives/stats?device=&from=&to=`, the `stats` object of Extent for exactly this window (`queryTripStats`), for a drive whose window is already known (the picture, `design/drive-picture.md`).
+
+**Auth:** `requireDeviceParam`. `from`/`to` are ISO 8601, `from <= to`, at most 72 h apart, else 400.
+
+**Response:** `{stats}`, `null` below 2 fixes.
+
 ---
 
 ## Other Endpoints

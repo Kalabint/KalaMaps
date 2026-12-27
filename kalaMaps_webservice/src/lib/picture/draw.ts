@@ -1,0 +1,314 @@
+/**
+ * Paints a PictureModel on a 2D context at its own pixel size. Speed colours are
+ * the app's Turbo scale; ground and ink come from theme.css (pictureInk).
+ */
+import { speedColorKmh } from '$lib/utils/colormap';
+import type { Dot, Figure, LinePoint, PictureModel, Ribbon, Spot } from './model';
+
+export interface Ink {
+	ground: string;
+	/** The ground's lighter corner. */
+	lift: string;
+	text: string;
+	muted: string;
+	/** Under the line: what keeps its dark blues and pale greens off the ground. */
+	rim: string;
+	/** The height profile's fill. */
+	relief: string;
+	/** The sticker's soft shadow and the outline round its glyphs. */
+	halo: string;
+	outline: string;
+}
+
+/** The ink of a ground, read from theme.css: the same in both of the app's modes. */
+export function pictureInk(model: Pick<PictureModel, 'format' | 'ground'>): Ink {
+	const css = getComputedStyle(document.documentElement);
+	const v = (name: string) => css.getPropertyValue(name).trim();
+	const night: Ink = {
+		ground: v('--km-pic-night-ground'),
+		lift: v('--km-pic-night-lift'),
+		text: v('--km-pic-night-text'),
+		muted: v('--km-pic-night-muted'),
+		rim: v('--km-pic-night-rim'),
+		relief: v('--km-pic-night-relief'),
+		halo: v('--km-pic-halo'),
+		outline: v('--km-pic-outline')
+	};
+	// The sticker lies on a photo: white on a dark outline, whatever the ground choice.
+	if (model.format === 'sticker') return { ...night, muted: night.text, rim: night.text };
+	if (model.ground === 'night') return night;
+	return {
+		ground: v('--km-pic-day-ground'),
+		lift: v('--km-pic-day-lift'),
+		text: v('--km-pic-day-text'),
+		muted: v('--km-pic-day-muted'),
+		rim: v('--km-pic-day-rim'),
+		relief: v('--km-pic-day-relief'),
+		halo: night.halo,
+		outline: night.outline
+	};
+}
+
+const rgb = (kmh: number, alpha = 1) => {
+	const [r, g, b] = speedColorKmh(kmh);
+	return `rgb(${r} ${g} ${b} / ${alpha})`; // theme-lint: data colour (Turbo speed scale)
+};
+
+function path(ctx: CanvasRenderingContext2D, runs: readonly (readonly Dot[])[]): void {
+	ctx.beginPath();
+	for (const run of runs) run.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+}
+
+/** Each step in its own colour; round caps over opaque strokes leave no seams. */
+function speedStrokes(ctx: CanvasRenderingContext2D, runs: readonly LinePoint[][]): void {
+	for (const run of runs)
+		for (let i = 1; i < run.length; i++) {
+			const a = run[i - 1];
+			const b = run[i];
+			ctx.strokeStyle = rgb((a.kmh + b.kmh) / 2);
+			ctx.beginPath();
+			ctx.moveTo(a.x, a.y);
+			ctx.lineTo(b.x, b.y);
+			ctx.stroke();
+		}
+}
+
+function disc(ctx: CanvasRenderingContext2D, p: Dot, r: number, fill: string): void {
+	ctx.fillStyle = fill;
+	ctx.beginPath();
+	ctx.arc(p.x, p.y, r, 0, 2 * Math.PI);
+	ctx.fill();
+}
+
+function track(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink): void {
+	const w = m.lineWidth;
+	ctx.lineCap = 'round';
+	ctx.lineJoin = 'round';
+	ctx.save();
+	if (m.format === 'sticker') {
+		ctx.shadowColor = ink.halo;
+		ctx.shadowBlur = 22;
+	}
+	// One stroke for the whole rim: drawn step by step its alpha would pile up.
+	ctx.strokeStyle = ink.rim;
+	ctx.lineWidth = w + (m.format === 'sticker' ? 7 : 6);
+	path(ctx, m.runs);
+	ctx.stroke();
+	ctx.restore();
+	ctx.lineWidth = w;
+	speedStrokes(ctx, m.runs);
+
+	const dark = m.format === 'sticker' ? ink.halo : ink.ground;
+	for (const p of m.stops) {
+		disc(ctx, p, w * 0.62, dark);
+		disc(ctx, p, w * 0.34, ink.text);
+	}
+	// Start: a ring. End: a full dot.
+	if (m.start) {
+		disc(ctx, m.start, w * 0.95, ink.text);
+		disc(ctx, m.start, w * 0.55, dark);
+	}
+	if (m.end) {
+		disc(ctx, m.end, w * 0.95, dark);
+		disc(ctx, m.end, w * 0.65, ink.text);
+	}
+}
+
+function ribbon(ctx: CanvasRenderingContext2D, r: Ribbon, ink: Ink): void {
+	const foot = r.y + r.h;
+	// The foot is 0 km/h: without it a ribbon of one speed floats.
+	ctx.fillStyle = ink.relief;
+	ctx.fillRect(r.x, foot, r.w, 2);
+	for (const run of r.height) {
+		if (run.length < 2) continue;
+		path(ctx, [run]);
+		ctx.lineTo(run[run.length - 1].x, foot);
+		ctx.lineTo(run[0].x, foot);
+		ctx.fill();
+	}
+	ctx.lineCap = 'round';
+	ctx.lineWidth = 6;
+	speedStrokes(ctx, r.speed);
+}
+
+interface Part {
+	text: string;
+	size: number;
+	gap: number;
+}
+
+/** A value and its unit, letters and units set smaller than the digits. */
+function parts(value: string, unit: string, size: number): Part[] {
+	const out = (value.match(/[\d.,:]+|[^\d.,:\s]+/g) ?? []).map((text, i, all) => {
+		const digits = /\d/.test(text);
+		return {
+			text,
+			size: digits ? size : size * 0.46,
+			gap: i === all.length - 1 ? 0 : digits ? size * 0.04 : size * 0.18
+		};
+	});
+	if (unit && out.length) {
+		out[out.length - 1].gap = size * 0.1;
+		out.push({ text: unit, size: size * (size > 100 ? 0.32 : 0.46), gap: 0 });
+	}
+	return out;
+}
+
+const font = (family: string, weight: number, size: number) => `${weight} ${size}px ${family}`;
+
+/** Draws the sticker's soft outline round each glyph; null on a ground. */
+type Outline = string | null;
+
+function write(
+	ctx: CanvasRenderingContext2D,
+	text: string,
+	x: number,
+	y: number,
+	outline: Outline
+): void {
+	if (outline) {
+		ctx.strokeStyle = outline;
+		ctx.lineWidth = 7;
+		ctx.lineJoin = 'round';
+		ctx.strokeText(text, x, y);
+	}
+	ctx.fillText(text, x, y);
+}
+
+/** Width of `text` with every digit in the widest digit's cell (tabular numerals). */
+function widthOf(ctx: CanvasRenderingContext2D, text: string): number {
+	return cells(ctx, text).reduce((s, c) => s + c.w, 0);
+}
+
+function cells(ctx: CanvasRenderingContext2D, text: string) {
+	let cell = 0;
+	for (let d = 0; d < 10; d++) cell = Math.max(cell, ctx.measureText(String(d)).width);
+	return [...text].map((c) => {
+		const own = ctx.measureText(c).width;
+		return { c, own, w: /\d/.test(c) ? cell : own };
+	});
+}
+
+/** `text` from `x` rightwards in those cells; the context aligns left. */
+function writeCells(
+	ctx: CanvasRenderingContext2D,
+	text: string,
+	x: number,
+	y: number,
+	outline: Outline
+): void {
+	for (const { c, own, w } of cells(ctx, text)) {
+		write(ctx, c, x + (w - own) / 2, y, outline);
+		x += w;
+	}
+}
+
+const left = (s: Spot, width: number) =>
+	s.align === 'left' ? s.x : s.align === 'right' ? s.x - width : s.x - width / 2;
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+function figure(
+	ctx: CanvasRenderingContext2D,
+	f: Figure,
+	ink: Ink,
+	family: string,
+	room: number,
+	outline: Outline
+): void {
+	const measure = (size: number) =>
+		parts(f.value, f.unit, size).map((p) => {
+			ctx.font = font(family, p.size < size ? 600 : 700, p.size);
+			return { ...p, width: widthOf(ctx, p.text) };
+		});
+	let list = measure(f.size);
+	const total = () => list.reduce((s, p) => s + p.width + p.gap, 0);
+	if (total() > room) list = measure((f.size * room) / total());
+	let x = left(f, total());
+	ctx.textAlign = 'left';
+	for (const p of list) {
+		const small = p.size < list[0].size;
+		ctx.font = font(family, small ? 600 : 700, p.size);
+		ctx.fillStyle = small ? ink.muted : ink.text;
+		writeCells(ctx, p.text, x, f.y, outline);
+		x += p.width + p.gap;
+	}
+	// The sticker's and the story's large figure needs no name: its unit says it.
+	if (f.hero && f.align === 'center') return;
+	// On a photo the small labels need more body.
+	const size = outline ? 38 : clamp(f.size * 0.42, 30, 36);
+	ctx.font = font(family, outline ? 600 : 500, size);
+	ctx.fillStyle = ink.muted;
+	ctx.textAlign = f.align;
+	write(ctx, f.label, f.x, f.y + size * 1.5, outline);
+}
+
+function mark(
+	ctx: CanvasRenderingContext2D,
+	m: PictureModel,
+	ink: Ink,
+	family: string,
+	logo: CanvasImageSource | null,
+	outline: Outline
+): void {
+	const { size } = m.mark;
+	ctx.font = font(family, 600, size);
+	const name = 'KalaMaps';
+	const icon = logo ? size * 1.7 : 0;
+	const gap = logo ? size * 0.3 : 0;
+	const x = left(m.mark, icon + gap + ctx.measureText(name).width);
+	if (logo) ctx.drawImage(logo, x, m.mark.y - size * 0.37 - icon / 2, icon, icon);
+	ctx.textAlign = 'left';
+	ctx.fillStyle = ink.muted;
+	write(ctx, name, x + icon + gap, m.mark.y, outline);
+}
+
+export function drawPicture(
+	ctx: CanvasRenderingContext2D,
+	m: PictureModel,
+	ink: Ink,
+	family: string,
+	logo: CanvasImageSource | null
+): void {
+	ctx.clearRect(0, 0, m.width, m.height);
+	if (m.format !== 'sticker') {
+		const shade = ctx.createRadialGradient(
+			m.width / 2,
+			m.height * 0.34,
+			0,
+			m.width / 2,
+			m.height * 0.34,
+			m.height * 0.75
+		);
+		shade.addColorStop(0, ink.lift);
+		shade.addColorStop(1, ink.ground);
+		ctx.fillStyle = shade;
+		ctx.fillRect(0, 0, m.width, m.height);
+	}
+	ctx.textBaseline = 'alphabetic';
+	track(ctx, m, ink);
+	if (m.ribbon) ribbon(ctx, m.ribbon, ink);
+
+	const outline = m.format === 'sticker' ? ink.outline : null;
+	ctx.save();
+	if (outline) {
+		ctx.shadowColor = ink.halo;
+		ctx.shadowBlur = 14;
+		ctx.shadowOffsetY = 2;
+	}
+	const wide = Math.max(1, m.figures.length - 1);
+	for (const f of m.figures) {
+		let room = f.hero ? 940 : 960 / wide - 24;
+		if (m.format === 'square') room = f.align === 'center' ? 600 / wide - 16 : 330;
+		figure(ctx, f, ink, family, room, outline);
+	}
+	ctx.textAlign = m.day.align;
+	ctx.fillStyle = ink.text;
+	ctx.font = font(family, m.format === 'sticker' ? 600 : 700, m.day.size);
+	write(ctx, m.day.text, m.day.x, m.day.y, outline);
+	ctx.fillStyle = ink.muted;
+	ctx.font = font(family, 500, m.time.size);
+	write(ctx, m.time.text, m.time.x, m.time.y, outline);
+	mark(ctx, m, ink, family, logo, outline);
+	ctx.restore();
+}

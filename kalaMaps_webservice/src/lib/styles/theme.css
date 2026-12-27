@@ -302,4 +302,24 @@
 	--km-paper-veil: rgba(255, 255, 255, 0.8);
 	--km-paper-veil-50: rgba(255, 255, 255, 0.5);
 	--km-page-under: #f3f4f6;
+
+	/* ── The drive picture (lib/picture): a file sent out of the app, so its two grounds
+	   are chosen by the user and do not follow the mode ── */
+	/* The preview's checks behind a sticker, which do follow the mode. */
+	--km-picture-check: light-dark(#ffffff, #3a3a3a);
+	--km-picture-check-2: light-dark(#d4d8de, #2a2a2a);
+	--km-pic-night-ground: #161616;
+	--km-pic-night-lift: #2a2a2a;
+	--km-pic-night-text: #ffffff;
+	--km-pic-night-muted: #9e9e9e;
+	--km-pic-night-rim: rgba(255, 255, 255, 0.36);
+	--km-pic-night-relief: rgba(255, 255, 255, 0.11);
+	--km-pic-day-ground: #e9ebef;
+	--km-pic-day-lift: #ffffff;
+	--km-pic-day-text: #111418;
+	--km-pic-day-muted: #565d66;
+	--km-pic-day-rim: rgba(17, 20, 24, 0.5);
+	--km-pic-day-relief: rgba(17, 20, 24, 0.1);
+	--km-pic-halo: rgba(0, 0, 0, 0.75);
+	--km-pic-outline: rgba(0, 0, 0, 0.45);
 }

@@ -10,6 +10,7 @@
 	import { LOST_SUBMIT_NOTICE } from '$lib/utils/forms';
 	import Banner from '$lib/notices/Banner.svelte';
 	import ConfirmDialog from '$lib/confirm/ConfirmDialog.svelte';
+	import DrivePictureSheet from '$lib/components/DrivePictureSheet.svelte';
 
 	// SvelteKit passes `data` to every layout; this one renders chrome only, so
 	// the prop is intentionally not declared.
@@ -41,6 +42,7 @@
 <div class="app-layout" class:panel-is-open={$isMobileSidebarOpen}>
 	<Banner />
 	<ConfirmDialog />
+	<DrivePictureSheet />
 	<slot />
 </div>
 
