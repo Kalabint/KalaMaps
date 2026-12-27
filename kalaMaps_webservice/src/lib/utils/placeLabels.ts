@@ -1,9 +1,12 @@
 /**
  * Quiet place names on a map: one symbol layer under deck's, so that tracks and
- * the live device layer stay above. Colours are the theme's, with a halo, to read
- * on a bright and on a dark ground.
+ * the live device layer stay above. Colours follow the ground they lie on, the base
+ * map's own look (mapDark), not the app's mode: each can be dark while the other is
+ * bright.
  */
 import type maplibregl from 'maplibre-gl';
+import { mapDark } from '$lib/theme';
+import { DARK_CITY_LABEL } from './mapPalette';
 import type { NamedPlace } from './places';
 
 export const LABEL_MIN_ZOOM = 12;
@@ -17,9 +20,11 @@ export interface PlaceLabels {
 export function mountPlaceLabels(map: maplibregl.Map): PlaceLabels {
 	let held: readonly NamedPlace[] = [];
 	let dead = false;
-	// getComputedStyle resolves light-dark() for the theme of the moment.
+	// getComputedStyle resolves light-dark() for the probe's own scheme: the bright
+	// map takes the light values also while the app is dark.
 	const probe = document.createElement('span');
 	probe.hidden = true;
+	probe.className = 'km-on-bright';
 	map.getContainer().appendChild(probe);
 	const colour = (name: string) => {
 		probe.style.color = `var(${name})`;
@@ -33,10 +38,13 @@ export function mountPlaceLabels(map: maplibregl.Map): PlaceLabels {
 			geometry: { type: 'Point', coordinates: [p.lon, p.lat] }
 		}))
 	});
+	let dark = false;
 	const paint = () => {
 		if (!map.getLayer(ID)) return;
-		map.setPaintProperty(ID, 'text-color', colour('--km-text-strong'));
-		map.setPaintProperty(ID, 'text-halo-color', colour('--km-surface-sunk'));
+		const text = dark ? DARK_CITY_LABEL.colour : colour('--km-text-strong');
+		const halo = dark ? DARK_CITY_LABEL.halo : colour('--km-surface-sunk');
+		map.setPaintProperty(ID, 'text-color', text);
+		map.setPaintProperty(ID, 'text-halo-color', halo);
 	};
 	const add = () => {
 		if (dead || map.getSource(ID)) return;
@@ -68,10 +76,10 @@ export function mountPlaceLabels(map: maplibregl.Map): PlaceLabels {
 	if (map.isStyleLoaded()) add();
 	else map.once('load', add);
 
-	const scheme = window.matchMedia('(prefers-color-scheme: light)');
-	scheme.addEventListener('change', paint);
-	const theme = new MutationObserver(paint);
-	theme.observe(document.documentElement, { attributeFilter: ['data-theme'] });
+	const stop = mapDark.subscribe((d) => {
+		dark = d;
+		paint();
+	});
 
 	return {
 		set(places) {
@@ -80,8 +88,7 @@ export function mountPlaceLabels(map: maplibregl.Map): PlaceLabels {
 		},
 		destroy() {
 			dead = true;
-			scheme.removeEventListener('change', paint);
-			theme.disconnect();
+			stop();
 			map.off('load', add);
 			probe.remove();
 			// A map being removed has no style left to take them from.
