@@ -114,6 +114,7 @@
 	padding: 6px 11px;
 	border-radius: 6px;
 	text-decoration: none;
+	white-space: nowrap;
 	cursor: pointer;
 }
 .seg .on {
