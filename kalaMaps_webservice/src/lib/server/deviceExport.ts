@@ -157,7 +157,9 @@ export async function streamPrunedExport(
 			const rows = r.rows.map((row) =>
 				exportRow(row as unknown as Parameters<typeof exportRow>[0])
 			);
-			await write(rows.map((row) => (format === 'gpx' ? gpxPoint(row) : csvLine(row))).join(''));
+			await write(
+				rows.map((row) => (format === 'gpx' ? gpxPoint(row) : `${csvLine(row)}\n`)).join('')
+			);
 			if (r.rows.length < FETCH_BATCH) break;
 		}
 		if (format === 'gpx') await write(gpxClose());

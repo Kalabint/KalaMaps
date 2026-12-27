@@ -18,6 +18,8 @@ The tooling lives in `backup_tool/`:
 - **Excluded data (derived)**: `km_h3_agg`, `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_h3_stats` and the ingestor queue tables (`km_h3_todo*`, `km_h3_prep`): rebuilt from `km_pruned` by the fuposta ingestor.
 - **Kept (core)**: `km_positions` (the raw archive; Traccar is NOT part of this stack, so there is no re-pull source) and `km_pruned` (the keep-everything LOD archive), the loader/pruner cursor state, and every config/auth table.
 
+Import files (`km_file_import.file`) are in the dump. They are stored gzipped and do not shrink again: each adds about 1.15 times its stored size to a backup (hex text, then gzip, measured on a GPX and a CSV export).
+
 The dump is gzip-verified (unencrypted only), chmod 600 (it carries password hashes and service tokens), and chowned back to the invoking host user.
 
 ## Create a backup

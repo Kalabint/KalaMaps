@@ -37,6 +37,8 @@
 	export let placeholder = 'Nothing chosen, click to add';
 	export let filterPlaceholder = 'Filter';
 	export let noun = 'item';
+	// One choice instead of many: picking replaces it and closes, and it cannot be removed.
+	export let single = false;
 	// A chosen id the list does not (or no longer) have.
 	export let fallback: (id: Id) => Item = (id) => ({ id, label: String(id) });
 	// Returns the id for filter text typed as an item the list lacks, or null for none.
@@ -84,6 +86,12 @@
 	}
 
 	function toggleId(id: Id) {
+		if (single) {
+			sel = new Set([id]);
+			commit();
+			close();
+			return;
+		}
 		if (sel.has(id)) sel.delete(id);
 		else sel.add(id);
 		commit();
@@ -204,7 +212,7 @@
 			e.stopPropagation();
 			close();
 			root?.querySelector<HTMLElement>('.field')?.focus();
-		} else if (e.key === 'Backspace' && filter === '' && selectedIds.length > 0) {
+		} else if (e.key === 'Backspace' && !single && filter === '' && selectedIds.length > 0) {
 			remove(selectedIds[selectedIds.length - 1]);
 		}
 	}
@@ -244,7 +252,7 @@
 					{#if itemOf(id).hint}
 						<span class="chip-id" class:internal={itemOf(id).hintInternal}>{itemOf(id).hint}</span>
 					{/if}
-					{#if !disabled}
+					{#if !disabled && !single}
 						<button
 							type="button"
 							class="chip-x"
@@ -270,14 +278,16 @@
 				on:input={() => (hi = 0)}
 				on:keydown={onFilterKey}
 			/>
-			<div class="phead">
-				<span class="count">{sel.size} of {items.length} selected</span>
-				<span class="pacts">
-					<button type="button" on:click={allFiltered}>All</button>
-					<button type="button" on:click={noneFiltered}>None</button>
-				</span>
-			</div>
-			<div class="opts km-scroll" id={listId} role="listbox" aria-multiselectable="true">
+			{#if !single}
+				<div class="phead">
+					<span class="count">{sel.size} of {items.length} selected</span>
+					<span class="pacts">
+						<button type="button" on:click={allFiltered}>All</button>
+						<button type="button" on:click={noneFiltered}>None</button>
+					</span>
+				</div>
+			{/if}
+			<div class="opts km-scroll" id={listId} role="listbox" aria-multiselectable={!single}>
 				{#each filtered as d, i (d.id)}
 					<!-- Same key handler as the filter box: clicking an option focuses it, and
 					     without this Escape and the arrows would go unheard from there. -->

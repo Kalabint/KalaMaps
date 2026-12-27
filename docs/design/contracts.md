@@ -235,7 +235,7 @@ Job kinds (as built: `src/lib/server/jobs.ts:KNOWN_KINDS`):
 | `pruner.rebuild`        | `{"from_fixtime"?: ts, "device_ids"?: [..]}`: wipe `km_pruned` + cursor (always total per device), re-prune from `from_fixtime` (absent = full history); the device re-enable path and the mixed-era rebuild after a tier change | pruner   |
 | `fuposta.rebuild`       | `{}`: wipe ALL derived h3 state (agg tables, `km_device_hour_cells` + h3 cursors, one tx); the ingestor's live loop then re-ingests from `km_pruned`. Manual only: a device leaving the h3 set and a change of the rules (`RULES_VERSION`) are merged in cell by cell instead (`km_h3_remake` through the cell queue `km_h3_todo`), the statistics serving meanwhile. Writes `succeeded` as its terminal | fuposta  |
 
-Internal kinds, not in `KNOWN_KINDS` and not creatable from the API: `pruner.reprune` (queued by the loader; completes at once, `verify_archive` does the repair).
+Internal kinds, not in `KNOWN_KINDS` and not creatable from the API: `pruner.reprune` (queued by the loader; completes at once, `verify_archive` does the repair; with `import` in its params it re-prunes the span itself, see [track import](track-import.md)).
 
 Gone from earlier drafts: the `*.purge_device` kinds (per-device purge is the
 devscan reconcile's cell remake) and the trip-analytics kinds (side

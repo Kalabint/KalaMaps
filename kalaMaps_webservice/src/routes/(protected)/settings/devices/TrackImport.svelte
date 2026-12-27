@@ -1,171 +1,131 @@
 <!--
-  Import tracks from files (admin): choose or drop them, see what is in them, name the
-  device they become, upload. The files are read in a worker (utils/trackImport).
+  Import tracks from files (admin): choose or drop them, say which device each belongs to,
+  upload. The loader checks every file (FileList) and loads it when told to.
 -->
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-	import { IMPORT_BATCH, type ImportRow, type SkipReason } from '$lib/shared/trackImport';
-	import type { Summary } from '$lib/utils/trackImport/assemble';
-	import type { FromWorker, ToWorker } from '$lib/utils/trackImport/import.worker';
-	import { importMapLink } from '$lib/utils/trackImport/mapLink';
+	import MultiSelect, { type Item } from '$lib/components/MultiSelect.svelte';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { phoneNameError } from '$lib/shared/phoneFields';
-	import { errorOf } from '../connections/phoneSetup';
+	import type { KmDevicePolicy } from '$lib/server/devices';
+	import { postJson, uploadFile } from '$lib/utils/trackImport/upload';
+	import FileList from './FileList.svelte';
 
-	let { onimported, onclose }: { onimported: () => void; onclose: () => void } = $props();
+	let {
+		devices,
+		serverNames,
+		preset = null,
+		onchange,
+		onclose
+	}: {
+		devices: KmDevicePolicy[];
+		serverNames: Record<string, string>;
+		/** Opened on a device: it is chosen, and the list shows its files. */
+		preset?: string | null;
+		onchange: () => void;
+		onclose: () => void;
+	} = $props();
 
-	let stage = $state<'choose' | 'reading' | 'preview' | 'importing' | 'stopped' | 'done'>('choose');
-	let summary = $state.raw<Summary | null>(null);
-	let name = $state('');
+	const NEW = 'new';
+	const items: Item[] = $derived([
+		{ id: NEW, label: 'New device' },
+		...devices.map((d) => {
+			const key = deviceRefKey({ serverId: d.serverId, deviceId: d.id });
+			const server = serverNames[d.serverId];
+			return {
+				id: key,
+				label: d.name,
+				hint: [d.uniqueId ?? `#${d.id}`, server].filter(Boolean).join(' · '),
+				off: d.coverage !== 'all',
+				tag: d.coverage === 'disabled' ? 'off' : 'keeps a limited history'
+			};
+		})
+	]);
+
+	interface Chosen {
+		key: number;
+		file: File;
+		device: string;
+	}
+	let chosen = $state.raw<Chosen[]>([]);
+	// the panel is remade for another preset
+	// svelte-ignore state_referenced_locally
+	let target = $state(preset ?? NEW);
+	let newName = $state('');
 	let error = $state('');
-	let readShare = $state(0);
-	let readName = $state('');
-	let sent = $state(0);
+	let notes = $state<string[]>([]);
+	let sending = $state<{ name: string; share: number } | null>(null);
 	let dragging = $state(false);
-	let link = $state('');
+	let list = $state<ReturnType<typeof FileList>>();
+	let seq = 0;
 
-	let worker: Worker | null = null;
-	/** The batch being waited for: a late answer to a stopped upload is for another one. */
-	let wanted: { from: number; take: (rows: ImportRow[]) => void } | null = null;
-	/** Counts uploads: a stopped or left one sees that it is not the current one. */
-	let run = 0;
+	const needsName = $derived(chosen.some((c) => c.device === NEW));
 
-	function reset() {
-		run++;
-		worker?.terminate();
-		worker = null;
-		summary = null;
-		error = '';
-		stage = 'choose';
-	}
-	onDestroy(reset);
-
-	const ask = (m: ToWorker) => worker?.postMessage(m);
-
-	function read(files: File[]) {
+	function add(files: File[]) {
 		if (!files.length) return;
-		reset();
-		stage = 'reading';
-		readShare = 0;
-		worker = new Worker(new URL('$lib/utils/trackImport/import.worker.ts', import.meta.url), {
-			type: 'module'
-		});
-		worker.onmessage = (e: MessageEvent<FromWorker>) => {
-			const m = e.data;
-			if (m.type === 'reading') {
-				readName = m.name;
-				readShare = m.total ? m.done / m.total : 0;
-			} else if (m.type === 'summary') {
-				summary = m.summary;
-				name ||= files[0].name.replace(/\.[^.]*$/, '').slice(0, 64);
-				stage = 'preview';
-			} else if (m.type === 'batch') {
-				if (wanted?.from === m.from) wanted.take(m.rows);
-			} else {
-				reset();
-				error = m.message;
-			}
-		};
-		worker.onerror = () => {
-			reset();
-			error = 'The files could not be read.';
-		};
-		ask({ type: 'read', files });
+		error = '';
+		notes = [];
+		newName ||= files[0].name.replace(/\.[^.]*$/, '').slice(0, 64);
+		chosen = [...chosen, ...files.map((file) => ({ key: seq++, file, device: target }))];
 	}
 
-	const nextBatch = (from: number) =>
-		new Promise<ImportRow[]>((take) => {
-			wanted = { from, take };
-			ask({ type: 'batch', from });
-		});
-
-	async function post(path: string, body: unknown) {
-		const res = await fetch(path, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(body)
-		});
-		if (!res.ok) throw new Error(await errorOf(res));
-		return res.json();
+	/** One choice for all files; each can be changed after. */
+	function all(device: string) {
+		target = device;
+		chosen = chosen.map((c) => ({ ...c, device }));
 	}
+
+	const one = (key: number, device: string) =>
+		(chosen = chosen.map((c) => (c.key === key ? { ...c, device } : c)));
 
 	async function upload() {
-		const s = summary;
-		if (!s) return;
-		const bad = phoneNameError(name.trim());
+		const bad = needsName ? phoneNameError(newName.trim()) : null;
 		if (bad) {
 			error = bad;
 			return;
 		}
-		const mine = ++run;
-		stage = 'importing';
 		error = '';
-		sent = 0;
+		notes = [];
+		let made: { serverId: string; deviceId: number } | null = null;
 		try {
-			const device = await post('/api/devices/import', { name: name.trim(), key: s.key });
-			const path = `/api/devices/import/${device.deviceId}`;
-			for (let from = 0; from < s.points; from += IMPORT_BATCH) {
-				const rows = await nextBatch(from);
-				if (mine !== run) return;
-				await post(path, { key: s.key, fixes: rows });
-				// stopped or restarted while the batch was on its way
-				if (mine !== run) return;
-				sent = Math.min(s.points, from + IMPORT_BATCH);
+			while (chosen.length) {
+				const { file, device } = chosen[0];
+				sending = { name: file.name, share: 0 };
+				let to = parseDeviceRefKey(device);
+				if (!to) {
+					made ??= (await postJson('/api/devices/import', { name: newName.trim() })) as {
+						serverId: string;
+						deviceId: number;
+					};
+					to = made;
+				}
+				const sent = await uploadFile(
+					file,
+					{ serverId: to.serverId, deviceId: to.deviceId },
+					(share) => (sending = { name: file.name, share })
+				);
+				if (sent.duplicate) notes.push(`${file.name}: this device has the file already.`);
+				chosen = chosen.slice(1);
+				void list?.refresh();
 			}
-			await post(`${path}/finish`, { key: s.key });
-			link = importMapLink({ serverId: device.serverId, deviceId: device.deviceId }, s, {
-				width: window.innerWidth,
-				height: window.innerHeight
-			});
-			stage = 'done';
 		} catch (e) {
-			if (mine !== run) return;
-			error = e instanceof Error ? e.message : String(e);
-			stage = 'stopped';
+			error = `${sending?.name}: ${e instanceof Error ? e.message : String(e)}`;
 		}
-		onimported();
-	}
-
-	function stop() {
-		run++;
-		stage = 'stopped';
-		onimported();
+		sending = null;
+		void list?.refresh();
+		onchange();
 	}
 
 	function drop(e: DragEvent) {
 		e.preventDefault();
 		dragging = false;
-		read([...(e.dataTransfer?.files ?? [])]);
+		add([...(e.dataTransfer?.files ?? [])]);
 	}
 
 	function pick(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		read([...(input.files ?? [])]);
+		add([...(input.files ?? [])]);
 		input.value = '';
 	}
-
-	const count = (n: number) => n.toLocaleString('en-GB');
-	const dayFmt = new Intl.DateTimeFormat('en-GB', {
-		day: '2-digit',
-		month: '2-digit',
-		year: 'numeric',
-		hour: '2-digit',
-		minute: '2-digit'
-	});
-	const when = (ms: number | null) => (ms === null ? '' : dayFmt.format(ms));
-	const km = (v: number) => `${v.toLocaleString('en-GB', { maximumFractionDigits: 1 })} km`;
-
-	const REASONS: Record<SkipReason, string> = {
-		noTime: 'without a time',
-		place: 'without a valid place',
-		zero: 'at 0, 0 (no GPS fix)',
-		time: 'dated before 1990 or in the future',
-		duplicate: 'there twice',
-		sameTime: 'at the same instant as another'
-	};
-	const skippedText = (skipped: Summary['files'][number]['skipped']) =>
-		(Object.entries(skipped) as [SkipReason, number][])
-			.map(([why, n]) => `${count(n)} ${REASONS[why]}`)
-			.join(', ');
 </script>
 
 <div class="imp">
@@ -175,7 +135,7 @@
 			type="button"
 			class="imp-close"
 			aria-label="Close the import"
-			disabled={stage === 'importing'}
+			disabled={!!sending}
 			onclick={onclose}><span class="material-icons">close</span></button
 		>
 	</div>
@@ -185,104 +145,78 @@
 			<span class="material-icons">error_outline</span><span>{error}</span>
 		</div>
 	{/if}
+	{#each notes as note, i (i)}
+		<p class="imp-line">{note}</p>
+	{/each}
 
-	{#if stage === 'choose'}
-		<label
-			class="imp-drop"
-			class:dragging
-			ondragover={(e) => {
-				e.preventDefault();
-				dragging = true;
-			}}
-			ondragleave={() => (dragging = false)}
-			ondrop={drop}
-		>
-			<span class="material-icons">upload_file</span>
-			<strong>Choose files</strong>
-			<span>or drop them here: GPX, KalaMaps CSV, GeoJSON, Google Timeline</span>
-			<input type="file" multiple onchange={pick} />
-		</label>
-		<p class="imp-note">The tracks become a new device. Existing devices are not changed.</p>
-	{:else if stage === 'reading'}
-		<p class="imp-line">Reading {readName}</p>
-		<progress max="1" value={readShare}></progress>
-		<div class="imp-actions">
-			<button type="button" class="btn btn-ghost" onclick={reset}>Cancel</button>
-		</div>
-	{:else if summary}
-		<ul class="imp-files">
-			{#each summary.files as f, i (i)}
-				<li class:bad={f.error}>
-					<div class="imp-file"><strong>{f.name}</strong><span>{f.format ?? ''}</span></div>
-					{#if f.error}
-						<div class="imp-error">{f.error}</div>
-					{:else}
-						<div>{count(f.points)} points{f.points ? `, ${km(f.km)}` : ''}</div>
-						{#if f.points}<div>{when(f.first)} to {when(f.last)}</div>{/if}
-						{#if Object.keys(f.skipped).length}
-							<div class="imp-skip">Skipped: {skippedText(f.skipped)}</div>
-						{/if}
+	<div class="imp-to">
+		<span>These tracks belong to</span>
+		{#key target}
+			<MultiSelect
+				single
+				{items}
+				selected={[target]}
+				noun="device"
+				filterPlaceholder="Search devices"
+				on:change={(e) => all(String(e.detail[0]))}
+			/>
+		{/key}
+	</div>
+
+	<label
+		class="imp-drop"
+		class:dragging
+		ondragover={(e) => {
+			e.preventDefault();
+			dragging = true;
+		}}
+		ondragleave={() => (dragging = false)}
+		ondrop={drop}
+	>
+		<span class="material-icons">upload_file</span>
+		<strong>Choose files</strong>
+		<span>or drop them here: GPX, KalaMaps CSV, GeoJSON, Google Timeline</span>
+		<input type="file" multiple disabled={!!sending} onchange={pick} />
+	</label>
+
+	{#if chosen.length}
+		<ul class="imp-chosen">
+			{#each chosen as c (c.key)}
+				<li>
+					<strong>{c.file.name}</strong>
+					{#if chosen.length > 1}
+						{#key c.device}
+							<MultiSelect
+								single
+								{items}
+								selected={[c.device]}
+								noun="device"
+								filterPlaceholder="Search devices"
+								disabled={!!sending}
+								on:change={(e) => one(c.key, String(e.detail[0]))}
+							/>
+						{/key}
 					{/if}
 				</li>
 			{/each}
 		</ul>
-
-		{#if stage === 'preview'}
-			{#if summary.points}
-				<p class="imp-line">
-					<strong>{count(summary.points)} points, {km(summary.km)}</strong>
-					{#if summary.derived}
-						· speed worked out from the positions for {count(summary.derived)}
-					{/if}
-				</p>
-				<form
-					onsubmit={(e) => {
-						e.preventDefault();
-						void upload();
-					}}
-				>
-					<label class="imp-name"
-						><span>Device name</span><input bind:value={name} maxlength="64" /></label
-					>
-					<div class="imp-actions">
-						<button type="submit" class="btn btn-accent">Import</button>
-						<button type="button" class="btn btn-ghost" onclick={reset}>Other files</button>
-					</div>
-				</form>
-			{:else}
-				<p class="imp-line">Nothing to import.</p>
-				<div class="imp-actions">
-					<button type="button" class="btn btn-ghost" onclick={reset}>Other files</button>
-				</div>
-			{/if}
-		{:else if stage === 'importing'}
-			<p class="imp-line" role="status">
-				Importing: {count(sent)} of {count(summary.points)} points
-			</p>
-			<progress max={summary.points} value={sent}></progress>
-			<div class="imp-actions">
-				<button type="button" class="btn btn-ghost" onclick={stop}>Stop</button>
-			</div>
-		{:else if stage === 'stopped'}
-			<p class="imp-line">
-				Stopped after {count(sent)} of {count(summary.points)} points. Continue here or with the same
-				files later, or delete the device in the list.
-			</p>
-			<div class="imp-actions">
-				<button type="button" class="btn btn-accent" onclick={upload}>Continue</button>
-				<button type="button" class="btn btn-ghost" onclick={reset}>Other files</button>
-			</div>
+		{#if needsName}
+			<label class="imp-name"
+				><span>Name of the new device</span><input bind:value={newName} maxlength="64" /></label
+			>
+		{/if}
+		{#if sending}
+			<p class="imp-line" role="status">Uploading {sending.name}</p>
+			<progress max="1" value={sending.share}></progress>
 		{:else}
-			<p class="imp-line" role="status">
-				Imported {count(summary.points)} points into “{name.trim()}”. The tracks appear on the map
-				as KalaMaps processes them; the list shows the progress.
-			</p>
 			<div class="imp-actions">
-				<a class="btn btn-accent" href={link}>Show on map</a>
-				<button type="button" class="btn btn-ghost" onclick={reset}>Import more</button>
+				<button type="button" class="btn btn-accent" onclick={upload}>Upload</button>
+				<button type="button" class="btn btn-ghost" onclick={() => (chosen = [])}>Clear</button>
 			</div>
 		{/if}
 	{/if}
+
+	<FileList bind:this={list} only={preset} {serverNames} {onchange} />
 </div>
 
 <style>
@@ -321,12 +255,19 @@
 		opacity: 0.4;
 		cursor: default;
 	}
+	.imp-to {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		max-width: 26rem;
+		margin-bottom: 0.625rem;
+	}
 	.imp-drop {
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		gap: 0.35rem;
-		padding: 1.5rem 0.75rem;
+		padding: 1.25rem 0.75rem;
 		border: 2px dashed var(--km-border);
 		border-radius: 0.375rem;
 		text-align: center;
@@ -348,38 +289,18 @@
 		height: 1px;
 		opacity: 0;
 	}
-	.imp-note {
-		margin: 0.5rem 0 0;
-		color: var(--km-text-muted);
-	}
-	.imp-files {
-		max-height: 16rem;
-		overflow-y: auto;
-		margin: 0;
+	.imp-chosen {
+		margin: 0.625rem 0 0;
 		padding: 0;
 		list-style: none;
 	}
-	.imp-files li {
-		padding: 0.5rem 0;
-		border-bottom: 1px solid var(--km-divider);
-		line-height: 1.5;
-		overflow-wrap: anywhere;
-	}
-	.imp-file {
+	.imp-chosen li {
 		display: flex;
-		justify-content: space-between;
-		gap: 0.75rem;
-		color: var(--km-text-strong);
-	}
-	.imp-file span {
-		flex-shrink: 0;
-		color: var(--km-text-muted);
-	}
-	.imp-skip {
-		color: var(--km-text-muted);
-	}
-	.imp-error {
-		color: var(--km-warn-text);
+		flex-direction: column;
+		gap: 0.25rem;
+		max-width: 26rem;
+		padding: 0.35rem 0;
+		overflow-wrap: anywhere;
 	}
 	.imp-line {
 		margin: 0.625rem 0;
@@ -394,6 +315,7 @@
 		flex-direction: column;
 		gap: 0.25rem;
 		max-width: 22rem;
+		margin-top: 0.625rem;
 	}
 	.imp-name input {
 		padding: 0.5rem 0.625rem;
@@ -412,6 +334,5 @@
 	.imp-actions .btn {
 		width: auto;
 		margin: 0;
-		text-decoration: none;
 	}
 </style>

@@ -1,180 +1,104 @@
 /**
- * The import against a real database (KM_TEST_THROWAWAY_DB=1 with POSTGRES_HOST, _PORT,
- * _USER, _PASSWORD and a KM_DB of its own, which is created here and left to the caller to
- * drop). The webservice's own schema bootstrap makes the tables, the workers' SQL files the
- * two position tables.
+ * The stored import files against a real database (KM_TEST_THROWAWAY_DB=1 with
+ * POSTGRES_HOST, _PORT, _USER, _PASSWORD and a KM_DB of its own, which is created here and
+ * left to the caller to drop). The webservice's own schema bootstrap makes the tables.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { kmQuery } from '../../../src/lib/server/storage/kalamapsDb';
-import { createImport, appendImport, finishImport } from '../../../src/lib/server/trackImport';
-import { createPhone, ingest, parseQuery } from '../../../src/lib/server/osmand';
-import { deleteDevice, listDevices, listPhones } from '../../../src/lib/server/devices';
-import { latestPushPositions } from '../../../src/lib/shared/relayDb';
-import { pushDeviceEntry } from '../../../src/lib/shared/pushRelay';
-import type { ImportRow } from '../../../src/lib/shared/trackImport';
+import {
+	act,
+	addPiece,
+	createImportDevice,
+	finishUpload,
+	listFiles,
+	originalFile,
+	startUpload
+} from '../../../src/lib/server/trackImport';
+import { listDevices } from '../../../src/lib/server/devices';
 
 const run =
 	process.env.KM_TEST_THROWAWAY_DB === '1' && /^kmi_/.test(process.env.KM_DB ?? '')
 		? describe
 		: describe.skip;
 
-const T0 = Date.UTC(2020, 2, 1, 8);
-const KEY = 'a'.repeat(16);
-const row = (s: number, lat = 10): ImportRow => [T0 + s * 1000, lat, 20, 5, 90, 400, 3, 0];
+const GPX = Buffer.from(
+	'<?xml version="1.0"?><gpx version="1.1"><trk><trkseg>' +
+		'<trkpt lat="10" lon="20"><time>2024-05-01T10:00:00Z</time></trkpt>' +
+		'</trkseg></trk></gpx>'
+);
 
-/** Every row of the archive and of every device but `except`, as one text. */
-async function others(except: number): Promise<string> {
-	const out: unknown[] = [];
-	for (const [table, col] of [
-		['km_pruned', 'deviceid'],
-		['km_positions', 'deviceid'],
-		['km_devices', 'device_id']
-	]) {
-		const r = await kmQuery(
-			`SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY t::text), '')) AS h, count(*)::int AS n
-			 FROM ${table} t WHERE ${col} <> $1`,
-			[except]
-		);
-		out.push(r.rows[0]);
+run('import files in the database', () => {
+	let device: { serverId: string; deviceId: number };
+
+	/** Sends `data` in two pieces and finishes. */
+	async function send(data: Buffer, name = 'a.gpx') {
+		const id = (await startUpload(device, name, null)) as number;
+		const gz = gzipSync(data);
+		const half = Math.ceil(gz.length / 2);
+		await addPiece(id, half, gz.subarray(half));
+		await addPiece(id, 0, gz.subarray(0, half));
+		await addPiece(id, 0, gz.subarray(0, half));
+		return finishUpload(id);
 	}
-	return JSON.stringify(out);
-}
 
-run('track import in the database', () => {
-	let phone = 0;
+	const status = async (id: number, to: string, more = '') =>
+		kmQuery(`UPDATE km_file_import SET status = $2 ${more} WHERE id = $1`, [id, to]);
 
 	beforeAll(async () => {
-		await kmQuery('CREATE EXTENSION IF NOT EXISTS postgis');
-		for (const f of ['../loader/schema.sql', '../pruner/schema.sql'])
-			await kmQuery(readFileSync(f, 'utf8'));
-		// an existing device with input rows and an archive
-		phone = (await createPhone('phone', 'test-phone'))!.deviceId;
-		await ingest(...parseQuery({ id: 'test-phone', lat: '10', lon: '20', timestamp: '1700000000' }));
-		await kmQuery(
-			`INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, d_log2, t_log2)
-			 VALUES ('osmand', 1, $1, '2023-01-01', ST_SetSRID(ST_MakePoint(20, 10), 4326), 1, 0, 0)`,
-			[phone]
-		);
+		device = await createImportDevice('Rides');
 	}, 60_000);
 
-	it('makes one device of its own and writes nothing else', async () => {
-		const before = await others(-1);
-		const a = await createImport('old drives', KEY);
-		expect(a.resumed).toBe(false);
-		expect(a.deviceId).not.toBe(phone);
-		const d = await kmQuery(
-			'SELECT source, disabled, coverage_window, h3_enabled FROM km_devices WHERE device_id = $1',
-			[a.deviceId]
-		);
-		expect(d.rows[0]).toEqual({
-			source: 'import',
-			disabled: false,
-			coverage_window: null,
-			h3_enabled: false
-		});
-
-		expect(await appendImport(a.deviceId, KEY, [row(0), row(1)])).toEqual({
-			stored: 2,
-			skipped: 0
-		});
-		// the same batch again, and a second create of the same files, add nothing
-		expect(await appendImport(a.deviceId, KEY, [row(0), row(1)])).toEqual({
-			stored: 0,
-			skipped: 0
-		});
-		expect(await createImport('other name', KEY)).toMatchObject({
-			deviceId: a.deviceId,
-			resumed: true
-		});
-		const all = await others(a.deviceId);
-		expect(all).toBe(before);
+	it('hides the bookkeeping identifier of the new device', async () => {
+		const [d] = await listDevices();
+		expect(d.name).toBe('Rides');
+		expect(d.uniqueId).toBeUndefined();
 	});
 
-	it('stores the values as pushed fixes are stored', async () => {
-		const { deviceId } = await createImport('values', 'b'.repeat(16));
-		await appendImport(deviceId, 'b'.repeat(16), [
-			[T0 + 250, 10, 20, null, null, null, null, 0],
-			[T0 + 1000, 10, 20, 3, 400, null, -1, 1]
+	it('stores a file whole, lists its metadata and gives it back', async () => {
+		const r = await send(GPX);
+		expect(r).toMatchObject({ duplicate: false });
+		const [f] = await listFiles();
+		expect(f).toMatchObject({ name: 'a.gpx', kind: 'gpx', status: 'stored', size: GPX.length });
+		expect(f.storedSize).toBe(gzipSync(GPX).length);
+		expect('file' in f).toBe(false);
+		expect((await originalFile(f.id))!.data.equals(GPX)).toBe(true);
+		const pieces = await kmQuery('SELECT 1 FROM km_file_import_pieces');
+		expect(pieces.rowCount).toBe(0);
+	});
+
+	it('keeps one row per file and device', async () => {
+		const [f] = await listFiles();
+		expect(await send(GPX, 'b.gpx')).toEqual({ id: f.id, duplicate: true });
+		await status(f.id, 'removed');
+		expect(await send(GPX)).toEqual({ id: f.id, duplicate: false });
+		expect((await listFiles()).map((x) => x.status)).toEqual(['stored']);
+	});
+
+	it('refuses what is not a track file', async () => {
+		expect(await send(Buffer.from('hello'))).toMatchObject({ status: 400 });
+		expect(await listFiles()).toHaveLength(1);
+	});
+
+	it('takes only the steps the status allows, and keeps a file that has rows', async () => {
+		const [{ id }] = await listFiles();
+		expect(await act(id, 'go')).toMatchObject({ status: 409 });
+		await status(id, 'checked');
+		expect(await act(id, 'go')).toBe(true);
+		await status(id, 'loaded', `, first_fix = now(), last_fix = now()`);
+		expect(await act(id, 'discard')).toMatchObject({ status: 409 });
+		expect(await act(id, 'remove')).toBe(true);
+		await status(id, 'removed');
+		expect(await act(id, 'discard')).toBe(true);
+		expect(await listFiles()).toHaveLength(0);
+	});
+
+	it('drops the files with their device', async () => {
+		await send(GPX);
+		await kmQuery('DELETE FROM km_devices WHERE server_id = $1 AND device_id = $2', [
+			device.serverId,
+			device.deviceId
 		]);
-		const r = await kmQuery(
-			`SELECT id, fixtime::text, speed, course, altitude, accuracy, attributes, is_spike
-			 FROM km_positions WHERE deviceid = $1 ORDER BY id`,
-			[deviceId]
-		);
-		expect(r.rows[0]).toEqual({
-			id: String(T0 + 250),
-			fixtime: '2020-03-01 08:00:00.25',
-			speed: null,
-			course: null,
-			altitude: null,
-			accuracy: null,
-			attributes: '{}',
-			is_spike: null
-		});
-		expect(r.rows[1]).toMatchObject({ speed: 3, accuracy: null, attributes: '{"speedDerived":true}' });
-	});
-
-	it('skips rows that cannot be', async () => {
-		const { deviceId } = await createImport('bad', 'c'.repeat(16));
-		const bad = [
-			row(0, 91),
-			[0, 10, 20, 0, 0, 0, 0, 0],
-			[Date.now() + 10 * 86_400_000, 10, 20, 0, 0, 0, 0, 0],
-			[T0, 0, 0, 0, 0, 0, 0, 0],
-			[T0 + 0.5, 10, 20, 0, 0, 0, 0, 0],
-			['x'],
-			null
-		];
-		expect(await appendImport(deviceId, 'c'.repeat(16), bad)).toEqual({
-			stored: 0,
-			skipped: bad.length
-		});
-	});
-
-	it('takes no batch for another device, other files or after the finish', async () => {
-		const key = 'd'.repeat(16);
-		const { deviceId } = await createImport('closed', key);
-		const before = await others(deviceId);
-		expect(await appendImport(phone, key, [row(0)])).toBe('missing');
-		expect(await finishImport(phone, key)).toBe('missing');
-		expect(await appendImport(deviceId, 'e'.repeat(16), [row(0)])).toBe('closed');
-
-		await kmQuery('UPDATE km_devices SET disabled = true WHERE device_id = $1', [deviceId]);
-		expect(await appendImport(deviceId, key, [row(0)])).toBe('closed');
-		await kmQuery('UPDATE km_devices SET disabled = false WHERE device_id = $1', [deviceId]);
-
-		expect(await finishImport(deviceId, key)).toMatchObject({ deviceId });
-		expect(await appendImport(deviceId, key, [row(0)])).toBe('closed');
-		// nothing of the refused calls was written
-		expect(await others(deviceId)).toBe(before);
-		const n = await kmQuery('SELECT 1 FROM km_positions WHERE deviceid = $1', [deviceId]);
-		expect(n.rowCount).toBe(0);
-		// the same files once more are a device of their own
-		expect((await createImport('again', key)).deviceId).not.toBe(deviceId);
-	});
-
-	it('is no phone, takes nothing from the OsmAnd route and is neither online nor offline', async () => {
-		const key = 'f'.repeat(16);
-		const { deviceId } = await createImport('quiet', key);
-		await appendImport(deviceId, key, [row(0)]);
-		expect((await listPhones()).map((d) => d.id)).toEqual([phone]);
-		expect((await listDevices()).find((d) => d.id === deviceId)?.uniqueId).toBeUndefined();
-		const uid = `import:${key}`;
-		expect(await ingest(...parseQuery({ id: uid, lat: '11', lon: '21' }))).toBe('unknown');
-		const latest = (await latestPushPositions()).find((r) => r.deviceId === deviceId)!;
-		expect(pushDeviceEntry(latest, T0).status).toBe('unknown');
-	});
-
-	it('is deletable, and its id is not given out again', async () => {
-		const key = '1'.repeat(16);
-		const { serverId, deviceId } = await createImport('gone', key);
-		await appendImport(deviceId, key, [row(0)]);
-		const before = await others(deviceId);
-		expect((await deleteDevice(serverId, deviceId, { id: null }))?.source).toBe('import');
-		expect(await appendImport(deviceId, key, [row(1)])).toBe('missing');
-		// the delete leaves the purge to the loader, and touches nothing of another device
-		expect(await others(deviceId)).toBe(before);
-		expect((await createImport('next', key)).deviceId).toBeGreaterThan(deviceId);
+		expect(await listFiles()).toHaveLength(0);
 	});
 });

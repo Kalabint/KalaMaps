@@ -1,7 +1,7 @@
-/** The /map link to an imported device: its whole time span, its extent in view. */
+/** The /map link to an imported file: its whole time span, its extent in view. */
 import { formatPeriod } from '$lib/utils/urlState';
 import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
-import type { Summary } from './assemble';
+import type { FileContent } from '$lib/shared/trackImport';
 
 /** Mercator y as a share of the world's height. */
 const mercator = (lat: number): number => {
@@ -11,13 +11,13 @@ const mercator = (lat: number): number => {
 
 export function importMapLink(
 	device: DeviceRef,
-	summary: Pick<Summary, 'first' | 'last' | 'bounds'>,
+	summary: Pick<FileContent, 'first' | 'last' | 'bounds'>,
 	view: { width: number; height: number }
 ): string {
 	const q = new URLSearchParams({ device: deviceRefKey(device) });
 	const { first, last, bounds } = summary;
 	// a second to each side: the window's ends would otherwise cut the first and last fix
-	if (first !== null && last !== null)
+	if (first != null && last != null)
 		q.set('period', formatPeriod(new Date(first - 1000), new Date(last + 1000)));
 	if (bounds) {
 		const [west, south, east, north] = bounds;

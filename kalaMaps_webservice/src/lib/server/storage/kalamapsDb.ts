@@ -212,6 +212,50 @@ CREATE TABLE IF NOT EXISTS km_connections (
 	created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Track files to import, one row each, kept after the import: what takes it out and puts it
+-- in again, and what the list downloads. The webservice stores the file; the loader parses it
+-- and writes km_positions (loader/track_import.py, which owns the status values and
+-- content). Lists never read the file column.
+CREATE TABLE IF NOT EXISTS km_file_import (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	server_id text NOT NULL,
+	deviceid bigint NOT NULL,
+	name text NOT NULL,
+	-- 'gpx', 'csv' or 'json' by its first bytes
+	kind text,
+	-- of the file as chosen, not of the gzip; NULL while the pieces arrive
+	sha256 text,
+	size bigint NOT NULL DEFAULT 0,
+	stored_size bigint NOT NULL DEFAULT 0,
+	file bytea NOT NULL DEFAULT '',
+	-- tracks, points, span, distance, bounds, new / there / left out and why, seams
+	content jsonb NOT NULL DEFAULT '{}',
+	status text NOT NULL DEFAULT 'uploading',
+	-- fixes worked through in the running step
+	progress bigint NOT NULL DEFAULT 0,
+	attempts integer NOT NULL DEFAULT 0,
+	error text,
+	-- the span of the file's rows in km_positions, once a load began
+	first_fix timestamp,
+	last_fix timestamp,
+	uploaded_by bigint REFERENCES km_users(id) ON DELETE SET NULL,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now(),
+	started_at timestamptz,
+	finished_at timestamptz,
+	UNIQUE (server_id, deviceid, sha256),
+	-- deleting a device drops its files with it
+	FOREIGN KEY (server_id, deviceid) REFERENCES km_devices(server_id, device_id) ON DELETE CASCADE
+);
+
+-- An upload in progress: the gzipped file in pieces, under the request size limit.
+CREATE TABLE IF NOT EXISTS km_file_import_pieces (
+	file_id bigint NOT NULL REFERENCES km_file_import(id) ON DELETE CASCADE,
+	at bigint NOT NULL,
+	data bytea NOT NULL,
+	PRIMARY KEY (file_id, at)
+);
+
 -- LOD pyramid (zoom -> tier + pruner D/T per tier). log2_m = log2(distance_m):
 -- 15 = 32768 m coarsest .. 3 = 8 m finest, so HIGH is coarse.
 CREATE TABLE IF NOT EXISTS km_tiers (

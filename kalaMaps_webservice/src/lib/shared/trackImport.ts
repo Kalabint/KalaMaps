@@ -1,47 +1,94 @@
-/**
- * What the track import's browser side and server side agree on. A batch is a list of
- * compact rows, so a few thousand fixes stay well under adapter-node's body limit.
- */
+/** What the import of track files shows and what its requests and the loader agree on. */
 
-/** [epoch ms, lat, lon, speed in knots, course, altitude, accuracy, 1 = speed derived] */
-export type ImportRow = [
-	number,
-	number,
-	number,
-	number | null,
-	number | null,
-	number | null,
-	number | null,
-	0 | 1
+/** One request's share of a gzipped file, under adapter-node's 512 KB BODY_SIZE_LIMIT. */
+export const PIECE_BYTES = 384 * 1024;
+/** The gzipped file as stored. */
+export const MAX_GZIP_BYTES = 200 * 1024 * 1024;
+/** The file itself: what a gzip may unpack to. */
+export const MAX_FILE_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * km_devices.unique_id of a device made by an import: bookkeeping, not an identifier to
+ * show (isImportId).
+ */
+export const importDeviceId = (key: string): string => `imported:${key}`;
+export const isImportId = (uniqueId: string): boolean => /^imported:[0-9a-f]{16}$/.test(uniqueId);
+
+export type FileStatus =
+	| 'uploading'
+	| 'stored'
+	| 'checking'
+	| 'checked'
+	| 'go'
+	| 'loading'
+	| 'loaded'
+	| 'remove'
+	| 'removing'
+	| 'removed'
+	| 'failed';
+
+/** The statuses that change without the user: the list asks again while one is there. */
+export const WORKING: readonly FileStatus[] = [
+	'stored',
+	'checking',
+	'go',
+	'loading',
+	'remove',
+	'removing'
 ];
 
-/** Fixes per request: about 300 KB at most, under the 512 KB BODY_SIZE_LIMIT default. */
-export const IMPORT_BATCH = 4000;
+export type FileAction = 'go' | 'retry' | 'remove' | 'discard';
 
-/** 1 January 1990: nothing recorded a GPS track for the public before it. */
-export const IMPORT_MIN_MS = Date.UTC(1990, 0, 1);
-/** A day of slack for a clock running ahead. */
-export const IMPORT_FUTURE_MS = 86_400_000;
+/** Two neighbours in time, one from the file and one from the device. */
+export interface Seam {
+	/** Time of the file's fix. */
+	ms: number;
+	meters: number;
+	seconds: number;
+	kmh: number;
+}
 
-export const IMPORT_KEY = /^[0-9a-f]{16}$/;
+/** What the loader found in a file (km_file_import.content). */
+export interface FileContent {
+	format?: string;
+	/** Tracks the file names (GPX); null: the format names none. */
+	tracks?: number | null;
+	points?: number;
+	first?: number | null;
+	last?: number | null;
+	km?: number;
+	bounds?: [number, number, number, number] | null;
+	derived?: number;
+	/** Left out of the file itself, by reason. */
+	skipped?: Record<string, number>;
+	/** Against the device's own positions: new, there already, only archived there. */
+	added?: number;
+	present?: number;
+	archived?: number;
+	farthest?: Seam | null;
+	fastest?: Seam | null;
+	/** Seams too long and fast to be a journey. */
+	jumps?: number;
+	removed?: number;
+}
 
-/**
- * km_devices.unique_id of an imported device. It names the files the device came from and
- * says whether batches are still taken: 'import:' while open, 'imported:' once finished.
- */
-export const openImportId = (key: string): string => `import:${key}`;
-export const doneImportId = (key: string): string => `imported:${key}`;
-/** True for those values: they are bookkeeping, not an identifier to show. */
-export const isImportId = (uniqueId: string): boolean =>
-	/^import(ed)?:[0-9a-f]{16}$/.test(uniqueId);
-
-export type SkipReason = 'noTime' | 'place' | 'zero' | 'time' | 'duplicate' | 'sameTime';
-
-/** Why a fix is left out, or null when it is stored. */
-export function rejectFix(ms: number, lat: number, lon: number, now: number): SkipReason | null {
-	if (!Number.isFinite(ms)) return 'noTime';
-	if (ms < IMPORT_MIN_MS || ms > now + IMPORT_FUTURE_MS) return 'time';
-	if (!(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180)) return 'place';
-	if (lat === 0 && lon === 0) return 'zero';
-	return null;
+export interface ImportFile {
+	id: number;
+	serverId: string;
+	deviceId: number;
+	deviceName: string;
+	name: string;
+	kind: string | null;
+	size: number;
+	storedSize: number;
+	status: FileStatus;
+	progress: number;
+	error: string | null;
+	content: FileContent;
+	/** It has rows in km_positions that can be taken out. */
+	loaded: boolean;
+	createdAt: number;
+	startedAt: number | null;
+	finishedAt: number | null;
+	uploadedBy: string | null;
 }
