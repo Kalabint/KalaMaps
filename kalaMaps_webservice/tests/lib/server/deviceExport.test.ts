@@ -166,6 +166,16 @@ describe('streamPrunedExport', () => {
 		expect(chunks[1]).toContain('2026-08-03T12:00:00.000Z,47.37,8.54,9.26,90,412.5,3');
 	});
 
+	it('CSV: every row ends its line, across batches too', async () => {
+		const two = [row('2026-08-03 12:00:00.000'), row('2026-08-03 12:00:01.000')];
+		script({ rows: [], rowCount: 0 }, { rows: two });
+		let file = '';
+		await streamPrunedExport('srv', 7, 'csv', (c) => {
+			file += c;
+		});
+		expect(file.split('\n')).toHaveLength(4); // header, two rows, the end
+	});
+
 	it('streams in batches: never one chunk per row, and the loop stops at a short batch', async () => {
 		// A full batch (10000) keeps the loop going; the next short one ends it.
 		const big = Array.from({ length: 10000 }, (_, i) => row(`2026-08-03 12:00:${String(i).padStart(2, '0')}.000`));
