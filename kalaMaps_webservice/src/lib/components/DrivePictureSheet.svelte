@@ -1,8 +1,8 @@
 <!--
   A drive as a picture to send (openPicture): a large preview, format, ground and
   switches for what it carries, then Share and Save. Drawn here on a canvas at output
-  size and only scaled for the preview. Only "Place names" asks another server
-  (lib/picture/places). A modal
+  size and only scaled for the preview. Only "Place names" and "Map" ask another
+  server (lib/picture/places, basemap). A modal
   <dialog>, so Esc and focus are the browser's; the phone's back button closes it
   through a history entry of its own. Mounted once in the protected layout.
 -->
@@ -14,6 +14,7 @@
 	import { FORMATS, GROUNDS, SWITCHES, loadChoices, saveChoices } from '$lib/picture/choices';
 	import { drawPicture, pictureInk } from '$lib/picture/draw';
 	import { buildPicture, type PictureChoices, type PictureStats } from '$lib/picture/model';
+	import { renderBasemap, type BasemapRequest } from '$lib/picture/basemap';
 	import { pictureDrive, type PictureDrive } from '$lib/picture/open';
 	import { lookupPlaces } from '$lib/picture/places';
 	import { canShareFile, pictureFileName, saveFile, shareFile } from '$lib/picture/share';
@@ -101,6 +102,7 @@
 			ctl.abort();
 			loaded = null;
 			found = null;
+			base = null;
 			file = null;
 			failed = false;
 			empty = false;
@@ -116,16 +118,55 @@
 	let found = $state.raw<{ key: string; names: [string, string] | null } | null>(null);
 	const answered = $derived(found?.key === endsKey ? found : null);
 	const looking = $derived(wantPlaces && !!ends && !answered);
+	const model = $derived.by(() => {
+		if (!loaded) return null;
+		const places = choices.placeNames ? (answered?.names ?? null) : null;
+		const names = { device: loaded.device, places };
+		return buildPicture(loaded.points, loaded.stats, loaded.drive.from, choices, names);
+	});
+
+	// The map is drawn for one camera, ground and labelling. It waits for the place
+	// names, whose lines move the camera.
+	const wanted: BasemapRequest | null = $derived(
+		choices.map && model?.view && !looking
+			? {
+					view: model.view,
+					width: model.width,
+					height: model.height,
+					ground: model.ground,
+					placeNames: choices.placeNames
+				}
+			: null
+	);
+	const mapKey = $derived(wanted && JSON.stringify(wanted));
+	let base = $state.raw<{ key: string; image: HTMLCanvasElement | null } | null>(null);
+	const drawnMap = $derived(base && base.key === mapKey ? base : null);
+	const mapping = $derived(!!mapKey && !drawnMap);
+
+	$effect(() => {
+		const key = mapKey;
+		if (!key || untrack(() => base?.key) === key) return;
+		const ctl = new AbortController();
+		void renderBasemap(JSON.parse(key), ctl.signal).then((image) => {
+			if (!ctl.signal.aborted) base = { key, image };
+		});
+		return () => ctl.abort();
+	});
+
 	const note = $derived(
 		!loaded
 			? ''
 			: looking
 				? 'Looking up place names…'
-				: wantPlaces && !answered?.names
-					? 'No place names found.'
-					: choices.deviceName && !loaded.device
-						? 'No device name found.'
-						: ''
+				: mapping
+					? 'Drawing the map…'
+					: drawnMap && !drawnMap.image
+						? 'No map available.'
+						: wantPlaces && !answered?.names
+							? 'No place names found.'
+							: choices.deviceName && !loaded.device
+								? 'No device name found.'
+								: ''
 	);
 
 	$effect(() => {
@@ -141,20 +182,21 @@
 
 	$effect(() => {
 		const l = loaded;
+		const m = model;
 		const c: PictureChoices = { ...choices };
 		const places = c.placeNames ? (answered?.names ?? null) : null;
-		const wait = looking;
-		if (!l || !canvas) return;
-		const model = buildPicture(l.points, l.stats, l.drive.from, c, { device: l.device, places });
-		canvas.width = model.width;
-		canvas.height = model.height;
+		const map = drawnMap?.image ?? null;
+		const wait = looking || mapping;
+		if (!l || !m || !canvas) return;
+		canvas.width = m.width;
+		canvas.height = m.height;
 		const ctx = canvas.getContext('2d');
 		if (!ctx) return;
 		const family = getComputedStyle(document.body).fontFamily;
-		drawPicture(ctx, model, pictureInk(model), family, l.logo);
-		empty = !model.runs.length;
+		drawPicture(ctx, m, pictureInk(m), family, l.logo, map);
+		empty = !m.runs.length;
 		file = null;
-		// Not to be saved while a line is still on its way.
+		// Not to be saved while a line or the map is still on its way.
 		if (empty || wait) return;
 		const named = [(c.deviceName && l.device) || '', ...new Set(places ?? [])];
 		let stale = false;
@@ -170,6 +212,7 @@
 	function choose(patch: Partial<PictureChoices>): void {
 		// Switching the places on again asks again after no answer.
 		if (patch.placeNames && !found?.names) found = null;
+		if (patch.map && !base?.image) base = null;
 		choices = { ...choices, ...patch };
 		saveChoices(choices);
 	}
@@ -257,7 +300,8 @@
 						<label>
 							<input
 								type="checkbox"
-								checked={choices[key]}
+								checked={choices[key] && !(key === 'map' && choices.format === 'sticker')}
+								disabled={key === 'map' && choices.format === 'sticker'}
 								onchange={(e) => choose({ [key]: e.currentTarget.checked })}
 							/>
 							{label}
@@ -393,6 +437,10 @@
 		min-height: 38px;
 		font-size: 13px;
 		cursor: pointer;
+	}
+	label:has(:disabled) {
+		color: var(--km-text-5);
+		cursor: default;
 	}
 	input {
 		flex: none;

@@ -3,6 +3,7 @@
  * the app's Turbo scale; ground and ink come from theme.css (pictureInk).
  */
 import { speedColorKmh } from '$lib/utils/colormap';
+import { MAP_CREDIT } from './basemap';
 import type { Dot, Figure, LinePoint, PictureModel, Ribbon, Spot } from './model';
 
 export interface Ink {
@@ -18,6 +19,9 @@ export interface Ink {
 	/** The sticker's soft shadow and the outline round its glyphs. */
 	halo: string;
 	outline: string;
+	/** Over the map: under the text, and the same colour run out to nothing. */
+	scrim: string;
+	clear: string;
 }
 
 /** The ink of a ground, read from theme.css: the same in both of the app's modes. */
@@ -32,7 +36,9 @@ export function pictureInk(model: Pick<PictureModel, 'format' | 'ground'>): Ink 
 		rim: v('--km-pic-night-rim'),
 		relief: v('--km-pic-night-relief'),
 		halo: v('--km-pic-halo'),
-		outline: v('--km-pic-outline')
+		outline: v('--km-pic-outline'),
+		scrim: v('--km-pic-night-scrim'),
+		clear: v('--km-pic-night-clear')
 	};
 	// The sticker lies on a photo: white on a dark outline, whatever the ground choice.
 	if (model.format === 'sticker') return { ...night, muted: night.text, rim: night.text };
@@ -45,7 +51,9 @@ export function pictureInk(model: Pick<PictureModel, 'format' | 'ground'>): Ink 
 		rim: v('--km-pic-day-rim'),
 		relief: v('--km-pic-day-relief'),
 		halo: night.halo,
-		outline: night.outline
+		outline: night.outline,
+		scrim: v('--km-pic-day-scrim'),
+		clear: v('--km-pic-day-clear')
 	};
 }
 
@@ -80,7 +88,7 @@ function disc(ctx: CanvasRenderingContext2D, p: Dot, r: number, fill: string): v
 	ctx.fill();
 }
 
-function track(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink): void {
+function track(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink, onMap: boolean): void {
 	const w = m.lineWidth;
 	ctx.lineCap = 'round';
 	ctx.lineJoin = 'round';
@@ -94,6 +102,8 @@ function track(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink): void {
 	ctx.lineWidth = w + (m.format === 'sticker' ? 7 : 6);
 	path(ctx, m.runs);
 	ctx.stroke();
+	// Over a map the casing is laid twice: the line has to win against its roads.
+	if (onMap) ctx.stroke();
 	ctx.restore();
 	ctx.lineWidth = w;
 	speedStrokes(ctx, m.runs);
@@ -284,15 +294,71 @@ export function fitted(
 	return text();
 }
 
+/** How far the darkening (brightening) runs out from the text into the map, px. */
+const FADE = 130;
+
+/** Solid ground colour up to `full` along one axis, run out into the map at `gone`. */
+function shade(
+	ctx: CanvasRenderingContext2D,
+	m: PictureModel,
+	ink: Ink,
+	axis: 'x' | 'y',
+	full: number,
+	gone: number
+): void {
+	const down = axis === 'y';
+	const g = ctx.createLinearGradient(
+		down ? 0 : full,
+		down ? full : 0,
+		down ? 0 : gone,
+		down ? gone : 0
+	);
+	g.addColorStop(0, ink.scrim);
+	g.addColorStop(1, ink.clear);
+	ctx.fillStyle = g;
+	// A gradient holds its end colours past its ends: fill out to the near edge.
+	const from = gone > full ? 0 : gone;
+	const to = gone > full ? gone : down ? m.height : m.width;
+	if (down) ctx.fillRect(0, from, m.width, to - from);
+	else ctx.fillRect(from, 0, to - from, m.height);
+}
+
+/**
+ * The map edge to edge, quietened towards the text: the captions at the head, the
+ * ribbon and figures at the foot, and a column of figures at the side. No boxes.
+ */
+function ground(
+	ctx: CanvasRenderingContext2D,
+	m: PictureModel,
+	ink: Ink,
+	map: CanvasImageSource
+): void {
+	ctx.drawImage(map, 0, 0, m.width, m.height);
+	// Both styles are too faint for roads and water once shrunk to a phone: laid over
+	// itself the map gains contrast, lighter on dark ground, deeper on bright.
+	ctx.save();
+	ctx.globalCompositeOperation = m.ground === 'night' ? 'screen' : 'multiply';
+	ctx.globalAlpha = m.ground === 'night' ? 1 : 0.6;
+	ctx.drawImage(map, 0, 0, m.width, m.height);
+	ctx.restore();
+	const head = Math.max(...m.captions.map((c) => c.y));
+	shade(ctx, m, ink, 'y', head - 20, head + FADE);
+	if (m.ribbon) shade(ctx, m, ink, 'y', m.ribbon.y + 40, m.ribbon.y - FADE);
+	const column = m.figures.filter((f) => f.align === 'right');
+	if (column.length) shade(ctx, m, ink, 'x', 760, 760 - 2 * FADE);
+}
+
 export function drawPicture(
 	ctx: CanvasRenderingContext2D,
 	m: PictureModel,
 	ink: Ink,
 	family: string,
-	logo: CanvasImageSource | null
+	logo: CanvasImageSource | null,
+	map: CanvasImageSource | null = null
 ): void {
 	ctx.clearRect(0, 0, m.width, m.height);
-	if (m.format !== 'sticker') {
+	if (m.format !== 'sticker' && map) ground(ctx, m, ink, map);
+	else if (m.format !== 'sticker') {
 		const shade = ctx.createRadialGradient(
 			m.width / 2,
 			m.height * 0.34,
@@ -307,7 +373,7 @@ export function drawPicture(
 		ctx.fillRect(0, 0, m.width, m.height);
 	}
 	ctx.textBaseline = 'alphabetic';
-	track(ctx, m, ink);
+	track(ctx, m, ink, !!map && m.format !== 'sticker');
 	if (m.ribbon) ribbon(ctx, m.ribbon, ink);
 
 	const outline = m.format === 'sticker' ? ink.outline : null;
@@ -330,5 +396,11 @@ export function drawPicture(
 		write(ctx, fitted(ctx, c.parts, c.join, c.room), c.x, c.y, outline);
 	}
 	mark(ctx, m, ink, family, logo, outline);
+	if (map && m.format !== 'sticker') {
+		ctx.textAlign = m.credit.align;
+		ctx.fillStyle = ink.muted;
+		ctx.font = font(family, 500, m.credit.size);
+		ctx.fillText(MAP_CREDIT, m.credit.x, m.credit.y);
+	}
 	ctx.restore();
 }

@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { drawPicture, fitted, type Ink } from '$lib/picture/draw';
+import { MAP_CREDIT } from '$lib/picture/basemap';
+import { pictureEnds } from '$lib/picture/track';
 import {
 	buildPicture,
 	figuresOf,
@@ -18,6 +20,7 @@ const choices = (p: Partial<PictureChoices> = {}): PictureChoices => ({
 	deviceName: false,
 	placeNames: false,
 	coordinates: false,
+	map: false,
 	...p
 });
 const NAMES = { device: 'Test van', places: ['Littleby', 'Bigton'] as const };
@@ -242,4 +245,65 @@ describe('drawPicture', () => {
 			expect(text).not.toMatch(/47\.1|1\.56/);
 		}
 	);
+});
+
+describe('the map behind the line', () => {
+	/** MapLibre's camera: Web Mercator, 512 px tiles, here two device pixels to one. */
+	function onMap(m: PictureModel, at: { lat: number; lng: number }) {
+		const world = 512 * 2 ** m.view!.zoom;
+		const px = (p: { lat: number; lng: number }) => ({
+			x: ((p.lng + 180) / 360) * world,
+			y: ((1 - Math.asinh(Math.tan((p.lat * Math.PI) / 180)) / Math.PI) / 2) * world
+		});
+		const [a, c] = [px(at), px(m.view!)];
+		return { x: (a.x - c.x) * 2 + m.width / 2, y: (a.y - c.y) * 2 + m.height / 2 };
+	}
+
+	it.each([
+		['1 km', 11, 100],
+		['several hundred km', 301, 1500]
+	])('puts both ends of a drive of %s where the map has them', (_, n, stepM) => {
+		const fixes = north(n, stepM, { stepS: stepM / 20 }).map((f, i) => ({
+			...f,
+			lng: 1 + i * 0.0004 * (stepM / 100)
+		}));
+		for (const format of ['story', 'square'] as const)
+			for (const hideEnds of [false, true]) {
+				const m = buildPicture(fixes, STATS, FROM, choices({ format, hideEnds }));
+				pictureEnds(fixes, hideEnds)!.forEach((end, i) => {
+					const dot = i ? m.end! : m.start!;
+					expect(onMap(m, end).x).toBeCloseTo(dot.x, 3);
+					expect(onMap(m, end).y).toBeCloseTo(dot.y, 3);
+				});
+			}
+	});
+
+	it('has no camera for the transparent sticker or without a line', () => {
+		expect(buildPicture(north(20, 100), STATS, FROM, choices({ format: 'sticker' })).view).toBeNull();
+		expect(buildPicture([], STATS, FROM, choices({})).view).toBeNull();
+	});
+
+	it.each(['story', 'square'] as const)('is credited whenever it is drawn (%s)', (format) => {
+		const texts = (map: CanvasImageSource | null) => {
+			const written: string[] = [];
+			const ctx = new Proxy(
+				{},
+				{
+					get: (_, key) => {
+						if (key === 'measureText') return (s: string) => ({ width: 10 * s.length });
+						if (key === 'fillText') return (s: string) => written.push(s);
+						if (String(key).startsWith('create')) return () => ({ addColorStop: () => {} });
+						return () => {};
+					},
+					set: () => true
+				}
+			) as CanvasRenderingContext2D;
+			const m = buildPicture(north(20, 100), STATS, FROM, choices({ format }));
+			drawPicture(ctx, m, {} as Ink, 'sans', null, map);
+			return written;
+		};
+		expect(texts({} as CanvasImageSource)).toContain(MAP_CREDIT);
+		expect(MAP_CREDIT).toContain('© OpenStreetMap');
+		expect(texts(null)).not.toContain(MAP_CREDIT);
+	});
 });

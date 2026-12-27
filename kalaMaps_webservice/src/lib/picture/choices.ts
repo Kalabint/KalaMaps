@@ -16,7 +16,8 @@ export const SWITCHES = [
 	['hideEnds', 'Hide start and end'],
 	['deviceName', 'Device name'],
 	['placeNames', 'Place names'],
-	['coordinates', 'Coordinates']
+	['coordinates', 'Coordinates'],
+	['map', 'Map']
 ] as const;
 
 /** Start and end are hidden and nothing is added unless the user has said otherwise. */
@@ -33,7 +34,8 @@ export function loadChoices(): PictureChoices {
 		hideEnds: kept.hideEnds !== false,
 		deviceName: kept.deviceName === true,
 		placeNames: kept.placeNames === true,
-		coordinates: kept.coordinates === true
+		coordinates: kept.coordinates === true,
+		map: kept.map === true
 	};
 }
 
