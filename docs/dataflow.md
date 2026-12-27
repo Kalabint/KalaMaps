@@ -503,6 +503,7 @@ Gotchas: one cookie per link, so several links coexist in a browser. The cookie 
 | `mainDevice` | `serverId:deviceId` string, or `null` | `null` | Device Pulse opens on; `null` = automatic. Only the format is validated, not that the device exists or is granted |
 | `pulseWidgets` | `null`, or up to 50 entries `id`, `id:full` or `id:col` (id matching `^[a-z][a-z0-9-]{0,39}$`, ids unique) | `null` | Ordered widgets of the Pulse Device tab with an optional width; `null` = the default layout. Ids no widget file defines are accepted (a layout outlives a removed widget) and dropped on render; see [Pulse widgets](design/pulse-widgets.html) |
 | `speedMarks` | `null`, or up to five whole numbers 5..300, ascending, no doubles | `null` | Speeds (km/h) marked in Route analysis and the Drive view; `null` = the server's `webservice.speed_marks_kmh`, `[]` = none |
+| `privacyCircle` | `null`, or `{lat ±90, lon ±180, radiusM}` with `radiusM` 100..5000 | `null` | Positions inside are left out of the user's share links, pictures and videos; see [Sharing](design/sharing.html) |
 | `mapDefault` | `null`, or `{latitude ±90, longitude ±180, zoom}` with `zoom` `null` or > 0 | `null` | Home map view; `null` = the KalaMaps-wide default |
 
 `USER_PREFS_GUARDS` in `src/lib/userPrefs.ts` is the single statement of what is valid: this endpoint rejects with it and renders repair with it.

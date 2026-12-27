@@ -37,16 +37,14 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 }));
 
 import { GET } from '../../../src/routes/tripshare/[token]/track/+server';
-import { fakeShareRows } from '../../lib/shared/fakeShareDb';
-import { areaOf, inCircles } from '../../../src/lib/shared/shareRules';
-import { _resetShareWindows } from '../../../src/lib/server/shareView';
+import { inCircles } from '../../../src/lib/shared/shareRules';
 import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
 import { FIT_ZOOM } from '../../../src/lib/utils/tripReplayApi';
 
 const FROM = new Date('2026-01-01T00:00:00Z');
 const TO = new Date('2026-01-02T00:00:00Z');
 /** What a link made without switches shows. */
-const ALL = { name: false, speed: true, ends: true, to: null };
+const ALL = { name: false, speed: true, circle: true, to: null };
 
 function event(query: string, opts: { peer?: string; socket?: EventEmitter } = {}) {
 	return {
@@ -67,7 +65,8 @@ beforeEach(() => {
 		serverId: 'alpha',
 		viewFrom: FROM,
 		viewTo: TO,
-		shows: ALL
+		shows: ALL,
+		around: []
 	});
 	m.relay.mockResolvedValue({ serverId: 'alpha' });
 	m.lod.mockResolvedValue({ positions: [], level: 12, detail: '4096m' });
@@ -85,7 +84,8 @@ describe('GET /tripshare/[token]/track', () => {
 			serverId: 'alpha',
 			viewFrom: new Date(from),
 			viewTo: null,
-			shows: ALL
+			shows: ALL,
+			around: []
 		};
 		m.validate.mockResolvedValue(scope);
 		const fix = { ts: from + 1, lat: 1, lon: 2, speedKmh: 0, courseDeg: null, altitudeM: null };
@@ -191,7 +191,7 @@ describe('GET /tripshare/[token]/track', () => {
 });
 
 describe('a link without a Traccar connection', () => {
-	const live = { deviceId: 7, serverId: 'osmand', viewFrom: FROM, viewTo: null, shows: ALL };
+	const live = { deviceId: 7, serverId: 'osmand', viewFrom: FROM, viewTo: null, shows: ALL, around: [] };
 
 	beforeEach(() => {
 		m.relay.mockResolvedValue(null);
@@ -230,7 +230,7 @@ describe('a link that is over', () => {
 });
 
 describe('what the switches leave out', () => {
-	const scope = { deviceId: 7, serverId: 'alpha', viewFrom: FROM, viewTo: TO };
+	const scope = { deviceId: 7, serverId: 'alpha', viewFrom: FROM, viewTo: TO, around: [] };
 
 	it('speed off: no speed on any position and no top speed', async () => {
 		m.validate.mockResolvedValue({ ...scope, shows: { ...ALL, speed: false } });
@@ -244,65 +244,42 @@ describe('what the switches leave out', () => {
 		expect(body).not.toContain('124');
 		expect(JSON.parse(body).metadata.maxKmh).toBeNull();
 	});
-
-	it('a hidden end with nothing outside it: no position and no totals', async () => {
-		m.validate.mockResolvedValue({ ...scope, shows: { ...ALL, ends: false } });
-		// a drive that never gets away from its start
-		const still = [-1, 0, 1, 2].map((i) => ({ ts: FROM.getTime() + i * 1000, lat: 1, lng: 2 }));
-		m.query.mockImplementation(async (sql: string, params: unknown[]) => ({
-			rows: fakeShareRows(still, sql, params)
-		}));
-		const { positions, metadata } = await (await GET(event('zoom=4'))).json();
-		expect(positions).toEqual([]);
-		expect(metadata.distanceKm).toBeNull();
-		expect(m.lod).not.toHaveBeenCalled();
-		expect(m.stats).not.toHaveBeenCalled();
-	});
 });
 
-describe('a link with its start hidden', () => {
+describe('a link of a maker with a Privacy circle', () => {
 	// Invented: a way north from (10, 20), one fix a minute, about 111 m apart.
 	const north = (steps: number) => ({ lat: 10 + steps * 0.001, lng: 20 });
+	const circle = { lat: 10, lon: 20, radiusM: 300 };
 	let from: number;
 	let places = 0;
 
-	const scope = (over: object = {}) => ({
+	const scope = (around = [circle]) => ({
 		deviceId: 7,
 		serverId: 'alpha',
 		viewFrom: new Date(from),
 		viewTo: null,
 		createdBy: 1,
-		shows: { ...ALL, ends: false, to: 1 },
-		...over
+		shows: { ...ALL, to: 1 },
+		around
 	});
 	/** The car's newest fix, at these steps north. */
 	const carAt = (steps: number, ts = Date.now()) => {
 		const { lat, lng } = north(steps);
 		m.lastFix.mockResolvedValue({ ts, lat, lon: lng, speedKmh: 40, courseDeg: 0 });
 	};
-	const ahead = async (over: object = {}) => {
-		m.validate.mockResolvedValue(scope(over));
-		return (await (await GET(event('zoom=12&ahead=1'))).json()).ahead;
+	const ask = async (query: string, around = [circle]) => {
+		m.validate.mockResolvedValue(scope(around));
+		return (await GET(event(query))).json();
 	};
 
 	beforeEach(() => {
-		_resetShareWindows();
 		from = Date.now() - 20 * 60_000;
-		const fixes = Array.from({ length: 11 }, (_, i) => ({
-			ts: from + i * 60_000,
-			...north(i),
-			speed: 40
-		}));
-		// The device stood at its start before the window.
-		const stood = [{ ...fixes[0], ts: from - 60_000 }, ...fixes];
 		// A place of its own for each test: the way ahead is kept by car and place.
 		const place = { lat: 10.03 + ++places * 0.01, lon: 20, radiusM: 100 };
-		m.query.mockImplementation(async (sql: string, params: unknown[]) => {
-			if (/FROM km_places/.test(sql)) return { rows: [place] };
-			if (/SELECT lon::float8 AS lon/.test(sql)) return { rows: [] };
-			return { rows: fakeShareRows(stood, sql, params) };
-		});
-		// An earlier drive that passes the start on its way to the place.
+		m.query.mockImplementation(async (sql: string) => ({
+			rows: /FROM km_places/.test(sql) ? [place] : []
+		}));
+		// An earlier drive that runs from inside the circle to the place.
 		m.passes.mockResolvedValue([
 			{
 				fixes: new Float64Array(
@@ -310,58 +287,48 @@ describe('a link with its start hidden', () => {
 				)
 			}
 		]);
+		m.lod.mockImplementation(async () => ({
+			positions: [6, 1, 0, 8].map((n, i) => ({ ts: from + (i + 1) * 60_000, ...north(n) })),
+			level: 12,
+			detail: '4096m'
+		}));
+	});
+
+	const lats = (body: { positions: { lat: number }[] }) => body.positions.map((p) => p.lat);
+
+	it('sends no position from inside it, and the figures of the whole window', async () => {
+		const body = await ask('zoom=4');
+		expect(lats(body)).toEqual([north(6).lat, north(8).lat]);
+		expect(body.metadata).toMatchObject({ pointCount: 2, distanceKm: 12.5, maxKmh: 124 });
+	});
+
+	it('sends all of them with the switch off', async () => {
+		expect(lats(await ask('zoom=4', []))).toHaveLength(4);
 	});
 
 	it('asks the tail from just before the window when the archive has nothing of it', async () => {
-		// A finished window asked up to its own end reads the tail.
-		m.validate.mockResolvedValue(scope({ viewTo: new Date(from + 600_000), shows: ALL }));
 		m.lod.mockResolvedValue({ positions: [], level: 12, detail: '4096m' });
+		m.validate.mockResolvedValue({ ...scope(), viewTo: new Date(from + 600_000) });
 		await GET(event('zoom=4'));
 		expect(m.tail.mock.calls[0][2]).toBe(from - 1);
 	});
 
-	it('sends no position back at the start and hands the areas to the totals', async () => {
-		m.validate.mockResolvedValue(scope());
-		m.lod.mockResolvedValue({
-			positions: [6, 1, 0, 8].map((n, i) => ({ ts: from + (11 + i) * 60_000, ...north(n) })),
-			level: 12,
-			detail: '4096m'
-		});
-		const { positions, metadata } = await (await GET(event('zoom=4'))).json();
-		expect(positions.map((p: { lat: number }) => p.lat)).toEqual([north(6).lat, north(8).lat]);
-		expect(metadata.pointCount).toBe(2);
-		expect(m.stats.mock.calls[0][4]).toContainEqual(areaOf(north(0)));
-	});
-
-	it('gets no way ahead from the hidden start, though another link filled the cache', async () => {
+	it('gets no way ahead while the car is inside, though another link filled the cache', async () => {
 		carAt(1);
-		expect(await ahead({ shows: { ...ALL, to: 1 } })).toBeDefined();
-		expect(await ahead()).toBeUndefined();
+		expect((await ask('zoom=12&ahead=1', [])).ahead).toBeDefined();
+		expect((await ask('zoom=12&ahead=1')).ahead).toBeUndefined();
 	});
 
-	it('gets no way ahead to a place in a hidden area, only the line elsewhere', async () => {
+	it('gets the way without the part inside and without where it was computed', async () => {
 		carAt(5);
-		const query = m.query.getMockImplementation()!;
-		m.query.mockImplementation(async (sql: string, params: unknown[]) =>
-			/FROM km_places/.test(sql)
-				? { rows: [{ lat: 10.001, lon: 20, radiusM: 100 }] }
-				: query(sql, params)
-		);
-		expect(await ahead()).toBeUndefined();
-		expect(m.passes).not.toHaveBeenCalled();
+		const way = (await ask('zoom=12&ahead=1')).ahead;
+		expect(Object.keys(way).sort()).toEqual(['arrivesAt', 'line']);
+		expect(way.line.length).toBeGreaterThan(1);
+		for (const [lng, lat] of way.line) expect(inCircles({ lat, lng }, [circle])).toBe(false);
 	});
 
 	it('gets none computed for a position from before its window', async () => {
 		carAt(5, from - 60_000);
-		expect(await ahead({ shows: { ...ALL, to: 1 } })).toBeUndefined();
-	});
-
-	it('gets the way from a visible spot, without the hidden part and without where it was computed', async () => {
-		carAt(5);
-		const way = await ahead();
-		expect(Object.keys(way).sort()).toEqual(['arrivesAt', 'line']);
-		expect(way.line.length).toBeGreaterThan(1);
-		for (const [lng, lat] of way.line)
-			expect(inCircles({ lat, lng }, [areaOf(north(0))])).toBe(false);
+		expect((await ask('zoom=12&ahead=1')).ahead).toBeUndefined();
 	});
 });

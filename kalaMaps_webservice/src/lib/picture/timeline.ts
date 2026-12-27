@@ -1,7 +1,7 @@
 /**
  * A drive's video over time: which part of the way is reached at a moment. The
  * line grows by the time driven; a stand or a silence is cut to a short beat.
- * Pure functions of the drawn runs (track.ts), so what is hidden has no time either.
+ * Pure functions of the drawn runs (track.ts).
  */
 import type { WayPoint } from './track';
 

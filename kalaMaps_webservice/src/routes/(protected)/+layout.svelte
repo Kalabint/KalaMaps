@@ -14,8 +14,7 @@
 	import PlaceSheet from '$lib/components/PlaceSheet.svelte';
 	import ShareSheet from '$lib/components/ShareSheet.svelte';
 
-	// SvelteKit passes `data` to every layout; this one renders chrome only, so
-	// the prop is intentionally not declared.
+	export let data;
 
 	// The live WS opens on the map page only — the other pages don't consume the
 	// live feed, so an idle relay socket per tab is pointless.
@@ -44,9 +43,9 @@
 <div class="app-layout" class:panel-is-open={$isMobileSidebarOpen}>
 	<Banner />
 	<ConfirmDialog />
-	<DrivePictureSheet />
+	<DrivePictureSheet circle={data.user.prefs.privacyCircle} />
 	<PlaceSheet />
-	<ShareSheet />
+	<ShareSheet circle={data.user.prefs.privacyCircle} />
 	<slot />
 </div>
 

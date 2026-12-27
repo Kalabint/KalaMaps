@@ -50,7 +50,7 @@ const live = (over: object = {}) => ({
 	serverId: 's',
 	deviceId: 3,
 	window: { kind: 'live', start: 'now', until: Date.now() + HOUR },
-	shows: { name: true, speed: false, places: true, ends: true, to: null },
+	shows: { name: true, speed: false, places: true, circle: true, to: null },
 	password: null,
 	...over
 });
@@ -96,12 +96,9 @@ describe('POST /api/shares', () => {
 		expect(await startOf()).toBe(newer - 1);
 	});
 
-	it('starts at the present with no position, or with the start hidden', async () => {
+	it('starts at the present with no position', async () => {
 		const before = Date.now();
 		expect(await startOf()).toBeGreaterThanOrEqual(before);
-		m.lastFix.mockResolvedValue({ ts: before - HOUR });
-		const shows = { name: true, speed: false, places: false, ends: false, to: null };
-		expect(await startOf({ shows })).toBeGreaterThanOrEqual(before);
 	});
 
 	it('makes a link for a granted device, in the maker’s name', async () => {
@@ -112,7 +109,7 @@ describe('POST /api/shares', () => {
 			serverId: 's',
 			createdBy: 5,
 			placesUserId: 5,
-			shows: { name: true, speed: false, ends: true, to: null }
+			shows: { name: true, speed: false, circle: true, to: null }
 		});
 		const { viewTo, expiresAt } = m.create.mock.calls[0][0];
 		expect(viewTo).toEqual(expiresAt);
@@ -127,7 +124,7 @@ describe('POST /api/shares', () => {
 		const past = { kind: 'live', start: 'now', until: Date.now() - 1000 };
 		await expect(post(live({ window: past }))).rejects.toMatchObject({ status: 400 });
 		await expect(
-			post(live({ shows: { name: false, speed: true, places: false, ends: true, to: 9 } }))
+			post(live({ shows: { name: false, speed: true, places: false, circle: true, to: 9 } }))
 		).rejects.toMatchObject({ status: 400 });
 		expect(m.create).not.toHaveBeenCalled();
 	});
@@ -145,6 +142,12 @@ describe('POST /api/shares', () => {
 		});
 	});
 
+	it('keeps the circle’s switch, on when the request says nothing', async () => {
+		await post(live({ shows: { circle: false } }));
+		await post(live({ shows: {} }));
+		expect(m.create.mock.calls.map((c) => c[0].shows.circle)).toEqual([false, true]);
+	});
+
 	it('gives a drive its own window and the chosen lifetime', async () => {
 		const window = { kind: 'drive', from: 1000, to: 2000, keep: 'week' };
 		await post(live({ window }));
@@ -153,24 +156,6 @@ describe('POST /api/shares', () => {
 		expect(made.expiresAt.getTime() - Date.now()).toBeGreaterThan(6 * 24 * HOUR);
 		// no way ahead on a drive
 		expect(made.shows.to).toBeNull();
-	});
-});
-
-describe('a drive with its ends hidden', () => {
-	const window = { kind: 'drive', from: 1000, to: 2000, keep: 'week' };
-	const hidden = { name: false, speed: true, places: false, ends: false, to: null };
-
-	it('is refused when the link would show nothing', async () => {
-		await expect(post(live({ window, shows: hidden }))).rejects.toMatchObject({
-			status: 422,
-			body: { message: expect.stringContaining('Show start and end') }
-		});
-		expect(m.create).not.toHaveBeenCalled();
-	});
-
-	it('leaves a live link with a hidden start as it is', async () => {
-		await post(live({ shows: hidden }));
-		expect(m.create).toHaveBeenCalled();
 	});
 });
 

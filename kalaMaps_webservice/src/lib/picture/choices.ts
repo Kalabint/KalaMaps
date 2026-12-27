@@ -17,22 +17,20 @@ export const GROUNDS: [PictureGround, string][] = [
 ];
 
 export const SWITCHES = [
-	['hideEnds', 'Hide start and end'],
 	['deviceName', 'Device name'],
 	['placeNames', 'Place names'],
 	['coordinates', 'Coordinates'],
 	['map', 'Map']
 ] as const;
 
-/** A review's picture: its own hiding switch, on at first; the others are a drive's. */
+/** A review's picture has no coordinates. */
 export const REVIEW_SWITCHES = [
-	['hideUsual', 'Hide where it starts and ends most often'],
 	['deviceName', 'Device name'],
 	['placeNames', 'Place names'],
 	['map', 'Map']
 ] as const;
 
-/** Start and end are hidden and nothing is added unless the user has said otherwise. */
+/** Nothing is added unless the user has said otherwise. */
 export function loadChoices(): PictureChoices {
 	let kept: Partial<PictureChoices> = {};
 	try {
@@ -43,11 +41,9 @@ export function loadChoices(): PictureChoices {
 	return {
 		format: FORMATS.some(([f]) => f === kept.format) ? kept.format! : 'story',
 		ground: GROUNDS.some(([g]) => g === kept.ground) ? kept.ground! : 'night',
-		hideEnds: kept.hideEnds !== false,
 		deviceName: kept.deviceName === true,
 		placeNames: kept.placeNames === true,
 		coordinates: kept.coordinates === true,
-		hideUsual: kept.hideUsual !== false,
 		map: kept.map === true,
 		video: kept.video === true
 	};

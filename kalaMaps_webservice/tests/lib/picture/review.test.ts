@@ -1,15 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import {
-	HIDE_M,
 	boundsOf,
 	countWays,
 	decodeTrack,
-	hidePlaces,
 	namedSpots,
 	reachesFurther,
+	without,
 	type Way
 } from '$lib/picture/reviewTrack';
 import { buildReview } from '$lib/picture/model';
+import { inCircles } from '$lib/picture/track';
 import {
 	dayAfter,
 	daysBetween,
@@ -52,18 +52,17 @@ describe('the ways of a review', () => {
 		]);
 	});
 
-	it('leaves nothing near a hidden place, and splits a way that passes it', () => {
-		const home = p(130, 90);
-		const out = hidePlaces([line(-3000, 3000)], [home]);
+	it('splits a way where it passes through the circle', () => {
+		const circle = { lat: 47, lon: 8, radiusM: 300 };
+		const out = without([line(-3000, 3000)], ([lng, lat]) => inCircles({ lat, lng }, [circle]));
 		expect(out).toHaveLength(2);
-		for (const q of out.flat()) expect(metres(q, home)).toBeGreaterThan(HIDE_M - 290);
-		expect(hidePlaces([line(-200, 200)], [home])).toEqual([]);
+		for (const q of out.flat()) expect(metres(q, p(0, 0))).toBeGreaterThan(300);
 	});
 
-	it('names no spot that is hidden', () => {
+	it('names spots of the drawn ways only', () => {
 		const home = p(0, 0);
-		const [near, far] = namedSpots(hidePlaces([line(0, 5000)], [home]), home)!;
-		expect(metres([near.lng, near.lat], home)).toBeGreaterThan(300);
+		const [near, far] = namedSpots([line(400, 5000)], home)!;
+		expect(metres([near.lng, near.lat], p(400, 0))).toBeLessThan(1);
 		expect(metres([far.lng, far.lat], p(5000, 0))).toBeLessThan(1);
 	});
 

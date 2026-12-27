@@ -9,6 +9,7 @@
  */
 
 import { parseDeviceRefKey } from '$lib/deviceRef';
+import { isCircle, type Circle } from '$lib/shared/shareRules';
 import { isSpeedMarks } from '$lib/shared/speedMarks';
 
 /**
@@ -78,6 +79,8 @@ export interface UserPrefs {
 	 * default layout (the widgets' own defaultOn, order and width). See docs/design/pulse-widgets.md.
 	 */
 	pulseWidgets: string[] | null;
+	/** Positions inside are left out of what the user shares; null = none. */
+	privacyCircle: Circle | null;
 }
 
 export interface MapView {
@@ -158,7 +161,8 @@ export const USER_PREFS_DEFAULTS: UserPrefs = {
 	mainDevice: null,
 	mapDefault: null,
 	speedMarks: null,
-	pulseWidgets: null
+	pulseWidgets: null,
+	privacyCircle: null
 };
 
 /** True for a value this build still knows. */
@@ -194,7 +198,8 @@ export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is U
 		v === null || (typeof v === 'string' && parseDeviceRefKey(v) !== null),
 	mapDefault: (v): v is MapView | null => v === null || isMapView(v),
 	speedMarks: (v): v is number[] | null => v === null || isSpeedMarks(v),
-	pulseWidgets: isPulseWidgets
+	pulseWidgets: isPulseWidgets,
+	privacyCircle: (v): v is Circle | null => v === null || isCircle(v)
 };
 
 export const USER_PREFS_KEYS = Object.keys(USER_PREFS_GUARDS) as (keyof UserPrefs)[];

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { countUp, GROW_S, reachedAt, timelineOf, VIDEO_S } from '$lib/picture/timeline';
 import { containerOf, videoType } from '$lib/picture/record';
-import { drawnRuns, trimLength, type PicturePoint } from '$lib/picture/track';
+import { splitRuns, type PicturePoint } from '$lib/picture/track';
 import { north } from './fixes';
 
 const end = (p: PicturePoint[]) => ({ ts: p[p.length - 1].ts, lat: p[p.length - 1].lat });
@@ -9,7 +9,7 @@ const end = (p: PicturePoint[]) => ({ ts: p[p.length - 1].ts, lat: p[p.length - 
 const then = (p: PicturePoint[], after: number, n: number, stepM: number, speed: number) =>
 	north(n, stepM, { speed, stepS: 5, t: end(p).ts + after * 1000, lat: end(p).lat });
 
-const timeline = (p: PicturePoint[], hidden = false) => timelineOf(drawnRuns(p, hidden));
+const timeline = (p: PicturePoint[]) => timelineOf(splitRuns(p));
 /** Seconds of video during which the way does not move on. */
 function standing(tl: ReturnType<typeof timeline>): number {
 	let s = 0;
@@ -79,25 +79,6 @@ describe('timelineOf', () => {
 		expect(reachedAt(timeline([]), 3)).toBeNull();
 	});
 
-	it('gives no time and no way to the hidden ends', () => {
-		// A slow start and end, all of it within what is cut.
-		const a = north(25, 10, { speed: 7 });
-		const b = then(a, 5, 100, 100, 72);
-		const c = then(b, 5, 25, 10, 7);
-		const p = [...a, ...b, ...c];
-		const whole = timeline(p);
-		const hidden = timeline(p, true);
-		const cut = trimLength(whole.to);
-		expect(hidden.from).toBeCloseTo(cut);
-		expect(hidden.to).toBeCloseTo(whole.to - cut);
-		expect(reachedAt(hidden, 0)!.way).toBeCloseTo(cut);
-		expect(reachedAt(hidden, 0)!.share).toBeCloseTo(0);
-		expect(reachedAt(hidden, 0)!.kmh).toBeCloseTo(72);
-		expect(reachedAt(hidden, GROW_S)!.way).toBeCloseTo(whole.to - cut);
-		// The slow stretches take a good part of the whole video and none of the hidden one.
-		expect(reachedAt(whole, 1)!.kmh).toBeCloseTo(7);
-		expect(reachedAt(hidden, 0.5)!.kmh).toBeCloseTo(72);
-	});
 });
 
 describe('countUp', () => {

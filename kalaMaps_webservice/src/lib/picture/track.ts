@@ -1,6 +1,6 @@
 /**
  * The drive picture's track: where the line breaks, how far along each fix lies,
- * what "Hide start and end" cuts off, and the thinning to the picture's pixels.
+ * what the Privacy circle leaves out, and the thinning to the picture's pixels.
  * Pure functions of the fixes; no canvas, no DOM.
  */
 
@@ -18,11 +18,6 @@ export interface PicturePoint {
 export interface WayPoint extends PicturePoint {
 	way: number;
 }
-
-/** Cut from each end with "Hide start and end", metres of way. */
-export const TRIM_M = 300;
-/** A short drive loses at most this share of its way at each end. */
-export const TRIM_SHARE = 0.2;
 
 /** A silence longer than this, with ground covered across it, is a gap. */
 const GAP_S = 120;
@@ -52,13 +47,27 @@ function medianSpacingS(points: readonly PicturePoint[]): number {
 	return dt.length ? dt[dt.length >> 1] : 0;
 }
 
+/** A user's Privacy circle: positions inside are left out of what they share. */
+export interface Circle {
+	lat: number;
+	lon: number;
+	radiusM: number;
+}
+
+export function inCircles(p: LatLng, around: readonly Circle[]): boolean {
+	return around.some((c) => metresBetween({ lat: c.lat, lng: c.lon }, p) <= c.radiusM);
+}
+
 /**
  * The track as unbroken runs. A silence with ground covered stays a gap (the way
  * across it still counts); an implausible jump breaks the line and counts
  * nothing, so a lone far position is a run of one and is dropped. A stand's
  * wander (both speeds 0) adds no way.
  */
-export function splitRuns(points: readonly PicturePoint[]): WayPoint[][] {
+export function splitRuns(
+	points: readonly PicturePoint[],
+	around: readonly Circle[] = []
+): WayPoint[][] {
 	const usable = points.filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
 	const silenceS = Math.max(GAP_S, GAP_SPACINGS * medianSpacingS(usable));
 	const runs: WayPoint[][] = [];
@@ -67,7 +76,13 @@ export function splitRuns(points: readonly PicturePoint[]): WayPoint[][] {
 	for (let i = 0; i < usable.length; i++) {
 		const p = usable[i];
 		const q = usable[i - 1];
-		if (q) {
+		// The line breaks at a circle, and what lies inside adds no way.
+		if (inCircles(p, around)) {
+			if (run.length > 1) runs.push(run);
+			run = [];
+			continue;
+		}
+		if (q && !inCircles(q, around)) {
 			const d = metresBetween(q, p);
 			const s = Math.max((p.ts - q.ts) / 1000, 0.001);
 			const borne = ((q.speed + p.speed) / 2 / 3.6) * s;
@@ -83,57 +98,6 @@ export function splitRuns(points: readonly PicturePoint[]): WayPoint[][] {
 	}
 	if (run.length > 1) runs.push(run);
 	return runs;
-}
-
-/** The metres cut from each end of a drive of `totalM`. */
-export function trimLength(totalM: number): number {
-	return Math.min(TRIM_M, totalM * TRIM_SHARE);
-}
-
-function between(a: WayPoint, b: WayPoint, way: number): WayPoint {
-	const f = (way - a.way) / (b.way - a.way);
-	const mix = (x: number, y: number) => x + (y - x) * f;
-	return {
-		ts: mix(a.ts, b.ts),
-		lat: mix(a.lat, b.lat),
-		lng: mix(a.lng, b.lng),
-		speed: mix(a.speed, b.speed),
-		alt: a.alt && b.alt ? mix(a.alt, b.alt) : 0,
-		way
-	};
-}
-
-/** The runs between `from` and `to` metres of way, cut exactly there. */
-function slice(runs: readonly WayPoint[][], from: number, to: number): WayPoint[][] {
-	const out: WayPoint[][] = [];
-	for (const run of runs) {
-		const kept: WayPoint[] = [];
-		for (let i = 0; i < run.length; i++) {
-			const p = run[i];
-			const q = run[i - 1];
-			if (q && q.way < from && p.way > from) kept.push(between(q, p, from));
-			if (p.way >= from && p.way <= to) kept.push(p);
-			if (q && q.way < to && p.way > to) kept.push(between(q, p, to));
-		}
-		if (kept.length > 1) out.push(kept);
-	}
-	return out;
-}
-
-/** The runs without the first and last stretch: where someone lives stays off the picture. */
-export function hideEnds(runs: readonly WayPoint[][]): WayPoint[][] {
-	const last = runs[runs.length - 1];
-	if (!last) return [];
-	const first = runs[0][0].way;
-	const total = last[last.length - 1].way;
-	const cut = trimLength(total - first);
-	return slice(runs, first + cut, total - cut);
-}
-
-/** The runs a picture or video shows, with the ends cut when hidden. */
-export function drawnRuns(points: readonly PicturePoint[], hidden: boolean): WayPoint[][] {
-	const runs = splitRuns(points);
-	return hidden ? hideEnds(runs) : runs;
 }
 
 /**
@@ -175,19 +139,12 @@ export function thin<T extends { x: number; y: number; kmh: number }>(
 	return out;
 }
 
-/**
- * The ends of the drawn line, the only positions a picture may name: with start
- * and end hidden they are the cut ones. null when there is no line, and when
- * hiding cuts nothing because the drive covered no way.
- */
+/** The ends of the drawn line, the only positions a picture may name; null without a line. */
 export function pictureEnds(
 	points: readonly PicturePoint[],
-	hidden: boolean
+	around: readonly Circle[] = []
 ): [{ lat: number; lng: number }, { lat: number; lng: number }] | null {
-	const all = splitRuns(points);
-	const last = all[all.length - 1];
-	if (hidden && last && !(last[last.length - 1].way > all[0][0].way)) return null;
-	const runs = hidden ? hideEnds(all) : all;
+	const runs = splitRuns(points, around);
 	const tail = runs[runs.length - 1];
 	if (!tail) return null;
 	const at = ({ lat, lng }: WayPoint) => ({ lat, lng });

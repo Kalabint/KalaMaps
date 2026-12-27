@@ -111,8 +111,8 @@ const SHARE_POSITION_KEYS = [
 /**
  * Frame for a trip-share viewer: the minimum needed to extend the drawn track.
  * Only positions of the share's device inside the [minFixTimeMs, maxFixTimeMs]
- * window (the same clamp as filterFrame, which owns it) and outside the circles of
- * the hidden ends, each projected to
+ * window (the same clamp as filterFrame, which owns it) and outside the maker's
+ * circle, each projected to
  * fixTime/latitude/longitude/speed/course/altitude. No devices, events or ids
  * leave the relay; speed only when the link shows it. A key absent in the source stays absent. Returns null when no
  * position survives or the input is not valid JSON.

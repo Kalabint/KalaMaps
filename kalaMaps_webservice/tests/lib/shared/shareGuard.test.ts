@@ -8,8 +8,6 @@ import {
 	type GuardedLink,
 	type ShareGuardDeps
 } from '../../../src/lib/shared/shareGuard';
-import { fakeShareRows } from './fakeShareDb';
-import { areaOf, inCircles } from '../../../src/lib/shared/shareRules';
 import { publishShareChange } from '../../../src/lib/shared/shareBus';
 import { filterShareFrame } from '../../../src/lib/shared/relayFilter';
 import { RECHECK_MS } from '../../../src/lib/shared/relayRecheck';
@@ -21,19 +19,11 @@ const link = (over: Partial<GuardedLink> = {}): GuardedLink => ({
 	viewFrom: new Date(T0),
 	viewTo: null,
 	secretHash: null,
-	shows: { name: false, speed: true, ends: true, to: null },
+	shows: { name: false, speed: true, circle: true, to: null },
+	around: [],
 	endsAt: null,
 	...over
 });
-
-/** Fixes 10 s and about 111 m apart, going north. */
-const way = (n: number) =>
-	Array.from({ length: n }, (_, i) => ({
-		ts: T0 + i * 10_000,
-		lat: 10 + i * 0.001,
-		lng: 20,
-		speed: 40
-	}));
 
 function socket() {
 	const sent: string[] = [];
@@ -57,33 +47,25 @@ function socket() {
 let current: GuardedLink | null;
 /** The next lookups: what each does instead of answering at once. */
 let lookups: (() => Promise<void>)[];
-let fixes: ReturnType<typeof way>;
 const deps = (): ShareGuardDeps => ({
 	reload: async () => {
 		await lookups.shift()?.();
 		return current;
 	},
 	unlocked: (hash) => hash === null,
-	upstreamChanged: async () => false,
-	// The device stood at its start before the window.
-	query: async (sql, params) => ({
-		rows: fakeShareRows([{ ...fixes[0], ts: T0 - 60_000 }, ...fixes], sql, params)
-	})
+	upstreamChanged: async () => false
 });
-/** The first of `fixes` outside the hidden area of the start. */
-const leaves = () => fixes.find((p) => !inCircles(p, [areaOf(fixes[0])]))!.ts;
 
 async function open(over: Partial<GuardedLink> = {}) {
 	current = link(over);
 	const ws = socket();
-	const view = await shareView(current, deps().query);
+	const view = shareView(current);
 	const guard = guardShareSocket(ws, current, view, deps());
 	return { ws, view, ...guard };
 }
 
 beforeEach(() => {
 	vi.useFakeTimers({ now: T0 + 60_000 });
-	fixes = way(30);
 	lookups = [];
 });
 afterEach(() => vi.useRealTimers());
@@ -189,71 +171,45 @@ describe('the gate after a change', () => {
 });
 
 describe('what a socket’s frames are cut to', () => {
-	const frame = (ts: number) =>
+	const frame = (ts: number, latitude = 10) =>
 		JSON.stringify({
 			positions: [
-				{ deviceId: 3, id: 9, fixTime: new Date(ts).toISOString(), latitude: 1, speed: 20 }
+				{
+					deviceId: 3,
+					id: 9,
+					fixTime: new Date(ts).toISOString(),
+					latitude,
+					longitude: 20,
+					speed: 20
+				}
 			],
 			devices: [{ id: 3, name: 'x' }]
 		});
+	const cut = (v: ReturnType<typeof shareView>, raw: string) =>
+		filterShareFrame(raw, 3, v.viewToMs, v.viewFromMs, v.speed, v.around);
+	const circle = { lat: 10, lon: 20, radiusM: 300 };
 
-	it('keeps speed, names and ids out of a link without them', async () => {
-		const v = await shareView(
-			link({ shows: { name: false, speed: false, ends: true, to: null } }),
-			deps().query
-		);
-		const out = filterShareFrame(frame(T0 + 1000), 3, v.viewToMs, v.viewFromMs, v.speed)!;
-		expect(out).not.toMatch(/speed|name|deviceId|"id"|devices/);
+	it('keeps speed, names and ids out of a link without them', () => {
+		const v = shareView(link({ shows: { name: false, speed: false, circle: true, to: null } }));
+		expect(cut(v, frame(T0 + 1000))).not.toMatch(/speed|name|deviceId|"id"|devices/);
 	});
 
-	it('starts outside the area with the start hidden', async () => {
-		const v = await shareView(
-			link({ shows: { name: false, speed: true, ends: false, to: null } }),
-			deps().query
-		);
-		expect(v.viewFromMs).toBe(leaves());
-		expect(filterShareFrame(frame(fixes[1].ts), 3, v.viewToMs, v.viewFromMs)).toBeNull();
+	it('passes nothing from inside the circle', () => {
+		const v = shareView(link({ around: [circle] }));
+		expect(cut(v, frame(T0 + 1000, 10.001))).toBeNull();
+		expect(cut(v, frame(T0 + 1000, 10.02))).not.toBeNull();
 	});
 
-	it('passes nothing from back at the hidden start', async () => {
-		const v = await shareView(
-			link({ shows: { name: false, speed: true, ends: false, to: null } }),
-			deps().query
-		);
-		const at = (latitude: number) =>
-			JSON.stringify({
-				positions: [
-					{ deviceId: 3, fixTime: new Date(T0 + 500_000).toISOString(), latitude, longitude: 20 }
-				]
-			});
-		const cut = (raw: string) =>
-			filterShareFrame(raw, 3, v.viewToMs, v.viewFromMs, v.speed, v.around);
-		expect(cut(at(10.001))).toBeNull();
-		expect(cut(at(10.02))).not.toBeNull();
+	it('takes up a circle set while the socket is open', async () => {
+		const s = await open();
+		current = link({ around: [circle] });
+		publishShareChange();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(s.view.around).toEqual([circle]);
 	});
 
-	it('passes nothing until the car has left, then passes it', async () => {
-		fixes = way(2);
-		const s = await open({ shows: { name: false, speed: true, ends: false, to: null } });
-		expect(s.view.viewFromMs).toBe(Infinity);
-		fixes = way(10);
-		await vi.advanceTimersByTimeAsync(5_100);
-		expect(s.view.viewFromMs).toBe(leaves());
-	});
-
-	it('passes nothing live of a finished window with the ends hidden', async () => {
-		const v = await shareView(
-			link({
-				viewTo: new Date(T0 + 30_000),
-				shows: { name: false, speed: true, ends: false, to: null }
-			}),
-			deps().query
-		);
-		expect(v.viewFromMs).toBe(Infinity);
-	});
-
-	it('keeps an ordinary window’s own bounds', async () => {
-		const v = await shareView(link({ viewTo: new Date(T0 + 90_000) }), deps().query);
+	it('keeps the window’s own bounds', () => {
+		const v = shareView(link({ viewTo: new Date(T0 + 90_000) }));
 		expect([v.viewFromMs, v.viewToMs]).toEqual([T0, T0 + 90_000]);
 	});
 });

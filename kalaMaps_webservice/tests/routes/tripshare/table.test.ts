@@ -16,21 +16,17 @@ let row: Record<string, unknown> | null;
 let known: boolean;
 let sql: string[];
 
-/** The device stood at its start before the window and stands at its end after it. */
-const stood = [{ ...fixes[0], ts: T0 - 60_000 }, ...fixes, { ...fixes[40], ts: T0 + 460_000 }];
-
-const kmQuery = vi.fn(async (text: string, params: unknown[] = []) => {
+const kmQuery = vi.fn(async (text: string) => {
 	sql.push(text);
 	const one = (r: object | null) => ({ rowCount: r ? 1 : 0, rows: r ? [r] : [] });
 	if (/SELECT 1 FROM km_share_tokens/.test(text)) return one(known ? {} : null);
 	if (/FROM km_share_tokens t/.test(text)) return one(row);
 	if (/FROM km_devices/.test(text)) return one({ name: 'Blue van' });
 	if (/FROM km_places/.test(text)) return one({ lat: 10.5, lon: 20, radiusM: 100 });
-	if (/FROM km_pruned/.test(text)) return { rowCount: 0, rows: fakeShareRows(stood, text, params) };
 	return { rowCount: 1, rows: [] };
 });
 vi.mock('$lib/server/storage/kalamapsDb', () => ({
-	kmQuery: (text: string, params?: unknown[]) => kmQuery(text, params),
+	kmQuery: (text: string) => kmQuery(text),
 	getLayerConfig: vi.fn(async () => ({ levels: [] })),
 	queryLodTrack: vi.fn(async (_s, _d, from: Date, to: Date) => ({
 		positions: fixes
@@ -53,11 +49,9 @@ vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn() }));
 vi.mock('$lib/server/storage/places', () => ({ sharedPlaces: () => m.places() }));
 vi.mock('$lib/server/shareAhead', () => ({ aheadTo: () => m.ahead() }));
 
-import { fakeShareRows } from '../../lib/shared/fakeShareDb';
 import { queryLiveTail } from '$lib/server/storage/kalamapsDb';
 import { load } from '../../../src/routes/tripshare/[token]/+page.server';
 import { GET } from '../../../src/routes/tripshare/[token]/track/+server';
-import { _resetShareWindows } from '../../../src/lib/server/shareView';
 import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
 
 const cookies = { get: () => undefined, set: () => {} };
@@ -91,14 +85,16 @@ const link = (shows: object | null, over: object = {}) => ({
 	created_by: '2',
 	shows,
 	ends_at: null,
+	circle: null,
 	...over
 });
-const EVERYTHING = { name: true, speed: true, ends: true, to: 7 };
-const NOTHING = { name: false, speed: false, ends: false, to: null };
+const EVERYTHING = { name: true, speed: true, circle: true, to: 7 };
+const NOTHING = { name: false, speed: false, circle: true, to: null };
+/** Around the start of the way. */
+const CIRCLE = { lat: 10, lon: 20, radiusM: 300 };
 
 beforeEach(() => {
 	_resetForTests();
-	_resetShareWindows();
 	sql = [];
 	known = true;
 	row = link(NOTHING);
@@ -165,45 +161,26 @@ describe('page and track of a link', () => {
 		expect(body.metadata.maxKmh).toBe(40);
 	});
 
-	it('tells a guest of a link with hidden ends no instant of the stored window', async () => {
-		row = link({ ...EVERYTHING, ends: false }, { places_user_id: '2' });
-		const data = await page();
-		const given = JSON.stringify(data) + (await track()).text + (await track('zoom=14')).text;
-		for (const t of [T0, T0 + 400_000]) {
-			expect(given).not.toContain(new Date(t).toISOString());
-			expect(given).not.toContain(String(t));
-		}
-		// The page gets the visible window.
-		expect(Date.parse(data.viewFrom)).toBeGreaterThan(T0);
-		expect(Date.parse(data.viewTo)).toBeLessThan(T0 + 400_000);
-	});
+	const DRIVEN = [
+		{ id: 1, name: 'Home', lat: 10, lon: 20, radiusM: 100 },
+		{ id: 2, name: 'Depot', lat: 10.02, lon: 20, radiusM: 100 }
+	];
+	const names = async () => (await page()).places.map((p: { name: string }) => p.name);
 
-	it('tells the present while a live link with a hidden start shows nothing', async () => {
-		// The car has not left: the stored start is when it was shared, or departed.
-		row = link(NOTHING, { view_from: new Date(T0 + 400_000), view_to: null });
-		const before = Date.now();
-		const data = await page();
-		expect(Date.parse(data.viewFrom)).toBeGreaterThanOrEqual(before);
-		expect(data.viewTo).toBeNull();
-		expect(JSON.stringify(data)).not.toContain(new Date(T0 + 400_000).toISOString());
-	});
-
-	it('start and end off: nothing within 300 m of either, whatever is asked for', async () => {
-		const { body } = await track(
-			`zoom=14&from=${new Date(T0).toISOString()}&to=${new Date(T0 + 400_000).toISOString()}`
-		);
-		const lats = body.positions.map((p: { lat: number }) => p.lat);
+	it('leaves the maker’s circle out of the track and the place names', async () => {
+		row = link(NOTHING, { places_user_id: '2', circle: CIRCLE });
+		m.places.mockResolvedValue(DRIVEN);
+		const lats = (await track('zoom=14')).body.positions.map((p: { lat: number }) => p.lat);
 		expect(Math.min(...lats)).toBeGreaterThanOrEqual(10.0027);
-		expect(Math.max(...lats)).toBeLessThanOrEqual(10.0373);
+		expect(await names()).toEqual(['Depot']);
+		expect(sql.find((s) => /FROM km_share_tokens t/.test(s))).toContain("'privacyCircle'");
 	});
 
-	it('leaves out a place that holds a hidden position', async () => {
-		row = link(NOTHING, { places_user_id: '2' });
-		m.places.mockResolvedValue([
-			{ id: 1, name: 'Home', lat: 10, lon: 20, radiusM: 100 },
-			{ id: 2, name: 'Depot', lat: 10.02, lon: 20, radiusM: 100 }
-		]);
-		expect((await page()).places.map((p: { name: string }) => p.name)).toEqual(['Depot']);
+	it('leaves nothing out with the switch off', async () => {
+		row = link({ ...NOTHING, circle: false }, { places_user_id: '2', circle: CIRCLE });
+		m.places.mockResolvedValue(DRIVEN);
+		expect((await track('zoom=14')).body.positions).toHaveLength(41);
+		expect(await names()).toEqual(['Home', 'Depot']);
 	});
 
 	it('reads no places for a link without them', async () => {

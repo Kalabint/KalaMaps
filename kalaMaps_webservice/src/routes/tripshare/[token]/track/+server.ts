@@ -120,14 +120,8 @@ export async function GET(event: RequestEvent) {
 	}
 	const { serverId, relay } = source;
 
-	// Authoritative window from the token row, without what the link hides.
-	const seen = await shareWindow(scope, serverId);
-	if (!seen.from) {
-		return json(
-			{ metadata: { detail: '', pointCount: 0, distanceKm: null, maxKmh: null }, positions: [] },
-			{ headers: { 'Cache-Control': 'no-store' } }
-		);
-	}
+	// Authoritative window from the token row.
+	const seen = shareWindow(scope);
 	const windowFrom = seen.from.getTime();
 	const windowTo = seen.to.getTime();
 
@@ -230,8 +224,8 @@ export async function GET(event: RequestEvent) {
 		}
 
 		const { speed } = scope.shows;
-		// The one filter for hidden ends, over everything gathered above.
-		const shown = positions.filter((p) => !inCircles(p, seen.around));
+		// The one filter for the maker's circle, over everything gathered above.
+		const shown = positions.filter((p) => !inCircles(p, scope.around));
 
 		let ahead: Omit<Ahead, 'at'> | null = null;
 		if (event.url.searchParams.has('ahead') && seen.live && scope.shows.to !== null) {
@@ -241,25 +235,20 @@ export async function GET(event: RequestEvent) {
 					`SELECT lat, lon, radius_m AS "radiusM" FROM km_places WHERE id = $1 AND user_id = $2`,
 					[scope.shows.to, scope.createdBy]
 				);
-				// No way to a place in a hidden area: the arrival time would tell how far
-				// beyond the end of the line it is.
 				const to = place.rows[0];
-				const found =
-					to &&
-					!inCircles({ lat: to.lat, lng: to.lon }, seen.around) &&
-					(await aheadTo(serverId, scope.deviceId, to));
+				const found = to && (await aheadTo(serverId, scope.deviceId, to));
 				// Computed for the car's newest position, perhaps for another link of the car:
 				// sent only when this one may show that position.
 				if (
 					found &&
 					found.at.ts >= windowFrom &&
 					(!scope.viewTo || found.at.ts <= scope.viewTo.getTime()) &&
-					!inCircles(found.at, seen.around)
+					!inCircles(found.at, scope.around)
 				)
 					ahead = {
 						arrivesAt: found.arrivesAt,
-						// Its line is from earlier drives, which pass the hidden start too.
-						line: found.line.filter(([lng, lat]) => !inCircles({ lat, lng }, seen.around))
+						// Its line is from earlier drives, which may run through the circle.
+						line: found.line.filter(([lng, lat]) => !inCircles({ lat, lng }, scope.around))
 					};
 			} catch (e) {
 				logger.warn('share track: way ahead failed', {
@@ -286,8 +275,7 @@ export async function GET(event: RequestEvent) {
 					serverId,
 					scope.deviceId,
 					new Date(windowFrom),
-					new Date(windowTo),
-					seen.around
+					new Date(windowTo)
 				);
 				distanceKm = totals?.distanceKm ?? null;
 				maxKmh = speed ? (totals?.maxKmh ?? null) : null;

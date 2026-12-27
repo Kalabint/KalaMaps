@@ -7,9 +7,8 @@ import {
 	unlockShare,
 	validateShareToken
 } from '$lib/server/security/shareToken';
-import { shareWindow, type ShareWindow } from '$lib/server/shareView';
+import { shareWindow } from '$lib/server/shareView';
 import { inCircles, isLiveWindow } from '$lib/shared/shareRules';
-import { metresBetween } from '$lib/picture/track';
 import { sessionCookieOptions } from '$lib/server/security/session';
 import { beginPasswordAttempt, passwordAttemptOk } from '$lib/server/security/rateLimiter';
 import { clientAddress, clientKey } from '$lib/server/security/requestIdentity';
@@ -22,55 +21,17 @@ import type { ShareTokenScope } from '$lib/server/security/shareToken';
 import type { NamedPlace } from '$lib/utils/places';
 import { logger } from '$lib/logger';
 
-type LinkWindow = ShareWindow & { serverId: string };
-
-/** What the track is cut to; null when it cannot be read. */
-async function linkWindow(scope: ShareTokenScope): Promise<LinkWindow | null> {
+/** The names the link's switch shows; none when it is off or they cannot be read. */
+async function linkPlaces(scope: ShareTokenScope): Promise<NamedPlace[]> {
+	if (scope.placesUserId === null) return [];
 	try {
 		// Only a link from before links named their server needs the connection lookup:
 		// a push device has no connection, and its page must not depend on one.
 		const serverId = scope.serverId ?? (await resolveShareRelay(null))?.serverId;
-		return serverId ? { serverId, ...(await shareWindow(scope, serverId)) } : null;
-	} catch (e) {
-		logger.warn('share page: window not read', {
-			message: e instanceof Error ? e.message : String(e)
-		});
-		return null;
-	}
-}
-
-/**
- * The window the page is told. With hidden ends the visible one only: a stored
- * instant is when the device left or arrived. Nothing visible = the present.
- */
-function toldWindow(scope: ShareTokenScope, seen: LinkWindow | null) {
-	const live = isLiveWindow(scope.viewTo);
-	if (scope.shows.ends) return { live, from: scope.viewFrom, to: scope.viewTo };
-	const from = seen?.from ?? new Date();
-	return { live, from, to: live ? null : seen?.from ? seen.to : from };
-}
-
-/** The names the link's switch shows; none when it is off or they cannot be read. */
-async function linkPlaces(scope: ShareTokenScope, seen: LinkWindow | null): Promise<NamedPlace[]> {
-	if (scope.placesUserId === null || !seen?.from) return [];
-	try {
-		const places = await sharedPlaces(
-			scope.placesUserId,
-			seen.serverId,
-			scope.deviceId,
-			seen.from,
-			seen.to,
-			seen.live,
-			seen.around
-		);
-		// A place in a hidden area, or one holding a hidden end, would give it away.
-		return places.filter((p) => {
-			const middle = { lat: p.lat, lng: p.lon };
-			return (
-				!inCircles(middle, seen.around) &&
-				!seen.spots.some((s) => metresBetween(s, middle) <= p.radiusM)
-			);
-		});
+		if (!serverId) return [];
+		const { from, to, live } = shareWindow(scope);
+		const places = await sharedPlaces(scope.placesUserId, serverId, scope.deviceId, from, to, live);
+		return places.filter((p) => !inCircles({ lat: p.lat, lng: p.lon }, scope.around));
 	} catch (e) {
 		logger.warn('share page: place names skipped', {
 			message: e instanceof Error ? e.message : String(e)
@@ -129,22 +90,18 @@ export const load: PageServerLoad = async (event) => {
 		/* best-effort: visit bookkeeping never gates the shared view */
 	}
 
-	const seen = scope.placesUserId !== null || !scope.shows.ends ? await linkWindow(scope) : null;
-	const told = toldWindow(scope, seen);
-
 	return {
 		locked: false as const,
-		viewFrom: told.from.toISOString(),
-		viewTo: told.to ? told.to.toISOString() : null,
-		live: told.live,
+		viewFrom: scope.viewFrom.toISOString(),
+		viewTo: scope.viewTo ? scope.viewTo.toISOString() : null,
+		live: isLiveWindow(scope.viewTo),
 		// The link stops working then: the page leaves the track at that moment.
 		endsAt: scope.endsAt ? scope.endsAt.getTime() : null,
 		name: await linkName(scope),
 		speed: scope.shows.speed,
-		startHidden: !scope.shows.ends,
 		// Zoom->LOD brackets for the client track loader (same pyramid as the map).
 		layerConfig: await getLayerConfig(),
-		places: await linkPlaces(scope, seen)
+		places: await linkPlaces(scope)
 	};
 };
 

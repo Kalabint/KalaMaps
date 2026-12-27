@@ -6,7 +6,6 @@ import { hashPassword } from '$lib/server/security/password';
 import { migrationsSql } from '$lib/server/storage/migrations';
 import { fetchTraccarWindow, type RelayTarget, type TraccarPosition } from '$lib/shared/relayDb';
 import { addWayPoints } from '$lib/server/storage/wayPoints';
-import { circleParams, inCirclesSql, type Circle } from '$lib/shared/shareRules';
 
 /**
  * kalamaps_db — the KalaMaps-owned database, mixed contents
@@ -1031,9 +1030,6 @@ export interface TripStats {
  *
  * `movingS` sums the gap ENDING at each fix above MOVING_KMH, matching what the
  * client computed before, so the panel's Moving/Stopped split is unchanged.
- *
- * `around` (a share link's hidden ends): a fix in a circle is not counted, and a
- * step with one of its two fixes there adds nothing.
  */
 const MOVING_KMH = 3;
 
@@ -1041,8 +1037,7 @@ export async function queryTripStats(
 	serverId: string,
 	deviceId: number,
 	from: Date,
-	to: Date,
-	around: readonly Circle[] = []
+	to: Date
 ): Promise<TripStats | null> {
 	const r = await kmQueryLong<{
 		points: number;
@@ -1055,28 +1050,21 @@ export async function queryTripStats(
 		WITH s AS (
 			SELECT fixtime, geom,
 			       COALESCE(speed, 0)::float * 1.852 AS kmh,
-			       ${inCirclesSql('geom', 5)} AS hidden
+			       lag(geom) OVER (ORDER BY fixtime)    AS prev_geom,
+			       lag(fixtime) OVER (ORDER BY fixtime) AS prev_ft
 			FROM km_pruned
 			WHERE server_id = $1 AND deviceid = $2
 			  AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
-		), steps AS (
-			SELECT fixtime, geom, kmh, hidden,
-			       lag(geom) OVER w    AS prev_geom,
-			       lag(fixtime) OVER w AS prev_ft,
-			       hidden OR lag(hidden) OVER w AS cut
-			FROM s
-			WINDOW w AS (ORDER BY fixtime)
 		)
-		SELECT (count(*) FILTER (WHERE NOT hidden))::int            AS points,
-		       sum(ST_DistanceSphere(geom, prev_geom)) FILTER (WHERE NOT cut) AS distance_m,
+		SELECT count(*)::int                                        AS points,
+		       sum(ST_DistanceSphere(geom, prev_geom))              AS distance_m,
 		       extract(epoch FROM max(fixtime) - min(fixtime))::float8 AS duration_s,
 		       (sum(CASE WHEN kmh >= ${MOVING_KMH}
-		                 THEN extract(epoch FROM fixtime - prev_ft) END)
-		           FILTER (WHERE NOT cut))::float8                  AS moving_s,
-		       max(kmh) FILTER (WHERE NOT hidden)                   AS max_kmh
-		FROM steps`,
-		[serverId, deviceId, from.toISOString(), to.toISOString(), ...circleParams(around)]
+		                 THEN extract(epoch FROM fixtime - prev_ft) END))::float8 AS moving_s,
+		       max(kmh)                                             AS max_kmh
+		FROM s`,
+		[serverId, deviceId, from.toISOString(), to.toISOString()]
 	);
 	const row = r.rows[0];
 	if (!row || row.points < 2) return null;

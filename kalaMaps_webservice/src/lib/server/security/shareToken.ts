@@ -5,6 +5,9 @@ import { resolveShareRelay } from '$lib/shared/relayDb';
 import {
 	isLiveWindow,
 	parseShows,
+	shareCircles,
+	SHARE_CIRCLE_SQL,
+	type Circle,
 	SHARE_ALIVE_SQL,
 	SHARE_HELD_SQL,
 	type ShareShows
@@ -58,6 +61,8 @@ export interface ShareTokenScope {
 	createdBy: number | null;
 	/** The maker's switches. */
 	shows: ShareShows;
+	/** The maker's Privacy circle, when the link applies it. */
+	around: Circle[];
 	/** When the link runs out, by its own end or its maker's account; null = no date. */
 	endsAt: Date | null;
 }
@@ -134,6 +139,7 @@ interface ShareTokenRow {
 	places_user_id: string | null;
 	created_by: string | null;
 	shows: unknown;
+	circle: unknown;
 	ends_at: Date | null;
 }
 
@@ -146,7 +152,7 @@ interface ShareTokenRow {
 export async function validateShareToken(token: string): Promise<ShareTokenScope | null> {
 	const r = await kmQuery<ShareTokenRow>(
 		`SELECT t.device_id, t.server_id, t.view_from, t.view_to, t.secret_hash, t.places_user_id,
-		        t.created_by, t.shows,
+		        t.created_by, t.shows, ${SHARE_CIRCLE_SQL} AS circle,
 		        LEAST(t.expires_at,
 		              (SELECT u.expires_at FROM km_users u WHERE u.id = t.created_by)) AS ends_at
 		   FROM km_share_tokens t
@@ -155,6 +161,7 @@ export async function validateShareToken(token: string): Promise<ShareTokenScope
 	);
 	if (r.rowCount === 0) return null;
 	const row = r.rows[0];
+	const shows = parseShows(row.shows);
 	return {
 		deviceId: parseInt(row.device_id),
 		serverId: row.server_id ?? null,
@@ -163,7 +170,8 @@ export async function validateShareToken(token: string): Promise<ShareTokenScope
 		secretHash: row.secret_hash ?? null,
 		placesUserId: row.places_user_id == null ? null : Number(row.places_user_id),
 		createdBy: row.created_by == null ? null : Number(row.created_by),
-		shows: parseShows(row.shows),
+		shows,
+		around: shareCircles(shows, row.circle),
 		endsAt: row.ends_at ?? null
 	};
 }

@@ -19,14 +19,13 @@ import {
 	latestPushPositions,
 	isPushDevice,
 	shareTokenDevice,
-	relayQuery,
 	type RelayTarget
 } from './lib/shared/relayDb.js';
 import { recheckSocket, CLOSE_UNAUTHORISED } from './lib/shared/relayRecheck.js';
 import { filterFrame, filterShareFrame, tagFrame } from './lib/shared/relayFilter.js';
 import { subscribePush } from './lib/shared/pushBus.js';
 import { createPushRelay, PUSH_FOLLOW_MAX_BYTES } from './lib/shared/pushRelay.js';
-import { createSharePush, type ShareView } from './lib/shared/shareFeed.js';
+import { createSharePush } from './lib/shared/shareFeed.js';
 import { guardShareSocket, shareView } from './lib/shared/shareGuard.js';
 import type { IncomingMessage, ServerResponse } from 'http'; // Keep http types
 import type { Socket } from 'net';
@@ -198,17 +197,7 @@ async function upgradeShare(
 		return;
 	}
 	const { deviceId, serverId } = share;
-	let view: ShareView;
-	try {
-		view = await shareView(share, relayQuery);
-	} catch (err) {
-		console.error(
-			`WSS: share window failed (client: ${clientIp}):`,
-			err instanceof Error ? err.message : String(err)
-		);
-		reject(socket, 500, 'Internal Server Error', clientIp);
-		return;
-	}
+	const view = shareView(share);
 	const link = share;
 	wss.handleUpgrade(req, socket, head, (clientWs) => {
 		const { send } = guardShareSocket(clientWs, link, view, {
@@ -219,8 +208,7 @@ async function upgradeShare(
 			upstreamChanged: async (now) =>
 				pushed
 					? !(await isPushDevice(serverId!, deviceId))
-					: !sameUpstream(upstream, await resolveShareRelay(now.serverId)),
-			query: relayQuery
+					: !sameUpstream(upstream, await resolveShareRelay(now.serverId))
 		});
 		clientWs.on('error', (error) =>
 			console.error(`WSS: share client connection error (${clientIp}):`, error.message)

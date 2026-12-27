@@ -21,7 +21,8 @@ export interface ShareRequest {
 		name: boolean;
 		speed: boolean;
 		places: boolean;
-		ends: boolean;
+		/** The asker's Privacy circle applies. */
+		circle: boolean;
 		/** One of the asker's places: the way ahead and arrival there, live only. */
 		to: number | null;
 	};

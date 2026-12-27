@@ -890,9 +890,7 @@
 		overviewInFlight = true;
 		try {
 			const pos = await loader.loadOverview(
-				// With a hidden start the page is told the first visible fix only, or the
-				// present: a later answer may reach back before that, so ask for all of it.
-				data.live && data.startHidden ? new Date(0) : new Date(data.viewFrom),
+				new Date(data.viewFrom),
 				data.live ? null : new Date(data.viewTo!)
 			);
 			if (pos === null) return; // superseded by a newer load
@@ -1344,13 +1342,7 @@
 				{:else if failed}
 					<span class="lserr">No data available</span>
 				{:else}
-					<span
-						>{!data.live
-							? 'No positions to show'
-							: data.startHidden
-								? 'Not far enough from the start yet'
-								: 'Waiting for the first position'}</span
-					>
+					<span>{!data.live ? 'No positions to show' : 'Waiting for the first position'}</span>
 				{/if}
 			</div>
 		{/if}
