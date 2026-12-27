@@ -7,7 +7,10 @@
   Replay loads it.
 -->
 <script lang="ts" module>
-	export interface Drive {
+	import type { Ends } from '$lib/utils/places';
+
+	/** A drive as /api/drives answers it. */
+	export interface Drive extends Ends {
 		day: string;
 		startedAt: number;
 		endedAt: number;
@@ -15,10 +18,6 @@
 		distanceM: number;
 		maxKmh: number;
 		cut: boolean;
-		startLat?: number;
-		startLon?: number;
-		endLat?: number;
-		endLon?: number;
 	}
 
 	/** One device's list as it stands, for a list that merges several. */

@@ -18,11 +18,13 @@ import { logger } from '$lib/logger';
 async function linkPlaces(scope: ShareTokenScope): Promise<NamedPlace[]> {
 	if (scope.placesUserId === null) return [];
 	try {
-		const relay = await resolveShareRelay(scope.serverId);
-		if (!relay) return [];
+		// Only a link from before links named their server needs the connection lookup:
+		// a push device has no connection, and its names must not depend on one.
+		const serverId = scope.serverId ?? (await resolveShareRelay(null))?.serverId;
+		if (!serverId) return [];
 		return await sharedPlaces(
 			scope.placesUserId,
-			relay.serverId,
+			serverId,
 			scope.deviceId,
 			scope.viewFrom,
 			scope.viewTo ?? new Date()

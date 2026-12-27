@@ -54,6 +54,9 @@ export function mountPlaceLabels(map: maplibregl.Map): PlaceLabels {
 				layout: {
 					'text-field': ['get', 'name'],
 					'text-size': 13,
+					// Below the point: a device standing there covers the point itself.
+					'text-anchor': 'top',
+					'text-offset': [0, 1],
 					...(font ? { 'text-font': font as string[] } : {})
 				},
 				paint: { 'text-halo-width': 1.6 }

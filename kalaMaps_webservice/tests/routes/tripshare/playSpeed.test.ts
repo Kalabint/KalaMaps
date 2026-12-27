@@ -36,7 +36,8 @@ const data = {
 	locked: false as const,
 	viewFrom: new Date(START).toISOString(),
 	viewTo: new Date(positions[positions.length - 1].ts).toISOString(),
-	layerConfig: []
+	layerConfig: [],
+	places: []
 };
 
 describe('Tripshare playback speed', () => {

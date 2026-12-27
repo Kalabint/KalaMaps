@@ -14,6 +14,8 @@ export function onLongPress(
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let from: { x: number; y: number } | null = null;
 	let firedAt = 0;
+	/** The finger down has had its answer. */
+	let held = false;
 	const cancel = () => {
 		if (timer) clearTimeout(timer);
 		timer = null;
@@ -27,10 +29,20 @@ export function onLongPress(
 	};
 	const onStart = (e: maplibregl.MapTouchEvent) => {
 		cancel();
+		held = false;
 		if (e.originalEvent.touches.length !== 1) return;
 		from = e.point;
 		const at = e.lngLat;
-		timer = setTimeout(() => fire(at), HOLD_MS);
+		timer = setTimeout(() => {
+			held = true;
+			fire(at);
+		}, HOLD_MS);
+	};
+	const onEnd = (e: maplibregl.MapTouchEvent) => {
+		cancel();
+		// Lifting the finger must not click what has opened under it.
+		if (held) e.originalEvent.preventDefault();
+		held = false;
 	};
 	const onMove = (e: maplibregl.MapTouchEvent) => {
 		if (from && Math.hypot(e.point.x - from.x, e.point.y - from.y) > SLOP_PX) cancel();
@@ -38,7 +50,7 @@ export function onLongPress(
 	const onMenu = (e: maplibregl.MapMouseEvent) => fire(e.lngLat);
 	map.on('touchstart', onStart);
 	map.on('touchmove', onMove);
-	map.on('touchend', cancel);
+	map.on('touchend', onEnd);
 	map.on('touchcancel', cancel);
 	map.on('movestart', cancel);
 	map.on('contextmenu', onMenu);
@@ -46,7 +58,7 @@ export function onLongPress(
 		cancel();
 		map.off('touchstart', onStart);
 		map.off('touchmove', onMove);
-		map.off('touchend', cancel);
+		map.off('touchend', onEnd);
 		map.off('touchcancel', cancel);
 		map.off('movestart', cancel);
 		map.off('contextmenu', onMenu);
