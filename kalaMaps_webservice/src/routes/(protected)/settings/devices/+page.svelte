@@ -6,6 +6,7 @@
 	import { pointsLabel, type DevicePoints } from '$lib/utils/pointCount';
 	import PhoneCard, { type CardState } from '../PhoneCard.svelte';
 	import CardRow from '../CardRow.svelte';
+	import TrackImport from './TrackImport.svelte';
 	import { searchDevices } from '$lib/utils/deviceSearch';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { urlSlice } from '$lib/utils/urlState';
@@ -22,6 +23,7 @@
 
 	let errorMsg = '';
 	let busy = false;
+	let importing = false;
 
 	// Live backfill progress, polled (not server-rendered) from the same JSON API
 	// the System page uses — so the page paints instantly and the bars fill in.
@@ -368,7 +370,8 @@
 	</div>
 	<p class="ch-sub">
 		Which devices KalaMaps loads, how much of their history, and whether they take part in the
-		traffic statistics. Names come from Traccar; a phone's name is set under Connections.
+		traffic statistics. Names come from Traccar; a phone's name is set under Connections, an
+		import's when it is made.
 		<span class="internal"
 			>A locked gate is admin-only: users can move it in neither direction. Switching a gate off
 			purges that device's data for it. Workers honour the policy at run start (snapshot rule).</span
@@ -402,6 +405,16 @@
 			<span>KalaMaps is starting for the first time. Progress appears once the workers are up.</span
 			>
 		</div>
+	{/if}
+
+	{#if data.isAdmin}
+		{#if importing}
+			<TrackImport onimported={() => invalidateAll()} onclose={() => (importing = false)} />
+		{:else}
+			<button type="button" class="btn btn-ghost import-open" on:click={() => (importing = true)}>
+				<span class="material-icons">upload_file</span>Import tracks
+			</button>
+		{/if}
 	{/if}
 
 	<!-- Roster + policy matrix -->
@@ -737,6 +750,9 @@
 </div>
 
 <style>
+	.import-open {
+		margin-bottom: 1rem;
+	}
 	/* The map's device search, in this page's colours. */
 	.dev-search {
 		display: flex;

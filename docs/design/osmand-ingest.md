@@ -13,7 +13,8 @@ Phones and trackers push fixes straight into `km_positions` without Traccar. Cod
 - **Receiver: webservice, `/api/osmand`.** Public route; the device's unique id is the credential. Only this exact path is served (a trailing slash gets a 308 to it); Traccar's decoder accepts any path, so a client set up for Traccar needs `/api/osmand` added to its server URL. Bodies are capped by adapter-node's `BODY_SIZE_LIMIT` (512 KB): JSON parsing blocks the event loop for every UI user, and a 50-fix batch is about 20 KB. Rows go in with `source='osmand'` devices under a `server_id` that has no data-source row in `km_connections`, so the loader never fetches for it.
 - **Housekeeping: loader, push units.** A push unit is an enabled `km_devices` row with `source <> 'traccar'` whose `server_id` has no enabled data source (`push_units` in `loader/loader.py`). Rows arrive with `is_spike` NULL and the pruner reads only despiked rows, so the loader despikes them, publishes the frontier, sets `last_fixtime` and trims/reaps like for Traccar devices.
 - **Runs in the spawn pool.** Despike is pure Python; inline in the supervisor it would stall Traccar dispatch. A push unit enters the normal tier of the `run_tick` scan when the device has pending rows, shares the one-in-flight/eviction bookkeeping, and has cursor equal to target so it is never requeued within a pass. Priority Traccar units go first.
-- The main loop ticks when there is a Traccar source or a push unit, and idles otherwise.
+- The main loop ticks when there is a Traccar source or a push unit, and idles otherwise; idle, it still purges the rows of deleted devices.
+- Tracks from files are push units too: [track-import](track-import.md).
 
 ## Protocol parity
 

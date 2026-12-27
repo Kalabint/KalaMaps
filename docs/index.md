@@ -22,6 +22,7 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 - Statistics tools: Pulse, Drives, route analysis along a planned route, Live delta
 - Vector tile backend: zoom-adaptive MVT tiles for efficient data delivery
 - Trip replay: scrub through historical trips
+- [Import tracks](import.md) from GPX, CSV, GeoJSON and Google Timeline files
 
 ## Screenshots
 
