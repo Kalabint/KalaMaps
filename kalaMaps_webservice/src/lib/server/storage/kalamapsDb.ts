@@ -110,7 +110,12 @@ CREATE TABLE IF NOT EXISTS km_share_tokens (
 	-- optional per-link secret (scrypt hash); NULL = the link is open to anyone holding it
 	secret_hash text,
 	-- whose place names the link shows; NULL = none
-	places_user_id bigint REFERENCES km_users(id) ON DELETE SET NULL
+	places_user_id bigint REFERENCES km_users(id) ON DELETE SET NULL,
+	-- who made the link; it works only while that account holds the device.
+	-- NULL = no account (a phone's Traccar token, or a link from before)
+	created_by bigint REFERENCES km_users(id) ON DELETE CASCADE,
+	-- the maker's switches (shared/shareRules.ts parseShows); NULL = none were made
+	shows jsonb
 );
 CREATE INDEX IF NOT EXISTS km_share_tokens_expires_idx ON km_share_tokens (expires_at);
 

@@ -3,6 +3,8 @@ import { importDevicesForUser } from './devices';
 import { setUserPrefs } from './userPrefs';
 import { prefsFromTraccarUser } from '$lib/userPrefs';
 import type { SessionUser } from '$lib/types';
+import { endSharesWithoutRight } from '$lib/server/security/shareToken';
+import { publishShareChange } from '$lib/shared/shareBus';
 
 // The admin user list is identity + access only; UI prefs are the user's own
 // business (read via the session, written from /settings/preferences).
@@ -218,12 +220,21 @@ export async function updateUser(
 			// The same for access keys: one made by whoever had the account must not
 			// outlive an administrator's reset.
 			await c.query('DELETE FROM km_api_keys WHERE user_id = $1', [id]);
+			// And share links: whoever had the account made them.
+			await c.query(
+				'UPDATE km_share_tokens SET revoked_at = now() WHERE created_by = $1 AND revoked_at IS NULL',
+				[id]
+			);
 		}
 	});
+	// Also ends those of an administrator who no longer is one.
+	await endSharesWithoutRight();
 }
 
 export async function deleteUser(id: number): Promise<void> {
 	await kmQuery('DELETE FROM km_users WHERE id = $1', [id]);
+	// The rows of their links went with the account.
+	publishShareChange();
 }
 
 /**

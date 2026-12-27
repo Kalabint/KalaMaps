@@ -6,6 +6,7 @@ import { requireAdmin } from '$lib/server/security/permissions';
 import { createShareToken, setShareTokenSecret, shareBase } from '$lib/server/security/shareToken';
 import { listDevices, serverNames } from '$lib/server/devices';
 import { enabledRelayServerIds } from '$lib/shared/relayDb';
+import { publishShareChange } from '$lib/shared/shareBus';
 import { parseDeviceRefKey } from '$lib/deviceRef';
 
 /**
@@ -223,6 +224,7 @@ export const actions: Actions = {
 		await audit(admin, 'share.revoke', `device:${r.rows[0].device_id}`, {
 			token_hash_prefix: tokenHash.slice(0, 12)
 		});
+		publishShareChange();
 		return { revoked: true };
 	},
 
@@ -269,6 +271,7 @@ export const actions: Actions = {
 			token_hash_prefix: tokenHash.slice(0, 12),
 			serverId: r.rows[0].server_id
 		});
+		publishShareChange();
 		return { deleted: true };
 	},
 
@@ -317,6 +320,7 @@ export const actions: Actions = {
 			token_hash_prefix: tokenHash.slice(0, 12),
 			expiresAt: expiresAt?.toISOString() ?? null
 		});
+		publishShareChange();
 		return { validitySet: true };
 	},
 
@@ -354,6 +358,7 @@ export const actions: Actions = {
 			viewFrom: viewFrom.toISOString(),
 			viewTo: viewTo?.toISOString() ?? null
 		});
+		publishShareChange();
 		return { windowSet: true };
 	},
 

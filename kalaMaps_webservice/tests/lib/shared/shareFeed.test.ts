@@ -22,7 +22,7 @@ const position = (deviceId: number, fixTime: string) => ({
 	valid: true
 });
 
-function harness(latest: string | null) {
+function harness(latest: string | null, speed = true) {
 	const sent: string[] = [];
 	let listener: ((e: PushEvent) => void) | null = null;
 	const rows: PushLatestRow[] = [
@@ -42,7 +42,7 @@ function harness(latest: string | null) {
 		},
 		loadLatest: async () => rows,
 		send: (f) => sent.push(f),
-		view: () => ({ viewFromMs: FROM, viewToMs: TO })
+		view: () => ({ viewFromMs: FROM, viewToMs: TO, speed })
 	});
 	const emit = async (serverId: string, deviceId: number, fixTime: string) => {
 		listener?.({ serverId, deviceId, positions: [position(deviceId, fixTime)] });
@@ -72,6 +72,14 @@ describe('the live feed of a link to a device that sends straight here', () => {
 		await h.emit('other', 3, '2025-01-01T10:06:00.000Z');
 		await h.emit('osmand', 3, '2025-01-01T11:00:01.000Z');
 		expect(h.sent).toEqual([]);
+	});
+
+	it('leaves the speed out of every frame when the link does', async () => {
+		const h = harness('2025-01-01T10:05:00.000Z', false);
+		await h.feed.start();
+		await h.emit('osmand', 3, '2025-01-01T10:06:00.000Z');
+		expect(h.sent).toHaveLength(2);
+		for (const f of h.sent) expect(f).not.toContain('speed');
 	});
 
 	it('stops listening when the socket goes', () => {

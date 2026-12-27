@@ -13,6 +13,7 @@ describe('migrations', () => {
 			'deleted-devices-purged',
 			'share-token-server',
 			'share-token-places',
+			'share-token-maker',
 			'share-token-server-backfill'
 		]);
 	});

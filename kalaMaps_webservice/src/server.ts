@@ -19,13 +19,15 @@ import {
 	latestPushPositions,
 	isPushDevice,
 	shareTokenDevice,
+	relayQuery,
 	type RelayTarget
 } from './lib/shared/relayDb.js';
 import { recheckSocket, CLOSE_UNAUTHORISED } from './lib/shared/relayRecheck.js';
 import { filterFrame, filterShareFrame, tagFrame } from './lib/shared/relayFilter.js';
 import { subscribePush } from './lib/shared/pushBus.js';
 import { createPushRelay, PUSH_FOLLOW_MAX_BYTES } from './lib/shared/pushRelay.js';
-import { createSharePush } from './lib/shared/shareFeed.js';
+import { createSharePush, type ShareView } from './lib/shared/shareFeed.js';
+import { guardShareSocket, shareView } from './lib/shared/shareGuard.js';
 import type { IncomingMessage, ServerResponse } from 'http'; // Keep http types
 import type { Socket } from 'net';
 
@@ -196,33 +198,30 @@ async function upgradeShare(
 		return;
 	}
 	const { deviceId, serverId } = share;
-	// The live feed is capped at [view_from … view_to] (null view_to = unbounded).
-	// The floor drops live frames from before the window, such as Traccar's
-	// last-known position on subscribe, which would otherwise leak a pre-window fix.
-	const view = {
-		viewFromMs: share.viewFrom.getTime(),
-		viewToMs: share.viewTo?.getTime()
-	};
+	let view: ShareView;
+	try {
+		view = await shareView(share, relayQuery);
+	} catch (err) {
+		console.error(
+			`WSS: share window failed (client: ${clientIp}):`,
+			err instanceof Error ? err.message : String(err)
+		);
+		reject(socket, 500, 'Internal Server Error', clientIp);
+		return;
+	}
+	const link = share;
 	wss.handleUpgrade(req, socket, head, (clientWs) => {
-		// The link can be revoked, expire or get another window while the socket is open.
-		recheckSocket(clientWs, async () => {
-			const now = await shareTokenDevice(token);
-			// Or its secret was changed or cleared: this socket's unlock cookie is stale.
-			if (!now || !unlocked(now.secretHash))
-				return { code: CLOSE_UNAUTHORISED, reason: 'Share link no longer valid' };
+		const { send } = guardShareSocket(clientWs, link, view, {
+			reload: () => shareTokenDevice(token),
+			unlocked,
 			// The link's connection disabled, removed, re-pointed or given a new token:
 			// the open backend socket belongs to the old one.
-			const changed = pushed
-				? !(await isPushDevice(serverId!, deviceId))
-				: !sameUpstream(upstream, await resolveShareRelay(now.serverId));
-			if (changed) return { code: 1012, reason: 'Upstream changed' };
-			view.viewFromMs = now.viewFrom.getTime();
-			view.viewToMs = now.viewTo?.getTime();
-			return null;
+			upstreamChanged: async (now) =>
+				pushed
+					? !(await isPushDevice(serverId!, deviceId))
+					: !sameUpstream(upstream, await resolveShareRelay(now.serverId)),
+			query: relayQuery
 		});
-		const send = (frame: string) => {
-			if (clientWs.readyState === WebSocket.OPEN) clientWs.send(frame);
-		};
 		clientWs.on('error', (error) =>
 			console.error(`WSS: share client connection error (${clientIp}):`, error.message)
 		);
@@ -262,7 +261,13 @@ async function upgradeShare(
 		}
 		// backend -> client only, filtered to the link's single device.
 		backendWs.on('message', (message: Buffer | ArrayBuffer | Buffer[]) => {
-			const out = filterShareFrame(toUtf8(message), deviceId, view.viewToMs, view.viewFromMs);
+			const out = filterShareFrame(
+				toUtf8(message),
+				deviceId,
+				view.viewToMs,
+				view.viewFromMs,
+				view.speed
+			);
 			if (out !== null) send(out);
 		});
 		backendWs.on('error', (error) => {

@@ -7,6 +7,13 @@ import { deviceRefKey } from '../deviceRef.js';
 import { createPushRelay, type PushLatestRow, type PushRelayDeps } from './pushRelay.js';
 import { filterShareFrame } from './relayFilter.js';
 
+/** The cut a socket's frames get: nothing before viewFromMs or past viewToMs. */
+export interface ShareView {
+	viewFromMs?: number;
+	viewToMs?: number;
+	speed: boolean;
+}
+
 export interface SharePushDeps {
 	serverId: string;
 	deviceId: number;
@@ -15,7 +22,7 @@ export interface SharePushDeps {
 	loadLatest: () => Promise<PushLatestRow[]>;
 	send: (frame: string) => void;
 	/** The window of the link, read for every frame: a re-check can move it. */
-	view: () => { viewFromMs?: number; viewToMs?: number };
+	view: () => ShareView;
 }
 
 export function createSharePush(deps: SharePushDeps): { start(): Promise<void>; dispose(): void } {
@@ -25,8 +32,8 @@ export function createSharePush(deps: SharePushDeps): { start(): Promise<void>; 
 		loadAllowed: async (server) => new Set(server === serverId ? [deviceId] : []),
 		loadLatest: deps.loadLatest,
 		send: (frame) => {
-			const { viewFromMs, viewToMs } = deps.view();
-			const out = filterShareFrame(frame, deviceId, viewToMs, viewFromMs);
+			const { viewFromMs, viewToMs, speed } = deps.view();
+			const out = filterShareFrame(frame, deviceId, viewToMs, viewFromMs, speed);
 			if (out !== null) deps.send(out);
 		},
 		view: () => ({})

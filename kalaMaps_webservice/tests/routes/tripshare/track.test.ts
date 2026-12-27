@@ -5,6 +5,8 @@ const m = vi.hoisted(() => ({
 	validate: vi.fn(),
 	relay: vi.fn(),
 	pushed: vi.fn(),
+	over: vi.fn(),
+	query: vi.fn(),
 	lod: vi.fn(),
 	tail: vi.fn(),
 	stats: vi.fn(),
@@ -13,6 +15,7 @@ const m = vi.hoisted(() => ({
 
 vi.mock('$lib/server/security/shareToken', () => ({
 	validateShareToken: m.validate,
+	shareTokenOver: m.over,
 	shareGateOpen: () => true
 }));
 vi.mock('$lib/shared/relayDb', () => ({
@@ -20,6 +23,7 @@ vi.mock('$lib/shared/relayDb', () => ({
 	isPushDevice: m.pushed
 }));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({
+	kmQuery: m.query,
 	queryLodTrack: m.lod,
 	queryLiveTail: m.tail,
 	queryTripStats: m.stats,
@@ -34,6 +38,8 @@ import { FIT_ZOOM } from '../../../src/lib/utils/tripReplayApi';
 
 const FROM = new Date('2026-01-01T00:00:00Z');
 const TO = new Date('2026-01-02T00:00:00Z');
+/** What a link made without switches shows. */
+const ALL = { name: false, speed: true, ends: true, to: null };
 
 function event(query: string, opts: { peer?: string; socket?: EventEmitter } = {}) {
 	return {
@@ -49,7 +55,13 @@ function event(query: string, opts: { peer?: string; socket?: EventEmitter } = {
 beforeEach(() => {
 	_resetForTests();
 	Object.values(m).forEach((f) => f.mockReset());
-	m.validate.mockResolvedValue({ deviceId: 7, serverId: 'alpha', viewFrom: FROM, viewTo: TO });
+	m.validate.mockResolvedValue({
+		deviceId: 7,
+		serverId: 'alpha',
+		viewFrom: FROM,
+		viewTo: TO,
+		shows: ALL
+	});
 	m.relay.mockResolvedValue({ serverId: 'alpha' });
 	m.lod.mockResolvedValue({ positions: [], level: 12, detail: '4096m' });
 	m.stats.mockResolvedValue({ distanceKm: 12.5, maxKmh: 124 });
@@ -151,7 +163,7 @@ describe('GET /tripshare/[token]/track', () => {
 });
 
 describe('a link without a Traccar connection', () => {
-	const live = { deviceId: 7, serverId: 'osmand', viewFrom: FROM, viewTo: null };
+	const live = { deviceId: 7, serverId: 'osmand', viewFrom: FROM, viewTo: null, shows: ALL };
 
 	beforeEach(() => {
 		m.relay.mockResolvedValue(null);
@@ -177,5 +189,44 @@ describe('a link without a Traccar connection', () => {
 		m.pushed.mockResolvedValue(false);
 		await expect(GET(event('zoom=4'))).rejects.toMatchObject({ status: 503 });
 		expect(m.lod).not.toHaveBeenCalled();
+	});
+});
+
+describe('a link that is over', () => {
+	it('answers 410 and reads nothing', async () => {
+		m.validate.mockResolvedValue(null);
+		m.over.mockResolvedValue(true);
+		await expect(GET(event('zoom=4'))).rejects.toMatchObject({ status: 410 });
+		expect(m.lod).not.toHaveBeenCalled();
+	});
+});
+
+describe('what the switches leave out', () => {
+	const scope = { deviceId: 7, serverId: 'alpha', viewFrom: FROM, viewTo: TO };
+
+	it('speed off: no speed on any position and no top speed', async () => {
+		m.validate.mockResolvedValue({ ...scope, shows: { ...ALL, speed: false } });
+		m.lod.mockResolvedValue({
+			positions: [{ ts: FROM.getTime() + 1000, lat: 1, lng: 2, speed: 77 }],
+			level: 12,
+			detail: '4096m'
+		});
+		const body = await (await GET(event('zoom=4'))).text();
+		expect(body).not.toContain('"speed"');
+		expect(body).not.toContain('124');
+		expect(JSON.parse(body).metadata.maxKmh).toBeNull();
+	});
+
+	it('a hidden end with nothing outside it: no position and no totals', async () => {
+		m.validate.mockResolvedValue({ ...scope, shows: { ...ALL, ends: false } });
+		// a drive that never gets away from its start
+		m.query.mockResolvedValue({
+			rows: [0, 1, 2].map((i) => ({ ts: FROM.getTime() + i * 1000, lat: 1, lng: 2, speed: 0 }))
+		});
+		const { positions, metadata } = await (await GET(event('zoom=4'))).json();
+		expect(positions).toEqual([]);
+		expect(metadata.distanceKm).toBeNull();
+		expect(m.lod).not.toHaveBeenCalled();
+		expect(m.stats).not.toHaveBeenCalled();
 	});
 });
