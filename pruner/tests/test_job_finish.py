@@ -114,7 +114,7 @@ def test_a_failed_progress_write_names_the_completed_device(monkeypatch):
             return False
 
         def imap_unordered(self, fn, tasks):
-            return iter([(("srv", 31), 4_810_000, True)])
+            return iter([(("srv", 31), 4_810_000, 1.0)])
 
         def terminate(self):
             pass
@@ -178,13 +178,14 @@ def test_a_long_device_reports_progress_per_chunk(monkeypatch):
     writes = []
     monkeypatch.setattr(pruner, "connect", lambda timeout=None: km)
     monkeypatch.setattr(pruner, "_rows_before", lambda *a: True)
+    monkeypatch.setattr(pruner, "_backfill_reach", lambda *a: (3 * chunk, 1.0))
     monkeypatch.setattr(pruner, "prune_band", lambda km, s, d, lo, hi, tiers, **k: (5, 1, hi))
     monkeypatch.setattr(pruner, "save_state", lambda *a: None)
     monkeypatch.setattr(
         pruner, "job_progress", lambda km, j, top, device=None: writes.append(device)
     )
-    unit, kept, finished = pruner._device_backfill(("srv", 31, 0.0, 3 * chunk, chunk, [], 7, NOW))
-    assert (unit, kept, finished) == (("srv", 31), 15, True)
+    unit, kept, frac = pruner._device_backfill(("srv", 31, 0.0, 3 * chunk, chunk, [], 7, NOW))
+    assert (unit, kept, frac) == (("srv", 31), 15, 1.0)
     assert writes == [
         ("srv/31", {"frac": 0.3333, "kept": 5}),
         ("srv/31", {"frac": 0.6667, "kept": 10}),

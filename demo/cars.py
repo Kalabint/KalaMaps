@@ -293,17 +293,19 @@ def set_up_before(km, devices):
 def finish_setup(km, devices, feeds, history_long):
     """Let the services take the history in, then switch the statistics on."""
     if history_long:
-        # The receiver's fixes are despiked by the loader; its device clock shows how far.
+        # The loader checks the fixes for GPS jumps and the pruner's front only follows what
+        # is checked: a front at the newest fix sent says the check has reached the end.
+        # A backfill queued earlier would stop short, and the statistics only walk forward.
         while True:
-            seen = known_devices(km)
+            rows = km.call("GET", "/api/status/progress")["devices"]
+            front = {(r["serverId"], r["deviceId"]): iso_ms(r["prunedTo"]) for r in rows}
             if all(
-                iso_ms(seen[key].get("lastFixtime")) >= f.sent_ms - 7_200_000
-                for key, f in feeds.items()
-                if f.sent_ms
+                front.get((f.device["serverId"], f.device["id"]), 0)
+                >= (f.sent_ms or iso_ms(f.device.get("lastFixtime"))) - 7_200_000
+                for f in feeds.values()
             ):
                 break
             time.sleep(5)
-        time.sleep(30)
         # The pruner follows the live edge; older days are loaded by its backfill job.
         job = km.call("POST", "/api/jobs", {"kind": "pruner.backfill"}, ok=(201, 409))
         job_id = (job.get("job") or job.get("existing"))["id"]

@@ -135,3 +135,38 @@ def test_history_goes_at_once_and_later_fixes_in_their_time(tmp_path):
     km.up = True
     assert feed.flush(km, first + 60_000) == 1
     assert km.taken == [first, first + 60_000]
+
+
+class Setup:
+    """A KalaMaps whose pruner front follows the jump check over the progress reads."""
+
+    def __init__(self, fronts):
+        self.fronts, self.calls = list(fronts), []
+
+    def call(self, method, path, body=None, ok=()):
+        self.calls.append(path)
+        if path == "/api/status/progress":
+            front = self.fronts.pop(0)
+            other = {"serverId": "other", "deviceId": 3, "prunedTo": "2027-01-01T00:00:00.000Z"}
+            rows = [{"serverId": "osmand", "deviceId": 3, "prunedTo": front}]
+            return {"devices": [other, *rows]}
+        if path == "/api/jobs":
+            return {"job": {"id": 5}}
+        if path == "/api/jobs/5":
+            return {"job": {"status": "done"}}
+
+
+@pytest.mark.parametrize("sent", [True, False])  # False: an earlier start sent the history
+def test_the_backfill_waits_for_the_pruner_to_reach_the_newest_fix(monkeypatch, sent):
+    monkeypatch.setattr(cars.time, "sleep", lambda s: None)
+    device = {"id": 3, "serverId": "osmand", "lastFixtime": "2026-07-01T12:00:00.000Z"}
+    feed = cars.Feed(device, iter([(0, {})]))
+    feed.sent_ms = cars.iso_ms(device["lastFixtime"]) if sent else 0
+    km = Setup([None, "2026-06-30T00:00:00.000Z", "2026-07-01T11:50:00.000Z"])
+    cars.finish_setup(km, {"early": device}, {"early": feed}, True)
+    assert km.calls == [
+        *["/api/status/progress"] * 3,
+        "/api/jobs",
+        "/api/jobs/5",
+        "/api/devices/3/processing",
+    ]
