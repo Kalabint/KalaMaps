@@ -11,6 +11,7 @@
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
 	import { laterToday, shareTime, shareHref } from '$lib/share/labels';
 	import { places } from '$lib/stores/places';
+	import { AROUND_SHARE, TRIM_M, TRIM_SHARE } from '$lib/picture/track';
 	import type { ShareRequest } from '$lib/shared/shareRequest';
 
 	const HOUR_MS = 3_600_000;
@@ -336,7 +337,14 @@
 					{/if}
 				</fieldset>
 				{#if live ? !shows.liveStart : !shows.driveEnds}
-					<p class="hint">The first{live ? '' : ' and last'} 300 m stay hidden.</p>
+					<p class="hint">
+						{#if live}
+							Hidden: the first {TRIM_M} m, and anything within {TRIM_M * AROUND_SHARE} m of the start.
+						{:else}
+							Hidden: {TRIM_M} m at each end, on a drive under {TRIM_M / TRIM_SHARE / 1000} km {TRIM_SHARE *
+								100} % of it.
+						{/if}
+					</p>
 				{/if}
 
 				<input
