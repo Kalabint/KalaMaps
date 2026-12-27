@@ -17,6 +17,8 @@ export interface PushLatestRow {
 	serverId: string;
 	deviceId: number;
 	name: string;
+	/** source 'import': tracks from a file */
+	imported?: boolean;
 	/** null = the device has no stored fix yet */
 	position: PushPosition | null;
 }
@@ -115,14 +117,17 @@ function newestFix(positions: PushPosition[]): PushPosition {
 	return best;
 }
 
-/** The Traccar `devices` entry of a push device; online while the last fix is recent. */
+/**
+ * The Traccar `devices` entry of a push device; online while the last fix is recent.
+ * Tracks from a file are nobody's live device: neither online nor offline.
+ */
 export function pushDeviceEntry(row: PushLatestRow, nowMs: number) {
 	const fixMs = row.position ? Date.parse(row.position.fixTime) : NaN;
 	const online = Number.isFinite(fixMs) && nowMs - fixMs < PUSH_ONLINE_MS;
 	return {
 		id: row.deviceId,
 		name: row.name,
-		status: online ? 'online' : 'offline',
+		status: row.imported ? 'unknown' : online ? 'online' : 'offline',
 		lastUpdate: row.position ? row.position.fixTime : null
 	};
 }
@@ -297,6 +302,7 @@ export function createPushRelay(deps: PushRelayDeps): PushRelay {
 				const a = allowedBy(r.serverId);
 				if (
 					r.position &&
+					!r.imported &&
 					(a === null || a.has(r.deviceId)) &&
 					t - Date.parse(r.position.fixTime) < PUSH_ONLINE_MS
 				)

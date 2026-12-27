@@ -266,7 +266,7 @@ const isoSql = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
  */
 export async function latestPushPositions(): Promise<PushLatestRow[]> {
 	const r = await pool().query(
-		`SELECT d.server_id, d.device_id, d.name,
+		`SELECT d.server_id, d.device_id, d.name, d.source,
 		        p.id, ${isoSql('p.fixtime')} AS fix_time,
 		        ${isoSql("p.ingested_at AT TIME ZONE 'UTC'")} AS server_time,
 		        p.lat, p.lon, p.speed, p.course, p.altitude, p.accuracy, p.attributes
@@ -309,7 +309,13 @@ export async function latestPushPositions(): Promise<PushLatestRow[]> {
 				valid: true
 			};
 		}
-		return { serverId, deviceId, name: String(row.name), position };
+		return {
+			serverId,
+			deviceId,
+			name: String(row.name),
+			...(row.source === 'import' ? { imported: true } : {}),
+			position
+		};
 	});
 }
 

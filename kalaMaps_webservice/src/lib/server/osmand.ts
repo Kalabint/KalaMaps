@@ -413,34 +413,36 @@ type Db = pg.PoolClient;
 
 async function lookup(db: Db, sid: string, uid: string) {
 	const r = await db.query(
-		`SELECT device_id, disabled FROM km_devices WHERE server_id = $1 AND unique_id = $2
+		`SELECT device_id, disabled, source FROM km_devices WHERE server_id = $1 AND unique_id = $2
 		 ORDER BY device_id LIMIT 1`,
 		[sid, uid]
 	);
-	return r.rows[0] as { device_id: string; disabled: boolean } | undefined;
+	return r.rows[0] as { device_id: string; disabled: boolean; source: string } | undefined;
 }
 
-const registerLock = (db: Db, sid: string) =>
+export const registerLock = (db: Db, sid: string) =>
 	db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['osmand_register:' + sid]);
 
 /**
  * Insert the device under registerLock. device_id = GREATEST(max+1, nextval(seq)): the
  * sequence only moves up (dismissPhone raises it too), so a dismissed id is not reused,
  * and an install whose ids predate it continues above its current max.
- * coverageDays null = no coverage window.
+ * coverageDays null = no coverage window. The source is 'osmand' for a phone, 'import' for
+ * tracks from files (trackImport.ts).
  */
-async function insertDevice(
+export async function insertDevice(
 	db: Db,
 	sid: string,
 	uid: string,
 	name: string,
 	disabled: boolean,
-	coverageDays: number | null = null
+	coverageDays: number | null = null,
+	source: 'osmand' | 'import' = 'osmand'
 ): Promise<number> {
 	const r = await db.query(
 		`INSERT INTO km_devices (server_id, device_id, name, unique_id, disabled, source, h3_enabled, coverage_window)
 		 SELECT $1::text, GREATEST(COALESCE(max(device_id), 0) + 1, nextval('km_osmand_device_seq')),
-		        $2::text, $3::text, $4::boolean, 'osmand', false, make_interval(days => $5::int)
+		        $2::text, $3::text, $4::boolean, '${source}', false, make_interval(days => $5::int)
 		 FROM km_devices WHERE server_id = $1::text
 		 RETURNING device_id`,
 		[sid, name, uid, disabled, coverageDays]
@@ -602,6 +604,42 @@ function pushEvent(sid: string, deviceId: number, rows: Fix[]): PushEvent {
 }
 
 /**
+ * The one insert of pushed and imported fixes. The id is the fix time in ms, so a repeated
+ * send stores nothing twice.
+ */
+export async function insertFixes(
+	db: Db,
+	sid: string,
+	deviceId: string | number,
+	rows: Fix[]
+): Promise<number> {
+	const r = await db.query(
+		`INSERT INTO km_positions
+		   (server_id, id, deviceid, fixtime, lon, lat, speed, course, altitude, accuracy, attributes)
+		 SELECT $1::text, t.id, $2::bigint, t.fixtime, t.lon, t.lat, t.speed, t.course,
+		        t.altitude, t.accuracy, t.attributes
+		 FROM unnest($3::bigint[], $4::timestamp[], $5::float8[], $6::float8[], $7::float8[],
+		             $8::float8[], $9::float8[], $10::float8[], $11::text[])
+		   AS t(id, fixtime, lon, lat, speed, course, altitude, accuracy, attributes)
+		 ON CONFLICT (server_id, deviceid, id) DO NOTHING`,
+		[
+			sid,
+			deviceId,
+			rows.map((f) => String(f.ms)),
+			rows.map((f) => naiveUtc(f.ms)),
+			rows.map((f) => f.lon),
+			rows.map((f) => f.lat),
+			rows.map((f) => f.speed),
+			rows.map((f) => f.course),
+			rows.map((f) => f.altitude),
+			rows.map((f) => f.accuracy),
+			rows.map((f) => JSON.stringify(f.attributes))
+		]
+	);
+	return r.rowCount ?? 0;
+}
+
+/**
  * Store fixes for device uid. 'ok' only after the commit; throws StoreError on any DB
  * failure (nothing committed). The transaction is lookup + insert only:
  * km_devices.last_fixtime is maintained by the loader, so concurrent requests for one
@@ -614,34 +652,13 @@ export async function ingest(uid: string, fixes: Fix[]): Promise<IngestResult> {
 	try {
 		const result = await kmTransaction(async (db): Promise<IngestResult> => {
 			const row = await lookup(db, sid, uid);
-			if (!row) return 'unknown';
+			// an imported device takes its fixes from the import endpoints only
+			if (!row || row.source === 'import') return 'unknown';
 			if (row.disabled) return 'disabled';
 			const rows = fixes.filter(storable);
 			stored = null;
 			if (rows.length) {
-				await db.query(
-					`INSERT INTO km_positions
-					   (server_id, id, deviceid, fixtime, lon, lat, speed, course, altitude, accuracy, attributes)
-					 SELECT $1::text, t.id, $2::bigint, t.fixtime, t.lon, t.lat, t.speed, t.course,
-					        t.altitude, t.accuracy, t.attributes
-					 FROM unnest($3::bigint[], $4::timestamp[], $5::float8[], $6::float8[], $7::float8[],
-					             $8::float8[], $9::float8[], $10::float8[], $11::text[])
-					   AS t(id, fixtime, lon, lat, speed, course, altitude, accuracy, attributes)
-					 ON CONFLICT (server_id, deviceid, id) DO NOTHING`,
-					[
-						sid,
-						row.device_id,
-						rows.map((f) => String(f.ms)),
-						rows.map((f) => naiveUtc(f.ms)),
-						rows.map((f) => f.lon),
-						rows.map((f) => f.lat),
-						rows.map((f) => f.speed),
-						rows.map((f) => f.course),
-						rows.map((f) => f.altitude),
-						rows.map((f) => f.accuracy),
-						rows.map((f) => JSON.stringify(f.attributes))
-					]
-				);
+				await insertFixes(db, sid, row.device_id, rows);
 				stored = pushEvent(sid, Number(row.device_id), rows);
 			}
 			return 'ok';
