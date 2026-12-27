@@ -256,6 +256,20 @@ const PUSH_DEVICE_SQL = `NOT d.disabled AND d.source <> 'traccar'
 	                 WHERE c.server_id = d.server_id AND c.enabled
 	                   AND c.api_url IS NOT NULL AND c.service_token IS NOT NULL)`;
 
+/**
+ * Whether the device sends straight to KalaMaps: it has no upstream, its track is
+ * all here and its live fixes come over the push bus. False for a device of a
+ * connection that is disabled or gone, whose source stays 'traccar'.
+ */
+export async function isPushDevice(serverId: string, deviceId: number): Promise<boolean> {
+	const r = await pool().query(
+		`SELECT 1 FROM km_devices d
+		  WHERE d.server_id = $1 AND d.device_id = $2 AND ${PUSH_DEVICE_SQL}`,
+		[serverId, deviceId]
+	);
+	return r.rows.length > 0;
+}
+
 /** A naive-UTC timestamp column as ISO 8601 with Z. */
 const isoSql = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
@@ -264,7 +278,10 @@ const isoSql = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
  * Traccar call. Spike-flagged rows are skipped; pending (NULL) ones count, a
  * fresh fix is not yet despiked. Rows come back in Traccar's position shape.
  */
-export async function latestPushPositions(): Promise<PushLatestRow[]> {
+export async function latestPushPositions(only?: {
+	serverId: string;
+	deviceId: number;
+}): Promise<PushLatestRow[]> {
 	const r = await pool().query(
 		`SELECT d.server_id, d.device_id, d.name, d.source,
 		        p.id, ${isoSql('p.fixtime')} AS fix_time,
@@ -277,7 +294,9 @@ export async function latestPushPositions(): Promise<PushLatestRow[]> {
 		           AND q.is_spike IS NOT TRUE
 		         ORDER BY q.fixtime DESC LIMIT 1) p ON true
 		  WHERE ${PUSH_DEVICE_SQL}
-		  ORDER BY d.server_id, d.device_id`
+		  ${only ? 'AND d.server_id = $1 AND d.device_id = $2' : ''}
+		  ORDER BY d.server_id, d.device_id`,
+		only ? [only.serverId, only.deviceId] : []
 	);
 	return r.rows.map((row): PushLatestRow => {
 		const serverId = String(row.server_id);

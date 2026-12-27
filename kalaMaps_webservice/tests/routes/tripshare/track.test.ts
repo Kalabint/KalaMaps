@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const m = vi.hoisted(() => ({
 	validate: vi.fn(),
 	relay: vi.fn(),
+	pushed: vi.fn(),
 	lod: vi.fn(),
 	tail: vi.fn(),
 	stats: vi.fn(),
@@ -14,7 +15,10 @@ vi.mock('$lib/server/security/shareToken', () => ({
 	validateShareToken: m.validate,
 	shareGateOpen: () => true
 }));
-vi.mock('$lib/shared/relayDb', () => ({ resolveShareRelay: m.relay }));
+vi.mock('$lib/shared/relayDb', () => ({
+	resolveShareRelay: m.relay,
+	isPushDevice: m.pushed
+}));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	queryLodTrack: m.lod,
 	queryLiveTail: m.tail,
@@ -143,5 +147,35 @@ describe('GET /tripshare/[token]/track', () => {
 	it('still 404s an unknown token', async () => {
 		m.validate.mockResolvedValue(null);
 		await expect(GET(event('zoom=4'))).rejects.toMatchObject({ status: 404 });
+	});
+});
+
+describe('a link without a Traccar connection', () => {
+	const live = { deviceId: 7, serverId: 'osmand', viewFrom: FROM, viewTo: null };
+
+	beforeEach(() => {
+		m.relay.mockResolvedValue(null);
+		m.validate.mockResolvedValue(live);
+		m.lod.mockResolvedValue({
+			positions: [{ ts: FROM.getTime() + 1000, lat: 1, lng: 2 }],
+			level: 12,
+			detail: '4096m'
+		});
+	});
+
+	it('to a device that sends straight here serves the track from our own tables', async () => {
+		m.pushed.mockResolvedValue(true);
+		const res = await GET(event('zoom=4'));
+		expect(res.status).toBe(200);
+		expect((await res.json()).positions).toHaveLength(1);
+		expect(m.pushed).toHaveBeenCalledWith('osmand', 7);
+		expect(m.lod.mock.calls[0][0]).toBe('osmand');
+		expect(m.prefill).not.toHaveBeenCalled();
+	});
+
+	it('to a device of a removed connection is refused', async () => {
+		m.pushed.mockResolvedValue(false);
+		await expect(GET(event('zoom=4'))).rejects.toMatchObject({ status: 503 });
+		expect(m.lod).not.toHaveBeenCalled();
 	});
 });

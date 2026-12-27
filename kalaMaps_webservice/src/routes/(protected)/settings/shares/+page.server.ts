@@ -28,6 +28,8 @@ interface ShareRow {
 	conn_exists: boolean;
 	conn_enabled: boolean;
 	conn_usable: boolean;
+	/** The device sends straight here: it needs no connection. */
+	pushed: boolean;
 	view_from: Date;
 	view_to: Date | null;
 	expires_at: Date | null;
@@ -59,6 +61,9 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		        COALESCE(c.enabled, false) AS conn_enabled,
 		        COALESCE(c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
 		                 AND COALESCE(c.internal_base, c.api_url) IS NOT NULL, false) AS conn_usable,
+		        (c.server_id IS NULL AND EXISTS (SELECT 1 FROM km_devices d
+		                 WHERE d.server_id = t.server_id AND d.device_id = t.device_id
+		                   AND NOT d.disabled AND d.source <> 'traccar')) AS pushed,
 		        t.view_from, t.view_to, t.expires_at, t.revoked_at,
 		        t.visit_count, t.last_visit_at, t.created_at,
 		        (t.expires_at IS NOT NULL AND t.expires_at <= now()) AS expired,
@@ -74,6 +79,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const problem = (row: ShareRow): string | null => {
 		if (row.server_id === null)
 			return enabledCount === 1 ? null : 'Needs a single enabled connection.';
+		if (row.pushed) return null;
 		if (!row.conn_exists) return 'Its connection was removed.';
 		if (!row.conn_enabled) return 'Its connection is disabled.';
 		if (!row.conn_usable) return 'Its connection is not set up for data.';

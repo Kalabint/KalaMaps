@@ -1,5 +1,5 @@
 import { error, json, type RequestEvent } from '@sveltejs/kit';
-import { resolveShareRelay } from '$lib/shared/relayDb';
+import { isPushDevice, resolveShareRelay } from '$lib/shared/relayDb';
 import { shareGateOpen, validateShareToken } from '$lib/server/security/shareToken';
 import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
 import {
@@ -136,7 +136,11 @@ export async function GET(event: RequestEvent) {
 	// The link's own connection; a link without one is served by the sole enabled
 	// connection (same rule as the share WS relay, resolveShareRelay).
 	const relay = await resolveShareRelay(scope.serverId);
-	if (!relay) {
+	// A device that sends straight here has no connection: everything but the
+	// Traccar prefill of the last minutes is in our own tables.
+	const pushed = !relay && !!scope.serverId && (await isPushDevice(scope.serverId, scope.deviceId));
+	const serverId = relay?.serverId ?? (pushed ? scope.serverId! : null);
+	if (serverId === null) {
 		logger.error('share track: no Traccar connection for this link', {
 			serverId: scope.serverId
 		});
@@ -149,7 +153,7 @@ export async function GET(event: RequestEvent) {
 	const gone = clientGone(event);
 	try {
 		const { positions, level, detail } = await queryLodTrack(
-			relay.serverId,
+			serverId,
 			scope.deviceId,
 			from,
 			to,
@@ -166,7 +170,7 @@ export async function GET(event: RequestEvent) {
 			!bbox && scope.viewTo === null && reachesLiveEdge(to.getTime(), Date.now());
 		if (wantsLiveTail) {
 			const lodLastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
-			const tail = await queryLiveTail(relay.serverId, scope.deviceId, lodLastTs, to);
+			const tail = await queryLiveTail(serverId, scope.deviceId, lodLastTs, to);
 			positions.push(...tail);
 
 			// Leg C — Traccar prefill (avoids the straight-line tail). Legs A/B are
@@ -178,22 +182,23 @@ export async function GET(event: RequestEvent) {
 			// Wrapped in try/catch AND fed by projectTraccarTail (which drops
 			// re-adds): any failure degrades silently to the DB-only tail — a stale
 			// edge beats a 500.
-			try {
-				// LAZY: synchronous last-known window; a stale entry refreshes in the
-				// background and lands on the NEXT poll — this response never waits.
-				const raw = prefillDevice(relay, scope.deviceId);
-				const lastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
-				// afterTs = lastTs already ≥ view_from, so > lastTs stays inside the
-				// share; also clamp the upper edge to the token's viewable window.
-				for (const p of projectTraccarTail(raw, lastTs)) {
-					if (p.ts <= windowTo) positions.push(p);
+			if (relay)
+				try {
+					// LAZY: synchronous last-known window; a stale entry refreshes in the
+					// background and lands on the NEXT poll — this response never waits.
+					const raw = prefillDevice(relay, scope.deviceId);
+					const lastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
+					// afterTs = lastTs already ≥ view_from, so > lastTs stays inside the
+					// share; also clamp the upper edge to the token's viewable window.
+					for (const p of projectTraccarTail(raw, lastTs)) {
+						if (p.ts <= windowTo) positions.push(p);
+					}
+				} catch (e) {
+					logger.warn('share track: Leg C prefill skipped', {
+						deviceId: scope.deviceId,
+						message: e instanceof Error ? e.message : String(e)
+					});
 				}
-			} catch (e) {
-				logger.warn('share track: Leg C prefill skipped', {
-					deviceId: scope.deviceId,
-					message: e instanceof Error ? e.message : String(e)
-				});
-			}
 		}
 
 		logger.debug(
@@ -211,7 +216,7 @@ export async function GET(event: RequestEvent) {
 		if (overview) {
 			try {
 				const totals = await queryTripStats(
-					relay.serverId,
+					serverId,
 					scope.deviceId,
 					new Date(windowFrom),
 					new Date(windowTo)
