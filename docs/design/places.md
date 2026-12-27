@@ -15,4 +15,6 @@ A user names a spot ("Home", "Work") and the app says it where it would otherwis
 - **The picture matches own names on the whole drive's ends**, also with "Hide start and end": the name carries no position. Ends without an own place take the map's name.
 - **Map labels** are one MapLibre symbol layer under deck's layers, from zoom 12, on unless the Layers panel says otherwise.
 
-Left out: arrival messages, statistics per place, address lookup from outside.
+Arrival and departure messages for a place: [Messages](messages.html).
+
+Left out: statistics per place, address lookup from outside.
