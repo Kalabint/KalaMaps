@@ -1,0 +1,149 @@
+import { describe, it, expect } from 'vitest';
+import { drawPicture, type Ink } from '$lib/picture/draw';
+import {
+	buildPicture,
+	figuresOf,
+	type PictureChoices,
+	type PictureModel
+} from '$lib/picture/model';
+import type { PicturePoint } from '$lib/picture/track';
+import { LAT_M, north } from './fixes';
+
+const STATS = { distanceKm: 12.34, movingS: 900, avgMovingKmh: 49.4, maxKmh: 93.6 };
+const FROM = Date.parse('2026-11-14T07:12:00Z');
+const choices = (p: Partial<PictureChoices> = {}): PictureChoices => ({
+	format: 'story',
+	ground: 'night',
+	hideEnds: false,
+	...p
+});
+const bounds = (m: PictureModel) => {
+	const all = m.runs.flat();
+	const xs = all.map((p) => p.x);
+	const ys = all.map((p) => p.y);
+	return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+};
+
+/** A square of 2 km on the ground, at 60 N, where a degree of longitude is half one of latitude. */
+function square(): PicturePoint[] {
+	const lngM = LAT_M / Math.cos((60 * Math.PI) / 180);
+	const corners = [
+		[0, 0],
+		[0, 2000],
+		[2000, 2000],
+		[2000, 0],
+		[0, 0]
+	];
+	return corners.map(([e, n], i) => ({
+		ts: i * 90_000,
+		lat: 60 + n * LAT_M,
+		lng: 1 + e * lngM,
+		speed: 80
+	}));
+}
+
+describe('buildPicture', () => {
+	it.each(['story', 'square', 'sticker'] as const)(
+		'draws a square on the ground as a square, inside the picture (%s)',
+		(format) => {
+			const m = buildPicture(square(), STATS, FROM, choices({ format }));
+			const b = bounds(m);
+			expect((b.x1 - b.x0) / (b.y1 - b.y0)).toBeCloseTo(1, 1);
+			expect(b.x0).toBeGreaterThan(0);
+			expect(b.x1).toBeLessThan(m.width);
+			expect(b.y0).toBeGreaterThan(0);
+			expect(b.y1).toBeLessThan(m.height);
+		}
+	);
+
+	it('has the output sizes, and a sticker as tall as its track', () => {
+		const at = (format: PictureChoices['format'], p = square()) =>
+			buildPicture(p, STATS, FROM, choices({ format }));
+		expect([at('story').width, at('story').height]).toEqual([1080, 1920]);
+		expect([at('square').width, at('square').height]).toEqual([1080, 1080]);
+		const wide = north(100, 100).map((p, i) => ({ ...p, lat: 47, lng: 1 + i * 0.001 }));
+		expect(at('sticker', wide).height).toBeLessThan(at('sticker').height);
+		expect(at('sticker').ribbon).toBeNull();
+	});
+
+	it('does not blow a few metres of wander up to the whole picture', () => {
+		const m = buildPicture(north(3, 5, { speed: 4 }), STATS, FROM, choices());
+		const b = bounds(m);
+		expect(b.y1 - b.y0).toBeLessThan(200);
+	});
+
+	it('trims line, ribbon and profile alike with start and end hidden', () => {
+		const fixes = north(101, 100).map((p, i) => ({ ...p, alt: 400 + i * 2 }));
+		const whole = buildPicture(fixes, STATS, FROM, choices());
+		const cut = buildPicture(fixes, STATS, FROM, choices({ hideEnds: true }));
+		// The ribbon spans its box either way: 10 km whole, 9.4 km cut.
+		const feet = (m: PictureModel) => m.ribbon!.height.flat();
+		expect(cut.ribbon!.speed.flat()[0].x).toBeCloseTo(cut.ribbon!.x, 6);
+		expect(feet(cut)[0].x).toBeCloseTo(cut.ribbon!.x, 6);
+		// The line keeps its size in the box, so the cut shows in which fixes it has.
+		expect(cut.runs[0].length).toBeLessThanOrEqual(whole.runs[0].length);
+		expect(cut.start).not.toBeNull();
+	});
+
+	it('leaves out what is missing, never a zero', () => {
+		expect(figuresOf(null)).toEqual([]);
+		const labels = (s: typeof STATS) => figuresOf(s).map((f) => f.label);
+		expect(labels(STATS)).toEqual(['Distance', 'Moving time', 'Average', 'Top speed']);
+		expect(labels({ ...STATS, movingS: 0, avgMovingKmh: 0, maxKmh: 0 })).toEqual(['Distance']);
+		const still = buildPicture(north(20, 100, { speed: 0 }), null, FROM, choices());
+		expect(still.ribbon).toBeNull();
+	});
+
+	it('shows no profile without altitude or on flat ground', () => {
+		const height = (alt: (i: number) => number) =>
+			buildPicture(
+				north(50, 100).map((p, i) => ({ ...p, alt: alt(i) })),
+				STATS,
+				FROM,
+				choices()
+			).ribbon!.height;
+		expect(height(() => 0)).toEqual([]);
+		expect(height((i) => 400 + (i % 3))).toEqual([]);
+		expect(height((i) => 400 + i * 3).length).toBe(1);
+	});
+
+	it('keeps a gap in line and ribbon', () => {
+		const fixes = [...north(20, 100), ...north(20, 100, { lat: 47.05, t: 900_000 })];
+		const m = buildPicture(fixes, STATS, FROM, choices());
+		expect(m.runs).toHaveLength(2);
+		expect(m.ribbon!.speed).toHaveLength(2);
+	});
+
+	it('has nothing to draw for a drive without fixes', () => {
+		const m = buildPicture([], STATS, FROM, choices({ hideEnds: true }));
+		expect([m.runs, m.start, m.end, m.ribbon]).toEqual([[], null, null, null]);
+	});
+});
+
+describe('drawPicture', () => {
+	it.each(['story', 'square', 'sticker'] as const)(
+		'writes the date and the figures, no coordinate (%s)',
+		(format) => {
+			const written: string[] = [];
+			const ctx = new Proxy({} as Record<string, unknown>, {
+				get: (target, key: string) =>
+					key in target
+						? target[key]
+						: (...args: unknown[]) => {
+								if (key === 'fillText') written.push(String(args[0]));
+								if (key === 'measureText') return { width: 10 * String(args[0]).length };
+								if (key === 'createRadialGradient') return { addColorStop: () => {} };
+							},
+				set: (target, key: string, value) => ((target[key] = value), true)
+			});
+			const fixes = north(50, 100, { lat: 47.1234, lng: 1.5678 });
+			const model = buildPicture(fixes, STATS, FROM, choices({ format }));
+			const ink = new Proxy({}, { get: () => 'ink' }) as Ink;
+			drawPicture(ctx as unknown as CanvasRenderingContext2D, model, ink, 'sans-serif', null);
+			const text = written.join('');
+			expect(text).toContain('KalaMaps');
+			expect(text).toContain('Moving time');
+			expect(text).not.toMatch(/47\.1|1\.56/);
+		}
+	);
+});

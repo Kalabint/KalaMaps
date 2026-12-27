@@ -10,6 +10,8 @@ vi.mock('$app/stores', async () => {
 
 import { page as pageStore } from '$app/stores';
 import TripLinks from '$lib/components/TripLinks.svelte';
+import { pictureDrive } from '$lib/picture/open';
+import { get } from 'svelte/store';
 import { tripHref } from '$lib/utils/urlState';
 
 const page = pageStore as unknown as Writable<{ url: URL; data?: object }>;
@@ -64,5 +66,24 @@ describe('TripLinks', () => {
 		expect(e.getAttribute('href')).toBeNull();
 		expect(e.getAttribute('title')).toBe('Route analysis is not available for this account');
 		expect(container.querySelector('[data-view="/trip-replay"]')?.tagName).toBe('A');
+	});
+
+	it('Picture stands beside the strip and opens the sheet for this drive', async () => {
+		page.set({ url: new URL('http://km.test/map'), data: {} });
+		const { container, getByRole } = render(TripLinks, { trip: TRIP });
+		const button = getByRole('button', { name: /Picture/ });
+		expect(container.querySelector('nav')!.contains(button)).toBe(false);
+		button.click();
+		expect(get(pictureDrive)).toEqual(TRIP);
+		pictureDrive.set(null);
+	});
+
+	it.each([
+		['more than one drive', { trip: TRIP, routeAnalysis: false }],
+		['a drive still loading', { trip: undefined }]
+	])('Picture is off for %s', (_, props) => {
+		page.set({ url: new URL('http://km.test/trip-replay'), data: {} });
+		const { getByRole } = render(TripLinks, props);
+		expect(getByRole('button', { name: /Picture/ })).toBeDisabled();
 	});
 });
