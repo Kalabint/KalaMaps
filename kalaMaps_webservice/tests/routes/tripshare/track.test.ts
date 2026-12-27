@@ -64,6 +64,7 @@ beforeEach(() => {
 	});
 	m.relay.mockResolvedValue({ serverId: 'alpha' });
 	m.lod.mockResolvedValue({ positions: [], level: 12, detail: '4096m' });
+	m.tail.mockResolvedValue([]);
 	m.stats.mockResolvedValue({ distanceKm: 12.5, maxKmh: 124 });
 });
 

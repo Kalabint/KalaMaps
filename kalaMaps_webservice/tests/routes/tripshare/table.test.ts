@@ -51,6 +51,7 @@ vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn() }));
 vi.mock('$lib/server/storage/places', () => ({ sharedPlaces: () => m.places() }));
 vi.mock('$lib/server/shareAhead', () => ({ aheadTo: () => m.ahead() }));
 
+import { queryLiveTail } from '$lib/server/storage/kalamapsDb';
 import { load } from '../../../src/routes/tripshare/[token]/+page.server';
 import { GET } from '../../../src/routes/tripshare/[token]/track/+server';
 import { _resetShareWindows } from '../../../src/lib/server/shareView';
@@ -192,6 +193,15 @@ describe('page and track of a link', () => {
 		row = link(NOTHING, { view_to: null });
 		expect((await track('ahead=1&zoom=20')).body.ahead).toBeUndefined();
 		expect(m.ahead).toHaveBeenCalledTimes(1);
+	});
+
+	it('fills a finished window past the archive from the raw fixes, not beyond its end', async () => {
+		row = link(EVERYTHING);
+		await track();
+		expect(vi.mocked(queryLiveTail).mock.lastCall?.[3]).toEqual(new Date(T0 + 400_000));
+		vi.mocked(queryLiveTail).mockClear();
+		await track(`zoom=14&from=${new Date(T0).toISOString()}&to=${new Date(T0 + 100_000).toISOString()}`);
+		expect(queryLiveTail).not.toHaveBeenCalled();
 	});
 
 	it('says when a live link ends', async () => {

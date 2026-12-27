@@ -174,8 +174,10 @@ export async function GET(event: RequestEvent) {
 		// Live tail: only when the (clamped) request actually reaches the present.
 		// queryLiveTail fills (lodLastTs, now] as two legs — pruned beads up to the
 		// true pruned front, then raw beyond it — so a coarse-anchored LOD end can
-		// never leave the live edge stale.
-		const wantsLiveTail = !bbox && seen.live && reachesLiveEdge(to.getTime(), Date.now());
+		// never leave the live edge stale. A finished window asked up to its own end gets
+		// the same legs: the drive just shared is not in the archive yet.
+		const wantsLiveTail =
+			!bbox && (seen.live ? reachesLiveEdge(to.getTime(), Date.now()) : to.getTime() === windowTo);
 		if (wantsLiveTail) {
 			const lodLastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
 			const tail = await queryLiveTail(serverId, scope.deviceId, lodLastTs, to);
@@ -190,7 +192,7 @@ export async function GET(event: RequestEvent) {
 			// Wrapped in try/catch AND fed by projectTraccarTail (which drops
 			// re-adds): any failure degrades silently to the DB-only tail — a stale
 			// edge beats a 500.
-			if (relay)
+			if (relay && seen.live)
 				try {
 					// LAZY: synchronous last-known window; a stale entry refreshes in the
 					// background and lands on the NEXT poll — this response never waits.

@@ -50,3 +50,4 @@ Stored as `km_share_tokens.shows`. NULL, on every link made otherwise, is: no na
 
 - **Live**: from now or from the start of the running drive; until one hour on, a time today, or until ended. The link ends with the window.
 - **A drive**: the drive's window; the link lasts a week, a month or for ever.
+- A drive shared just after it ends is not archived yet: the track endpoint fills a finished window's own end from the raw fixes. Place names come from the archive alone.
