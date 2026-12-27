@@ -47,8 +47,9 @@ KalaMaps serves spatial data through two independent endpoints, both auth-gated 
 |----------|------|--------|---------|
 | MVT | `/api/v1/mvt/[z]/[x]/[y].mvt` | Protobuf (MVT) | Historical GPS tracks, rendered by DeckGL MVTLayer |
 | H3 Cells | `/api/h3-cells/[z]/[x]/[y]` | JSON | H3 speed/density statistics, rendered by DeckGL H3HexagonLayer |
+| H3 Flow | `/api/h3-flow/[z]/[x]/[y]` | JSON | Direction modes per cell, walked into the Traffic map's Flow streams in the browser |
 
-Both read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalamapsDb.ts` (max 30 connections; `kmQueryLong` raises the statement timeout to 30 s for heavy tiles).
+All read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalamapsDb.ts` (max 30 connections; `kmQueryLong` raises the statement timeout to 30 s for heavy tiles).
 
 ---
 
@@ -153,6 +154,19 @@ All directions together: a direction bin id names a direction only within its ow
 Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at `resolution − 2` (min 4) so sparse cells don't appear at full resolution. The parent-cell predicate must stay in `h3index` space; an extra `::bigint` cast is a different expression and forfeits the expression indexes (this was a tile statement-timeout).
 
 **Caching:** `max-age=3600` for `collapse=all`; `max-age=300` otherwise. An untileable viewport (`h3_polygon_to_cells` domain error at extreme zooms) returns `200 []`, not a 500.
+
+---
+
+## H3 Flow Endpoint
+
+**Path:** `GET /api/h3-flow/{z}/{x}/{y}?hour=0..23&min_n=`, the direction modes behind the Traffic map's Flow view. Same auth model as H3 cells. Decisions: [traffic flow](design/traffic-flow.html).
+
+| Tile zoom | Source | `hour` | Bearing |
+|-----------|--------|--------|---------|
+| 13-16 | `km_h3_agg`, res 12 | filters `hour_of_day`; all hours without it | mean of what the bin drove (`sum_sin`, `sum_cos`) |
+| 10-12 | `km_h3_agg_by_dir`, res 10 | ignored (the rollup has none) | the bin's centre (`km_dir_bins`) |
+
+Other zooms answer 400. Response: `[[lon, lat, [[bearing, kmh, n], ...]], ...]`, the cell centre, then per direction bin the true bearing in degrees, the time-weighted mean km/h and the contribution count. Bins with `n < min_n` (default 2), a mean under 5 km/h or more than 15 s of dwell per contribution are left out. `max-age=300` with an hour, else 3600. 503 while fuposta has not created `km_dir_bins` (zooms 10-12).
 
 ---
 
