@@ -215,6 +215,9 @@ export async function updateUser(
 			r.rows[0]?.was_blocked
 		) {
 			await c.query('DELETE FROM km_sessions WHERE user_id = $1', [id]);
+			// The same for access keys: one made by whoever had the account must not
+			// outlive an administrator's reset.
+			await c.query('DELETE FROM km_api_keys WHERE user_id = $1', [id]);
 		}
 	});
 }

@@ -89,9 +89,10 @@ describe('updateUser and sessions', () => {
 			await users.updateUser(4, { ...base, disabled: true });
 			expect(kmTransaction).toHaveBeenCalledTimes(1);
 			expect(kmQueryMock).not.toHaveBeenCalled();
-			expect(inTx).toHaveLength(2);
+			expect(inTx).toHaveLength(3);
 			expect(inTx[0]).toMatch(/^WITH prev AS .* UPDATE km_users/);
 			expect(inTx[1]).toContain('DELETE FROM km_sessions');
+			expect(inTx[2]).toContain('DELETE FROM km_api_keys');
 		} finally {
 			g.__kmq = original;
 		}
