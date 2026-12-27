@@ -7,7 +7,7 @@ import {
 	unlockShare,
 	validateShareToken
 } from '$lib/server/security/shareToken';
-import { shareWindow } from '$lib/server/shareView';
+import { shareWindow, type ShareWindow } from '$lib/server/shareView';
 import { inCircles, isLiveWindow } from '$lib/shared/shareRules';
 import { metresBetween } from '$lib/picture/track';
 import { sessionCookieOptions } from '$lib/server/security/session';
@@ -22,19 +22,41 @@ import type { ShareTokenScope } from '$lib/server/security/shareToken';
 import type { NamedPlace } from '$lib/utils/places';
 import { logger } from '$lib/logger';
 
-/** The names the link's switch shows; none when it is off or they cannot be read. */
-async function linkPlaces(scope: ShareTokenScope): Promise<NamedPlace[]> {
-	if (scope.placesUserId === null) return [];
+type LinkWindow = ShareWindow & { serverId: string };
+
+/** What the track is cut to; null when it cannot be read. */
+async function linkWindow(scope: ShareTokenScope): Promise<LinkWindow | null> {
 	try {
 		// Only a link from before links named their server needs the connection lookup:
-		// a push device has no connection, and its names must not depend on one.
+		// a push device has no connection, and its page must not depend on one.
 		const serverId = scope.serverId ?? (await resolveShareRelay(null))?.serverId;
-		if (!serverId) return [];
-		const seen = await shareWindow(scope, serverId);
-		if (!seen.from) return [];
+		return serverId ? { serverId, ...(await shareWindow(scope, serverId)) } : null;
+	} catch (e) {
+		logger.warn('share page: window not read', {
+			message: e instanceof Error ? e.message : String(e)
+		});
+		return null;
+	}
+}
+
+/**
+ * The window the page is told. With hidden ends the visible one only: a stored
+ * instant is when the device left or arrived. Nothing visible = the present.
+ */
+function toldWindow(scope: ShareTokenScope, seen: LinkWindow | null) {
+	const live = isLiveWindow(scope.viewTo);
+	if (scope.shows.ends) return { live, from: scope.viewFrom, to: scope.viewTo };
+	const from = seen?.from ?? new Date();
+	return { live, from, to: live ? null : seen?.from ? seen.to : from };
+}
+
+/** The names the link's switch shows; none when it is off or they cannot be read. */
+async function linkPlaces(scope: ShareTokenScope, seen: LinkWindow | null): Promise<NamedPlace[]> {
+	if (scope.placesUserId === null || !seen?.from) return [];
+	try {
 		const places = await sharedPlaces(
 			scope.placesUserId,
-			serverId,
+			seen.serverId,
 			scope.deviceId,
 			seen.from,
 			seen.to,
@@ -107,11 +129,14 @@ export const load: PageServerLoad = async (event) => {
 		/* best-effort: visit bookkeeping never gates the shared view */
 	}
 
+	const seen = scope.placesUserId !== null || !scope.shows.ends ? await linkWindow(scope) : null;
+	const told = toldWindow(scope, seen);
+
 	return {
 		locked: false as const,
-		viewFrom: scope.viewFrom.toISOString(),
-		viewTo: scope.viewTo ? scope.viewTo.toISOString() : null,
-		live: isLiveWindow(scope.viewTo),
+		viewFrom: told.from.toISOString(),
+		viewTo: told.to ? told.to.toISOString() : null,
+		live: told.live,
 		// The link stops working then: the page leaves the track at that moment.
 		endsAt: scope.endsAt ? scope.endsAt.getTime() : null,
 		name: await linkName(scope),
@@ -119,7 +144,7 @@ export const load: PageServerLoad = async (event) => {
 		startHidden: !scope.shows.ends,
 		// Zoom->LOD brackets for the client track loader (same pyramid as the map).
 		layerConfig: await getLayerConfig(),
-		places: await linkPlaces(scope)
+		places: await linkPlaces(scope, seen)
 	};
 };
 

@@ -339,6 +339,18 @@ describe('a link with its start hidden', () => {
 		expect(await ahead()).toBeUndefined();
 	});
 
+	it('gets no way ahead to a place in a hidden area, only the line elsewhere', async () => {
+		carAt(5);
+		const query = m.query.getMockImplementation()!;
+		m.query.mockImplementation(async (sql: string, params: unknown[]) =>
+			/FROM km_places/.test(sql)
+				? { rows: [{ lat: 10.001, lon: 20, radiusM: 100 }] }
+				: query(sql, params)
+		);
+		expect(await ahead()).toBeUndefined();
+		expect(m.passes).not.toHaveBeenCalled();
+	});
+
 	it('gets none computed for a position from before its window', async () => {
 		carAt(5, from - 60_000);
 		expect(await ahead({ shows: { ...ALL, to: 1 } })).toBeUndefined();

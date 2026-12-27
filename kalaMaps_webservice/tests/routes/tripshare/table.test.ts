@@ -165,6 +165,29 @@ describe('page and track of a link', () => {
 		expect(body.metadata.maxKmh).toBe(40);
 	});
 
+	it('tells a guest of a link with hidden ends no instant of the stored window', async () => {
+		row = link({ ...EVERYTHING, ends: false }, { places_user_id: '2' });
+		const data = await page();
+		const given = JSON.stringify(data) + (await track()).text + (await track('zoom=14')).text;
+		for (const t of [T0, T0 + 400_000]) {
+			expect(given).not.toContain(new Date(t).toISOString());
+			expect(given).not.toContain(String(t));
+		}
+		// The page gets the visible window.
+		expect(Date.parse(data.viewFrom)).toBeGreaterThan(T0);
+		expect(Date.parse(data.viewTo)).toBeLessThan(T0 + 400_000);
+	});
+
+	it('tells the present while a live link with a hidden start shows nothing', async () => {
+		// The car has not left: the stored start is when it was shared, or departed.
+		row = link(NOTHING, { view_from: new Date(T0 + 400_000), view_to: null });
+		const before = Date.now();
+		const data = await page();
+		expect(Date.parse(data.viewFrom)).toBeGreaterThanOrEqual(before);
+		expect(data.viewTo).toBeNull();
+		expect(JSON.stringify(data)).not.toContain(new Date(T0 + 400_000).toISOString());
+	});
+
 	it('start and end off: nothing within 300 m of either, whatever is asked for', async () => {
 		const { body } = await track(
 			`zoom=14&from=${new Date(T0).toISOString()}&to=${new Date(T0 + 400_000).toISOString()}`

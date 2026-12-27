@@ -135,7 +135,8 @@ export async function makeShare(
 		expiresAt = w.keep === null ? null : new Date(Date.now() + KEEP_DAYS[w.keep] * DAY_MS);
 		if (!shows.ends && !isLiveWindow(viewTo)) {
 			const seen = await visibleWindow(kmQuery, serverId, deviceId, viewFrom, viewTo, false);
-			if (!seen.from) return NOTHING_VISIBLE;
+			// A window without length would show one position.
+			if (!seen.from || seen.from.getTime() === seen.to?.getTime()) return NOTHING_VISIBLE;
 		}
 	}
 	return createShareToken({

@@ -59,7 +59,10 @@ export const HIDDEN_M = 150;
 const GRID_M = 200;
 /** Half a square's diagonal more, so that any spot in the square keeps HIDDEN_M. */
 const AREA_M = Math.ceil(GRID_M * Math.SQRT1_2 + HIDDEN_M);
-/** What a receiver that wakes up may be wrong for, when nothing before it says where it was. */
+/**
+ * What a receiver may be wrong for at an end of a window, when nothing beyond that
+ * end says where it was; a fix no further off in time than this shows it was awake.
+ */
 const SETTLE_MS = 120_000;
 /** Far more than a device sends in that time. */
 const SETTLE_ROWS = 5000;
@@ -187,7 +190,7 @@ const outsideSql = (dir: 'ASC' | 'DESC') => `
 
 /**
  * The part of [from, to] a link with start and end hidden shows. A live window has
- * no end yet, so only its start is hidden.
+ * no end yet, so only its start is hidden. The same rule holds at both ends.
  */
 export async function visibleWindow(
 	query: ShareQuery,
@@ -212,37 +215,44 @@ export async function visibleWindow(
 		];
 	};
 
-	const before = await beside('fixtime < $3::timestamptz', [from], 'DESC');
-	const first = await beside(WINDOW, [from, to], 'ASC');
-	const spots = [...before, ...first];
-	let since = from;
-	const firstAreas = first.map(areaOf);
-	// Nothing says where the device was when its first fixes came in (tracker off, no
-	// history): every one of its first two minutes may be the spot. Counted from the
-	// first fix, which a silent tracker sends long after the window began.
-	if (first.length && !(before.length && before.every((p) => inCircles(p, firstAreas)))) {
-		const woke = first[0].ts;
-		spots.push(
-			...(await read(
-				spotSql(WINDOW, 'ASC', false, SETTLE_ROWS),
-				new Date(woke).toISOString(),
-				new Date(woke + SETTLE_MS).toISOString()
-			))
-		);
-		// Each of them lies in its own area; and until they are over, not all are known.
-		since = new Date(woke + SETTLE_MS + 1);
-	}
-	if (!live) {
-		spots.push(...(await beside(WINDOW, [from, to], 'DESC')));
-		spots.push(...(await beside('fixtime > $3::timestamptz', [to], 'ASC')));
-	}
+	/**
+	 * The spots of one end, and the time of its outermost fix when the receiver may
+	 * have been wrong there: nothing within SETTLE_MS of that is shown then.
+	 */
+	const end = async (range: string, at: Date, dir: 'ASC' | 'DESC') => {
+		const beyond = await beside(range, [at], dir === 'ASC' ? 'DESC' : 'ASC');
+		const own = await beside(WINDOW, [from, to], dir);
+		const spots = [...beyond, ...own];
+		if (!own.length) return { spots, unsure: null };
+		const edge = own[0].ts;
+		const areas = own.map(areaOf);
+		// Awake: a fix shortly beyond the end, or the device found where the end's own
+		// fixes put it (the first of `beyond` is as recorded, the nearest).
+		const awake =
+			beyond.length > 0 &&
+			(Math.abs(beyond[0].ts - edge) <= SETTLE_MS || beyond.every((p) => inCircles(p, areas)));
+		if (awake) return { spots, unsure: null };
+		const span = dir === 'ASC' ? [edge, edge + SETTLE_MS] : [edge - SETTLE_MS, edge];
+		const within = span.map((t) => new Date(t).toISOString());
+		spots.push(...(await read(spotSql(WINDOW, dir, false, SETTLE_ROWS), ...within)));
+		return { spots, unsure: edge };
+	};
+
+	const start = await end('fixtime < $3::timestamptz', from, 'ASC');
+	// A live window has no end yet.
+	const finish = live ? null : await end('fixtime > $3::timestamptz', to, 'DESC');
+	const spots = [...start.spots, ...(finish?.spots ?? [])];
+	// Each fix of unsure minutes lies in its own area; and until those of the start are
+	// over, not all of them are known.
+	const since = start.unsure === null ? from : new Date(start.unsure + SETTLE_MS + 1);
+	const until = !finish || finish.unsure === null ? to : new Date(finish.unsure - SETTLE_MS - 1);
 
 	const around = [...new Map(spots.map(areaOf).map((c) => [`${c.lat},${c.lng}`, c])).values()];
 	const outside = async (dir: 'ASC' | 'DESC') =>
 		(
-			await read(outsideSql(dir), since.toISOString(), to.toISOString(), ...circleParams(around))
+			await read(outsideSql(dir), since.toISOString(), until.toISOString(), ...circleParams(around))
 		)[0];
-	const shown = first.length ? await outside('ASC') : undefined;
+	const shown = spots.length ? await outside('ASC') : undefined;
 	if (!shown) return { from: null, to: null, around, spots };
 	const last = live ? undefined : await outside('DESC');
 	return {
