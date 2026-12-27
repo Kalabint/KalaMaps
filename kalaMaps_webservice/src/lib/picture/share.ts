@@ -10,9 +10,14 @@ const safe = (name: string) =>
 		.replace(/^-+|-+$/g, '');
 
 /** The day, the names that are on the picture, the format. */
-export function pictureFileName(from: number, format: PictureFormat, names: string[] = []): string {
+export function pictureFileName(
+	from: number,
+	format: PictureFormat,
+	names: string[] = [],
+	extension = 'png'
+): string {
 	const parts = [isoLocal(new Date(from)), ...names.map(safe).filter(Boolean), format];
-	return `kalamaps-drive-${parts.join('-')}.png`;
+	return `kalamaps-drive-${parts.join('-')}.${extension}`;
 }
 
 /** The period, the names that are on the picture, the format. */

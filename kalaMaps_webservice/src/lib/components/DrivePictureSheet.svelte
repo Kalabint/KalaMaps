@@ -1,8 +1,8 @@
 <!--
   A drive (openPicture) or a review of a month or year (openReviewPicture) as a
-  picture to send: a large preview, format, ground and
+  picture to send, a drive also as a short video: a large preview, format, ground and
   switches for what it carries, then Share and Save. Drawn here on a canvas at output
-  size and only scaled for the preview. Only "Place names" and "Map" ask another
+  size and only scaled for the preview; the video is recorded from that canvas. Only "Place names" and "Map" ask another
   server (lib/picture/places, basemap). A modal
   <dialog>, so Esc and focus are the browser's; the phone's back button closes it
   through a history entry of its own. Mounted once in the protected layout.
@@ -15,12 +15,16 @@
 	import {
 		FORMATS,
 		GROUNDS,
+		KINDS,
 		REVIEW_SWITCHES,
 		SWITCHES,
 		loadChoices,
 		saveChoices
 	} from '$lib/picture/choices';
 	import { drawPicture, pictureInk } from '$lib/picture/draw';
+	import { frameCanvas, pictureFilm } from '$lib/picture/film';
+	import { containerOf, recordableType, recordVideo } from '$lib/picture/record';
+	import { timelineOf } from '$lib/picture/timeline';
 	import {
 		buildPicture,
 		buildReview,
@@ -46,7 +50,7 @@
 		saveFile,
 		shareFile
 	} from '$lib/picture/share';
-	import { pictureEnds, type PicturePoint } from '$lib/picture/track';
+	import { drawnRuns, pictureEnds, type PicturePoint } from '$lib/picture/track';
 
 	type Loaded = {
 		logo: HTMLImageElement | null;
@@ -65,10 +69,24 @@
 	/** The picture as drawn, ready before the tap: a share must start inside it. */
 	let file = $state.raw<File | null>(null);
 	let empty = $state(false);
+	/** null where the browser records no video: the choice is not shown then. */
+	const videoMime = recordableType();
+	/** The share of the video recorded so far. */
+	let progress = $state(0);
+	let videoFailed = $state(false);
+	/** Recording needs a visible page; going away is remembered until a video is done. */
+	let visible = $state(document.visibilityState !== 'hidden');
+	let interrupted = $state(false);
+	let retries = 0;
+	let attempt = $state(0);
 	/** Whether the history holds the entry this sheet pushed. */
 	let entry = false;
 
 	const subject = $derived($pictureDrive);
+	const offersVideo = $derived(!!videoMime && !!subject && !('review' in subject));
+	const video = $derived(offersVideo && choices.video);
+	/** A video cannot be see-through on every phone: no sticker, the choice kept for pictures. */
+	const format = $derived(video && choices.format === 'sticker' ? 'story' : choices.format);
 	const shareable = $derived(!!file && canShareFile(file));
 
 	async function loadLogo(): Promise<HTMLImageElement | null> {
@@ -133,6 +151,8 @@
 		}
 		if (!dialog.open) {
 			dialog.showModal();
+			// Not on the choice of kind, where a focus ring reads as the one chosen.
+			dialog.querySelector<HTMLElement>('.x')?.focus();
 			// Untracked: the router's own state must not run this again.
 			untrack(() => pushState('', {}));
 			entry = true;
@@ -147,6 +167,9 @@
 			file = null;
 			failed = false;
 			empty = false;
+			interrupted = false;
+			videoFailed = false;
+			retries = 0;
 		};
 	});
 
@@ -198,7 +221,8 @@
 		}
 		if (loaded.review) return null;
 		const names = { device: loaded.device, places };
-		return buildPicture(loaded.points, loaded.stats, loaded.drive.from, choices, names);
+		const as = { ...choices, format };
+		return buildPicture(loaded.points, loaded.stats, loaded.drive.from, as, names);
 	});
 
 	// The map is drawn for one camera, ground and labelling. It waits for the place
@@ -238,12 +262,28 @@
 					? 'Drawing the map…'
 					: drawnMap && !drawnMap.image
 						? 'No map available.'
-						: wantPlaces && !answered?.names
-							? 'No place names found.'
-							: choices.deviceName && !loaded.device
-								? 'No device name found.'
-								: ''
+						: videoFailed
+							? 'The video could not be made.'
+							: video && !file && !empty
+								? `${interrupted ? 'Keep this page open. Started over. ' : ''}Making the video… ${Math.round(progress * 100)} %`
+								: wantPlaces && !answered?.names
+									? 'No place names found.'
+									: choices.deviceName && !loaded.device
+										? 'No device name found.'
+										: ''
 	);
+
+	/** The finished video, to play in the sheet. */
+	let videoUrl = $state<string | null>(null);
+	$effect(() => {
+		if (!file?.type.startsWith('video/')) return;
+		const url = URL.createObjectURL(file);
+		videoUrl = url;
+		return () => {
+			URL.revokeObjectURL(url);
+			videoUrl = null;
+		};
+	});
 
 	$effect(() => {
 		const asked = ends;
@@ -267,41 +307,87 @@
 	$effect(() => {
 		const l = loaded;
 		const m = model;
-		const c: PictureChoices = { ...choices };
+		const c: PictureChoices = { ...choices, format };
 		const places = c.placeNames ? (answered?.names ?? null) : null;
 		const map = drawnMap?.image ?? null;
 		const wait = looking || mapping;
 		const period = review?.data.period;
+		const shown = visible;
+		void attempt;
 		if (!l || !m || !canvas) return;
-		canvas.width = m.width;
-		canvas.height = m.height;
 		const ctx = canvas.getContext('2d');
 		if (!ctx) return;
+		const mime = video ? videoMime : null;
+		if (mime) frameCanvas(canvas, m);
+		else {
+			canvas.width = m.width;
+			canvas.height = m.height;
+		}
 		const family = getComputedStyle(document.body).fontFamily;
-		drawPicture(ctx, m, pictureInk(m), family, l.logo, map);
+		const ink = pictureInk(m);
+		drawPicture(ctx, m, ink, family, l.logo, map);
 		empty = m.web ? !m.figures.length : !m.runs.length;
 		file = null;
+		progress = 0;
+		videoFailed = false;
 		// Not to be saved while a line or the map is still on its way.
 		if (empty || wait) return;
 		const named = [(c.deviceName && l.device) || '', ...new Set(places ?? [])];
+		const nameOf = (extension?: string) =>
+			l.review
+				? reviewFileName(period!, c.format, named)
+				: pictureFileName(l.drive.from, c.format, named, extension);
+
+		if (mime && !l.review) {
+			if (!shown) return;
+			const timeline = timelineOf(drawnRuns(l.points, c.hideEnds));
+			const paint = pictureFilm(m, timeline, ink, family, l.logo, map);
+			const ctl = new AbortController();
+			const { type, extension } = containerOf(mime);
+			recordVideo(
+				canvas,
+				(s) => paint(ctx, s),
+				mime,
+				ctl.signal,
+				(share) => (progress = share)
+			).then(
+				(blob) => {
+					if (ctl.signal.aborted) return;
+					if (blob?.size) {
+						file = new File([blob], nameOf(extension), { type });
+						interrupted = false;
+						retries = 0;
+					} else if (document.visibilityState !== 'hidden') {
+						// A stall while in sight: a few more goes, not for ever.
+						if (retries++ < 2) attempt++;
+						else videoFailed = true;
+					}
+				},
+				() => {
+					if (!ctl.signal.aborted) videoFailed = true;
+				}
+			);
+			return () => ctl.abort();
+		}
+
 		let stale = false;
 		canvas.toBlob((blob) => {
-			if (blob && !stale)
-				file = new File(
-					[blob],
-					l.review
-						? reviewFileName(period!, c.format, named)
-						: pictureFileName(l.drive.from, c.format, named),
-					{ type: 'image/png' }
-				);
+			if (blob && !stale) file = new File([blob], nameOf(), { type: 'image/png' });
 		}, 'image/png');
 		return () => (stale = true);
 	});
+
+	function onVisibility(): void {
+		visible = document.visibilityState !== 'hidden';
+		// Said once it is back; a finished video stays as it is.
+		if (!visible && video && !file) interrupted = true;
+	}
 
 	function choose(patch: Partial<PictureChoices>): void {
 		// Switching the places on again asks again after no answer.
 		if (patch.placeNames && !found?.names) found = null;
 		if (patch.map && !base?.image) base = null;
+		retries = 0;
 		choices = { ...choices, ...patch };
 		saveChoices(choices);
 	}
@@ -323,6 +409,7 @@
 </script>
 
 <svelte:window onpopstate={onPopState} />
+<svelte:document onvisibilitychange={onVisibility} />
 
 <dialog
 	bind:this={dialog}
@@ -339,7 +426,18 @@
 	{#if subject}
 		<div class="sheet">
 			<header>
-				<h4 id="km-picture-title">Picture</h4>
+				<h4 id="km-picture-title" class:unseen={offersVideo}>Picture</h4>
+				{#if offersVideo}
+					<div class="km-bar kind" role="group" aria-label="Kind">
+						{#each KINDS as [value, label] (label)}
+							<button
+								type="button"
+								aria-pressed={choices.video === value}
+								onclick={() => choose({ video: value })}>{label}</button
+							>
+						{/each}
+					</div>
+				{/if}
 				<button type="button" class="x" aria-label="Close" onclick={close}>
 					<span class="material-icons">close</span>
 				</button>
@@ -348,10 +446,14 @@
 			<div class="preview">
 				<canvas
 					bind:this={canvas}
-					class:sticker={choices.format === 'sticker'}
-					hidden={!loaded || empty}
+					class:sticker={format === 'sticker'}
+					hidden={!loaded || empty || !!videoUrl}
 					aria-label="Preview of the picture"
 				></canvas>
+				{#if videoUrl}
+					<video src={videoUrl} autoplay loop muted playsinline aria-label="Preview of the video"
+					></video>
+				{/if}
 				{#if failed}
 					<p role="alert">The drive could not be loaded.</p>
 				{:else if !loaded}
@@ -365,10 +467,10 @@
 
 			<div class="controls">
 				<div class="km-bar" role="group" aria-label="Format">
-					{#each FORMATS as [value, label] (value)}
+					{#each FORMATS.filter(([f]) => !video || f !== 'sticker') as [value, label] (value)}
 						<button
 							type="button"
-							aria-pressed={choices.format === value}
+							aria-pressed={format === value}
 							onclick={() => choose({ format: value })}>{label}</button
 						>
 					{/each}
@@ -378,8 +480,8 @@
 						<!-- A sticker has no ground. -->
 						<button
 							type="button"
-							disabled={choices.format === 'sticker'}
-							aria-pressed={choices.format !== 'sticker' && choices.ground === value}
+							disabled={format === 'sticker'}
+							aria-pressed={format !== 'sticker' && choices.ground === value}
 							onclick={() => choose({ ground: value })}>{label}</button
 						>
 					{/each}
@@ -389,8 +491,8 @@
 						<label class:wide={key === 'hideUsual'}>
 							<input
 								type="checkbox"
-								checked={choices[key] && !(key === 'map' && choices.format === 'sticker')}
-								disabled={key === 'map' && choices.format === 'sticker'}
+								checked={choices[key] && !(key === 'map' && format === 'sticker')}
+								disabled={key === 'map' && format === 'sticker'}
 								onchange={(e) => choose({ [key]: e.currentTarget.checked })}
 							/>
 							{label}
@@ -471,7 +573,8 @@
 		min-height: 0;
 		padding: 0 16px 10px;
 	}
-	canvas {
+	canvas,
+	video {
 		max-width: 100%;
 		max-height: 100%;
 		border-radius: 6px;
@@ -484,6 +587,19 @@
 				var(--km-picture-check-2) 0 50%
 			)
 			0 0 / 20px 20px;
+	}
+	.unseen {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+	.kind {
+		width: 220px;
+		border: 1px solid var(--km-divider);
+		border-radius: 8px;
+		overflow: hidden;
 	}
 	p {
 		color: var(--km-text-muted);

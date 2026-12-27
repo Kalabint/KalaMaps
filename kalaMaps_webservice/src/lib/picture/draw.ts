@@ -81,18 +81,18 @@ export function pictureInk(model: Pick<PictureModel, 'format' | 'ground'>): Ink 
 	};
 }
 
-const rgb = (kmh: number, alpha = 1) => {
+export const rgb = (kmh: number, alpha = 1) => {
 	const [r, g, b] = speedColorKmh(kmh);
 	return `rgb(${r} ${g} ${b} / ${alpha})`; // theme-lint: data colour (Turbo speed scale)
 };
 
-function path(ctx: CanvasRenderingContext2D, runs: readonly (readonly Dot[])[]): void {
+export function path(ctx: CanvasRenderingContext2D, runs: readonly (readonly Dot[])[]): void {
 	ctx.beginPath();
 	for (const run of runs) run.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
 }
 
 /** Each step in its own colour; round caps over opaque strokes leave no seams. */
-function speedStrokes(ctx: CanvasRenderingContext2D, runs: readonly LinePoint[][]): void {
+export function speedStrokes(ctx: CanvasRenderingContext2D, runs: readonly LinePoint[][]): void {
 	for (const run of runs)
 		for (let i = 1; i < run.length; i++) {
 			const a = run[i - 1];
@@ -105,11 +105,36 @@ function speedStrokes(ctx: CanvasRenderingContext2D, runs: readonly LinePoint[][
 		}
 }
 
-function disc(ctx: CanvasRenderingContext2D, p: Dot, r: number, fill: string): void {
+export function disc(ctx: CanvasRenderingContext2D, p: Dot, r: number, fill: string): void {
 	ctx.fillStyle = fill;
 	ctx.beginPath();
 	ctx.arc(p.x, p.y, r, 0, 2 * Math.PI);
 	ctx.fill();
+}
+
+/** The casing's width under a line of this picture. */
+export const rimWidth = (m: PictureModel) => m.lineWidth + (m.format === 'sticker' ? 7 : 6);
+
+/** Stands, start (a ring) and end (a full dot). */
+export function marks(
+	ctx: CanvasRenderingContext2D,
+	m: Pick<PictureModel, 'format' | 'lineWidth' | 'stops' | 'start' | 'end'>,
+	ink: Ink
+): void {
+	const w = m.lineWidth;
+	const dark = m.format === 'sticker' ? ink.halo : ink.ground;
+	for (const p of m.stops) {
+		disc(ctx, p, w * 0.62, dark);
+		disc(ctx, p, w * 0.34, ink.text);
+	}
+	if (m.start) {
+		disc(ctx, m.start, w * 0.95, ink.text);
+		disc(ctx, m.start, w * 0.55, dark);
+	}
+	if (m.end) {
+		disc(ctx, m.end, w * 0.95, dark);
+		disc(ctx, m.end, w * 0.65, ink.text);
+	}
 }
 
 function track(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink, onMap: boolean): void {
@@ -123,7 +148,7 @@ function track(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink, onMap: 
 	}
 	// One stroke for the whole rim: drawn step by step its alpha would pile up.
 	ctx.strokeStyle = ink.rim;
-	ctx.lineWidth = w + (m.format === 'sticker' ? 7 : 6);
+	ctx.lineWidth = rimWidth(m);
 	path(ctx, m.runs);
 	ctx.stroke();
 	// Over a map the casing is laid twice: the line has to win against its roads.
@@ -131,24 +156,10 @@ function track(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink, onMap: 
 	ctx.restore();
 	ctx.lineWidth = w;
 	speedStrokes(ctx, m.runs);
-
-	const dark = m.format === 'sticker' ? ink.halo : ink.ground;
-	for (const p of m.stops) {
-		disc(ctx, p, w * 0.62, dark);
-		disc(ctx, p, w * 0.34, ink.text);
-	}
-	// Start: a ring. End: a full dot.
-	if (m.start) {
-		disc(ctx, m.start, w * 0.95, ink.text);
-		disc(ctx, m.start, w * 0.55, dark);
-	}
-	if (m.end) {
-		disc(ctx, m.end, w * 0.95, dark);
-		disc(ctx, m.end, w * 0.65, ink.text);
-	}
+	marks(ctx, m, ink);
 }
 
-function ribbon(ctx: CanvasRenderingContext2D, r: Ribbon, ink: Ink): void {
+export function ribbon(ctx: CanvasRenderingContext2D, r: Ribbon, ink: Ink): void {
 	const foot = r.y + r.h;
 	// The foot is 0 km/h: without it a ribbon of one speed floats.
 	ctx.fillStyle = ink.relief;
@@ -234,7 +245,8 @@ function parts(value: string, unit: string, size: number): Part[] {
 	return out;
 }
 
-const font = (family: string, weight: number, size: number) => `${weight} ${size}px ${family}`;
+export const font = (family: string, weight: number, size: number) =>
+	`${weight} ${size}px ${family}`;
 
 /** Draws the sticker's soft outline round each glyph; null on a ground. */
 type Outline = string | null;
@@ -294,16 +306,19 @@ function figure(
 	ink: Ink,
 	family: string,
 	room: number,
-	outline: Outline
+	outline: Outline,
+	counted?: string
 ): void {
-	const measure = (size: number) =>
-		parts(f.value, f.unit, size).map((p) => {
+	const measure = (size: number, value = f.value) =>
+		parts(value, f.unit, size).map((p) => {
 			ctx.font = font(family, p.size < size ? 600 : 700, p.size);
 			return { ...p, width: widthOf(ctx, p.text) };
 		});
 	let list = measure(f.size);
 	const total = () => list.reduce((s, p) => s + p.width + p.gap, 0);
-	if (total() > room) list = measure((f.size * room) / total());
+	const size = total() > room ? (f.size * room) / total() : f.size;
+	// Fitted to the final value, so a counting figure never changes its size.
+	if (size !== f.size || counted !== undefined) list = measure(size, counted);
 	let x = left(f, total());
 	ctx.textAlign = 'left';
 	for (const p of list) {
@@ -316,11 +331,11 @@ function figure(
 	// The sticker's and the story's large figure needs no name: its unit says it.
 	if (f.hero && f.align === 'center') return;
 	// On a photo the small labels need more body.
-	const size = outline ? 38 : clamp(f.size * 0.42, 30, 36);
-	ctx.font = font(family, outline ? 600 : 500, size);
+	const label = outline ? 38 : clamp(f.size * 0.42, 30, 36);
+	ctx.font = font(family, outline ? 600 : 500, label);
 	ctx.fillStyle = ink.muted;
 	ctx.textAlign = f.align;
-	write(ctx, f.label, f.x, f.y + size * 1.5, outline);
+	write(ctx, f.label, f.x, f.y + label * 1.5, outline);
 }
 
 function mark(
@@ -419,13 +434,12 @@ function ground(
 	if (column.length) shade(ctx, m, ink, 'x', 760, 760 - 2 * FADE);
 }
 
-export function drawPicture(
+/** The ground, or the map with its shades. */
+function backdrop(
 	ctx: CanvasRenderingContext2D,
 	m: PictureModel,
 	ink: Ink,
-	family: string,
-	logo: CanvasImageSource | null,
-	map: CanvasImageSource | null = null
+	map: CanvasImageSource | null
 ): void {
 	ctx.clearRect(0, 0, m.width, m.height);
 	if (m.format !== 'sticker' && map) ground(ctx, m, ink, map);
@@ -443,12 +457,18 @@ export function drawPicture(
 		ctx.fillStyle = shade;
 		ctx.fillRect(0, 0, m.width, m.height);
 	}
-	ctx.textBaseline = 'alphabetic';
-	if (m.web) web(ctx, m, ink);
-	else track(ctx, m, ink, !!map && m.format !== 'sticker');
-	if (m.ribbon) ribbon(ctx, m.ribbon, ink);
-	calendar(ctx, m, ink);
+}
 
+/** Figures (from the `first` on), captions, the mark and the map's credit. */
+function words(
+	ctx: CanvasRenderingContext2D,
+	m: PictureModel,
+	ink: Ink,
+	family: string,
+	logo: CanvasImageSource | null,
+	map: CanvasImageSource | null,
+	first = 0
+): void {
 	const outline = m.format === 'sticker' ? ink.outline : null;
 	ctx.save();
 	if (outline) {
@@ -456,12 +476,7 @@ export function drawPicture(
 		ctx.shadowBlur = 14;
 		ctx.shadowOffsetY = 2;
 	}
-	const wide = Math.max(1, m.figures.length - 1);
-	for (const f of m.figures) {
-		let room = f.hero ? 940 : 960 / wide - 24;
-		if (m.format === 'square') room = f.align === 'center' ? 600 / wide - 16 : 330;
-		figure(ctx, f, ink, family, room, outline);
-	}
+	for (const f of m.figures.slice(first)) figure(ctx, f, ink, family, roomOf(m, f), outline);
 	for (const c of m.captions) {
 		ctx.textAlign = c.align;
 		ctx.fillStyle = c.strong ? ink.text : ink.muted;
@@ -476,4 +491,56 @@ export function drawPicture(
 		ctx.fillText(MAP_CREDIT, m.credit.x, m.credit.y);
 	}
 	ctx.restore();
+}
+
+/** The width a figure may take. */
+function roomOf(m: PictureModel, f: Figure): number {
+	const wide = Math.max(1, m.figures.length - 1);
+	if (m.format === 'square') return f.align === 'center' ? 600 / wide - 16 : 330;
+	return f.hero ? 940 : 960 / wide - 24;
+}
+
+/** The large figure reading `counted` in place of its value (video frames, which have a ground). */
+export function countingFigure(
+	ctx: CanvasRenderingContext2D,
+	m: PictureModel,
+	ink: Ink,
+	family: string,
+	counted: string
+): void {
+	const hero = m.figures[0];
+	if (hero) figure(ctx, hero, ink, family, roomOf(m, hero), null, counted);
+}
+
+export function drawPicture(
+	ctx: CanvasRenderingContext2D,
+	m: PictureModel,
+	ink: Ink,
+	family: string,
+	logo: CanvasImageSource | null,
+	map: CanvasImageSource | null = null
+): void {
+	backdrop(ctx, m, ink, map);
+	ctx.textBaseline = 'alphabetic';
+	if (m.web) web(ctx, m, ink);
+	else track(ctx, m, ink, !!map && m.format !== 'sticker');
+	if (m.ribbon) ribbon(ctx, m.ribbon, ink);
+	calendar(ctx, m, ink);
+	words(ctx, m, ink, family, logo, map);
+}
+
+/** What a video's frames share: everything but the line, the ribbon's fill and the large figure. */
+export function drawStill(
+	ctx: CanvasRenderingContext2D,
+	m: PictureModel,
+	ink: Ink,
+	family: string,
+	logo: CanvasImageSource | null,
+	map: CanvasImageSource | null
+): void {
+	backdrop(ctx, m, ink, map);
+	ctx.textBaseline = 'alphabetic';
+	// The ribbon's foot, which its fill then runs along.
+	if (m.ribbon) ribbon(ctx, { ...m.ribbon, speed: [], height: [] }, ink);
+	words(ctx, m, ink, family, logo, map, 1);
 }
