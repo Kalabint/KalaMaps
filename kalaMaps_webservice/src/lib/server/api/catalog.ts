@@ -127,7 +127,7 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				ageS: 'Seconds since the fix',
 				lat: 'Degrees',
 				lon: 'Degrees',
-				speedKmh: 'km/h or null',
+				speedKmh: 'km/h to 0.1, or null',
 				courseDeg: 'Degrees or null',
 				altitudeM: 'Metres or null',
 				accuracyM: 'Metres or null'
