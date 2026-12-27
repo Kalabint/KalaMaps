@@ -176,6 +176,35 @@ describe('DeviceCard', () => {
 		expect(queryByTestId('device-card')).toBeNull();
 	});
 
+	it('says until when the device is shared, and a tap ends it', async () => {
+		const end = Date.now() + 3_600_000;
+		const fetches = vi.fn(async (url: string, init?: RequestInit) =>
+			Response.json(
+				init?.method === 'DELETE'
+					? { done: 'ended' }
+					: {
+							shares: fetches.mock.calls.some((c) => c[1]?.method === 'DELETE')
+								? []
+								: [{ id: 'x', serverId: 'a1b2', deviceId: 7, to: end, live: true, over: false }]
+						}
+			)
+		);
+		vi.stubGlobal('fetch', fetches);
+		const { getByTestId } = render(DeviceCard, { devices, prefs });
+		pick('a1b2:7');
+		await tick();
+		const card = getByTestId('device-card');
+		const stop = await vi.waitFor(() => {
+			const b = card.querySelector('[data-share=stop]');
+			expect(b).toHaveTextContent('Shared until');
+			return b!;
+		});
+		await fireEvent.click(stop);
+		await vi.waitFor(() => expect(card.querySelector('[data-share=stop]')).toBeNull());
+		expect(fetches).toHaveBeenCalledWith('/api/shares/x', { method: 'DELETE' });
+		vi.unstubAllGlobals();
+	});
+
 	it('offers the pages of the followed ref, and Device settings', async () => {
 		const { getByTestId } = render(DeviceCard, { devices, prefs });
 		pick('a1b2:7');

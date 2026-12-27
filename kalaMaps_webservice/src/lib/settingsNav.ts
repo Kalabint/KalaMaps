@@ -66,6 +66,8 @@ export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGrou
 	if (isAdmin) {
 		main.push({ href: '/settings/users', label: 'Users', icon: 'group', badge: 'disabledUsers' });
 		main.push({ href: '/settings/shares', label: 'Share links', icon: 'share' });
+	} else {
+		main.push({ href: '/settings/shares/mine', label: 'Share links', icon: 'share' });
 	}
 
 	const groups: SettingsNavGroup[] = [{ items: main }];

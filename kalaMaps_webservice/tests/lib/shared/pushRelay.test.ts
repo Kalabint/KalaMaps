@@ -57,7 +57,7 @@ function harness(over: Partial<PushRelayDeps> & { grants?: { current: Set<number
 		loadAllowed: async () => grants.current,
 		loadLatest: async () => [],
 		send: (f) => sent.push(f),
-		view: () => ({ shareScoped: false }),
+		view: () => ({}),
 		...over
 	});
 	// Device 1 is the followed one unless a test says otherwise: it is delivered at once.
@@ -96,16 +96,11 @@ describe('pushEventFrame', () => {
 	it('honours the view window, also for admin', () => {
 		const w = {
 			viewFromMs: Date.parse('2025-01-01T00:00:00Z'),
-			viewToMs: Date.parse('2025-01-02T00:00:00Z'),
-			shareScoped: false
+			viewToMs: Date.parse('2025-01-02T00:00:00Z')
 		};
 		expect(pushEventFrame(event(1, '2025-01-01T12:00:00.000Z'), null, w)).not.toBeNull();
 		expect(pushEventFrame(event(1, '2024-12-31T23:59:59.000Z'), null, w)).toBeNull();
 		expect(pushEventFrame(event(1, '2025-01-02T00:00:01.000Z'), null, w)).toBeNull();
-	});
-
-	it('a share-scoped socket gets no push frames', () => {
-		expect(pushEventFrame(event(1), null, { shareScoped: true })).toBeNull();
 	});
 });
 
@@ -265,15 +260,6 @@ describe('initial state', () => {
 		await none.relay.sendInitial();
 		expect(none.sent).toEqual([]);
 	});
-
-	it('a share-scoped socket gets no initial frame', async () => {
-		const h = harness({
-			loadLatest: async () => rows,
-			view: () => ({ shareScoped: true })
-		});
-		await h.relay.sendInitial();
-		expect(h.sent).toEqual([]);
-	});
 });
 
 describe('push device status', () => {
@@ -428,7 +414,7 @@ describe('throttled feed', () => {
 		const to = Date.parse('2025-01-01T00:00:05.000Z');
 		const h = harness({
 			grants: { current: null },
-			view: () => ({ shareScoped: false, viewToMs: to })
+			view: () => ({ viewToMs: to })
 		});
 		h.relay.onClientMessage(follow('osmand:1'));
 		await h.emit(ev(1, 9));
@@ -438,15 +424,6 @@ describe('throttled feed', () => {
 		await h.emit(ev(2, 4));
 		h.tick(flush);
 		expect(h.sent).toHaveLength(1);
-	});
-
-	it('a share-scoped socket gets nothing from either path', async () => {
-		const h = harness({ grants: { current: null }, view: () => ({ shareScoped: true }) });
-		h.relay.onClientMessage(follow('osmand:1'));
-		await h.emit(ev(1, 1));
-		await h.emit(ev(2, 1));
-		h.tick(flush);
-		expect(h.sent).toHaveLength(0);
 	});
 
 	it('malformed, oversized and mistyped follow messages are ignored without throwing', async () => {

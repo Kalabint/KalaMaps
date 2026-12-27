@@ -2,6 +2,8 @@ import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { getEffectiveSetting } from '$lib/server/settings';
 import type { DeviceRef } from '$lib/deviceRef';
 import { isImportId } from '$lib/shared/trackImport';
+import { endSharesWithoutRight } from '$lib/server/security/shareToken';
+import { publishShareChange } from '$lib/shared/shareBus';
 
 export interface KmDevice {
 	// device_id is unique only WITHIN a server; the real identity is (serverId, id).
@@ -142,6 +144,7 @@ export async function setUserDevices(userId: number, deviceIds: number[]): Promi
 			[userId, deviceIds]
 		);
 	}
+	await endSharesWithoutRight(userId);
 }
 
 /** Set or clear a per-user block on a device (deny-override; non-admin only). */
@@ -163,6 +166,7 @@ export async function setUserDeviceBlock(
 			[userId, deviceId]
 		);
 	}
+	await endSharesWithoutRight(userId);
 }
 
 /**
@@ -422,7 +426,7 @@ export async function deleteDevice(
 	deviceId: number,
 	actor: { id: number | null }
 ): Promise<DeleteDeviceResult | null> {
-	return kmTransaction(async (db) => {
+	const done = await kmTransaction<DeleteDeviceResult | null>(async (db) => {
 		const dev = await db.query(
 			'SELECT name, source, unique_id FROM km_devices WHERE server_id = $1 AND device_id = $2 FOR UPDATE',
 			[serverId, deviceId]
@@ -487,6 +491,8 @@ export async function deleteDevice(
 		}
 		return { name, source, deleted, purge: 'pending' };
 	});
+	publishShareChange();
+	return done;
 }
 
 /** A deleted-device marker row (why the sync skips this pair, and who deleted it). */

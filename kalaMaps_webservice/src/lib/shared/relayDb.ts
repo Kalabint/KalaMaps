@@ -15,6 +15,7 @@
 import { createHash } from 'node:crypto';
 import pg from 'pg';
 import type { PushLatestRow } from './pushRelay.js';
+import { parseShows, SHARE_ALIVE_SQL, type ShareShows } from './shareRules.js';
 
 let _pool: pg.Pool | null = null;
 
@@ -89,13 +90,17 @@ export async function shareTokenDevice(token: string): Promise<{
 	viewTo: Date | null;
 	/** scrypt hash of the link's secret; null = the link is not protected. */
 	secretHash: string | null;
+	shows: ShareShows;
+	/** When the link itself runs out, by its own end or its maker's account; null = no date. */
+	endsAt: Date | null;
 } | null> {
 	const tokenHash = createHash('sha256').update(token).digest('hex');
 	const r = await pool().query(
-		`SELECT device_id, server_id, view_from, view_to, secret_hash FROM km_share_tokens
-		  WHERE token_hash = $1
-		    AND revoked_at IS NULL
-		    AND (expires_at IS NULL OR expires_at > now())`,
+		`SELECT t.device_id, t.server_id, t.view_from, t.view_to, t.secret_hash, t.shows,
+		        LEAST(t.expires_at,
+		              (SELECT u.expires_at FROM km_users u WHERE u.id = t.created_by)) AS ends_at
+		   FROM km_share_tokens t
+		  WHERE t.token_hash = $1 AND ${SHARE_ALIVE_SQL}`,
 		[tokenHash]
 	);
 	if (r.rowCount === 0) return null;
@@ -104,8 +109,15 @@ export async function shareTokenDevice(token: string): Promise<{
 		serverId: r.rows[0].server_id ?? null,
 		viewFrom: r.rows[0].view_from,
 		viewTo: r.rows[0].view_to ?? null,
-		secretHash: r.rows[0].secret_hash ?? null
+		secretHash: r.rows[0].secret_hash ?? null,
+		shows: parseShows(r.rows[0].shows),
+		endsAt: r.rows[0].ends_at ?? null
 	};
+}
+
+/** visibleWindow over the relay's pool. */
+export function relayQuery(sql: string, params: unknown[]) {
+	return pool().query(sql, params);
 }
 
 export interface RelayTarget {
@@ -256,6 +268,20 @@ const PUSH_DEVICE_SQL = `NOT d.disabled AND d.source <> 'traccar'
 	                 WHERE c.server_id = d.server_id AND c.enabled
 	                   AND c.api_url IS NOT NULL AND c.service_token IS NOT NULL)`;
 
+/**
+ * Whether the device sends straight to KalaMaps: it has no upstream, its track is
+ * all here and its live fixes come over the push bus. False for a device of a
+ * connection that is disabled or gone, whose source stays 'traccar'.
+ */
+export async function isPushDevice(serverId: string, deviceId: number): Promise<boolean> {
+	const r = await pool().query(
+		`SELECT 1 FROM km_devices d
+		  WHERE d.server_id = $1 AND d.device_id = $2 AND ${PUSH_DEVICE_SQL}`,
+		[serverId, deviceId]
+	);
+	return r.rows.length > 0;
+}
+
 /** A naive-UTC timestamp column as ISO 8601 with Z. */
 const isoSql = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
@@ -264,7 +290,10 @@ const isoSql = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
  * Traccar call. Spike-flagged rows are skipped; pending (NULL) ones count, a
  * fresh fix is not yet despiked. Rows come back in Traccar's position shape.
  */
-export async function latestPushPositions(): Promise<PushLatestRow[]> {
+export async function latestPushPositions(only?: {
+	serverId: string;
+	deviceId: number;
+}): Promise<PushLatestRow[]> {
 	const r = await pool().query(
 		`SELECT d.server_id, d.device_id, d.name, d.source,
 		        p.id, ${isoSql('p.fixtime')} AS fix_time,
@@ -277,7 +306,9 @@ export async function latestPushPositions(): Promise<PushLatestRow[]> {
 		           AND q.is_spike IS NOT TRUE
 		         ORDER BY q.fixtime DESC LIMIT 1) p ON true
 		  WHERE ${PUSH_DEVICE_SQL}
-		  ORDER BY d.server_id, d.device_id`
+		  ${only ? 'AND d.server_id = $1 AND d.device_id = $2' : ''}
+		  ORDER BY d.server_id, d.device_id`,
+		only ? [only.serverId, only.deviceId] : []
 	);
 	return r.rows.map((row): PushLatestRow => {
 		const serverId = String(row.server_id);

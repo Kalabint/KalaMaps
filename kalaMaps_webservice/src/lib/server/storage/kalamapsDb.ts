@@ -110,7 +110,12 @@ CREATE TABLE IF NOT EXISTS km_share_tokens (
 	-- optional per-link secret (scrypt hash); NULL = the link is open to anyone holding it
 	secret_hash text,
 	-- whose place names the link shows; NULL = none
-	places_user_id bigint REFERENCES km_users(id) ON DELETE SET NULL
+	places_user_id bigint REFERENCES km_users(id) ON DELETE SET NULL,
+	-- who made the link; it works only while that account holds the device.
+	-- NULL = no account (a phone's Traccar token, or a link from before)
+	created_by bigint REFERENCES km_users(id) ON DELETE CASCADE,
+	-- the maker's switches (shared/shareRules.ts parseShows); NULL = none were made
+	shows jsonb
 );
 CREATE INDEX IF NOT EXISTS km_share_tokens_expires_idx ON km_share_tokens (expires_at);
 
@@ -1137,6 +1142,15 @@ export function projectTraccarTail(raw: TraccarPosition[], afterTs: number): Lod
 }
 
 /**
+ * Where the raw leg of the live tail starts: at the pruned front, but never before
+ * `afterTs`. A device whose front is older than the window of a share link would
+ * otherwise send the fixes from before it.
+ */
+export function rawTailFrom(afterTs: number, prunedFront: number | null, toMs: number): number {
+	return Math.max(afterTs, prunedFront ?? afterTs, toMs - LIVE_TAIL_MAX_MS);
+}
+
+/**
  * Live-edge filler for (afterTs, to], where afterTs is the LOD result's LAST
  * point — the fixes newer than what queryLodTrack already returned. TWO legs,
  * concatenated ascending then stride-downsampled (downsampleTail) to
@@ -1209,7 +1223,7 @@ export async function queryLiveTail(
 	// Leg B — raw fixes fresher than the pruned front. When prunedFront is null
 	// (device has no pruned rows) fall back to afterTs; the 6 h clamp then bites
 	// as the outer bound, matching the old single-leg behaviour.
-	const legBFromMs = Math.max(prunedFront ?? afterTs, to.getTime() - LIVE_TAIL_MAX_MS);
+	const legBFromMs = rawTailFrom(afterTs, prunedFront, to.getTime());
 	let legB: LodTrackPoint[] = [];
 	if (legBFromMs < to.getTime()) {
 		const rB = await kmQuery<LodTrackPoint>(

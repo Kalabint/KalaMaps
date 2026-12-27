@@ -14,6 +14,7 @@
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import type { PointRouteStats } from '$lib/stores/pointRoute';
 	import { openPicture } from '$lib/picture/open';
+	import { openShare } from '$lib/share/open';
 
 	/** Undefined while the drive is still loading: the strip shows as a shell of the same size. */
 	let {
@@ -78,6 +79,22 @@
 			onclick={() => trip && openPicture(trip)}
 		>
 			<span class="material-icons">image</span><span>Picture</span>
+		</button>
+		<button
+			type="button"
+			disabled={!trip || !routeAnalysis}
+			title={trip && !routeAnalysis
+				? 'A link takes a single drive: pick one drive'
+				: 'Share a link to this drive'}
+			onclick={() =>
+				trip &&
+				openShare({
+					serverId: trip.serverId,
+					deviceId: trip.deviceId,
+					drive: { from: trip.from, to: trip.to }
+				})}
+		>
+			<span class="material-icons">share</span><span>Share</span>
 		</button>
 	</div>
 </div>

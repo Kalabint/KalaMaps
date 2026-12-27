@@ -35,6 +35,8 @@
 	import { nameSpot, places } from '$lib/stores/places';
 	import { PLACE_ICONS, placeAt } from '$lib/utils/places';
 	import { STATS_TOOLS } from '$lib/components/stats/tools';
+	import { endShare, loadOwnShares, openShare, ownShares, shareTarget } from '$lib/share/open';
+	import { shareTime } from '$lib/share/labels';
 
 	let {
 		devices = [],
@@ -109,6 +111,30 @@
 
 	// The place it stands in, by the same answer.
 	let here = $derived(parked ? placeAt($places, parked.lat, parked.lon) : null);
+
+	// The caller's links, read as the card opens and as the sheet closes.
+	$effect(() => {
+		if (open && id !== null && !$shareTarget) void loadOwnShares();
+	});
+	let target = $derived(id === null ? null : parseDeviceRefKey(id));
+	// Links to where this device is now; `now` ticks, so an ended one leaves.
+	let shared = $derived(
+		$ownShares.filter(
+			(s) =>
+				!s.over &&
+				s.live &&
+				s.serverId === target?.serverId &&
+				s.deviceId === target?.deviceId &&
+				(s.to === null || s.to > now)
+		)
+	);
+	/** The last of them to end; null = one stays until it is ended. */
+	let sharedUntil = $derived(
+		shared.some((s) => s.to === null) ? null : Math.max(...shared.map((s) => s.to!))
+	);
+	async function endAll(): Promise<void> {
+		for (const s of shared) await endShare(s.id);
+	}
 
 	let rows = $derived(
 		buildCardRows(parsePositionItems(prefs.positionItems), {
@@ -279,6 +305,35 @@
 					<p class="dc-empty">No position data for this device yet.</p>
 				{/if}
 			</div>
+			{#if target}
+				<div class="dc-share">
+					{#if shared.length}
+						<button
+							type="button"
+							class="dc-shared"
+							title="Stop sharing"
+							data-share="stop"
+							onclick={() => void endAll()}
+						>
+							<span class="material-icons">sensors</span>
+							<span
+								>{sharedUntil === null
+									? 'Shared until you stop'
+									: `Shared until ${shareTime(sharedUntil, now)}`}</span
+							>
+							<b>Stop</b>
+						</button>
+					{/if}
+					<button
+						type="button"
+						class="dc-do"
+						data-share="new"
+						onclick={() => target && openShare({ ...target, name })}
+					>
+						<span class="material-icons">share</span>Share
+					</button>
+				</div>
+			{/if}
 			<div class="dc-foot">
 				{#each actions as a (a.label)}
 					<a href={a.href} title={a.label} aria-label={a.label} data-action={a.label}>
@@ -387,6 +442,45 @@
 	.dc-here .material-icons {
 		font-size: 16px;
 		color: var(--km-text-muted);
+	}
+	.dc-share {
+		display: flex;
+		gap: 6px;
+		padding: 6px;
+		border-top: 1px solid var(--km-divider);
+	}
+	.dc-share button {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		min-height: 36px;
+		padding: 0 10px;
+		border: 1px solid var(--km-border-strong);
+		border-radius: 6px;
+		background: var(--km-surface-raised);
+		color: var(--km-text);
+		font: inherit;
+		font-size: 13px;
+		font-weight: 600;
+		cursor: pointer;
+	}
+	.dc-share .material-icons {
+		font-size: 18px;
+	}
+	.dc-share .dc-do {
+		flex: 1;
+	}
+	.dc-share .dc-shared {
+		flex: 3;
+		justify-content: flex-start;
+		min-width: 0;
+		border-color: var(--km-primary);
+		text-align: left;
+	}
+	.dc-shared b {
+		margin-left: auto;
+		color: var(--km-danger);
 	}
 	.dc-close,
 	.dc-foot button,
