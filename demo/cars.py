@@ -115,8 +115,9 @@ def fixes(path, monday, after_ms=0):
             epoch = wall.replace(tzinfo=TZ).timestamp()
             if datetime.fromtimestamp(epoch, TZ).replace(tzinfo=None) != wall:
                 continue
-            # The id is the millisecond: fixes of one second need one each.
-            ms = int(epoch) * 1000 + nth
+            # The files cut the time to the second: a further fix of one lies almost a second on,
+            # and as the id is the millisecond each needs its own.
+            ms = int(epoch) * 1000 + (990 + nth if nth else 0)
             if ms > after_ms:
                 yield ms, location(ms, lat, lon, row)
 
