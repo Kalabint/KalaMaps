@@ -13,6 +13,7 @@
 	import {
 		NAME_MAX,
 		PLACE_ICONS,
+		PLACE_WORDS,
 		RADIUS_DEFAULT_M,
 		RADIUS_MAX_M,
 		RADIUS_MIN_M,
@@ -22,6 +23,8 @@
 	let dialog: HTMLDialogElement | undefined = $state();
 	let mapEl: HTMLDivElement | undefined = $state();
 	let name = $state('');
+	/** The name is a word an icon put there, which the next icon may replace. */
+	let filled = false;
 	let icon = $state<PlaceIcon>('place');
 	let radiusM = $state(RADIUS_DEFAULT_M);
 	let at = $state({ lat: 0, lon: 0 });
@@ -44,6 +47,7 @@
 		}
 		untrack(() => {
 			name = o.place?.name ?? '';
+			filled = false;
 			icon = o.place?.icon ?? 'place';
 			radiusM = o.place?.radiusM ?? RADIUS_DEFAULT_M;
 			at = o.place ? { lat: o.place.lat, lon: o.place.lon } : { lat: o.lat, lon: o.lon };
@@ -167,6 +171,15 @@
 		}
 	}
 
+	/** A typed name is never touched. No focus moves, so no keyboard comes up. */
+	function pick(key: PlaceIcon): void {
+		icon = key;
+		if (!filled && name.trim()) return;
+		name = PLACE_WORDS[key];
+		filled = name !== '';
+		err = '';
+	}
+
 	function submit(e: SubmitEvent): void {
 		e.preventDefault();
 		if (!name.trim()) {
@@ -218,6 +231,7 @@
 				type="text"
 				class="name"
 				bind:value={name}
+				oninput={() => (filled = false)}
 				maxlength={NAME_MAX}
 				placeholder="Name"
 				aria-label="Name"
@@ -230,7 +244,7 @@
 						title={key}
 						aria-label={key}
 						aria-pressed={icon === key}
-						onclick={() => (icon = key as PlaceIcon)}
+						onclick={() => pick(key as PlaceIcon)}
 					>
 						<span class="material-icons">{ligature}</span>
 					</button>

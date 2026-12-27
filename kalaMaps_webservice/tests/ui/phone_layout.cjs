@@ -25,6 +25,7 @@ const ROUTES = [
 	'/trip-replay',
 	'/statistics',
 	'/statistics/drives',
+	'/statistics/review',
 	'/statistics/vehicle',
 	'/statistics/route-analysis',
 	'/statistics/live-delta',
@@ -300,6 +301,7 @@ function panels(trip, name, live) {
 	for (const [href, name] of [
 		['/statistics', 'Pulse'],
 		['/statistics/drives', 'Drives'],
+		['/statistics/review', 'Review'],
 		['/statistics/route-analysis', 'Route analysis'],
 		['/statistics/live-delta', 'Live delta']
 	])

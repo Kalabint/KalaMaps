@@ -658,9 +658,12 @@
 	font-size: 11.5px;
 	color: var(--km-text-muted);
 }
-.act-params .pdate .paramctl {
-	flex: none;
-	width: 150px;
+/* The date fields take the shape of the other job inputs (.paramctl). */
+.act-params .pdate {
+	--km-date-background: var(--km-surface);
+	--km-date-padding: 7px 10px;
+	--km-date-font: 12px;
+	--km-date-radius: var(--km-r-sm);
 }
 .act-params .pdevices {
 	flex: 1 1 240px;
@@ -1185,6 +1188,9 @@
 	}
 	.paramctl {
 		padding: 9px 10px;
+	}
+	.act-params .pdate {
+		--km-date-padding: 9px 10px;
 	}
 	.settings-shell .toggle.sm {
 		transform: none;

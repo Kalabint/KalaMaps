@@ -28,6 +28,7 @@ says what comes next; these say how and why.
 - [Places](places.html): the user's named places: whose they are, the one rule for which place a point is in, what sharing shows
 - [Sharing a position](sharing.html): who may make a share link, who is answered what, what the switches leave out
 - [Drive picture](drive-picture.html): the shareable picture of one drive: drawn in the browser, what it carries, where the line breaks
+- [Review](review.html): a month or a year of one device: which figures, what the period before must cover, month-wise reads, counted ways, what its picture hides
 - [Traffic flow](traffic-flow.html): the Traffic map's moving streams: what counts as traffic, the walk over the direction modes, particles drawn without per-frame work
 - [Track direction](track-direction.html): the chevrons and end marks of a drawn drive: spacing, stability under pans and patches, where there are none
 - [Map look](map-look.html): the dark base map made from the one style, what follows the mode, the casings and the tools' darkening on it

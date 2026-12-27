@@ -16,7 +16,8 @@ import { loadChoices } from '$lib/picture/choices';
 import { drawPicture } from '$lib/picture/draw';
 import { lookupPlaces } from '$lib/picture/places';
 import { renderBasemap } from '$lib/picture/basemap';
-import { openPicture, pictureDrive } from '$lib/picture/open';
+import { openPicture, openReviewPicture, pictureDrive } from '$lib/picture/open';
+import type { ReviewData } from '$lib/shared/review';
 import { pictureFileName } from '$lib/picture/share';
 
 const DRIVE = {
@@ -127,7 +128,7 @@ describe('DrivePictureSheet', () => {
 
 	it('hides start and end unless told otherwise, and remembers the choices', async () => {
 		const off = { deviceName: false, placeNames: false, coordinates: false, map: false };
-		expect(loadChoices()).toEqual({ format: 'story', ground: 'night', hideEnds: true, ...off });
+		expect(loadChoices()).toEqual({ format: 'story', ground: 'night', hideEnds: true, hideUsual: true, ...off });
 		const { getByRole } = await open();
 		await fireEvent.click(getByRole('checkbox', { name: 'Hide start and end' }));
 		await fireEvent.click(getByRole('button', { name: 'Sticker' }));
@@ -136,6 +137,7 @@ describe('DrivePictureSheet', () => {
 			format: 'sticker',
 			ground: 'night',
 			hideEnds: false,
+			hideUsual: true,
 			...off,
 			coordinates: true
 		});
@@ -178,6 +180,47 @@ describe('DrivePictureSheet', () => {
 		expect(said()).not.toContain('Bigton');
 		expect(getByRole('button', { name: /Save/ })).toBeDisabled();
 		expect(getByRole('status').textContent).toContain('Looking up');
+	});
+
+	it('names a review’s usual place by the user’s own name, hidden or not', async () => {
+		const place = { id: 1, name: 'Yard', icon: 'place', lat: 47, lon: 8, radiusM: 200 };
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string) => ({
+				ok: true,
+				json: async () => (url === '/api/places' ? { places: [place] } : [])
+			}))
+		);
+		localStorage.setItem('km-picture', '{"placeNames":true}');
+		render(DrivePictureSheet);
+		const figures = { distanceM: 0, drives: 1, drivingS: 0, daysDriven: 1 };
+		openReviewPicture({
+			serverId: 'a1b2',
+			deviceId: 30,
+			review: {
+				period: '2026-11',
+				from: '2026-11-01',
+				to: '2026-11-30',
+				today: '2026-12-01',
+				running: false,
+				figures,
+				days: [],
+				places: [[8, 47]]
+			} as unknown as ReviewData,
+			ways: [
+				[
+					[8, 47],
+					[8, 47.05],
+					[8, 47.1]
+				]
+			],
+			all: true
+		});
+		await waitFor(() => expect(lookupPlaces).toHaveBeenCalled());
+		const [asked, , own] = vi.mocked(lookupPlaces).mock.calls[0];
+		expect(own).toEqual(['Yard', undefined]);
+		// What the map is asked about lies outside the hidden place.
+		expect(asked[0].lat).toBeGreaterThan(47.003);
 	});
 
 	it('says so and still saves when no place is known', async () => {
