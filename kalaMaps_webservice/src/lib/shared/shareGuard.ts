@@ -39,6 +39,7 @@ export interface ShareGuardDeps {
  */
 export async function shareView(link: GuardedLink, query: ShareQuery): Promise<ShareView> {
 	let from = link.viewFrom.getTime();
+	let around: ShareView['around'] = [];
 	const to = link.viewTo?.getTime();
 	if (!link.shows.ends) {
 		// A window that is over sends nothing live: a fix delivered late could lie
@@ -49,8 +50,9 @@ export async function shareView(link: GuardedLink, query: ShareQuery): Promise<S
 				: null;
 		// Infinity: nothing passes (yet).
 		from = seen?.from?.getTime() ?? Infinity;
+		around = seen?.around ?? [];
 	}
-	return { viewFromMs: from, viewToMs: to, speed: link.shows.speed };
+	return { viewFromMs: from, viewToMs: to, speed: link.shows.speed, around };
 }
 
 /**
@@ -69,6 +71,21 @@ export function guardShareSocket(
 	// (the periodic one after a database hiccup) opens the gate again.
 	let changes = 0;
 	let checked = 0;
+	// The link's own end, to the second; set anew after every check, as the link then is.
+	let dueAt: ReturnType<typeof setTimeout> | undefined;
+	const setDue = (endsAt: Date | null) => {
+		clearTimeout(dueAt);
+		if (!endsAt || ws.readyState !== OPEN) return;
+		// Not under a second: the database, whose clock decides, may run behind this one.
+		const wait = Math.max(endsAt.getTime() - Date.now() + 200, 1000);
+		dueAt = setTimeout(
+			() => {
+				changes++;
+				void check();
+			},
+			Math.min(wait, 2 ** 31 - 1)
+		);
+	};
 	const check = recheckSocket(ws, async () => {
 		const change = changes;
 		const now = await deps.reload();
@@ -78,22 +95,14 @@ export function guardShareSocket(
 		if (await deps.upstreamChanged(now)) return { code: 1012, reason: 'Upstream changed' };
 		Object.assign(view, await shareView(now, deps.query));
 		checked = Math.max(checked, change);
+		setDue(now.endsAt);
 		return null;
 	});
 	const unsubscribe = subscribeShareChange(() => {
 		changes++;
 		void check();
 	});
-	// The link's own end, to the second.
-	const dueAt = link.endsAt
-		? setTimeout(
-				() => {
-					changes++;
-					void check();
-				},
-				Math.min(link.endsAt.getTime() - Date.now() + 200, 2 ** 31 - 1)
-			)
-		: undefined;
+	setDue(link.endsAt);
 	// Until the car has left a hidden start, look again every few seconds.
 	const waiting = setInterval(() => {
 		if (view.viewFromMs === Infinity) void check();

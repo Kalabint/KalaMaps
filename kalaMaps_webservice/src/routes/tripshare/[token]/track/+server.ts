@@ -2,6 +2,7 @@ import { error, json, type RequestEvent } from '@sveltejs/kit';
 import { shareGateOpen, shareTokenOver, validateShareToken } from '$lib/server/security/shareToken';
 import { shareSource, shareWindow } from '$lib/server/shareView';
 import { aheadTo, type Ahead } from '$lib/server/shareAhead';
+import { inCircles } from '$lib/shared/shareRules';
 import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
 import { queryLastFix } from '$lib/server/storage/lastFix';
 import {
@@ -227,7 +228,10 @@ export async function GET(event: RequestEvent) {
 		}
 
 		const { speed } = scope.shows;
-		let ahead: Ahead | null = null;
+		// The one filter for hidden ends, over everything gathered above.
+		const shown = positions.filter((p) => !inCircles(p, seen.around));
+
+		let ahead: Omit<Ahead, 'at'> | null = null;
 		if (event.url.searchParams.has('ahead') && seen.live && scope.shows.to !== null) {
 			try {
 				// The maker's place as it is now; deleted = no way ahead.
@@ -235,7 +239,20 @@ export async function GET(event: RequestEvent) {
 					`SELECT lat, lon, radius_m AS "radiusM" FROM km_places WHERE id = $1 AND user_id = $2`,
 					[scope.shows.to, scope.createdBy]
 				);
-				if (place.rows[0]) ahead = await aheadTo(serverId, scope.deviceId, place.rows[0]);
+				const found = place.rows[0] && (await aheadTo(serverId, scope.deviceId, place.rows[0]));
+				// Computed for the car's newest position, perhaps for another link of the car:
+				// sent only when this one may show that position.
+				if (
+					found &&
+					found.at.ts >= windowFrom &&
+					(!scope.viewTo || found.at.ts <= scope.viewTo.getTime()) &&
+					!inCircles(found.at, seen.around)
+				)
+					ahead = {
+						arrivesAt: found.arrivesAt,
+						// Its line is from earlier drives, which pass the hidden start too.
+						line: found.line.filter(([lng, lat]) => !inCircles({ lat, lng }, seen.around))
+					};
 			} catch (e) {
 				logger.warn('share track: way ahead failed', {
 					message: e instanceof Error ? e.message : String(e)
@@ -244,7 +261,7 @@ export async function GET(event: RequestEvent) {
 		}
 
 		logger.debug(
-			`share track: ${positions.length} pts for device ${scope.deviceId} (lod<=${level}, zoom ${tierZoom})`
+			`share track: ${shown.length} pts for device ${scope.deviceId} (lod<=${level}, zoom ${tierZoom})`
 		);
 		// Distance and top speed of the WHOLE share window (not this LOD sub-request),
 		// measured on the full-detail track, so the client shows stable figures instead
@@ -261,7 +278,8 @@ export async function GET(event: RequestEvent) {
 					serverId,
 					scope.deviceId,
 					new Date(windowFrom),
-					new Date(windowTo)
+					new Date(windowTo),
+					seen.around
 				);
 				distanceKm = totals?.distanceKm ?? null;
 				maxKmh = speed ? (totals?.maxKmh ?? null) : null;
@@ -274,8 +292,8 @@ export async function GET(event: RequestEvent) {
 
 		return json(
 			{
-				metadata: { detail, pointCount: positions.length, distanceKm, maxKmh },
-				positions: speed ? positions : positions.map(({ speed: _, ...rest }) => rest),
+				metadata: { detail, pointCount: shown.length, distanceKm, maxKmh },
+				positions: speed ? shown : shown.map(({ speed: _, ...rest }) => rest),
 				...(ahead ? { ahead } : {})
 			},
 			{ headers: { 'Cache-Control': 'no-store' } }

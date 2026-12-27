@@ -11,9 +11,11 @@ const m = vi.hoisted(() => ({
 	tail: vi.fn(),
 	stats: vi.fn(),
 	prefill: vi.fn(),
-	lastFix: vi.fn()
+	lastFix: vi.fn(),
+	passes: vi.fn()
 }));
 vi.mock('$lib/server/storage/lastFix', () => ({ queryLastFix: m.lastFix }));
+vi.mock('$lib/server/storage/passes', () => ({ queryPassTracks: m.passes }));
 
 vi.mock('$lib/server/security/shareToken', () => ({
 	validateShareToken: m.validate,
@@ -35,6 +37,7 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 }));
 
 import { GET } from '../../../src/routes/tripshare/[token]/track/+server';
+import { _resetShareWindows } from '../../../src/lib/server/shareView';
 import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
 import { FIT_ZOOM } from '../../../src/lib/utils/tripReplayApi';
 
@@ -112,7 +115,7 @@ describe('GET /tripshare/[token]/track', () => {
 			const res = await GET(event(query));
 			expect(zoomPassed()).toBe(FIT_ZOOM);
 			expect(m.stats).toHaveBeenCalledTimes(1);
-			expect(m.stats.mock.calls[0].slice(2)).toEqual([FROM, TO]);
+			expect(m.stats.mock.calls[0].slice(2, 4)).toEqual([FROM, TO]);
 			const { metadata } = await res.json();
 			expect(metadata.distanceKm).toBe(12.5);
 			expect(metadata.maxKmh).toBe(124);
@@ -251,5 +254,90 @@ describe('what the switches leave out', () => {
 		expect(metadata.distanceKm).toBeNull();
 		expect(m.lod).not.toHaveBeenCalled();
 		expect(m.stats).not.toHaveBeenCalled();
+	});
+});
+
+describe('a link with its start hidden', () => {
+	// Invented: a way north from (10, 20), one fix a minute, about 111 m apart.
+	const north = (steps: number) => ({ lat: 10 + steps * 0.001, lng: 20 });
+	let from: number;
+	let places = 0;
+
+	const scope = (over: object = {}) => ({
+		deviceId: 7,
+		serverId: 'alpha',
+		viewFrom: new Date(from),
+		viewTo: null,
+		createdBy: 1,
+		shows: { ...ALL, ends: false, to: 1 },
+		...over
+	});
+	/** The car's newest fix, at these steps north. */
+	const carAt = (steps: number, ts = Date.now()) => {
+		const { lat, lng } = north(steps);
+		m.lastFix.mockResolvedValue({ ts, lat, lon: lng, speedKmh: 40, courseDeg: 0 });
+	};
+	const ahead = async (over: object = {}) => {
+		m.validate.mockResolvedValue(scope(over));
+		return (await (await GET(event('zoom=12&ahead=1'))).json()).ahead;
+	};
+
+	beforeEach(() => {
+		_resetShareWindows();
+		from = Date.now() - 20 * 60_000;
+		const fixes = Array.from({ length: 11 }, (_, i) => ({
+			ts: from + i * 60_000,
+			...north(i),
+			speed: 40
+		}));
+		// A place of its own for each test: the way ahead is kept by car and place.
+		const place = { lat: 10.03 + ++places * 0.01, lon: 20, radiusM: 100 };
+		m.query.mockImplementation(async (sql: string) => {
+			if (/FROM km_places/.test(sql)) return { rows: [place] };
+			if (/SELECT lon::float8 AS lon/.test(sql)) return { rows: [] };
+			return {
+				rows: /fixtime [<>] \$3/.test(sql) ? [] : /DESC/.test(sql) ? [...fixes].reverse() : fixes
+			};
+		});
+		// An earlier drive that passes the start on its way to the place.
+		m.passes.mockResolvedValue([
+			{
+				fixes: new Float64Array(
+					[10, 10.001, 0, 10, 10.02, 30, place.lat].flatMap((lat, i) => [20, lat, i * 20 + 20])
+				)
+			}
+		]);
+	});
+
+	it('sends no position back at the start and hands the circles to the totals', async () => {
+		m.validate.mockResolvedValue(scope());
+		m.lod.mockResolvedValue({
+			positions: [6, 1, 0, 8].map((n, i) => ({ ts: from + (11 + i) * 60_000, ...north(n) })),
+			level: 12,
+			detail: '4096m'
+		});
+		const { positions, metadata } = await (await GET(event('zoom=4'))).json();
+		expect(positions.map((p: { lat: number }) => p.lat)).toEqual([north(6).lat, north(8).lat]);
+		expect(metadata.pointCount).toBe(2);
+		expect(m.stats.mock.calls[0][4]).toEqual([{ ...north(0), m: 150 }]);
+	});
+
+	it('gets no way ahead from the hidden start, though another link filled the cache', async () => {
+		carAt(1);
+		expect(await ahead({ shows: { ...ALL, to: 1 } })).toBeDefined();
+		expect(await ahead()).toBeUndefined();
+	});
+
+	it('gets none computed for a position from before its window', async () => {
+		carAt(5, from - 60_000);
+		expect(await ahead({ shows: { ...ALL, to: 1 } })).toBeUndefined();
+	});
+
+	it('gets the way from a visible spot, without the hidden part and without where it was computed', async () => {
+		carAt(5);
+		const way = await ahead();
+		expect(Object.keys(way).sort()).toEqual(['arrivesAt', 'line']);
+		expect(way.line.length).toBeGreaterThan(1);
+		for (const [, lat] of way.line) expect(Math.abs(lat - 10) * 111_000).toBeGreaterThan(150);
 	});
 });

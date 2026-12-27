@@ -63,7 +63,10 @@ const deps = (): ShareGuardDeps => ({
 	},
 	unlocked: (hash) => hash === null,
 	upstreamChanged: async () => false,
-	query: async (sql) => ({ rows: /DESC/.test(sql) ? [...fixes].reverse() : fixes })
+	// The fixes all lie in the window: none before or after it.
+	query: async (sql) => ({
+		rows: /fixtime [<>] \$3/.test(sql) ? [] : /DESC/.test(sql) ? [...fixes].reverse() : fixes
+	})
 });
 
 async function open(over: Partial<GuardedLink> = {}) {
@@ -108,6 +111,33 @@ describe('an open share socket', () => {
 		current = null;
 		await vi.advanceTimersByTimeAsync(5_300);
 		expect(s.ws.closed).toEqual([1008]);
+	});
+
+	it.each([
+		['an earlier end', new Date(T0 + 3_600_000)],
+		['an end where there was none', null]
+	])('closes on time after the link was given %s', async (_, before) => {
+		const s = await open({ endsAt: before });
+		current = link({ endsAt: new Date(T0 + 70_000) });
+		publishShareChange();
+		await vi.advanceTimersByTimeAsync(0);
+		current = null;
+		await vi.advanceTimersByTimeAsync(10_300);
+		expect(s.ws.closed).toEqual([1008]);
+	});
+
+	it.each([
+		['moved later', new Date(T0 + 3_600_000)],
+		['taken away', null]
+	])('does not look at the old end once that was %s', async (_, after) => {
+		await open({ endsAt: new Date(T0 + 65_000) });
+		current = link({ endsAt: after });
+		publishShareChange();
+		await vi.advanceTimersByTimeAsync(0);
+		let looked = 0;
+		lookups.push(async () => void looked++);
+		await vi.advanceTimersByTimeAsync(8_000);
+		expect(looked).toBe(0);
 	});
 
 	it('closes when a password is set on the link', async () => {
@@ -179,6 +209,23 @@ describe('what a socket’s frames are cut to', () => {
 		);
 		expect(v.viewFromMs).toBe(fixes[3].ts);
 		expect(filterShareFrame(frame(fixes[1].ts), 3, v.viewToMs, v.viewFromMs)).toBeNull();
+	});
+
+	it('passes nothing from back at the hidden start', async () => {
+		const v = await shareView(
+			link({ shows: { name: false, speed: true, ends: false, to: null } }),
+			deps().query
+		);
+		const at = (latitude: number) =>
+			JSON.stringify({
+				positions: [
+					{ deviceId: 3, fixTime: new Date(T0 + 500_000).toISOString(), latitude, longitude: 20 }
+				]
+			});
+		const cut = (raw: string) =>
+			filterShareFrame(raw, 3, v.viewToMs, v.viewFromMs, v.speed, v.around);
+		expect(cut(at(10.001))).toBeNull();
+		expect(cut(at(10.02))).not.toBeNull();
 	});
 
 	it('passes nothing until the car has left, then passes it', async () => {

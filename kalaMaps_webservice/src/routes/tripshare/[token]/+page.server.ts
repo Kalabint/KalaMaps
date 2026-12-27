@@ -37,16 +37,14 @@ async function linkPlaces(scope: ShareTokenScope): Promise<NamedPlace[]> {
 			serverId,
 			scope.deviceId,
 			seen.from,
-			seen.to
+			seen.to,
+			seen.live,
+			seen.around
 		);
-		// A place holding a hidden position would give that position away.
+		// A place holding a hidden position, or the centre of a hidden end, would give it away.
+		const secret = [...seen.hidden, ...seen.around];
 		return places.filter(
-			(p) =>
-				!seen.hidden.some(
-					(h) =>
-						metresBetween({ ts: 0, speed: 0, ...h }, { ts: 0, speed: 0, lat: p.lat, lng: p.lon }) <=
-						p.radiusM
-				)
+			(p) => !secret.some((h) => metresBetween(h, { lat: p.lat, lng: p.lon }) <= p.radiusM)
 		);
 	} catch (e) {
 		logger.warn('share page: place names skipped', {

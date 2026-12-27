@@ -22,7 +22,7 @@ The server cuts. A field, position or name that a link leaves out is in no answe
 | | open | positions `ts, lat, lng, course, alt` inside the visible window (below), `speed` only when on; distance, top speed only when on; the way ahead and arrival only when on and the link is live |
 | socket `/ws/traccar?token=` | unknown, over, locked | refused (401) |
 | | open | `{positions}` only, each `fixTime, latitude, longitude, course, altitude`, `speed` only when on, inside the visible window; no device, no id, no name, no event |
-| | ends while open | closed with 1008 at once, nothing sent meanwhile |
+| | ends while open | closed with 1008 at once, nothing sent meanwhile; an end set, moved or removed while open (the link's own, or the maker's account expiry) counts from the next check, which every change starts |
 | `GET /api/shares` | session | the caller's own links, nobody else's |
 | `POST /api/shares` | session, device granted to the caller | a new link; 403 for any other device |
 | `DELETE /api/shares/{id}` | session | ends the caller's own link (removes it when already over); 404 for anyone else's |
@@ -45,8 +45,11 @@ Stored as `km_share_tokens.shows`. NULL, on every link made otherwise, is: no na
 - **Device name**: in the page only, never in the link preview, which says nothing about who.
 - **Speed**: hides the figures, the colours and the gauge. A track with times still lets a reader work out how fast it went; only the figures are left out.
 - **Place names**: the maker's own places where the track starts, ends or rests (`km_share_tokens.places_user_id`, see [Places](places.html)). With the ends hidden, a place holding a hidden end is left out too.
-- **Start and end** off: the drive picture's rule (`picture/track.ts`), 300 m of way, a fifth of a short drive. A fix counts as outside only once it is also 150 m from the end as the crow flies, so that a standing tracker's scatter cannot add up to a way out. A live link has no end yet, so it hides the start only: nothing at all is shown until the device is away from it. A later return past that spot is shown.
-- **Way ahead and arrival** (live only, off at first): the maker picks one of their places. The estimate is read from the device's own earlier drives that came past here in this direction and reached that place; the middle one gives the time and the line. No such drive, no estimate. Nothing is asked of an outside router. It shows where the place is.
+- **Start and end** off: the drive picture's rule (`picture/track.ts`), 300 m of way, a fifth of a short drive. A fix counts as outside only once it is also 150 m from the end as the crow flies, so that a standing tracker's scatter cannot add up to a way out. A live link has no end yet, so it hides the start only: nothing at all is shown until the device is away from it.
+- **Around a hidden end** nothing within half the cut (150 m) is sent, whenever it was recorded: one bad position, a drift or the way back would otherwise show the spot. Track, socket, distance and top speed (a step with a fix in there adds nothing), way ahead and place names all apply it. The guest sees the marker stay at the last visible position, with its age, and a straight line across what is left out.
+  - An end is the first fix of the window and the last one before it, and for a finished window also the last fix and the first one after it: the device stands there before and after, so a bad first or last fix must not stand in for the spot.
+  - A fix whose own accuracy figure exceeds that distance is neither an end nor a way out; no figure, or 0, counts.
+- **Way ahead and arrival** (live only, off at first): the maker picks one of their places. The estimate is read from the device's own earlier drives that came past here in this direction and reached that place; the middle one gives the time and the line. No such drive, no estimate. Nothing is asked of an outside router. It shows where the place is. The estimate is kept per car and place, so it says when and where the car was that it was computed for, and a link gets it only if it may show that position. The part of its line near a hidden start is left out, also when the place is there: the line then stops short of it.
 
 ## Windows
 
