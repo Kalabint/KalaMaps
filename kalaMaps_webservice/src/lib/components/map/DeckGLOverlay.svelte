@@ -77,7 +77,7 @@
 	): void {
 		if (frame !== null) cancelAnimationFrame(frame);
 		frame = null;
-		const f = fader.frame(onDark ? configs.map(onDarkMap) : configs, performance.now());
+		const f = fader.frame(onDark ? configs.flatMap(onDarkMap) : configs, performance.now());
 		layers = f.layers
 			.map(({ config, alpha, leaving }) => {
 				const layer = createLayer(config, suppressPicking || leaving);

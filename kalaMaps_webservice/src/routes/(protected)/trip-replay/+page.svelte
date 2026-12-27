@@ -799,6 +799,10 @@
 		jointRounded: true
 	};
 
+	// The dark map's edge under the route: which of it is still ahead (trackLine.ts).
+	// Read on each recolouring (the layers' updateTriggers).
+	const aheadOfPlayhead = (d: TrackSegment) => engaged && d.idx >= currentIndex;
+
 	$: deckLayerConfigs =
 		positions.length < 2
 			? []
@@ -806,6 +810,7 @@
 					{
 						id: `full-route-${tripN}`,
 						type: 'PathLayer',
+						darkEdge: aheadOfPlayhead,
 						visible: true,
 						props: { ...routeProps, data: pathSegments },
 						updateTriggers: { getColor: [currentIndex, legendMax, engaged] }
@@ -813,6 +818,7 @@
 					{
 						id: `current-segment-${tripN}`,
 						type: 'PathLayer',
+						darkEdge: aheadOfPlayhead,
 						visible: gatedCurrent.length > 0,
 						props: { ...routeProps, data: gatedCurrent },
 						updateTriggers: { getColor: [currentIndex, legendMax, engaged] }
@@ -820,6 +826,7 @@
 					{
 						id: `trail-${tripN}`,
 						type: 'PathLayer',
+						darkEdge: true,
 						visible: true,
 						props: {
 							// By idx, not a plain slice: the chord gate drops segments, so array
@@ -848,6 +855,7 @@
 					...extras.map((e) => ({
 						id: `marked-${e.key}`,
 						type: 'PathLayer',
+						darkEdge: true,
 						visible: true,
 						props: { ...routeProps, data: buildTrackSegments(e.pos, maxSegLenDeg) },
 						updateTriggers: { getColor: [legendMax] }

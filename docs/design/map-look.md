@@ -21,8 +21,21 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
 - **Roads are nearly grey**, lighter than the ground, motorway first: the speed colours lie on
   them.
 - **Track casings turn light.** On the dark ground the two ends of the Turbo scale have next to
-  no contrast, and a black casing adds none. A deck layer config marked `casing` changes colour in
-  `DeckGLOverlay`; the point cloud has no casing and stays as it is.
+  no contrast (0 km/h 1.03, 200 km/h 1.40), and a black casing adds none. A deck layer config
+  marked `casing` changes colour in `DeckGLOverlay` (`onDarkMap`, `trackLine.ts`). Data colours
+  never change: the legend stays true.
+- **Lines without a casing get a grey edge** (contrast 4.9 to the ground, 5.1 to 0 km/h, 3.5 to
+  200 km/h): Replay and the shared page (`darkEdge`), with a core of at least 3 px. What is ahead
+  of the playhead has a fainter edge and core. A wide soft halo was louder for no gain; a near
+  white edge glares on a thin line.
+- **The forecast's casing takes the same grey**, each vertex keeping its alpha. A light one shows
+  through the translucent core and turns its colours pale.
+- **The point cloud gets a grey rim round the whole, in its one draw call** (`pointRim.ts`): a
+  point's middle is written nearer in depth than its rim, so no rim covers a middle. A second
+  layer would decode and hold millions of points twice, and a rim per point by colour alone turns
+  a dense track grey. Off while a tool is on: the tools darken or draw their own picture.
+- **The place dots** of villages, towns and cities are a black image in the style; the dark map
+  names a light one of its own (contrast 7.4; black has 1.3).
 - **Darkening by tools** (`darkening.ts`) is chosen on the bright map; the dark one gets a share
   of the level. Fog of war takes the whole level and lifts what has been seen, as a veil alone
   does not part it from a dark ground.

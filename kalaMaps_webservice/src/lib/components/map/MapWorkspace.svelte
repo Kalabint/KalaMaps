@@ -633,7 +633,9 @@
 						url: trackUrl,
 						keys: trackKeys,
 						visible: tracksVisible,
-						color: trackColor
+						color: trackColor,
+						// Not under a tool: it darkens the map or draws its own picture.
+						rim: enabledTools.length === 0
 					})
 				]),
 		...toolLayers,

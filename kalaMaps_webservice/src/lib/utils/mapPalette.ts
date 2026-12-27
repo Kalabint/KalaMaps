@@ -21,6 +21,29 @@ interface Look {
 	outline?: string;
 }
 
+/**
+ * The style's place dot is a black image, which a paint value cannot turn; the dark
+ * map names one of ours in its place.
+ */
+const STYLE_DOT = 'circle_11_black';
+export const PLACE_DOT = 'km-place-dot';
+const PLACE_DOT_RGB = [173, 177, 185]; // theme-lint: data colour (base map image, the dark form)
+
+/** A filled circle, as large as the style's dot (11 px), at four times its pixels. */
+export function placeDot(size = 44) {
+	const data = new Uint8Array(size * size * 4);
+	const r = size / 2;
+	for (let y = 0; y < size; y++)
+		for (let x = 0; x < size; x++) {
+			const inside = r - Math.hypot(x + 0.5 - r, y + 0.5 - r);
+			data.set(
+				[...PLACE_DOT_RGB, Math.round(255 * Math.min(1, Math.max(0, inside)))],
+				(y * size + x) * 4
+			);
+		}
+	return { width: size, height: size, data };
+}
+
 const label = (colour: string, halo = '#17181b'): Look => ({ colour, halo });
 
 /**
@@ -137,7 +160,8 @@ export function darkPaint(layer: LayerSpecification): Paint {
 		out[prop] = recolour(value, rgb ? (c) => [rgb[0], rgb[1], rgb[2], c[3]] : darken);
 	}
 	// Images are dimmed, never recoloured.
-	if (layer.type === 'symbol' && layer.layout?.['icon-image']) out['icon-opacity'] = 0.65;
+	if (layer.type === 'symbol' && layer.layout?.['icon-image'] && !darkLayout(layer)['icon-image'])
+		out['icon-opacity'] = 0.65;
 	if (layer.type === 'fill' && paint['fill-pattern']) out['fill-opacity'] = 0.15;
 	if (layer.type === 'raster') {
 		out['raster-brightness-max'] = 0.25;
@@ -146,16 +170,29 @@ export function darkPaint(layer: LayerSpecification): Paint {
 	return out;
 }
 
+/** The layout properties that differ on the dark map: where the style's dot is named. */
+export function darkLayout(layer: LayerSpecification): Paint {
+	const icon = (layer.layout as Paint | undefined)?.['icon-image'];
+	const to = (v: unknown): unknown =>
+		v === STYLE_DOT ? PLACE_DOT : Array.isArray(v) ? v.map(to) : v;
+	return JSON.stringify(icon)?.includes(`"${STYLE_DOT}"`) ? { 'icon-image': to(icon) } : {};
+}
+
 export function darkStyle(style: StyleSpecification): StyleSpecification {
 	return {
 		...style,
 		layers: style.layers.map(
-			(l) => ({ ...l, paint: { ...l.paint, ...darkPaint(l) } }) as LayerSpecification
+			(l) =>
+				({
+					...l,
+					paint: { ...l.paint, ...darkPaint(l) },
+					...('layout' in l ? { layout: { ...l.layout, ...darkLayout(l) } } : {})
+				}) as LayerSpecification
 		)
 	};
 }
 
-export type PaletteMap = Pick<Map, 'getLayer' | 'setPaintProperty'>;
+export type PaletteMap = Pick<Map, 'getLayer' | 'setPaintProperty' | 'setLayoutProperty'>;
 
 /** Puts one of the two palettes on a living map; only the style's own layers are painted. */
 export function applyPalette(map: PaletteMap, base: LayerSpecification[], dark: boolean): void {
@@ -165,6 +202,9 @@ export function applyPalette(map: PaletteMap, base: LayerSpecification[], dark: 
 		// undefined takes a property the style does not set off again.
 		for (const [prop, value] of Object.entries(darkPaint(layer)))
 			map.setPaintProperty(layer.id, prop, dark ? value : own[prop]);
+		const layout = (layer.layout ?? {}) as Paint;
+		for (const [prop, value] of Object.entries(darkLayout(layer)))
+			map.setLayoutProperty(layer.id, prop, dark ? value : layout[prop]);
 	}
 }
 
@@ -189,6 +229,10 @@ export function mountMapPalette(map: Map, styleUrl: string): void {
 		dark = d;
 		container.classList.toggle('km-map-dark', d);
 		turn();
+	});
+	map.on('styleimagemissing', (e: { id: string }) => {
+		if (e.id === PLACE_DOT && !map.hasImage(PLACE_DOT))
+			map.addImage(PLACE_DOT, placeDot(), { pixelRatio: 4 });
 	});
 	map.on('style.load', () => {
 		loaded = true;
