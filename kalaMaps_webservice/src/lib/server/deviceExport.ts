@@ -82,13 +82,14 @@ export function gpxOpen(serverId: string, deviceId: number): string {
 	);
 }
 
-/** One fix as a trkpt: time, position, elevation; speed (km/h) and course in extensions. */
+/** One fix as a trkpt: time, position, elevation; speed (km/h), course and accuracy (m) in extensions. */
 export function gpxPoint(r: ExportRow): string {
 	const ext =
-		r.speed !== null || r.course !== null
+		r.speed !== null || r.course !== null || r.accuracy !== null
 			? `<extensions>` +
 				(r.speed !== null ? `<speed unit="km/h">${kmh(r.speed)}</speed>` : '') +
 				(r.course !== null ? `<course>${n(r.course)}</course>` : '') +
+				(r.accuracy !== null ? `<accuracy unit="m">${n(r.accuracy)}</accuracy>` : '') +
 				`</extensions>`
 			: '';
 	return (

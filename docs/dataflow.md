@@ -410,6 +410,14 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 
 **Response:** `{ok: true, coverage: <mode>}`; an invalid `mode` → 400. The write is a declarative demand: no job is queued, the loader and pruner reconcile to it on their next tick. Each call writes a `device-coverage-update` row to `km_audit` (target `device:<serverId>:<id>`, detail `{mode}`). An unknown `(serverId, id)` updates no row and still answers `ok` (`setCoverage` does not check the row count).
 
+### Track import
+
+Admin only. Files are read in the browser; only fixes are sent ([Track import](design/track-import.md)).
+
+- `POST /api/devices/import` `{name, key}`: a new device (`source='import'`), or the unfinished one of the same `key` (16 hex digits over the fixes) with `resumed: true`.
+- `POST /api/devices/import/[id]` `{key, fixes}`: at most 4000 rows `[epoch ms, lat, lon, speed kn, course, altitude m, accuracy m, speedDerived 0/1]`, `null` where unknown. Answers `{stored, skipped}`; repeating a batch stores nothing. 404 when the device is no import, 409 when it is finished, switched off or of another `key`.
+- `POST /api/devices/import/[id]/finish` `{key}`: no batch is taken afterwards.
+
 ### Share links
 
 **Paths:** public view `GET /tripshare/{token}`, its data `GET /tripshare/{token}/track`, its live socket `/ws/traccar?token=`; managed in Settings → Share links (admin session) and by the machine API `POST /api/share-tokens`, `PUT|DELETE /api/share-tokens/{token}` (the caller's Traccar bearer token, which must see the device).

@@ -8,7 +8,7 @@
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
-	import { linkedTrip, urlSlice } from '$lib/utils/urlState';
+	import { linkedTrip, parsePeriod, urlSlice } from '$lib/utils/urlState';
 	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { browser } from '$app/environment';
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
@@ -277,6 +277,16 @@
 	// --- Date State --- (Keep t_start, t_end here for binding)
 	let t_end: Date = new Date();
 	let t_start: Date = subYears(t_end, 1); // Default to last 1 year
+
+	// A link to one device over a period (an import's "Show on map"): its tracks can be
+	// older than the default range, and are shown alone.
+	const period = parsePeriod(urlSlice('range').read(get(page).url).period);
+	if (period) [t_start, t_end] = period;
+	onMount(() => {
+		if (!period || !link || link.window) return;
+		followDevice.set(null);
+		selectedDevices.setAll([link.device]);
+	});
 
 	// ── Fog of war: an overlay (MapTool) over the map's devices and range ─────
 	const FOG_TUNING_KEY = 'km_fog_tuning';

@@ -23,6 +23,7 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 - Vector tile backend: zoom-adaptive MVT tiles for efficient data delivery
 - Trip replay: scrub through historical trips
 - A drive as a picture to send: the line coloured by speed and the drive's figures, as a story, a square or a transparent sticker; drawn in the browser, start and end hidden by default
+- [Import tracks](import.md) from GPX, CSV, GeoJSON and Google Timeline files
 
 ## Screenshots
 

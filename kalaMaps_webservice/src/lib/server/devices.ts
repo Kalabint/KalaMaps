@@ -1,6 +1,7 @@
 import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { getEffectiveSetting } from '$lib/server/settings';
 import type { DeviceRef } from '$lib/deviceRef';
+import { isImportId } from '$lib/shared/trackImport';
 
 export interface KmDevice {
 	// device_id is unique only WITHIN a server; the real identity is (serverId, id).
@@ -36,7 +37,7 @@ export interface KmDevicePolicy extends KmDevice {
 	coverageDays: number | null; // window length when coverage === 'window'
 	/** A pending OsmAnd device with no fix time: the Devices page offers Dismiss (the server re-checks for data). */
 	dismissable: boolean;
-	/** km_devices.source: 'osmand' phones have no Traccar behind them. */
+	/** km_devices.source: 'osmand' phones and 'import' (tracks from files) have no Traccar. */
 	source: string;
 }
 
@@ -59,7 +60,7 @@ function rowToDevice(row: DeviceRow): KmDevice {
 		id: parseInt(row.device_id),
 		name: row.name,
 		disabled: row.disabled,
-		...(row.unique_id ? { uniqueId: row.unique_id } : {}),
+		...(row.unique_id && !isImportId(row.unique_id) ? { uniqueId: row.unique_id } : {}),
 		lastFixtime:
 			row.last_fixtime === null || row.last_fixtime === undefined
 				? null
@@ -384,7 +385,7 @@ export interface DeleteDeviceCounts {
 
 export interface DeleteDeviceResult {
 	name: string;
-	/** km_devices.source at deletion: 'traccar' or 'osmand'. */
+	/** km_devices.source at deletion: 'traccar', 'osmand' or 'import'. */
 	source: string;
 	deleted: DeleteDeviceCounts;
 	/** The loader still owes the device's km_positions / km_pruned purge. */
@@ -477,7 +478,7 @@ export async function deleteDevice(
 			 VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
 			[serverId, deviceId, uniqueId, actor.id]
 		);
-		if (source === 'osmand') {
+		if (source !== 'traccar') {
 			// the id must never come back: lift the allocation sequence to at least this id
 			await db.query(
 				`SELECT setval('km_osmand_device_seq', GREATEST($1::bigint, (SELECT last_value FROM km_osmand_device_seq)))`,

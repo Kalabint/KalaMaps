@@ -31,7 +31,7 @@ export const URL_KEYS = {
 	 * neither key; the value is the deviceRefKey token everywhere.
 	 */
 	trip: ['device', 'from', 'to'],
-	/** A page's date range, `start/end` as ISO times: route analysis. */
+	/** A page's date range, `start/end` as ISO times: route analysis; /map reads it. */
 	range: ['period'],
 	/** Route-analysis's source: device or route. */
 	analysis: ['src'],
