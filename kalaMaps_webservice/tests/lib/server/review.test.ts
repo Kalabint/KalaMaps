@@ -62,6 +62,34 @@ const review = (period: string, now: string) =>
 	queryReview('UTC', 'srv', 1, parseReviewPeriod(period)!, new Date(now));
 
 describe('queryReview', () => {
+	it('holds at most six statements at once over both periods', async () => {
+		since = '2024-09-15T00:00:00Z';
+		const answer = long.getMockImplementation()!;
+		let running = 0;
+		let most = 0;
+		let months = 0;
+		long.mockImplementation(async (sql: string, p: unknown[]) => {
+			most = Math.max(most, ++running);
+			if (sql.includes('AS hour')) months++;
+			await new Promise((r) => setTimeout(r, 1));
+			running--;
+			return answer(sql, p);
+		});
+		await review('2026', '2027-01-10T00:00:00Z');
+		expect(months).toBe(24);
+		expect(most).toBe(6);
+	});
+
+	it('reads an open month once for two who ask at the same time', async () => {
+		const now = new Date().toISOString();
+		const month = now.slice(0, 7);
+		const [a, b] = await Promise.all([review(month, now), review(month, now)]);
+		expect(b).toBe(a);
+		expect(long.mock.calls.filter(([sql]) => sql.includes('LIMIT 1'))).toHaveLength(1);
+		await review(month, now);
+		expect(long.mock.calls.filter(([sql]) => sql.includes('LIMIT 1'))).toHaveLength(2);
+	});
+
 	it('sets a running month against as many days of the month before', async () => {
 		const r = await review('2026-12', '2026-12-04T12:00:00Z');
 		expect(r.running).toBe(true);

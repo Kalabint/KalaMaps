@@ -319,7 +319,12 @@
 
 <StatsFrame current={TOOL.href} bind:menuOpen bind:isMobile bind:insetLeft bind:insetBottom />
 
-<main class="review km-scroll" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
+<main
+	class="review km-scroll"
+	class:more={!noDevices && !failed && (!review || !!f?.drives || !!review.days.length)}
+	style:left="{insetLeft}px"
+	style:bottom="{insetBottom}px"
+>
 	<section class="hero">
 		<ReviewMap ways={ways ?? []} {bounds} {padding} />
 		<div class="head" bind:clientHeight={headH}>
@@ -513,6 +518,10 @@
 		height: 100%;
 		min-height: 420px;
 		overflow: hidden;
+	}
+	/* The first figures show above the fold, so the page is seen to go on. */
+	.more .hero {
+		height: calc(100% - 54px);
 	}
 	.head,
 	.foot {
@@ -822,7 +831,8 @@
 	}
 	/* A desktop keeps the figures in reach under the map. */
 	@media (min-width: 1024px) {
-		.hero {
+		.hero,
+		.more .hero {
 			height: min(78%, 760px);
 		}
 	}

@@ -34,7 +34,10 @@ import {
 
 /** Read this far past both ends of a month, so a drive over the edge comes whole (drives.ts). */
 const PAD_MS = 6 * 3_600_000;
-/** Months read at once; each takes two connections of the pool. */
+/**
+ * Months one review reads at once, the period before included; each takes two
+ * connections, so a review holds at most 6 of the pool's.
+ */
 const PARALLEL = 3;
 /** A closed month is read again after this, for what no job reports (an import). */
 const KEEP_MS = 60 * 60_000;
@@ -119,13 +122,18 @@ interface Kept {
 	to: number;
 }
 const kept = new Map<string, Kept>();
+/** Reads of history that is still open, shared while they run. */
+const reading = new Map<string, Promise<unknown>>();
 
 onHistoryChange((changes) => {
 	for (const [k, e] of kept)
 		if (changes.some((c) => touches(c, [e.device], e.from, e.to, e.at))) kept.delete(k);
 });
 
-/** `make`'s value, kept while [from, to] is closed history that nothing has rewritten. */
+/**
+ * `make`'s value, kept while [from, to] is closed history that nothing has
+ * rewritten. An open one is only shared by those who ask while it is read.
+ */
 async function keep<T>(
 	key: string,
 	device: string,
@@ -133,7 +141,14 @@ async function keep<T>(
 	to: number,
 	make: () => Promise<T>
 ): Promise<T> {
-	if (to + FINAL_AFTER_MS > Date.now()) return make();
+	if (to + FINAL_AFTER_MS > Date.now()) {
+		let value = reading.get(key) as Promise<T> | undefined;
+		if (!value) {
+			value = make().finally(() => reading.delete(key));
+			reading.set(key, value);
+		}
+		return value;
+	}
 	await historyChecked();
 	const hit = kept.get(key);
 	if (hit && Date.now() - hit.at < KEEP_MS) return hit.value as Promise<T>;
@@ -149,49 +164,59 @@ async function keep<T>(
 }
 
 /** For tests. */
-export const forgetReviews = () => kept.clear();
+export const forgetReviews = () => {
+	kept.clear();
+	reading.clear();
+};
 
-/** The months of a period that lie between the first record and now, read and joined. */
-async function readPeriod(
+/**
+ * For each period, its months that lie between the first record and now, read and
+ * joined. The months of all periods are one queue, PARALLEL of them at a time.
+ */
+async function readPeriods(
 	tz: string,
 	serverId: string,
 	deviceId: number,
-	period: ReviewPeriod,
+	periods: ReviewPeriod[],
 	since: Date,
 	now: Date
-): Promise<MonthDigest> {
-	const months =
-		period.kind === 'month'
-			? [period]
-			: Array.from(
-					{ length: 12 },
-					(_, i): ReviewPeriod => ({
-						kind: 'month',
-						year: period.year,
-						month: i + 1
-					})
-				);
+): Promise<MonthDigest[]> {
 	const device = deviceRefKey({ serverId, deviceId });
-	const wanted = months.flatMap((m) => {
-		const { first, next } = periodBounds(m);
-		const from = zonedMidnight(tz, first)!.getTime();
-		const to = zonedMidnight(tz, next)!.getTime();
-		return to > since.getTime() && from <= now.getTime() ? [{ first, next, from, to }] : [];
+	const wanted = periods.flatMap((period, of) => {
+		const months =
+			period.kind === 'month'
+				? [period]
+				: Array.from(
+						{ length: 12 },
+						(_, i): ReviewPeriod => ({ kind: 'month', year: period.year, month: i + 1 })
+					);
+		return months.flatMap((m) => {
+			const { first, next } = periodBounds(m);
+			const from = zonedMidnight(tz, first)!.getTime();
+			const to = zonedMidnight(tz, next)!.getTime();
+			return to > since.getTime() && from <= now.getTime() ? [{ of, first, next, from, to }] : [];
+		});
 	});
 	const digests: MonthDigest[] = [];
-	for (let i = 0; i < wanted.length; i += PARALLEL)
-		digests.push(
-			...(await Promise.all(
-				wanted
-					.slice(i, i + PARALLEL)
-					.map((m) =>
-						keep(`m|${device}|${tz}|${m.first}`, device, m.from - PAD_MS, m.to + PAD_MS, () =>
-							readMonth(tz, serverId, deviceId, m.first, m.next)
-						)
-					)
-			))
-		);
-	return { trips: digests.flatMap((d) => d.trips), hours: digests.flatMap((d) => d.hours) };
+	let taken = 0;
+	const reader = async () => {
+		while (taken < wanted.length) {
+			const i = taken++;
+			const m = wanted[i];
+			digests[i] = await keep(
+				`m|${device}|${tz}|${m.first}`,
+				device,
+				m.from - PAD_MS,
+				m.to + PAD_MS,
+				() => readMonth(tz, serverId, deviceId, m.first, m.next)
+			);
+		}
+	};
+	await Promise.all(Array.from({ length: PARALLEL }, reader));
+	return periods.map((_, of) => {
+		const own = digests.filter((_d, i) => wanted[i].of === of);
+		return { trips: own.flatMap((d) => d.trips), hours: own.flatMap((d) => d.hours) };
+	});
 }
 
 // ── Figures ──────────────────────────────────────────────────────────────────
@@ -383,11 +408,16 @@ async function makeReview(
 		? zonedMidnight(tz, prevDays[days.length - 1] ?? prev.first)!.getTime() + intoDay(tz, now)
 		: from.getTime();
 
-	const empty: MonthDigest = { trips: [], hours: [] };
-	const [digest, before] = await Promise.all([
-		since ? readPeriod(tz, serverId, deviceId, period, since, now) : empty,
-		covered ? readPeriod(tz, serverId, deviceId, prevPeriod, since!, now) : null
-	]);
+	const [digest = { trips: [], hours: [] }, before = null] = since
+		? await readPeriods(
+				tz,
+				serverId,
+				deviceId,
+				covered ? [period, prevPeriod] : [period],
+				since,
+				now
+			)
+		: [];
 
 	const places = frequentPlaces(digest.trips);
 	const cut = Math.min(end.getTime(), now.getTime());
