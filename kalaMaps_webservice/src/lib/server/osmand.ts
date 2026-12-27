@@ -604,10 +604,10 @@ function pushEvent(sid: string, deviceId: number, rows: Fix[]): PushEvent {
 }
 
 /**
- * The one insert of pushed and imported fixes. The id is the fix time in ms, so a repeated
- * send stores nothing twice.
+ * The one insert of pushed fixes. The id is the fix time in ms, so a repeated send stores
+ * nothing twice.
  */
-export async function insertFixes(
+async function insertFixes(
 	db: Db,
 	sid: string,
 	deviceId: string | number,

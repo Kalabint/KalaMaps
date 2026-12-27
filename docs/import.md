@@ -6,7 +6,15 @@ nav_order: 4
 
 # Import tracks
 
-Settings > Devices > **Import tracks** (administrators) reads tracks from files: history from before KalaMaps, or from a watch or another app. Choose or drop one or several files. Before anything is stored the page shows, per file, the format, the points, the first and last time, the distance and what is skipped. The tracks become **a new device**; an existing one is never added to.
+Settings > Devices > **Import tracks** (administrators) reads tracks from files: history from before KalaMaps, a stretch a tracker missed, or a watch or another app. The button in a device's row opens it with that device chosen.
+
+1. **Choose the files** and say which device they belong to: a new one, or one you have. One choice covers all files and can be changed per file.
+2. **Upload.** KalaMaps stores each file and checks it. The list then shows the points, the first and last time, the distance, how many are new and how many the device already has, and where the file and the device's own track are far apart.
+3. **Import.** Nothing is added before this.
+
+**Take out** removes what a file added; the file stays in the list and can be imported again. **Download** gives the original back.
+
+A device that is off or keeps only a limited history takes no file, and one still being loaded from Traccar takes none until it has finished.
 
 ## Formats
 
@@ -22,14 +30,16 @@ The content decides the format, not the file name. Unpack a `.zip` first. FIT, T
 
 A file that is cut off or damaged is left out as a whole. An XML file with a DOCTYPE or entities of its own is refused, and so is a GPX that holds only a route without times.
 
-## What is skipped
+## What is left out
 
-Counted per file in the preview:
+Counted per file:
 
 - points without a time
 - points outside the world, or at 0, 0 (no GPS fix)
 - points before 1990 or in the future
 - a point that is there twice, or a second one in the same millisecond
+- a point within one second of one the device already has
+- a point from a time of which KalaMaps keeps only its thinned archive for that device
 
 A time without a zone is read as UTC.
 
@@ -39,6 +49,4 @@ Where a file has no speed (most GPX files, Google's path points), it is worked o
 
 ## After the import
 
-The new device is like any other: its history is "Everything", it can be exported and deleted, and statistics are off until switched on. The tracks appear on the map as KalaMaps processes them; the Devices list shows the progress.
-
-If an import stops in the middle (the page closed, the connection lost), choose the same files again: it goes on in the same device. Or delete that device and start over.
+The tracks appear on the map as KalaMaps processes them. A new device is like any other: its history is "Everything", it can be exported and deleted, and statistics are off until switched on. Deleting a device also deletes its files.

@@ -34,6 +34,7 @@ Everything downstream hangs off `km_pruned`: the H3 statistics are aggregated fr
 The three writers, one compose service each:
 
 - **Loader** (`loader/loader.py`): reads credentials from `km_connections` (enabled rows) and the device list from `km_devices`, pages Traccar's `/api/positions` per device into `km_positions`, and despikes in place (`is_spike`: NULL = pending, false = clean, true = spike; flagged rows stay as audit evidence). Values are stored **verbatim**, speed in knots, fixtime naive UTC, lon/lat as plain columns (no geometry yet). Raw depth is bounded per device by `km_devices.coverage_window` (NULL = full history), plus an opt-in retention cap (`loader.retention_enabled`, default depth 365 days); the reap only drops bands `km_pruned` already reconstructs, so it never opens an archive hole. Design notes: `docs/design/loader-control-plane.md`.
+- **Loader, import step**: claims one stored file (`km_file_import`) at a time and works it in a process of its own (`loader/track_import.py`), then queues `pruner.reprune` for the span.
 - **Pruner** (`pruner/pruner.py`): reads clean rows (`is_spike = false`) and writes `km_pruned`, a 1:1 copy of the *kept* rows (the pruner only decides which rows survive, never transforms them), building `geom` at insert and labelling each keep with `d_log2` (coarsest distance tier survived, keyed by log2(distance_m): 15 = 32768 m coarsest .. 3 = 8 m finest) and `t_log2` (NULL unless the point is a dwell bead; it holds the `log2_m` of the tier whose time cadence the bead satisfies, not a time value). Tier definitions live in `km_tiers` (seeded/edited by the webservice, `src/lib/server/tiers.ts`; the pruner seeds the identical set if absent). Commits only points older than a 300 s decision horizon; resumable per (server, device) via `km_pruner_state`.
 - **H3 ingestor** (`future_position_stats/ingestor.py` + `ingestor.sql`, running alongside the Flask API inside `kalamaps_fuposta` via `start.sh`): streams `km_pruned` per (server, device) forward in (`fixtime`, `id`) order in 50k chunks, continuously over devices with `km_devices.h3_enabled` (one in-flight chunk per device, a device is resubmitted as soon as its chunk returns); the cursor is per (server, device) so one device's backfill never strands another behind a global high-water mark. Each chunk transactionally aggregates, upserts `km_h3_agg`, maintains the coarse rollups `km_h3_agg_all` / `km_h3_agg_by_dir` incrementally, and advances the cursor, this replaced the former pg_cron materialized-view model, so new cells appear within one chunk instead of a refresh cycle.
 
@@ -412,11 +413,16 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 
 ### Track import
 
-Admin only. Files are read in the browser; only fixes are sent ([Track import](design/track-import.md)).
+Admin only. The webservice stores files; the loader parses them and writes `km_positions` ([Track import](design/track-import.md)).
 
-- `POST /api/devices/import` `{name, key}`: a new device (`source='import'`), or the unfinished one of the same `key` (16 hex digits over the fixes) with `resumed: true`.
-- `POST /api/devices/import/[id]` `{key, fixes}`: at most 4000 rows `[epoch ms, lat, lon, speed kn, course, altitude m, accuracy m, speedDerived 0/1]`, `null` where unknown. Answers `{stored, skipped}`; repeating a batch stores nothing. 404 when the device is no import, 409 when it is finished, switched off or of another `key`.
-- `POST /api/devices/import/[id]/finish` `{key}`: no batch is taken afterwards.
+- `POST /api/devices/import` `{name}`: a new device (`source='import'`), `{serverId, deviceId}`.
+- `POST /api/devices/import/files` `{serverId, deviceId, name}`: starts a file, `{id}`.
+- `PUT /api/devices/import/files/[id]?at=<byte>`: one piece of the gzipped file.
+- `POST /api/devices/import/files/[id]` `{action}`: `finish` (the pieces become the file; `{id, duplicate}`), `go` (load a checked or taken out file), `retry` (check again), `remove` (take its positions out), `discard` (drop a file that has no positions). 409 where the status does not allow it.
+- `GET /api/devices/import/files`: metadata and status of every file.
+- `GET /api/devices/import/files/[id]/original`: the file as sent.
+
+Status: `uploading` → `stored` → `checking` → `checked` → `go` → `loading` → `loaded` → `remove` → `removing` → `removed`, `failed` from any working one.
 
 ### Share links
 
@@ -489,7 +495,7 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 
 | Table | Owner | Contents |
 |-------|-------|----------|
-| `km_positions` | loader | Raw rolling copy of Traccar positions, verbatim units (knots, naive-UTC fixtime); `is_spike` despike verdict, spikes retained for audit (`loader/schema.sql`). Second writer: the webservice `/api/osmand` route (OsmAnd-protocol push under its own `server_id`; loader despikes it as push units) ([design](design/osmand-ingest.html)) |
+| `km_positions` | loader | Raw rolling copy of Traccar positions, verbatim units (knots, naive-UTC fixtime); `is_spike` despike verdict, spikes retained for audit (`loader/schema.sql`). Second writer: the webservice `/api/osmand` route (OsmAnd-protocol push under its own `server_id`; loader despikes it as push units) ([design](design/osmand-ingest.html)). The loader also writes imported files into it, with negative ids ([design](design/track-import.html)) |
 | `km_loader_state` | loader | Per-(server, device) cursors: despiked edge, backfill front, earliest-history probe |
 | `km_pruned` | pruner | Kept rows 1:1 + `geom`, `d_log2`/`t_log2`, `skipped_points` and `skipped_idsum` (input fixes each keep represents and their ids' sum, the archive check's claim); partial GiST indexes `km_pruned_geom_d4..d15` (+ covering `_c` variants on d6/d7/d8/d10/d12), full-table GiST for the 8 m tier (`pruner/schema.sql`) |
 | `km_pruner_state` | pruner | Per-(server, device) resume cursor + carried state |
@@ -503,6 +509,7 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 | `km_tiers` | The LOD ladder (log2_m, distance_m, time_min, min_zoom): read by pruner and MVT/trip-replay zoom resolution |
 | `km_settings` | Runtime overrides (`fuposta.h3_mode`, `loader.*`, `pruner.*`); defaults live in consumer code |
 | `km_jobs` | Job queue (`pruner.rebuild`, `fuposta.rebuild`, `loader.fetch`, …), claimed with `FOR UPDATE SKIP LOCKED` |
+| `km_file_import` | Import files: the file (gzipped `bytea`, in the database backup), metadata, content summary, device, status. `km_file_import_pieces` holds an upload in progress |
 | `km_workers` | Worker liveness heartbeats (the System page reads these) |
 | `km_share_tokens` | Share links: one device `(server_id, device_id)`, viewable window, validity, soft revoke, visit count; only the sha256 is the lookup key. `server_id` NULL = a link from before the column (see [Share links](#share-links)) |
 

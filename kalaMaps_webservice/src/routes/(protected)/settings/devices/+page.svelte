@@ -23,7 +23,8 @@
 
 	let errorMsg = '';
 	let busy = false;
-	let importing = false;
+	// null: closed; a device key: opened on that device; '': opened for any.
+	let importing: string | null = null;
 
 	// Live backfill progress, polled (not server-rendered) from the same JSON API
 	// the System page uses — so the page paints instantly and the bars fill in.
@@ -187,6 +188,12 @@
 	// fixed 6 months, set server-side; no per-device length.
 	async function setCoverage(d: Dev, mode: string) {
 		await api('PUT', `/api/devices/${d.id}/coverage`, { mode, serverId: d.serverId });
+	}
+
+	async function importInto(d: Dev) {
+		importing = deviceRefKey({ serverId: d.serverId, deviceId: d.id });
+		await tick();
+		document.querySelector('.imp')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 	}
 
 	// A pending OsmAnd device that never stored data: remove its row. The server checks
@@ -408,10 +415,18 @@
 	{/if}
 
 	{#if data.isAdmin}
-		{#if importing}
-			<TrackImport onimported={() => invalidateAll()} onclose={() => (importing = false)} />
+		{#if importing !== null}
+			{#key importing}
+				<TrackImport
+					devices={data.devices}
+					serverNames={data.serverNames}
+					preset={importing || null}
+					onchange={() => invalidateAll()}
+					onclose={() => (importing = null)}
+				/>
+			{/key}
 		{:else}
-			<button type="button" class="btn btn-ghost import-open" on:click={() => (importing = true)}>
+			<button type="button" class="btn btn-ghost import-open" on:click={() => (importing = '')}>
 				<span class="material-icons">upload_file</span>Import tracks
 			</button>
 		{/if}
@@ -561,6 +576,13 @@
 											title="Edit name and identifier"
 											aria-label={`Edit ${d.name}`}
 											on:click={() => editPhone(d)}><span class="material-icons">edit</span></button
+										>{/if}{#if data.isAdmin}<button
+											type="button"
+											class="dev-load dev-edit"
+											title="Import tracks into this device"
+											aria-label={`Import tracks into ${d.name}`}
+											on:click={() => importInto(d)}
+											><span class="material-icons">upload_file</span></button
 										>{/if}{#if data.isAdmin && d.dismissable}<button
 											type="button"
 											class="dev-dismiss"

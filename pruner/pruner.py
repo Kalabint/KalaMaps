@@ -1306,11 +1306,107 @@ def loader_sweeping_archive(km, server_id, device):
     return catching_up and newest is not None and newest >= cursor
 
 
+def _first_bead_after(km, server_id, device, after):
+    """The first bead (fixtime, id) past the epoch `after`, or None."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT fixtime, id FROM km_pruned WHERE server_id = %s AND deviceid = %s "
+            "AND fixtime > %s ORDER BY fixtime, id LIMIT 1",
+            (server_id, device, _ts(after)),
+        )
+        row = cur.fetchone()
+    km.commit()
+    return (row[0], row[1]) if row else None
+
+
+def _span_reaped(km, server_id, device, start, end):
+    """Whether a bead in [start, end] (None: unbounded) that no import brought has lost its
+    input row. Re-pruning such a span would replace archive rows nothing can rebuild."""
+    with km.cursor() as cur:
+        cur.execute(
+            f"""SELECT EXISTS (SELECT 1 FROM km_pruned b
+                 WHERE b.server_id = %s AND b.deviceid = %s
+                   AND b.fixtime >= coalesce(%s, '-infinity'::timestamp)
+                   AND b.fixtime <= coalesce(%s, 'infinity'::timestamp)
+                   AND coalesce(b.attributes, '') NOT LIKE '%%"import"%%'
+                   AND NOT EXISTS (SELECT 1 FROM {SRC_TABLE} p WHERE p.server_id = b.server_id
+                         AND p.deviceid = b.deviceid AND p.id = b.id))""",
+            (server_id, device, start and start[0], end and end[0]),
+        )
+        found = cur.fetchone()[0]
+    km.commit()
+    return found
+
+
+def reprune_span(km, server_id, device, tiers, frm, to, now_ts):
+    """Re-prune the archive between the beads around [frm, to] (epochs) from the input rows:
+    what an import added there is archived, what a taken out import left there is dropped.
+    The bounding beads stay; repair_gap does the work. Returns the beads written, or None
+    when part of the span has only its archive left."""
+    start = _last_bead_before(km, server_id, device, frm)
+    end = _first_bead_after(km, server_id, device, to)
+    if _span_reaped(km, server_id, device, start, end):
+        return None
+    with km.cursor() as cur:
+        cur.execute(
+            f"SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM {SRC_TABLE} "
+            "WHERE server_id = %s AND deviceid = %s AND is_spike = false",
+            (server_id, device),
+        )
+        first = cur.fetchone()[0]
+        cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM km_pruned WHERE server_id = %s AND deviceid = %s)",
+            (server_id, device),
+        )
+        archived = cur.fetchone()[0]
+    km.commit()
+    if not archived:
+        return 0  # no archive yet: the incremental run and the archive check start it
+    if end is not None:
+        if start is None and (first is None or float(first) >= _epoch(end[0])):
+            # no rows left before the closing bead: only beads to drop
+            n, _max_id, _ = prune_band(
+                km, server_id, device, None, _epoch(end[0]), tiers, close_next=end
+            )
+            km.commit()
+            return n
+        return repair_gap(km, server_id, device, tiers, start, end, float("inf"))[0]
+    despiked = loader_despiked(km, server_id, device)
+    if despiked is None:
+        return 0
+    _, state = load_state(km, server_id, device)
+    ceiling = max(commit_ceiling(despiked, state, now_ts)[0], to + 1)
+    after, kept = start, 0
+    lo = _epoch(start[0]) if start else min(frm, frm if first is None else float(first))
+    while lo < ceiling:
+        step_end = min(ceiling, lo + BACKFILL_DAYS * 86400)
+        n, _max_id, _ = prune_band(km, server_id, device, lo, step_end, tiers, after=after)
+        km.commit()
+        kept += n
+        if n:
+            after = _last_bead_before(km, server_id, device, step_end)
+            lo = _epoch(after[0]) if _epoch(after[0]) > lo else step_end
+        else:
+            lo = step_end
+        _tick()
+    return kept
+
+
 def run_reprune(km, job_id, params, tiers, now_ts):
-    """pruner.reprune {server_id, device_id, from, to}: the loader's request to re-prune a
-    span it recovered. verify_archive finds such rows by itself now (a gap holding more rows
-    than its bead claims), so a queued job just completes."""
-    return "done", {"kept": 0, "note": "repaired by verify_archive"}
+    """pruner.reprune {server_id, device_id, from, to, import}: re-prune a span an import
+    added to or was taken out of (reprune_span). Without `import` the job is a late upload's,
+    which verify_archive finds by itself, and it just completes."""
+    if not params.get("import"):
+        return "done", {"kept": 0, "note": "repaired by verify_archive"}
+    server_id, device = params["server_id"], int(params["device_id"])
+    if loader_sweeping_archive(km, server_id, device):
+        return "failed", {"error": "the loader is still loading this device"}
+    kept = reprune_span(
+        km, server_id, device, tiers, float(params["from"]), float(params["to"]), now_ts
+    )
+    if kept is None:
+        return "failed", {"error": "only the archive holds part of this span: left as it is"}
+    return "done", {"kept": kept}
 
 
 def _save_verify(km, server_id, device, values):
