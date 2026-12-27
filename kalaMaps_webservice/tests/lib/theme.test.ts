@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
-import { applyMapLook, applyTheme, cssColour, mapDark, themeVersion } from '$lib/theme';
+import {
+	applyMapLook,
+	applyTheme,
+	cssColour,
+	holdDarkMap,
+	mapDark,
+	themeVersion
+} from '$lib/theme';
 
 /** A prefers-color-scheme: dark query the test can flip. */
 function fakeSystem(dark: boolean) {
@@ -99,6 +106,23 @@ describe('mapDark', () => {
 		expect(dark).toBe(false);
 		stop();
 		expect(system.listeners.size).toBe(0);
+	});
+
+	it('is held dark while anything holds it, then follows the preference again', async () => {
+		fakeSystem(false);
+		applyMapLook('bright');
+		await observed();
+		let dark: boolean | null = null;
+		const stop = mapDark.subscribe((d) => (dark = d));
+		const first = holdDarkMap();
+		const second = holdDarkMap();
+		expect(dark).toBe(true);
+		first();
+		first(); // released once, however often it is called
+		expect(dark).toBe(true);
+		second();
+		expect(dark).toBe(false);
+		stop();
 	});
 });
 
