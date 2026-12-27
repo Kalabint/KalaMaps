@@ -6,6 +6,12 @@ vi.mock('$app/navigation', () => ({ pushState: vi.fn() }));
 vi.mock('$lib/picture/basemap', () => ({ renderBasemap: vi.fn() }));
 vi.mock('$lib/picture/places', () => ({ lookupPlaces: vi.fn() }));
 vi.mock('$lib/picture/draw', () => ({ drawPicture: vi.fn(), pictureInk: vi.fn() }));
+vi.mock('$lib/picture/film', () => ({ pictureFilm: vi.fn(() => () => {}), frameCanvas: vi.fn() }));
+vi.mock('$lib/picture/record', async (actual) => ({
+	...(await actual<typeof import('$lib/picture/record')>()),
+	recordableType: vi.fn(() => null),
+	recordVideo: vi.fn()
+}));
 vi.mock('$lib/utils/tripReplayApi', async () => {
 	const { north } = await import('./fixes');
 	return { fetchDriveTrack: vi.fn(async () => ({ positions: north(30, 100) })) };
@@ -14,6 +20,7 @@ vi.mock('$lib/utils/tripReplayApi', async () => {
 import DrivePictureSheet from '$lib/components/DrivePictureSheet.svelte';
 import { loadChoices } from '$lib/picture/choices';
 import { drawPicture } from '$lib/picture/draw';
+import { recordableType, recordVideo } from '$lib/picture/record';
 import { lookupPlaces } from '$lib/picture/places';
 import { renderBasemap } from '$lib/picture/basemap';
 import { openPicture, openReviewPicture, pictureDrive } from '$lib/picture/open';
@@ -57,6 +64,8 @@ beforeEach(() => {
 	);
 	vi.mocked(lookupPlaces).mockReset().mockResolvedValue(['Zürich-Höngg', 'Bigton']);
 	vi.mocked(renderBasemap).mockReset().mockResolvedValue(document.createElement('canvas'));
+	vi.mocked(recordableType).mockReturnValue(null);
+	vi.mocked(recordVideo).mockReset();
 	vi.stubGlobal(
 		'Image',
 		class {
@@ -127,7 +136,7 @@ describe('DrivePictureSheet', () => {
 	});
 
 	it('hides start and end unless told otherwise, and remembers the choices', async () => {
-		const off = { deviceName: false, placeNames: false, coordinates: false, map: false };
+		const off = { deviceName: false, placeNames: false, coordinates: false, map: false, video: false };
 		expect(loadChoices()).toEqual({ format: 'story', ground: 'night', hideEnds: true, hideUsual: true, ...off });
 		const { getByRole } = await open();
 		await fireEvent.click(getByRole('checkbox', { name: 'Hide start and end' }));
@@ -271,6 +280,92 @@ describe('DrivePictureSheet', () => {
 		await fireEvent.click(box);
 		await fireEvent.click(box);
 		await waitFor(() => expect(renderBasemap).toHaveBeenCalledTimes(2));
+	});
+
+	const CLIP = new Blob(['video'], { type: 'video/mp4' });
+	const canRecord = () => vi.mocked(recordableType).mockReturnValue('video/mp4;codecs=avc1');
+	const signalOf = (i: number) => vi.mocked(recordVideo).mock.calls[i][3];
+
+	it('offers no video where the browser records none', async () => {
+		localStorage.setItem('km-picture', '{"video":true,"format":"sticker"}');
+		const { queryByRole, getByRole, save } = await open();
+		expect(queryByRole('button', { name: 'Video' })).toBeNull();
+		expect(getByRole('button', { name: 'Sticker' })).toHaveAttribute('aria-pressed', 'true');
+		await fireEvent.click(save);
+		expect(saved).toEqual(['kalamaps-drive-2026-11-14-sticker.png']);
+	});
+
+	it('makes the video before it can be saved, without a sticker', async () => {
+		canRecord();
+		let finish!: (b: Blob) => void;
+		vi.mocked(recordVideo).mockImplementation((_c, _p, _t, _s, progress) => {
+			progress(0.4);
+			return new Promise((r) => (finish = r));
+		});
+		localStorage.setItem('km-picture', '{"format":"sticker"}');
+		const view = await open();
+		const { getByRole, queryByRole, save, container } = view;
+		await fireEvent.click(getByRole('button', { name: 'Video' }));
+		expect(queryByRole('button', { name: 'Sticker' })).toBeNull();
+		expect(getByRole('button', { name: 'Story' })).toHaveAttribute('aria-pressed', 'true');
+		await waitFor(() => expect(getByRole('status').textContent).toBe('Making the video… 40 %'));
+		expect(save).toBeDisabled();
+		finish(CLIP);
+		await waitFor(() => expect(save).not.toBeDisabled());
+		expect(container.querySelector('video')).not.toBeNull();
+		await fireEvent.click(save);
+		expect(saved).toEqual(['kalamaps-drive-2026-11-14-story.mp4']);
+		// The sticker is still the picture's choice.
+		expect(loadChoices()).toMatchObject({ video: true, format: 'sticker' });
+		await fireEvent.click(getByRole('button', { name: 'Picture' }));
+		await waitFor(() => expect(container.querySelector('video')).toBeNull());
+		expect(getByRole('button', { name: 'Sticker' })).toHaveAttribute('aria-pressed', 'true');
+	});
+
+	it('starts anew on a changed switch and ends with the sheet', async () => {
+		canRecord();
+		vi.mocked(recordVideo).mockReturnValue(new Promise(() => {}));
+		localStorage.setItem('km-picture', '{"video":true}');
+		vi.spyOn(history, 'back').mockImplementation(() => {});
+		const view = render(DrivePictureSheet);
+		openPicture(DRIVE);
+		await waitFor(() => expect(recordVideo).toHaveBeenCalledTimes(1));
+		await fireEvent.click(view.getByRole('checkbox', { name: 'Hide start and end' }));
+		await waitFor(() => expect(recordVideo).toHaveBeenCalledTimes(2));
+		expect(signalOf(0).aborted).toBe(true);
+		expect(signalOf(1).aborted).toBe(false);
+		await fireEvent.click(view.getByRole('button', { name: 'Close' }));
+		await waitFor(() => expect(signalOf(1).aborted).toBe(true));
+	});
+
+	it('starts over after the page was in the background, and says so', async () => {
+		canRecord();
+		vi.mocked(recordVideo).mockReturnValue(new Promise(() => {}));
+		localStorage.setItem('km-picture', '{"video":true}');
+		const view = render(DrivePictureSheet);
+		openPicture(DRIVE);
+		await waitFor(() => expect(recordVideo).toHaveBeenCalledTimes(1));
+		const state = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+		await fireEvent(document, new Event('visibilitychange'));
+		await waitFor(() => expect(signalOf(0).aborted).toBe(true));
+		expect(recordVideo).toHaveBeenCalledTimes(1);
+		state.mockReturnValue('visible');
+		await fireEvent(document, new Event('visibilitychange'));
+		await waitFor(() => expect(recordVideo).toHaveBeenCalledTimes(2));
+		expect(view.getByRole('status').textContent).toContain('Started over');
+	});
+
+	it('gives up after three recordings with a hole in them', async () => {
+		canRecord();
+		vi.mocked(recordVideo).mockResolvedValue(null);
+		localStorage.setItem('km-picture', '{"video":true}');
+		const view = render(DrivePictureSheet);
+		openPicture(DRIVE);
+		await waitFor(() =>
+			expect(view.getByRole('status').textContent).toBe('The video could not be made.')
+		);
+		expect(recordVideo).toHaveBeenCalledTimes(3);
+		expect(view.getByRole('button', { name: /Save/ })).toBeDisabled();
 	});
 
 	it('closes on the back button without going back again', async () => {

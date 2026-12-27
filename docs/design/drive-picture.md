@@ -6,7 +6,7 @@ nav_order: 15
 
 # Drive picture
 
-The Picture button beside a drive's links (`TripLinks`) makes an image of that drive to send. Code: `src/lib/picture/` (`track.ts` breaks, trim, thinning; `model.ts` layout; `draw.ts` canvas; `basemap.ts` the map) and `DrivePictureSheet.svelte`.
+The Picture button beside a drive's links (`TripLinks`) makes an image or a short video of that drive to send. Code: `src/lib/picture/` (`track.ts` breaks, trim, thinning; `model.ts` layout; `draw.ts` canvas; `basemap.ts` the map; `timeline.ts`, `film.ts`, `record.ts` the video) and `DrivePictureSheet.svelte`.
 
 ## Decisions
 
@@ -25,3 +25,13 @@ The Picture button beside a drive's links (`TripLinks`) makes an image of that d
 - **"© OpenStreetMap · © OpenMapTiles · OpenFreeMap" is on every picture with a map**, as the licences ask. No map to be had (no answer, a missing tile, no WebGL, 20 s): the plain ground, and the sheet says so.
 - **Grounds are the user's choice**, not the app's mode: `--km-pic-*` in `theme.css`.
 - **Speeds are averaged for drawing:** the line's colour over a line width, the ribbon over 4 px of way; raw fixes bead the line and turn a long day of stopping into a barcode. Stops (2 min or more) get a dot and a notch only when there are at most eight. The top speed figure is the server's, unaveraged.
+
+## Video
+
+- **The picture moving, not a second design:** same model, layouts and switches; the last 2 of its 12 s are the picture. Drives only. No sticker: a video cannot be transparent on every phone.
+- **Time is the time driven**, over 10 s: a stand or silence (under 3 km/h over the ground between fixes) lasts at most 0.35 s, all of them together 2.5 s, and none opens or closes the video.
+- **The distance counts to the picture's own figure** by the share of the drawn line reached, so hidden ends add nothing to it. The other figures stand from the start.
+- **Recorded by `MediaRecorder` from the canvas**, in real time: MP4 (H.264) where the browser records it, else WebM; neither, no choice shown. WebCodecs would be faster but needs a container writer, a package.
+- **720 px across.** With the CPU slowed fourfold in a desktop Chrome, 1080 recorded about 13 frames a second, 720 24 to 27.
+- **No video with a hole:** a page sent to the background or a wait over 1 s between frames discards the recording, which starts over.
+- **The file carries no name or place** in its metadata; the browser writes a recording time.

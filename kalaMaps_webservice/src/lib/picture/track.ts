@@ -127,6 +127,12 @@ export function hideEnds(runs: readonly WayPoint[][]): WayPoint[][] {
 	return slice(runs, first + cut, total - cut);
 }
 
+/** The runs a picture or video shows, with the ends cut when hidden. */
+export function drawnRuns(points: readonly PicturePoint[], hidden: boolean): WayPoint[][] {
+	const runs = splitRuns(points);
+	return hidden ? hideEnds(runs) : runs;
+}
+
 /**
  * Keeps about one point per `step` of the plane (`x`, `y`) and, within each
  * step, the slowest, the fastest and the farthest off, so a stop, the top speed

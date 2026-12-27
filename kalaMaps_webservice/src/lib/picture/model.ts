@@ -6,7 +6,7 @@ import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
 import { fmtKm } from '$lib/utils/pulseCurves';
 import { dayAfter, daysBetween, periodTitle, parseReviewPeriod, weekday } from '$lib/shared/review';
 import type { ReviewData } from '$lib/shared/review';
-import { hideEnds, pictureEnds, splitRuns, thin, type PicturePoint, type WayPoint } from './track';
+import { drawnRuns, pictureEnds, thin, type PicturePoint, type WayPoint } from './track';
 import { cellFor, countWays, type Bounds, type Way } from './reviewTrack';
 
 export type PictureFormat = 'story' | 'square' | 'sticker';
@@ -25,6 +25,8 @@ export interface PictureChoices {
 	hideUsual: boolean;
 	/** The map behind the line; a sticker is transparent and has none. */
 	map: boolean;
+	/** A drive as a video in place of the still picture. */
+	video: boolean;
 }
 
 /** The map's pixels to one of its own units: labels and roads at twice their screen size. */
@@ -91,6 +93,8 @@ export interface Dot {
 
 export interface LinePoint extends Dot {
 	kmh: number;
+	/** Metres driven up to here: how far a video's line has grown. */
+	way?: number;
 }
 
 export interface Ribbon extends Box {
@@ -109,7 +113,7 @@ export interface PictureModel {
 	runs: LinePoint[][];
 	start: Dot | null;
 	end: Dot | null;
-	stops: Dot[];
+	stops: (Dot & { way?: number })[];
 	ribbon: Ribbon | null;
 	/** Date, time and the lines the switches add. */
 	captions: Caption[];
@@ -540,8 +544,7 @@ export function buildPicture(
 	choices: PictureChoices,
 	names: PictureNames = {}
 ): PictureModel {
-	let runs = splitRuns(points);
-	if (choices.hideEnds) runs = hideEnds(runs);
+	const runs = drawnRuns(points, choices.hideEnds);
 	const plane = project(runs);
 	const values = figuresOf(stats);
 	const when = new Date(from);
@@ -578,7 +581,7 @@ export function buildPicture(
 	};
 	const fitted = runs.length ? fit(plane, inner) : null;
 	const at = fitted?.at ?? ((p: Dot) => p);
-	const full = plane.runs.map((run) => run.map((p) => ({ ...at(p), kmh: p.speed })));
+	const full = plane.runs.map((run) => run.map((p) => ({ ...at(p), kmh: p.speed, way: p.way })));
 	// Up to four kept per step, so a step of 2 px holds it to two per pixel.
 	const thinned = full.map((run) => thin(run, 2));
 	let length = 0;
@@ -604,7 +607,7 @@ export function buildPicture(
 		runs: drawn,
 		start: first ? { x: first.x, y: first.y } : null,
 		end: lastRun ? { x: lastRun[lastRun.length - 1].x, y: lastRun[lastRun.length - 1].y } : null,
-		stops: stops.map(at),
+		stops: stops.map((s) => ({ ...at(s), way: s.way })),
 		ribbon: layout.ribbon && ribbonOf(runs, stops, layout.ribbon),
 		captions: layout.captions,
 		figures: values.map((v, i) => ({ ...v, ...layout.figures[i], hero: i === 0 })),

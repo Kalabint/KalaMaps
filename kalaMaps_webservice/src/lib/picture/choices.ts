@@ -7,6 +7,10 @@ export const FORMATS: [PictureFormat, string][] = [
 	['square', 'Square'],
 	['sticker', 'Sticker']
 ];
+export const KINDS: [boolean, string][] = [
+	[false, 'Picture'],
+	[true, 'Video']
+];
 export const GROUNDS: [PictureGround, string][] = [
 	['night', 'Night'],
 	['day', 'Day']
@@ -44,7 +48,8 @@ export function loadChoices(): PictureChoices {
 		placeNames: kept.placeNames === true,
 		coordinates: kept.coordinates === true,
 		hideUsual: kept.hideUsual !== false,
-		map: kept.map === true
+		map: kept.map === true,
+		video: kept.video === true
 	};
 }
 
