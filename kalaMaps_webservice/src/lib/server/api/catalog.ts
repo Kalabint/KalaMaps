@@ -179,6 +179,23 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	},
 	{
 		method: 'GET',
+		route: '/(protected)/api/drives/stats',
+		summary: 'Totals of one drive at full detail, at most 72 h; stats null under two fixes',
+		query: [DEVICE, FROM, TO],
+		answer: {
+			stats: {
+				points: 'Stored fixes in the window',
+				distanceKm: 'km',
+				durationS: 'Seconds from the first fix to the last',
+				movingS: 'Seconds',
+				maxKmh: 'km/h',
+				avgKmh: 'km/h over the duration',
+				avgMovingKmh: 'km/h over the moving time'
+			}
+		}
+	},
+	{
+		method: 'GET',
 		route: '/(protected)/api/drives/timeline',
 		summary: 'Every local day with activity in the device history',
 		query: [DEVICE, TZ],
