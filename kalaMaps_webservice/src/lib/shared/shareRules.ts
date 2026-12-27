@@ -2,14 +2,7 @@
 // it, the maker's switches and the window that is visible. Read by the web app and
 // by the raw-node WS relay, so dependency-free like the other relay modules.
 
-import {
-	AROUND_SHARE,
-	metresBetween,
-	splitRuns,
-	TRIM_M,
-	trimLength,
-	type PicturePoint
-} from '../picture/track.js';
+import { metresBetween } from '../picture/track.js';
 
 // Account `u` holds link `t`'s device: every one for an administrator.
 const HOLDS = `(u.is_admin OR (
@@ -60,34 +53,18 @@ export function isLiveWindow(viewTo: Date | null, now: number = Date.now()): boo
 	return viewTo === null || viewTo.getTime() > now;
 }
 
-/** Fixes read from each end of a window; a way longer than this is cut by TRIM_M. */
-const END_ROWS = 20000;
-/** Fixes read past an end of a window, to find the last one worth believing. */
-const BEYOND_ROWS = 1000;
-
-// $1 server, $2 device; `range` takes the further parameters. The pruned track and,
-// past its front, the raw fixes: what the track endpoint serves.
-const fixSql = (range: string, dir: 'ASC' | 'DESC', rows: number) => `
-	SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS ts, lat, lng, speed, accuracy
-	FROM (
-		(SELECT fixtime, ST_Y(geom)::float8 AS lat, ST_X(geom)::float8 AS lng,
-		        COALESCE(speed, 0)::float8 * 1.852 AS speed, accuracy::float8 AS accuracy
-		   FROM km_pruned
-		  WHERE server_id = $1 AND deviceid = $2 AND ${range}
-		    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
-		  ORDER BY fixtime ${dir} LIMIT ${rows})
-		UNION ALL
-		(SELECT fixtime, lat::float8, lon::float8, COALESCE(speed, 0)::float8 * 1.852, accuracy::float8
-		   FROM km_positions
-		  WHERE server_id = $1 AND deviceid = $2 AND ${range}
-		    AND fixtime > COALESCE((SELECT max(fixtime) FROM km_pruned
-		                             WHERE server_id = $1 AND deviceid = $2), '-infinity')
-		    AND NOT (lat = 0 AND lon = 0) AND is_spike IS NOT TRUE
-		  ORDER BY fixtime ${dir} LIMIT ${rows})
-	) s
-	ORDER BY fixtime ${dir} LIMIT ${rows}`;
-
-const WINDOW = 'fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz';
+/** Of a hidden end at least this much is hidden on every side, metres. */
+export const HIDDEN_M = 150;
+/** The side of a square of the fixed grid that areas are centred on, metres. */
+const GRID_M = 200;
+/** Half a square's diagonal more, so that any spot in the square keeps HIDDEN_M. */
+const AREA_M = Math.ceil(GRID_M * Math.SQRT1_2 + HIDDEN_M);
+/** What a receiver that wakes up may be wrong for, when nothing before it says where it was. */
+const SETTLE_MS = 120_000;
+/** Far more than a device sends in that time. */
+const SETTLE_ROWS = 5000;
+/** The rows, nearest first, among which a sharp fix without spikes is sought: never the history. */
+const BELIEVED_ROWS = 1000;
 
 export type ShareQuery = (
 	sql: string,
@@ -125,63 +102,92 @@ export const circleParams = (around: readonly Circle[]) => [
 	around.map((c) => c.m)
 ];
 
+/**
+ * The area a spot hides: the circle round the middle of the grid square that holds
+ * it. Who reconstructs the circle learns the square and no more. The grid is fixed:
+ * an offset of its own per link could be averaged out over several links.
+ */
+export function areaOf({ lat, lng }: { lat: number; lng: number }): Circle {
+	const rad = Math.PI / 180;
+	const dLat = GRID_M / (6_371_000 * rad);
+	const midLat = (Math.floor(lat / dLat) + 0.5) * dLat;
+	const dLng = dLat / Math.max(Math.cos(midLat * rad), 1e-6);
+	const midLng = (Math.floor(lng / dLng) + 0.5) * dLng;
+	return { lat: midLat, lng: ((midLng + 540) % 360) - 180, m: AREA_M };
+}
+
 export interface VisibleWindow {
-	/** null = nothing is visible: the drive has not got far enough from its start. */
+	/** The first and last fix outside all areas; null = nothing is visible. */
 	from: Date | null;
 	to: Date | null;
-	/** The positions cut off, for leaving out the places that hold one. */
-	hidden: { lat: number; lng: number }[];
-	/** Around the hidden ends: nothing in here is sent, whenever it was recorded. */
+	/** The hidden areas: nothing in here is sent, whenever it was recorded. */
 	around: Circle[];
+	/** Where the hidden ends are, for leaving out the places there. Never sent. */
+	spots: { lat: number; lng: number }[];
 }
 
-type Fix = PicturePoint & { accuracy?: number | null };
-
-/** A fix rougher than `m` decides nothing. No figure, or 0, is unknown and counts. */
-const sure = (p: Fix, m: number) => !p.accuracy || p.accuracy <= m;
-
-/** The believed fixes of `points` with their way; `points` may run either direction. */
-function wayFrom(points: Fix[], m: number) {
-	const believed = points.filter((p) => sure(p, m));
-	const forward = believed.length < 2 || believed[0].ts <= believed[believed.length - 1].ts;
-	const way = splitRuns(forward ? believed : [...believed].reverse()).flat();
-	return { believed, outward: forward ? way : way.reverse() };
-}
+const WINDOW = 'fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz';
+const TS = '(extract(epoch FROM fixtime) * 1000)::float8 AS ts';
+const RAW_GEOM = 'ST_SetSRID(ST_MakePoint(lon, lat), 4326)';
+/** No figure, or 0, is unknown and counts. */
+const SHARP = `(accuracy IS NULL OR accuracy <= ${HIDDEN_M})`;
 
 /**
- * The circles of one end of a window, whose fixes `points` start at it. The device
- * stands there before and after, so the fix beyond the window is an end as well: a
- * bad first fix must not leave the real spot open.
+ * The fixes of either table next to one end of `range` ($1 server, $2 device).
+ * `believed`: without spikes and rough fixes.
  */
-function endCircles(points: Fix[], beyond: Fix[], m: number): Circle[] {
-	const { believed, outward } = wayFrom(points, m);
-	const ends = [beyond.find((p) => sure(p, m)), believed[0], outward[0]];
-	// Mostly the same spot twice.
-	const spots = new Map(ends.filter((p) => p !== undefined).map((p) => [`${p.lat},${p.lng}`, p]));
-	return [...spots.values()].map(({ lat, lng }) => ({ lat, lng, m }));
-}
+const spotSql = (range: string, dir: 'ASC' | 'DESC', believed: boolean, rows = 1) => {
+	const next = (columns: string, table: string, real: string, sharp: string) => {
+		const where = `${table} WHERE server_id = $1 AND deviceid = $2 AND ${range} AND ${real}`;
+		const order = `ORDER BY fixtime ${dir}`;
+		const from = believed
+			? `(SELECT * FROM ${where} ${order} LIMIT ${BELIEVED_ROWS}) n WHERE ${sharp}`
+			: where;
+		return `(SELECT ${TS}, ${columns} FROM ${from} ${order} LIMIT ${rows})`;
+	};
+	return `
+	SELECT ts, lat, lng FROM (
+		${next(
+			'ST_Y(geom)::float8 AS lat, ST_X(geom)::float8 AS lng',
+			'km_pruned',
+			'NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)',
+			SHARP
+		)}
+		UNION ALL
+		${next(
+			'lat::float8, lon::float8 AS lng',
+			'km_positions',
+			'NOT (lat = 0 AND lon = 0)',
+			`is_spike IS NOT TRUE AND ${SHARP}`
+		)}
+	) s
+	ORDER BY ts ${dir} LIMIT ${rows}`;
+};
 
 /**
- * The first fix, in `points` order, that is `cut` metres of way from the end they
- * start at, AROUND_SHARE of that as the crow flies (a standing tracker's scatter
- * adds up to way but goes nowhere) and outside the end's circles. -1 when none is.
+ * The first or last fix of the window ($3, $4) outside the areas ($5 to $7), of what
+ * the track endpoint serves: the pruned track and, past its front, the raw fixes.
  */
-function firstOutside(points: Fix[], cut: number, around: Circle[]): number {
-	const { outward } = wayFrom(points, cut * AROUND_SHARE);
-	if (!outward.length) return -1;
-	const end = outward[0];
-	const p = outward.find(
-		(q) =>
-			Math.abs(q.way - end.way) >= cut &&
-			metresBetween(end, q) >= cut * AROUND_SHARE &&
-			!inCircles(q, around)
-	);
-	return p ? points.findIndex((q) => q.ts === p.ts) : -1;
-}
+const outsideSql = (dir: 'ASC' | 'DESC') => `
+	SELECT ts FROM (
+		(SELECT ${TS} FROM km_pruned
+		  WHERE server_id = $1 AND deviceid = $2 AND ${WINDOW}
+		    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0) AND NOT ${inCirclesSql('geom', 5)}
+		  ORDER BY fixtime ${dir} LIMIT 1)
+		UNION ALL
+		(SELECT ${TS} FROM km_positions
+		  WHERE server_id = $1 AND deviceid = $2 AND ${WINDOW}
+		    AND fixtime > COALESCE((SELECT max(fixtime) FROM km_pruned
+		                             WHERE server_id = $1 AND deviceid = $2), '-infinity')
+		    AND NOT (lat = 0 AND lon = 0) AND is_spike IS NOT TRUE
+		    AND NOT ${inCirclesSql(RAW_GEOM, 5)}
+		  ORDER BY fixtime ${dir} LIMIT 1)
+	) s
+	ORDER BY ts ${dir} LIMIT 1`;
 
 /**
  * The part of [from, to] a link with start and end hidden shows. A live window has
- * no end yet, so only its start is cut.
+ * no end yet, so only its start is hidden.
  */
 export async function visibleWindow(
 	query: ShareQuery,
@@ -191,36 +197,58 @@ export async function visibleWindow(
 	to: Date,
 	live: boolean
 ): Promise<VisibleWindow> {
-	const read = async (range: string, at: Date[], dir: 'ASC' | 'DESC', rows = END_ROWS) =>
-		(await query(fixSql(range, dir, rows), [serverId, deviceId, ...at.map((d) => d.toISOString())]))
-			.rows as unknown as Fix[];
+	const read = async (sql: string, ...more: unknown[]) =>
+		(await query(sql, [serverId, deviceId, ...more])).rows as unknown as {
+			ts: number;
+			lat: number;
+			lng: number;
+		}[];
+	/** As recorded, and once more without spikes and rough fixes. */
+	const beside = async (range: string, at: Date[], dir: 'ASC' | 'DESC') => {
+		const times = at.map((d) => d.toISOString());
+		return [
+			...(await read(spotSql(range, dir, false), ...times)),
+			...(await read(spotSql(range, dir, true), ...times))
+		];
+	};
 
-	const head = await read(WINDOW, [from, to], 'ASC');
-	// The whole window in one read: a short drive loses a fifth of its way at most.
-	const whole = head.length < END_ROWS;
-	const runs = whole ? wayFrom(head, TRIM_M * AROUND_SHARE).outward : [];
-	const total = runs.length ? runs[runs.length - 1].way - runs[0].way : 0;
-	const cut = !live && whole ? trimLength(total) : TRIM_M;
-	const nothing = { from: null, to: null, hidden: head, around: [] };
-	if (!(cut > 0)) return nothing;
+	const before = await beside('fixtime < $3::timestamptz', [from], 'DESC');
+	const first = await beside(WINDOW, [from, to], 'ASC');
+	const spots = [...before, ...first];
+	let since = from;
+	const firstAreas = first.map(areaOf);
+	// Nothing says where the device was when its first fixes came in (tracker off, no
+	// history): every one of its first two minutes may be the spot. Counted from the
+	// first fix, which a silent tracker sends long after the window began.
+	if (first.length && !(before.length && before.every((p) => inCircles(p, firstAreas)))) {
+		const woke = first[0].ts;
+		spots.push(
+			...(await read(
+				spotSql(WINDOW, 'ASC', false, SETTLE_ROWS),
+				new Date(woke).toISOString(),
+				new Date(woke + SETTLE_MS).toISOString()
+			))
+		);
+		// Each of them lies in its own area; and until they are over, not all are known.
+		since = new Date(woke + SETTLE_MS + 1);
+	}
+	if (!live) {
+		spots.push(...(await beside(WINDOW, [from, to], 'DESC')));
+		spots.push(...(await beside('fixtime > $3::timestamptz', [to], 'ASC')));
+	}
 
-	const m = cut * AROUND_SHARE;
-	const before = await read('fixtime < $3::timestamptz', [from], 'DESC', BEYOND_ROWS);
-	const start = endCircles(head, before, m);
-	const first = firstOutside(head, cut, start);
-	if (first < 0) return nothing;
-	const visibleFrom = new Date(head[first].ts);
-	if (live) return { from: visibleFrom, to: null, hidden: head.slice(0, first), around: start };
-
-	const tail = whole ? [...head].reverse() : await read(WINDOW, [from, to], 'DESC');
-	const after = await read('fixtime > $3::timestamptz', [to], 'ASC', BEYOND_ROWS);
-	const finish = endCircles(tail, after, m);
-	const last = firstOutside(tail, cut, finish);
-	if (last < 0 || tail[last].ts < head[first].ts) return nothing;
+	const around = [...new Map(spots.map(areaOf).map((c) => [`${c.lat},${c.lng}`, c])).values()];
+	const outside = async (dir: 'ASC' | 'DESC') =>
+		(
+			await read(outsideSql(dir), since.toISOString(), to.toISOString(), ...circleParams(around))
+		)[0];
+	const shown = first.length ? await outside('ASC') : undefined;
+	if (!shown) return { from: null, to: null, around, spots };
+	const last = live ? undefined : await outside('DESC');
 	return {
-		from: visibleFrom,
-		to: new Date(tail[last].ts),
-		hidden: [...head.slice(0, first), ...tail.slice(0, last)],
-		around: [...start, ...finish]
+		from: new Date(shown.ts),
+		to: last ? new Date(last.ts) : null,
+		around,
+		spots
 	};
 }

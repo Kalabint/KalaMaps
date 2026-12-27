@@ -2,7 +2,12 @@ import { error, json, type RequestEvent } from '@sveltejs/kit';
 import { audit } from '$lib/server/security/audit';
 import { requireDeviceAccess, requireDeviceParam } from '$lib/server/security/permissions';
 import { listOwnShares, shareBase } from '$lib/server/security/shareToken';
-import { makeShare, parseShareRequest, runningDriveStart } from '$lib/server/shareMake';
+import {
+	makeShare,
+	NOTHING_VISIBLE,
+	parseShareRequest,
+	runningDriveStart
+} from '$lib/server/shareMake';
 
 /**
  * GET /api/shares[?device=serverId:deviceId]: the caller's own links, of one device
@@ -26,7 +31,7 @@ export async function POST(event: RequestEvent) {
 	if (typeof body === 'string') throw error(400, body);
 	await requireDeviceAccess(event.locals, body.serverId, body.deviceId);
 	const made = await makeShare(user.id, body);
-	if (typeof made === 'string') throw error(400, made);
+	if (typeof made === 'string') throw error(made === NOTHING_VISIBLE ? 422 : 400, made);
 	await audit(user, 'share.create', `device:${body.deviceId}`, {
 		serverId: body.serverId,
 		window: body.window,

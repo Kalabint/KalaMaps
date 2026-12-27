@@ -8,7 +8,7 @@ import {
 	validateShareToken
 } from '$lib/server/security/shareToken';
 import { shareWindow } from '$lib/server/shareView';
-import { isLiveWindow } from '$lib/shared/shareRules';
+import { inCircles, isLiveWindow } from '$lib/shared/shareRules';
 import { metresBetween } from '$lib/picture/track';
 import { sessionCookieOptions } from '$lib/server/security/session';
 import { beginPasswordAttempt, passwordAttemptOk } from '$lib/server/security/rateLimiter';
@@ -41,11 +41,14 @@ async function linkPlaces(scope: ShareTokenScope): Promise<NamedPlace[]> {
 			seen.live,
 			seen.around
 		);
-		// A place holding a hidden position, or the centre of a hidden end, would give it away.
-		const secret = [...seen.hidden, ...seen.around];
-		return places.filter(
-			(p) => !secret.some((h) => metresBetween(h, { lat: p.lat, lng: p.lon }) <= p.radiusM)
-		);
+		// A place in a hidden area, or one holding a hidden end, would give it away.
+		return places.filter((p) => {
+			const middle = { lat: p.lat, lng: p.lon };
+			return (
+				!inCircles(middle, seen.around) &&
+				!seen.spots.some((s) => metresBetween(s, middle) <= p.radiusM)
+			);
+		});
 	} catch (e) {
 		logger.warn('share page: place names skipped', {
 			message: e instanceof Error ? e.message : String(e)

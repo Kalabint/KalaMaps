@@ -181,7 +181,9 @@ export async function GET(event: RequestEvent) {
 		const wantsLiveTail =
 			!bbox && (seen.live ? reachesLiveEdge(to.getTime(), Date.now()) : to.getTime() === windowTo);
 		if (wantsLiveTail) {
-			const lodLastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
+			// The tail reads after this: with nothing from the archive, from just before the
+			// window's start, so that a fix at that very instant is not left out.
+			const lodLastTs = positions.length ? positions[positions.length - 1].ts : from.getTime() - 1;
 			const tail = await queryLiveTail(serverId, scope.deviceId, lodLastTs, to);
 			positions.push(...tail);
 
@@ -199,7 +201,7 @@ export async function GET(event: RequestEvent) {
 					// LAZY: synchronous last-known window; a stale entry refreshes in the
 					// background and lands on the NEXT poll — this response never waits.
 					const raw = prefillDevice(relay, scope.deviceId);
-					const lastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
+					const lastTs = positions.length ? positions[positions.length - 1].ts : from.getTime() - 1;
 					// afterTs = lastTs already ≥ view_from, so > lastTs stays inside the
 					// share; also clamp the upper edge to the token's viewable window.
 					for (const p of projectTraccarTail(raw, lastTs)) {

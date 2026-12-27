@@ -16,19 +16,21 @@ let row: Record<string, unknown> | null;
 let known: boolean;
 let sql: string[];
 
-const kmQuery = vi.fn(async (text: string) => {
+/** The device stood at its start before the window and stands at its end after it. */
+const stood = [{ ...fixes[0], ts: T0 - 60_000 }, ...fixes, { ...fixes[40], ts: T0 + 460_000 }];
+
+const kmQuery = vi.fn(async (text: string, params: unknown[] = []) => {
 	sql.push(text);
 	const one = (r: object | null) => ({ rowCount: r ? 1 : 0, rows: r ? [r] : [] });
 	if (/SELECT 1 FROM km_share_tokens/.test(text)) return one(known ? {} : null);
 	if (/FROM km_share_tokens t/.test(text)) return one(row);
 	if (/FROM km_devices/.test(text)) return one({ name: 'Blue van' });
 	if (/FROM km_places/.test(text)) return one({ lat: 10.5, lon: 20, radiusM: 100 });
-	if (/FROM km_pruned/.test(text))
-		return { rowCount: 0, rows: /DESC/.test(text) ? [...fixes].reverse() : fixes };
+	if (/FROM km_pruned/.test(text)) return { rowCount: 0, rows: fakeShareRows(stood, text, params) };
 	return { rowCount: 1, rows: [] };
 });
 vi.mock('$lib/server/storage/kalamapsDb', () => ({
-	kmQuery: (text: string) => kmQuery(text),
+	kmQuery: (text: string, params?: unknown[]) => kmQuery(text, params),
 	getLayerConfig: vi.fn(async () => ({ levels: [] })),
 	queryLodTrack: vi.fn(async (_s, _d, from: Date, to: Date) => ({
 		positions: fixes
@@ -51,6 +53,7 @@ vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn() }));
 vi.mock('$lib/server/storage/places', () => ({ sharedPlaces: () => m.places() }));
 vi.mock('$lib/server/shareAhead', () => ({ aheadTo: () => m.ahead() }));
 
+import { fakeShareRows } from '../../lib/shared/fakeShareDb';
 import { queryLiveTail } from '$lib/server/storage/kalamapsDb';
 import { load } from '../../../src/routes/tripshare/[token]/+page.server';
 import { GET } from '../../../src/routes/tripshare/[token]/track/+server';

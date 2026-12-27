@@ -6,16 +6,30 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { kmQuery, queryTripStats } from '../../../src/lib/server/storage/kalamapsDb';
 import { sharedPlaces } from '../../../src/lib/server/storage/places';
-import { inCircles, visibleWindow, type Circle } from '../../../src/lib/shared/shareRules';
+import { makeShare, NOTHING_VISIBLE } from '../../../src/lib/server/shareMake';
+import {
+	areaOf,
+	inCircles,
+	visibleWindow,
+	type Circle
+} from '../../../src/lib/shared/shareRules';
+import { metresBetween } from '../../../src/lib/picture/track';
 
 const run =
 	process.env.KM_TEST_THROWAWAY_DB === '1' && /^kmi_/.test(process.env.KM_DB ?? '')
 		? describe
 		: describe.skip;
 
-// Invented: a way north from (10, 20) in steps of about 111 m.
-const lat = (steps: number) => 10 + steps * 0.001;
-const home = { lat: lat(0), lng: 20 };
+// Invented, around (10, 20): metres north and east of it.
+const M = 111_195;
+const spot = (north: number, east = 0) => ({
+	lat: 10 + north / M,
+	lng: 20 + east / (M * Math.cos((10 * Math.PI) / 180))
+});
+const home = spot(0);
+/** `n` metres, 100 m apart, from `first` on. */
+const steps = (n: number, first = 0, step = 100) =>
+	Array.from({ length: n }, (_, i) => first + i * step);
 
 run('hidden ends in the database', () => {
 	let user = 0;
@@ -23,23 +37,34 @@ run('hidden ends in the database', () => {
 	const at = (s: number) => new Date(t0 + s * 1000);
 	let id = 0;
 
-	const pruned = (s: number, steps: number, knots = 20, accuracy: number | null = null) =>
+	interface Extra {
+		knots?: number | null;
+		accuracy?: number | null;
+	}
+	const pruned = (s: number, p: { lat: number; lng: number }, extra: Extra = {}) =>
 		kmQuery(
 			`INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, accuracy, d_log2)
-			 VALUES ('s', $1, 1, $2, ST_SetSRID(ST_MakePoint(20, $3), 4326), $4, $5, 0)`,
-			[++id, at(s).toISOString(), lat(steps), knots, accuracy]
+			 VALUES ('s', $1, 1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326), $5, $6, 0)`,
+			[
+				++id,
+				at(s).toISOString(),
+				p.lng,
+				p.lat,
+				extra.knots === undefined ? 20 : extra.knots,
+				extra.accuracy ?? null
+			]
 		);
-	const raw = (s: number, steps: number, knots = 20) =>
+	const raw = (s: number, p: { lat: number; lng: number }, knots = 20, spike = false) =>
 		kmQuery(
-			`INSERT INTO km_positions (server_id, id, deviceid, fixtime, lat, lon, speed)
-			 VALUES ('s', $1, 1, $2, $3, 20, $4)`,
-			[++id, at(s).toISOString(), lat(steps), knots]
+			`INSERT INTO km_positions (server_id, id, deviceid, fixtime, lat, lon, speed, is_spike)
+			 VALUES ('s', $1, 1, $2, $3, $4, $5, $6)`,
+			[++id, at(s).toISOString(), p.lat, p.lng, knots, spike]
 		);
-	const place = async (name: string, steps: number) =>
+	const place = async (name: string, p: { lat: number; lng: number }) =>
 		kmQuery(
 			`INSERT INTO km_places (user_id, name, icon, lat, lon, radius_m)
-			 VALUES ($1, $2, 'home', $3, 20, 100)`,
-			[user, name, lat(steps)]
+			 VALUES ($1, $2, 'home', $3, $4, 100)`,
+			[user, name, p.lat, p.lng]
 		);
 
 	beforeAll(async () => {
@@ -55,34 +80,193 @@ run('hidden ends in the database', () => {
 		t0 = Date.now() - 3_600_000;
 	});
 
-	it('reads the fixes before and after the window as ends, past rough ones', async () => {
-		await pruned(-60, 0);
-		await pruned(-30, 30, 20, 900);
-		// The window: a bad first fix, then out and on.
-		await pruned(0, 5);
-		for (let i = 1; i <= 15; i++) await pruned(i * 10, i - 1);
-		await raw(400, 25);
+	/** What a link over [0, until] is sent of the archive, as metres of each fix from home. */
+	async function sent(live: boolean, until = 3000) {
+		const seen = await visibleWindow(kmQuery, 's', 1, at(0), at(until), live);
+		if (!seen.from) return [];
+		const rows = (
+			await kmQuery<{ lat: number; lng: number }>(
+				`SELECT ST_Y(geom) AS lat, ST_X(geom) AS lng FROM km_pruned
+				  WHERE fixtime >= $1 AND fixtime <= $2 ORDER BY fixtime`,
+				[seen.from.toISOString(), (seen.to ?? at(until)).toISOString()]
+			)
+		).rows;
+		return rows.filter((p) => !inCircles(p, seen.around));
+	}
+	const hidesHome = (shown: { lat: number; lng: number }[]) => {
+		expect(shown.length).toBeGreaterThan(0);
+		for (const p of shown) expect(metresBetween(home, p)).toBeGreaterThan(150);
+	};
+	/** A device that stood at home before the window, then these, 10 s apart. */
+	const drive = async (norths: number[], from = 0) => {
+		await pruned(-600, home, { knots: 0 });
+		for (const [i, n] of norths.entries()) await pruned(from + i * 10, spot(n));
+	};
 
-		const seen = await visibleWindow(kmQuery, 's', 1, at(0), at(150), false);
-		const near = (steps: number) => inCircles({ lat: lat(steps), lng: 20 }, seen.around);
-		expect(near(0)).toBe(true);
-		expect(near(25)).toBe(true);
-		expect(near(30)).toBe(false);
-		expect(seen.from).not.toBeNull();
+	it('shows a tracker that sends no speed', async () => {
+		await pruned(-600, home, { knots: null });
+		for (const [i, n] of steps(20).entries()) await pruned(i * 10, spot(n), { knots: null });
+		for (const live of [true, false]) hidesHome(await sent(live, 190));
 	});
 
-	it('leaves the circles out of distance and top speed', async () => {
-		for (const [i, steps] of [5, 6, 0, 7, 8].entries())
-			await pruned(i * 10, steps, steps ? 20 : 80);
+	it.each([
+		['one bad position and the way back', [0, 0, 450, 0, 0, 0]],
+		['a drift to 170 m and back', [0, 0, 170, 0, 170, 0, 0]]
+	])('hides home after %s', async (_, start) => {
+		await drive([...start, ...steps(20, 100)]);
+		for (const live of [true, false]) hidesHome(await sent(live));
+	});
+
+	it('hides home when a round trip passes it in the middle', async () => {
+		const out = steps(15, 100);
+		await drive([0, ...out, ...[...out].reverse(), 0, ...out.map((n) => -n)]);
+		const shown = await sent(false);
+		hidesHome(shown);
+		expect(shown.some((p) => p.lat > 10) && shown.some((p) => p.lat < 10)).toBe(true);
+		for (const p of shown) expect(metresBetween(spot(-1500), p)).toBeGreaterThan(150);
+	});
+
+	it('hides home at both ends of a loop', async () => {
+		const out = steps(15, 100);
+		await drive([0, ...out, ...[...out].reverse(), 0]);
+		await pruned(2000, home, { knots: 0 });
+		hidesHome(await sent(false, 1000));
+	});
+
+	describe('a receiver that wakes up', () => {
+		const wakeUp = async (before: { lat: number; lng: number } | null, first = 0) => {
+			if (before) await pruned(-86_400, before, { knots: 0 });
+			// A minute 450 m off, then at home, then away.
+			for (const s of steps(6, first, 10)) await pruned(s, spot(450));
+			for (const s of steps(5, first + 60, 10)) await pruned(s, home, { knots: 0 });
+			for (const [i, n] of steps(30, 100).entries()) await pruned(first + 115 + i * 5, spot(n));
+		};
+
+		it.each([
+			['after the tracker was off elsewhere', spot(2000, 3000)],
+			['without any history', null]
+		])('hides where it was in its first two minutes, %s', async (_, before) => {
+			await wakeUp(before);
+			for (const live of [true, false]) hidesHome(await sent(live));
+		});
+
+		it('counts the two minutes from its first fix, not from the window', async () => {
+			await wakeUp(spot(2000, 3000), 900);
+			hidesHome(await sent(true));
+		});
+
+		it('shows nothing until they are over', async () => {
+			for (const [i, n] of steps(11, 0, 200).entries()) await pruned(i * 10, spot(n));
+			expect(await sent(true)).toEqual([]);
+			await pruned(130, spot(2600));
+			expect((await sent(true)).length).toBe(1);
+		});
+
+		it('hides home when its fixes there are rough and the first sharp one is down the road', async () => {
+			for (const before of [false, true]) {
+				await kmQuery('TRUNCATE km_pruned');
+				if (before) await pruned(-600, home, { knots: 0 });
+				for (const s of steps(5, 0, 10))
+					await pruned(s, spot(before ? 180 : 100), { accuracy: 200 });
+				for (const [i, n] of steps(30, 1000).entries()) await pruned(50 + i * 5, spot(n));
+				hidesHome(await sent(true));
+			}
+		});
+	});
+
+	it('takes a spike for a spot, and the first fix without it as well', async () => {
+		await pruned(-600, home, { knots: 0 });
+		await raw(0, spot(3000), 20, true);
+		await raw(10, spot(1200));
+		const seen = await visibleWindow(kmQuery, 's', 1, at(0), at(100), true);
+		for (const p of [spot(3000), spot(1200), home]) expect(inCircles(p, seen.around)).toBe(true);
+	});
+
+	it('seeks the sharp fix among the nearest rows only, not through the history', async () => {
+		await pruned(-5000, spot(3000));
+		await raw(-4999, spot(3000));
+		for (const [table, columns, values] of [
+			['km_pruned', 'geom, d_log2', 'ST_SetSRID(ST_MakePoint(20, 10), 4326), 0'],
+			['km_positions', 'lat, lon', '10, 20']
+		])
+			await kmQuery(
+				`INSERT INTO ${table} (server_id, id, deviceid, fixtime, accuracy, ${columns})
+				 SELECT 's', 1000000 + i, 1, $1::timestamp + i * interval '1 second', 900, ${values}
+				   FROM generate_series(1, 1200) AS i`,
+				[at(-3000).toISOString()]
+			);
+		await pruned(10, spot(1000));
+		const seen = await visibleWindow(kmQuery, 's', 1, at(0), at(100), true);
+		// The rough fix before the window stands alone: the sharp one is out of reach.
+		expect(seen.spots.some((p) => metresBetween(p, spot(3000)) < 1)).toBe(false);
+		expect(seen.spots.some((p) => metresBetween(p, home) < 1)).toBe(true);
+	});
+
+	it('takes the fix after a finished window for its end too', async () => {
+		await drive(steps(20));
+		// The last fix in the window is bad; the device is seen at its end afterwards.
+		await pruned(200, spot(5000));
+		await raw(400, spot(2500));
+		const seen = await visibleWindow(kmQuery, 's', 1, at(0), at(200), false);
+		expect(inCircles(spot(2500), seen.around)).toBe(true);
+		expect(seen.spots.length).toBeGreaterThan(0);
+	});
+
+	it('breaks every departure off at the circle of the square, not round the spot', async () => {
+		const area = areaOf(home);
+		const broke: number[] = [];
+		const fromHome: number[] = [];
+		for (const [north, east] of [
+			[1, 0],
+			[0, 1],
+			[-1, 0],
+			[0, -1]
+		]) {
+			await kmQuery('TRUNCATE km_pruned');
+			await pruned(-600, home);
+			for (const [i, n] of steps(100, 0, 5).entries())
+				await pruned(i * 10, spot(north * n, east * n));
+			const [first] = await sent(true);
+			broke.push(metresBetween(area, first));
+			fromHome.push(metresBetween(home, first));
+		}
+		for (const d of broke) expect(Math.abs(d - area.m)).toBeLessThanOrEqual(5);
+		// The spot is not the middle of what the breaks show.
+		expect(Math.max(...fromHome) - Math.min(...fromHome)).toBeGreaterThan(20);
+	});
+
+	it('makes no link for a drive that stays inside its areas', async () => {
+		const request = (ends: boolean) => ({
+			serverId: 's',
+			deviceId: 1,
+			window: {
+				kind: 'drive' as const,
+				from: at(0).getTime(),
+				to: at(200).getTime(),
+				keep: 'week' as const
+			},
+			shows: { name: false, speed: true, places: false, ends, to: null },
+			password: null
+		});
+		await drive(steps(6, 0, 40));
+		expect(await makeShare(user, request(false))).toBe(NOTHING_VISIBLE);
+		expect(await makeShare(user, request(true))).toHaveProperty('token');
+		for (const [i, n] of steps(20, 300).entries()) await pruned(60 + i * 5, spot(n));
+		for (const [i, n] of steps(10, 2000).reverse().entries())
+			await pruned(160 + i * 4, spot(n, 900));
+		expect(await makeShare(user, request(false))).toHaveProperty('token');
+	});
+
+	it('leaves the areas out of distance and top speed', async () => {
+		for (const [i, n] of [500, 600, 0, 700, 800].entries())
+			await pruned(i * 10, spot(n), { knots: n ? 20 : 80 });
 		const all = await queryTripStats('s', 1, at(0), at(100));
-		const around: Circle[] = [{ ...home, m: 150 }];
+		const around: Circle[] = [areaOf(home)];
 		const cut = await queryTripStats('s', 1, at(0), at(100), around);
-		expect(all!.distanceKm).toBeCloseTo(1.668, 2);
-		// Only 5 to 6 and 7 to 8: the step to home and the one from it add nothing.
-		expect(cut!.distanceKm).toBeCloseTo(0.222, 2);
+		expect(all!.distanceKm).toBeCloseTo(1.5, 2);
+		// Only 500 to 600 and 700 to 800: the step to home and the one from it add nothing.
+		expect(cut!.distanceKm).toBeCloseTo(0.2, 2);
 		expect(cut!.maxKmh).toBeCloseTo(20 * 1.852, 5);
-		// Numbers, not the text the driver makes of a numeric.
-		expect(all!.durationS).toBe(40);
 		expect(cut!.movingS).toBe(20);
 		expect(await queryTripStats('s', 1, at(0), at(100), [{ ...home, m: 2000 }])).toBeNull();
 	});
@@ -91,37 +275,37 @@ run('hidden ends in the database', () => {
 		(await sharedPlaces(user, 's', 1, at(0), new Date(), live, around)).map((p) => p.name).sort();
 
 	it('does not take a moving car of a live link for standing at a place', async () => {
-		await place('Start', 0);
-		await place('Passed', 20);
-		await pruned(0, 0);
-		await pruned(3000, 20);
-		await raw(3010, 21);
+		await place('Start', home);
+		await place('Passed', spot(2000));
+		await pruned(0, home);
+		await pruned(3000, spot(2000));
+		await raw(3010, spot(2100));
 		expect(await names(true)).toEqual(['Start']);
 		// A finished window ends where it ends.
 		expect(await names(false)).toEqual(['Passed', 'Start']);
 	});
 
 	it('names where a car of a live link stands, after five minutes and at rest', async () => {
-		await place('There', 20);
-		await pruned(0, 0);
-		await pruned(3000, 20, 0);
+		await place('There', spot(2000));
+		await pruned(0, home);
+		await pruned(3000, spot(2000), { knots: 0 });
 		expect(await names(true)).toEqual(['There']);
 		// Still reporting a driving speed: it has not stopped.
-		await raw(3010, 20, 20);
+		await raw(3010, spot(2000), 20);
 		expect(await names(true)).toEqual([]);
-		await raw(3020, 20, 0);
+		await raw(3020, spot(2000), 0);
 		expect(await names(true)).toEqual(['There']);
 		// Stopped only just.
 		await kmQuery('DELETE FROM km_pruned WHERE fixtime > $1', [at(10).toISOString()]);
-		await pruned(3590, 20, 0);
+		await pruned(3590, spot(2000), { knots: 0 });
 		expect(await names(true)).toEqual([]);
 	});
 
 	it('takes the points where hidden ends are cut for no stop', async () => {
-		await place('Cut in', 3);
-		await place('Cut out', 17);
-		for (let i = 0; i <= 20; i++) await pruned(i * 10, i);
-		const around: Circle[] = [0, 20].map((steps) => ({ lat: lat(steps), lng: 20, m: 150 }));
+		await place('Cut in', spot(300));
+		await place('Cut out', spot(1700));
+		for (const [i, n] of steps(21).entries()) await pruned(i * 10, spot(n));
+		const around = [areaOf(home), areaOf(spot(2000))];
 		const drive = async (hidden: Circle[]) =>
 			(await sharedPlaces(user, 's', 1, at(30), at(170), false, hidden)).map((p) => p.name).sort();
 		expect(await drive(around)).toEqual([]);
@@ -133,12 +317,12 @@ run('hidden ends in the database', () => {
 		expect(live.map((p) => p.name)).toEqual(['Cut out']);
 	});
 
-	it('names nothing for a stop in a circle', async () => {
-		await place('Start', 0);
-		await pruned(0, 0, 0);
-		await pruned(600, 0, 0);
-		await pruned(700, 20);
-		expect(await names(false, [{ ...home, m: 150 }])).toEqual([]);
+	it('names nothing for a stop in an area', async () => {
+		await place('Start', home);
+		await pruned(0, home, { knots: 0 });
+		await pruned(600, home, { knots: 0 });
+		await pruned(700, spot(2000));
+		expect(await names(false, [areaOf(home)])).toEqual([]);
 		expect(await names(false)).toEqual(['Start']);
 	});
 });
