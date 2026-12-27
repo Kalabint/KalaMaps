@@ -143,7 +143,7 @@ describe('DrivePictureSheet', () => {
 			map: false,
 			video: false
 		};
-		const first = { format: 'story', ground: 'night', hideUsual: true, ...off };
+		const first = { format: 'story', ground: 'night', ...off };
 		expect(loadChoices()).toEqual(first);
 		const { getByRole, queryByRole } = await open();
 		expect(queryByRole('checkbox', { name: 'Privacy circle' })).toBeNull();
@@ -194,7 +194,10 @@ describe('DrivePictureSheet', () => {
 		await waitFor(() => expect(box()).toBeChecked());
 	});
 
-	it('names a review’s usual place by the user’s own name, hidden or not', async () => {
+	it.each([
+		['by the user’s own name', null, ['Yard', undefined], 47],
+		['not at all inside the circle', { lat: 47, lon: 8, radiusM: 500 }, [undefined, undefined], 47.05]
+	])('names a review’s usual place %s', async (_, circle, names, drawnFrom) => {
 		const place = { id: 1, name: 'Yard', icon: 'place', lat: 47, lon: 8, radiusM: 200 };
 		vi.stubGlobal(
 			'fetch',
@@ -204,7 +207,7 @@ describe('DrivePictureSheet', () => {
 			}))
 		);
 		localStorage.setItem('km-picture', '{"placeNames":true}');
-		render(DrivePictureSheet);
+		render(DrivePictureSheet, { circle });
 		const figures = { distanceM: 0, drives: 1, drivingS: 0, daysDriven: 1 };
 		openReviewPicture({
 			serverId: 'a1b2',
@@ -230,9 +233,9 @@ describe('DrivePictureSheet', () => {
 		});
 		await waitFor(() => expect(lookupPlaces).toHaveBeenCalled());
 		const [asked, , own] = vi.mocked(lookupPlaces).mock.calls[0];
-		expect(own).toEqual(['Yard', undefined]);
-		// What the map is asked about lies outside the hidden place.
-		expect(asked[0].lat).toBeGreaterThan(47.003);
+		expect(own).toEqual(names);
+		// What the map is asked about is a point of the drawn ways.
+		expect(asked[0].lat).toBe(drawnFrom);
 	});
 
 	it('says so and still saves when no place is known', async () => {

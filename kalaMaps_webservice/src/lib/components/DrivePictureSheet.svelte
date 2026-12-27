@@ -36,7 +36,6 @@
 	import {
 		MOSTLY_TRIM,
 		boundsOf,
-		hidePlaces,
 		namedSpots,
 		reachesFurther,
 		without
@@ -194,15 +193,14 @@
 	const review = $derived.by(() => {
 		const r = loaded?.review;
 		if (!r) return null;
-		const usual = choices.hideUsual ? hidePlaces(r.ways, r.review.places) : r.ways;
-		const ways = without(usual, ([lng, lat]) => inCircles({ lat, lng }, around));
+		const ways = without(r.ways, ([lng, lat]) => inCircles({ lat, lng }, around));
 		const everywhere = boundsOf(ways);
 		const mostly = boundsOf(ways, MOSTLY_TRIM);
 		const further = !!mostly && !!everywhere && reachesFurther(mostly, everywhere);
 		const bounds = r.all || !further ? everywhere : mostly;
 		return { data: r.review, ways, bounds };
 	});
-	/** The spots the own names are looked up at: nothing hidden. */
+	/** The spots the own names are looked up at: those of the whole track. */
 	function wholeSpots(l: Loaded): ReturnType<typeof namedSpots> {
 		if (!l.review) return pictureEnds(l.points);
 		const usual = l.review.review.places[0];
@@ -504,7 +502,7 @@
 				</div>
 				<div class="switches">
 					{#each subject && 'review' in subject ? REVIEW_SWITCHES : SWITCHES as [key, label] (key)}
-						<label class:wide={key === 'hideUsual'}>
+						<label>
 							<input
 								type="checkbox"
 								checked={choices[key] && !(key === 'map' && format === 'sticker')}
@@ -664,9 +662,6 @@
 		min-height: 38px;
 		font-size: 13px;
 		cursor: pointer;
-	}
-	label.wide {
-		grid-column: 1 / -1;
 	}
 	label:has(:disabled) {
 		color: var(--km-text-5);

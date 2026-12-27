@@ -1,7 +1,6 @@
 /**
  * The geometry of a review's ways, for the map on the page and for the picture:
- * how often each place was driven, where the device mostly was, and what hiding
- * the frequent places cuts off. Pure functions.
+ * how often each place was driven and where the device mostly was. Pure functions.
  */
 import type { ReviewTrack } from '$lib/shared/review';
 
@@ -68,29 +67,6 @@ export const MOSTLY_TRIM = 0.04;
 export function reachesFurther(mostly: Bounds, all: Bounds): boolean {
 	const size = (b: Bounds) => Math.max((b[1][0] - b[0][0]) * 0.7, b[1][1] - b[0][1]);
 	return size(all) > 1.3 * size(mostly);
-}
-
-/** Frequent places are cut out this wide, round a centre snapped to HIDE_GRID_M. */
-export const HIDE_M = 600;
-const HIDE_GRID_M = 400;
-
-/**
- * The centre of the hole for a place: on a coarse grid, so the hole does not
- * point at the place, and the place still lies HIDE_M - 283 m or more inside.
- */
-export function holeAt([lon, lat]: [number, number]): [number, number] {
-	const sy = HIDE_GRID_M / M_LAT;
-	const y = Math.round(lat / sy) * sy;
-	const sx = HIDE_GRID_M / mLon(y);
-	return [Math.round(lon / sx) * sx, y];
-}
-
-/** The ways without what lies in the holes over `places`; a way is split where it passes through. */
-export function hidePlaces(ways: readonly Way[], places: readonly [number, number][]): Way[] {
-	const holes = places.map(holeAt);
-	return without(ways, (p) =>
-		holes.some((h) => Math.hypot((p[0] - h[0]) * mLon(h[1]), (p[1] - h[1]) * M_LAT) < HIDE_M)
-	);
 }
 
 /** The ways without the points `hidden` picks; a way is split where it passes through. */
@@ -189,8 +165,8 @@ const apart = (a: [number, number], b: [number, number]) =>
 
 /**
  * The two spots a review's picture may name: where the device is mostly based and
- * the far end of its ways. Both are points of the drawn ways, so with the places
- * hidden the first is at the edge of the hole, never the place itself.
+ * the far end of its ways. Both are points of the drawn ways, so with the usual
+ * place in the Privacy circle the first lies outside it.
  */
 export function namedSpots(
 	ways: readonly Way[],

@@ -23,9 +23,8 @@ export const SWITCHES = [
 	['map', 'Map']
 ] as const;
 
-/** A review's picture: its own hiding switch, on at first; the others are a drive's. */
+/** A review's picture has no coordinates. */
 export const REVIEW_SWITCHES = [
-	['hideUsual', 'Hide where it starts and ends most often'],
 	['deviceName', 'Device name'],
 	['placeNames', 'Place names'],
 	['map', 'Map']
@@ -45,7 +44,6 @@ export function loadChoices(): PictureChoices {
 		deviceName: kept.deviceName === true,
 		placeNames: kept.placeNames === true,
 		coordinates: kept.coordinates === true,
-		hideUsual: kept.hideUsual !== false,
 		map: kept.map === true,
 		video: kept.video === true
 	};

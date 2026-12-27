@@ -14,7 +14,7 @@ export interface PictureReview {
 	review: ReviewData;
 	serverId: string;
 	deviceId: number;
-	/** The whole track of the period, nothing hidden yet. */
+	/** The whole track of the period. */
 	ways: Way[];
 	/** The page shows the far trips too. */
 	all: boolean;

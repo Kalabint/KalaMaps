@@ -26,8 +26,6 @@ export interface PictureChoices {
 	deviceName: boolean;
 	placeNames: boolean;
 	coordinates: boolean;
-	/** A review without what lies round the places it starts and ends most often. */
-	hideUsual: boolean;
 	/** The map behind the line; a sticker is transparent and has none. */
 	map: boolean;
 	/** A drive as a video in place of the still picture. */
@@ -626,7 +624,7 @@ export function buildPicture(
 
 export interface ReviewPicture {
 	data: ReviewData;
-	/** The ways as they are to be drawn: with the frequent places cut out when hiding. */
+	/** The ways as they are to be drawn: without what lies in the Privacy circle. */
 	ways: readonly Way[];
 	/** What the line art is fitted to. */
 	bounds: Bounds | null;
