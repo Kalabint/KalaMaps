@@ -88,8 +88,13 @@ export function holeAt([lon, lat]: [number, number]): [number, number] {
 /** The ways without what lies in the holes over `places`; a way is split where it passes through. */
 export function hidePlaces(ways: readonly Way[], places: readonly [number, number][]): Way[] {
 	const holes = places.map(holeAt);
-	const hidden = (p: [number, number]) =>
-		holes.some((h) => Math.hypot((p[0] - h[0]) * mLon(h[1]), (p[1] - h[1]) * M_LAT) < HIDE_M);
+	return without(ways, (p) =>
+		holes.some((h) => Math.hypot((p[0] - h[0]) * mLon(h[1]), (p[1] - h[1]) * M_LAT) < HIDE_M)
+	);
+}
+
+/** The ways without the points `hidden` picks; a way is split where it passes through. */
+export function without(ways: readonly Way[], hidden: (p: [number, number]) => boolean): Way[] {
 	const out: Way[] = [];
 	for (const way of ways) {
 		let run: Way = [];

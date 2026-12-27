@@ -82,8 +82,8 @@ describe('the live feed of a link to a device that sends straight here', () => {
 		for (const f of h.sent) expect(f).not.toContain('speed');
 	});
 
-	it('sends nothing from around a hidden end, the newest fix neither', async () => {
-		const h = harness('2025-01-01T10:05:00.000Z', true, [{ lat: 1.5, lng: 2.5, m: 150 }]);
+	it('sends nothing from inside the circle, the newest fix neither', async () => {
+		const h = harness('2025-01-01T10:05:00.000Z', true, [{ lat: 1.5, lon: 2.5, radiusM: 150 }]);
 		await h.feed.start();
 		await h.emit('osmand', 3, '2025-01-01T10:06:00.000Z');
 		expect(h.sent).toEqual([]);

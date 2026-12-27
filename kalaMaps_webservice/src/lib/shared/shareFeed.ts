@@ -13,7 +13,7 @@ export interface ShareView {
 	viewFromMs?: number;
 	viewToMs?: number;
 	speed: boolean;
-	/** Positions in here are not sent (hidden ends). */
+	/** Positions in here are not sent: the maker's Privacy circle. */
 	around?: Circle[];
 }
 

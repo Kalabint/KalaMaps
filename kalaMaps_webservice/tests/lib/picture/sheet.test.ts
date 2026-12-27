@@ -135,24 +135,24 @@ describe('DrivePictureSheet', () => {
 		await waitFor(() => expect(saved).toHaveLength(n));
 	});
 
-	it('hides start and end unless told otherwise, and remembers the choices', async () => {
-		const off = { deviceName: false, placeNames: false, coordinates: false, map: false, video: false };
-		expect(loadChoices()).toEqual({ format: 'story', ground: 'night', hideEnds: true, hideUsual: true, ...off });
-		const { getByRole } = await open();
-		await fireEvent.click(getByRole('checkbox', { name: 'Hide start and end' }));
+	it('remembers the choices', async () => {
+		const off = {
+			deviceName: false,
+			placeNames: false,
+			coordinates: false,
+			map: false,
+			video: false
+		};
+		const first = { format: 'story', ground: 'night', hideUsual: true, ...off };
+		expect(loadChoices()).toEqual(first);
+		const { getByRole, queryByRole } = await open();
+		expect(queryByRole('checkbox', { name: 'Privacy circle' })).toBeNull();
 		await fireEvent.click(getByRole('button', { name: 'Sticker' }));
 		await fireEvent.click(getByRole('checkbox', { name: 'Coordinates' }));
-		expect(loadChoices()).toEqual({
-			format: 'sticker',
-			ground: 'night',
-			hideEnds: false,
-			hideUsual: true,
-			...off,
-			coordinates: true
-		});
+		expect(loadChoices()).toEqual({ ...first, format: 'sticker', coordinates: true });
 		expect(getByRole('button', { name: 'Day' })).toBeDisabled();
 		localStorage.setItem('km-picture', '{"format":"poster"');
-		expect(loadChoices().hideEnds).toBe(true);
+		expect(loadChoices()).toEqual(first);
 	});
 
 	const drawn = () => vi.mocked(drawPicture).mock.calls.at(-1)![1];
@@ -167,28 +167,31 @@ describe('DrivePictureSheet', () => {
 		await waitFor(() => expect(save).not.toBeDisabled());
 		await fireEvent.click(save);
 		expect(saved).toEqual(['kalamaps-drive-2026-11-14-Van-2-Zürich-Höngg-Bigton-story.png']);
-		const hidden = vi.mocked(lookupPlaces).mock.calls[0][0];
 		// Another format is the same ends: no second look.
 		await fireEvent.click(getByRole('button', { name: 'Square' }));
 		expect(lookupPlaces).toHaveBeenCalledTimes(1);
-		await fireEvent.click(getByRole('checkbox', { name: 'Hide start and end' }));
-		await waitFor(() => expect(lookupPlaces).toHaveBeenCalledTimes(2));
-		const whole = vi.mocked(lookupPlaces).mock.calls[1][0];
-		expect(whole[0].lat).toBeLessThan(hidden[0].lat);
-		expect(whole[1].lat).toBeGreaterThan(hidden[1].lat);
 	});
 
-	it('never shows the true ends’ places once start and end are hidden', async () => {
-		localStorage.setItem('km-picture', '{"hideEnds":false,"placeNames":true}');
-		const { getByRole } = await open();
+	it('leaves the circle out until it is switched off, and has it on again next time', async () => {
+		localStorage.setItem('km-picture', '{"coordinates":true,"placeNames":true}');
+		// Around the drive's start: 30 fixes, 100 m apart.
+		const circle = { lat: 47, lon: 1, radiusM: 250 };
+		const view = render(DrivePictureSheet, { circle });
+		openPicture(DRIVE);
 		await waitFor(() => expect(said()).toContain('Bigton'));
-		vi.mocked(lookupPlaces).mockReturnValue(new Promise(() => {}));
-		vi.mocked(drawPicture).mockClear();
-		await fireEvent.click(getByRole('checkbox', { name: 'Hide start and end' }));
-		await waitFor(() => expect(drawPicture).toHaveBeenCalled());
-		expect(said()).not.toContain('Bigton');
-		expect(getByRole('button', { name: /Save/ })).toBeDisabled();
-		expect(getByRole('status').textContent).toContain('Looking up');
+		const box = () => view.getByRole('checkbox', { name: 'Privacy circle' });
+		expect(box()).toBeChecked();
+		const coords = () => said().join(' ');
+		expect(coords()).not.toContain('47.00000, ');
+		const cut = vi.mocked(lookupPlaces).mock.calls[0][0];
+		await fireEvent.click(box());
+		await waitFor(() => expect(coords()).toContain('47.00000, '));
+		await waitFor(() => expect(lookupPlaces).toHaveBeenCalledTimes(2));
+		expect(vi.mocked(lookupPlaces).mock.calls[1][0][0].lat).toBeLessThan(cut[0].lat);
+		pictureDrive.set(null);
+		await waitFor(() => expect(view.queryByRole('checkbox', { name: 'Privacy circle' })).toBeNull());
+		openPicture(DRIVE);
+		await waitFor(() => expect(box()).toBeChecked());
 	});
 
 	it('names a review’s usual place by the user’s own name, hidden or not', async () => {
@@ -330,7 +333,7 @@ describe('DrivePictureSheet', () => {
 		const view = render(DrivePictureSheet);
 		openPicture(DRIVE);
 		await waitFor(() => expect(recordVideo).toHaveBeenCalledTimes(1));
-		await fireEvent.click(view.getByRole('checkbox', { name: 'Hide start and end' }));
+		await fireEvent.click(view.getByRole('checkbox', { name: 'Coordinates' }));
 		await waitFor(() => expect(recordVideo).toHaveBeenCalledTimes(2));
 		expect(signalOf(0).aborted).toBe(true);
 		expect(signalOf(1).aborted).toBe(false);

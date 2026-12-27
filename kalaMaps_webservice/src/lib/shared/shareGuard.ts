@@ -5,10 +5,8 @@
 import { CLOSE_UNAUTHORISED, recheckSocket, type RecheckSocket } from './relayRecheck.js';
 import { subscribeShareChange } from './shareBus.js';
 import type { ShareView } from './shareFeed.js';
-import { isLiveWindow, visibleWindow, type ShareQuery, type ShareShows } from './shareRules.js';
+import type { Circle, ShareShows } from './shareRules.js';
 
-/** How often a socket looks whether the car has left a hidden start. */
-const WAIT_MS = 5000;
 const OPEN = 1;
 
 /** The link as shareTokenDevice reads it. */
@@ -19,6 +17,7 @@ export interface GuardedLink {
 	viewTo: Date | null;
 	secretHash: string | null;
 	shows: ShareShows;
+	around: Circle[];
 	endsAt: Date | null;
 }
 
@@ -29,30 +28,20 @@ export interface ShareGuardDeps {
 	unlocked(secretHash: string | null): boolean;
 	/** Whether what feeds the socket is no longer the link's device's way here. */
 	upstreamChanged(link: GuardedLink): Promise<boolean>;
-	query: ShareQuery;
 }
 
 /**
- * The cut a link's frames get now: [view_from … view_to], and with the start hidden
- * only what lies outside it. The floor also drops Traccar's last-known position
- * (pushed on subscribe) from before the window.
+ * The cut a link's frames get: [view_from … view_to] outside its maker's circle. The
+ * floor also drops Traccar's last-known position (pushed on subscribe) from before
+ * the window.
  */
-export async function shareView(link: GuardedLink, query: ShareQuery): Promise<ShareView> {
-	let from = link.viewFrom.getTime();
-	let around: ShareView['around'] = [];
-	const to = link.viewTo?.getTime();
-	if (!link.shows.ends) {
-		// A window that is over sends nothing live: a fix delivered late could lie
-		// in a hidden end.
-		const seen =
-			isLiveWindow(link.viewTo) && link.serverId
-				? await visibleWindow(query, link.serverId, link.deviceId, link.viewFrom, new Date(), true)
-				: null;
-		// Infinity: nothing passes (yet).
-		from = seen?.from?.getTime() ?? Infinity;
-		around = seen?.around ?? [];
-	}
-	return { viewFromMs: from, viewToMs: to, speed: link.shows.speed, around };
+export function shareView(link: GuardedLink): ShareView {
+	return {
+		viewFromMs: link.viewFrom.getTime(),
+		viewToMs: link.viewTo?.getTime(),
+		speed: link.shows.speed,
+		around: link.around
+	};
 }
 
 /**
@@ -93,7 +82,7 @@ export function guardShareSocket(
 		if (!now || !deps.unlocked(now.secretHash))
 			return { code: CLOSE_UNAUTHORISED, reason: 'Share link no longer valid' };
 		if (await deps.upstreamChanged(now)) return { code: 1012, reason: 'Upstream changed' };
-		Object.assign(view, await shareView(now, deps.query));
+		Object.assign(view, shareView(now));
 		checked = Math.max(checked, change);
 		setDue(now.endsAt);
 		return null;
@@ -103,14 +92,9 @@ export function guardShareSocket(
 		void check();
 	});
 	setDue(link.endsAt);
-	// Until the car has left a hidden start, look again every few seconds.
-	const waiting = setInterval(() => {
-		if (view.viewFromMs === Infinity) void check();
-	}, WAIT_MS);
 	ws.on('close', () => {
 		unsubscribe();
 		clearTimeout(dueAt);
-		clearInterval(waiting);
 	});
 	return {
 		send(frame) {

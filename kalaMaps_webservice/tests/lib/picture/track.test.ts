@@ -1,11 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-	hideEnds,
-	pictureEnds,
-	splitRuns,
-	thin,
-	trimLength
-} from '$lib/picture/track';
+import { inCircles, pictureEnds, splitRuns, thin } from '$lib/picture/track';
 import { LAT_M, north } from './fixes';
 
 const ends = (runs: ReturnType<typeof splitRuns>) => [
@@ -47,48 +41,6 @@ describe('splitRuns', () => {
 	});
 });
 
-describe('hideEnds', () => {
-	it('cuts exactly 300 m from both ends', () => {
-		const runs = splitRuns(north(51, 100));
-		const [from, to] = ends(hideEnds(runs));
-		expect(from).toBeCloseTo(300, 6);
-		expect(to).toBeCloseTo(ends(runs)[1] - 300, 6);
-	});
-
-	it('cuts between two fixes where the 300 m fall', () => {
-		const fixes = north(11, 1000, { stepS: 50 });
-		const cut = hideEnds(splitRuns(fixes))[0];
-		expect((cut[0].lat - fixes[0].lat) / LAT_M).toBeCloseTo(300, 0);
-		expect((fixes[10].lat - cut[cut.length - 1].lat) / LAT_M).toBeCloseTo(300, 0);
-	});
-
-	it('takes a fifth from each end of a short drive, so most of it stays', () => {
-		expect(trimLength(500)).toBe(100);
-		const [from, to] = ends(hideEnds(splitRuns(north(11, 20, { speed: 20 }))));
-		expect(from).toBeCloseTo(40, 0);
-		expect(to).toBeCloseTo(160, 0);
-	});
-
-	it('leaves the middle of a drive shorter than the trim', () => {
-		const [from, to] = ends(hideEnds(splitRuns(north(2, 150, { speed: 30, stepS: 20 }))));
-		expect(from).toBeCloseTo(30, 0);
-		expect(to).toBeCloseTo(120, 0);
-	});
-
-	it('keeps a gap a gap and drops a run that lies wholly inside the cut', () => {
-		const a = north(3, 50);
-		const b = north(30, 100, { lat: 47 + 2000 * LAT_M, t: 600_000 });
-		const c = north(30, 100, { lat: 47 + 7000 * LAT_M, t: 1_800_000 });
-		const runs = hideEnds(splitRuns([...a, ...b, ...c]));
-		expect(runs).toHaveLength(2);
-		expect(runs[0][0].way).toBeGreaterThanOrEqual(300);
-	});
-
-	it('has nothing to cut from an empty drive', () => {
-		expect(hideEnds([])).toEqual([]);
-	});
-});
-
 describe('thin', () => {
 	const line = Array.from({ length: 4000 }, (_, i) => ({ x: i / 20, y: 0, kmh: 80 }));
 
@@ -108,25 +60,28 @@ describe('thin', () => {
 	});
 });
 
-describe('pictureEnds', () => {
+describe('a Privacy circle', () => {
 	const fixes = north(51, 100);
 	const metres = (p: { lat: number }) => (p.lat - 47) / LAT_M;
+	const at = (m: number, radiusM = 300) => ({ lat: 47 + m * LAT_M, lon: 1, radiusM });
 
-	it('are the true ends with start and end shown', () => {
-		const [a, b] = pictureEnds(fixes, false)!;
-		expect([a.lat, b.lat]).toEqual([fixes[0].lat, fixes[50].lat]);
+	it('breaks the line, keeps nothing inside and counts no way there', () => {
+		const around = [at(2500)];
+		const runs = splitRuns(fixes, around);
+		expect(runs).toHaveLength(2);
+		expect(runs.flat().some((p) => inCircles(p, around))).toBe(false);
+		expect(runs[1][0].way).toBeCloseTo(runs[0][runs[0].length - 1].way);
 	});
 
-	it('are the ends of the cut line with start and end hidden', () => {
-		const [a, b] = pictureEnds(fixes, true)!;
-		expect(metres(a)).toBeCloseTo(300, 0);
-		expect(metres(b)).toBeCloseTo(4700, 0);
+	it('moves the ends to what is drawn', () => {
+		const [a, b] = pictureEnds(fixes, [at(0, 350)])!;
+		expect(metres(a)).toBeCloseTo(400, 0);
+		expect(metres(b)).toBeCloseTo(5000, 0);
+		expect(pictureEnds(fixes)!.map((p) => p.lat)).toEqual([fixes[0].lat, fixes[50].lat]);
 	});
 
-	it('names no spot of a drive that covered no way while hiding', () => {
-		const stand = north(20, 3, { speed: 0 });
-		expect(pictureEnds(stand, true)).toBeNull();
-		expect(pictureEnds(stand, false)).not.toBeNull();
-		expect(pictureEnds([], true)).toBeNull();
+	it('leaves no ends of a drive wholly inside', () => {
+		expect(pictureEnds(north(20, 3), [at(0)])).toBeNull();
+		expect(pictureEnds([])).toBeNull();
 	});
 });

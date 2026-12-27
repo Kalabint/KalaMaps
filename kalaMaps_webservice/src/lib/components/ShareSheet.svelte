@@ -11,8 +11,11 @@
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
 	import { laterToday, shareTime, shareHref } from '$lib/share/labels';
 	import { places } from '$lib/stores/places';
-	import { HIDDEN_M } from '$lib/shared/shareRules';
+	import type { Circle } from '$lib/shared/shareRules';
 	import type { ShareRequest } from '$lib/shared/shareRequest';
+
+	/** The user's Privacy circle; null = none set, and no switch. */
+	let { circle = null }: { circle?: Circle | null } = $props();
 
 	const HOUR_MS = 3_600_000;
 	const STORE = 'km.share';
@@ -22,9 +25,6 @@
 		name: true,
 		speed: true,
 		places: false,
-		/** Start shown, kept apart: a live link and a drive are different questions. */
-		liveStart: true,
-		driveEnds: false,
 		way: false,
 		placeId: null as number | null
 	};
@@ -36,6 +36,8 @@
 	let start = $state<'now' | 'drive'>('now');
 	let keep = $state<'week' | 'month' | 'ever'>('week');
 	let password = $state('');
+	/** Not remembered: on every time the sheet opens. */
+	let circleOn = $state(true);
 	let driveStart = $state<number | null>(null);
 	let made = $state<{ url: string; expiresAt: number | null } | null>(null);
 	let copied = $state(false);
@@ -65,6 +67,7 @@
 			start = 'now';
 			keep = 'week';
 			password = '';
+			circleOn = true;
 			made = t.share ? { url: shareHref(t.share.url), expiresAt: t.share.expiresAt } : null;
 			copied = false;
 			err = '';
@@ -121,7 +124,7 @@
 				name: shows.name,
 				speed: shows.speed,
 				places: shows.places,
-				ends: t.drive ? shows.driveEnds : shows.liveStart,
+				circle: circleOn,
 				to: destination
 			},
 			password: password || null
@@ -312,7 +315,6 @@
 					{@render toggle('Speed', shows.speed, (v) => (shows.speed = v))}
 					{@render toggle('Names of my places', shows.places, (v) => (shows.places = v))}
 					{#if live}
-						{@render toggle('Where it started', shows.liveStart, (v) => (shows.liveStart = v))}
 						{@render toggle(
 							'Way ahead and arrival',
 							shows.way && $places.length > 0,
@@ -332,14 +334,10 @@
 						{:else if !$places.length}
 							<p class="hint">Name a place first to show the way there.</p>
 						{/if}
-					{:else}
-						{@render toggle('Start and end', shows.driveEnds, (v) => (shows.driveEnds = v))}
 					{/if}
 				</fieldset>
-				{#if live ? !shows.liveStart : !shows.driveEnds}
-					<p class="hint">
-						Hidden: the area around {live ? 'the start' : 'start and end'}, at least {HIDDEN_M} m.
-					</p>
+				{#if circle}
+					{@render toggle('Privacy circle', circleOn, (v) => (circleOn = v))}
 				{/if}
 
 				<input

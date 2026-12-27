@@ -16,7 +16,6 @@ const FROM = Date.parse('2026-11-14T07:12:00Z');
 const choices = (p: Partial<PictureChoices> = {}): PictureChoices => ({
 	format: 'story',
 	ground: 'night',
-	hideEnds: false,
 	deviceName: false,
 	placeNames: false,
 	coordinates: false,
@@ -82,19 +81,6 @@ describe('buildPicture', () => {
 		expect(b.y1 - b.y0).toBeLessThan(200);
 	});
 
-	it('trims line, ribbon and profile alike with start and end hidden', () => {
-		const fixes = north(101, 100).map((p, i) => ({ ...p, alt: 400 + i * 2 }));
-		const whole = buildPicture(fixes, STATS, FROM, choices());
-		const cut = buildPicture(fixes, STATS, FROM, choices({ hideEnds: true }));
-		// The ribbon spans its box either way: 10 km whole, 9.4 km cut.
-		const feet = (m: PictureModel) => m.ribbon!.height.flat();
-		expect(cut.ribbon!.speed.flat()[0].x).toBeCloseTo(cut.ribbon!.x, 6);
-		expect(feet(cut)[0].x).toBeCloseTo(cut.ribbon!.x, 6);
-		// The line keeps its size in the box, so the cut shows in which fixes it has.
-		expect(cut.runs[0].length).toBeLessThanOrEqual(whole.runs[0].length);
-		expect(cut.start).not.toBeNull();
-	});
-
 	it('leaves out what is missing, never a zero', () => {
 		expect(figuresOf(null)).toEqual([]);
 		const labels = (s: typeof STATS) => figuresOf(s).map((f) => f.label);
@@ -157,7 +143,7 @@ describe('buildPicture', () => {
 	});
 
 	it('has nothing to draw for a drive without fixes', () => {
-		const m = buildPicture([], STATS, FROM, choices({ hideEnds: true }));
+		const m = buildPicture([], STATS, FROM, choices());
 		expect([m.runs, m.start, m.end, m.ribbon]).toEqual([[], null, null, null]);
 	});
 });
@@ -191,11 +177,14 @@ describe('what the switches add', () => {
 		}
 	);
 
-	it('gives the coordinates of the drawn ends, or of the true ones', () => {
-		const coords = (hideEnds: boolean) => said(build({ coordinates: true, hideEnds }));
-		expect(coords(false)).toContain('47.12340, 1.56780 | 47.16837, 1.56780');
-		expect(coords(true)).toContain('47.12610, 1.56780 | 47.16567, 1.56780');
-		expect(coords(true)).not.toContain('47.12340');
+	it('gives the coordinates of the drawn ends', () => {
+		const around = [{ lat: 47.1234, lon: 1.5678, radiusM: 250 }];
+		const coords = said(
+			buildPicture(fixes, STATS, FROM, choices({ coordinates: true }), NAMES, around)
+		);
+		expect(coords).toContain('47.12610, 1.56780 | 47.16837, 1.56780');
+		expect(coords).not.toContain('47.12340');
+		expect(said(build({ coordinates: true }))).toContain('47.12340, 1.56780');
 	});
 
 	it('says a place once when start and end read the same, and nothing while unknown', () => {
@@ -270,9 +259,9 @@ describe('the map behind the line', () => {
 			lng: 1 + i * 0.0004 * (stepM / 100)
 		}));
 		for (const format of ['story', 'square'] as const)
-			for (const hideEnds of [false, true]) {
-				const m = buildPicture(fixes, STATS, FROM, choices({ format, hideEnds }));
-				pictureEnds(fixes, hideEnds)!.forEach((end, i) => {
+			for (const around of [[], [{ lat: fixes[0].lat, lon: fixes[0].lng, radiusM: 300 }]]) {
+				const m = buildPicture(fixes, STATS, FROM, choices({ format }), {}, around);
+				pictureEnds(fixes, around)!.forEach((end, i) => {
 					const dot = i ? m.end! : m.start!;
 					expect(onMap(m, end).x).toBeCloseTo(dot.x, 3);
 					expect(onMap(m, end).y).toBeCloseTo(dot.y, 3);

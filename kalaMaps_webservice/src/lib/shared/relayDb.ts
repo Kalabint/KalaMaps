@@ -15,7 +15,14 @@
 import { createHash } from 'node:crypto';
 import pg from 'pg';
 import type { PushLatestRow } from './pushRelay.js';
-import { parseShows, SHARE_ALIVE_SQL, type ShareShows } from './shareRules.js';
+import {
+	parseShows,
+	shareCircles,
+	SHARE_ALIVE_SQL,
+	SHARE_CIRCLE_SQL,
+	type Circle,
+	type ShareShows
+} from './shareRules.js';
 
 let _pool: pg.Pool | null = null;
 
@@ -91,12 +98,15 @@ export async function shareTokenDevice(token: string): Promise<{
 	/** scrypt hash of the link's secret; null = the link is not protected. */
 	secretHash: string | null;
 	shows: ShareShows;
+	/** The maker's Privacy circle, when the link applies it. */
+	around: Circle[];
 	/** When the link itself runs out, by its own end or its maker's account; null = no date. */
 	endsAt: Date | null;
 } | null> {
 	const tokenHash = createHash('sha256').update(token).digest('hex');
 	const r = await pool().query(
 		`SELECT t.device_id, t.server_id, t.view_from, t.view_to, t.secret_hash, t.shows,
+		        ${SHARE_CIRCLE_SQL} AS circle,
 		        LEAST(t.expires_at,
 		              (SELECT u.expires_at FROM km_users u WHERE u.id = t.created_by)) AS ends_at
 		   FROM km_share_tokens t
@@ -104,20 +114,17 @@ export async function shareTokenDevice(token: string): Promise<{
 		[tokenHash]
 	);
 	if (r.rowCount === 0) return null;
+	const shows = parseShows(r.rows[0].shows);
 	return {
 		deviceId: Number(r.rows[0].device_id),
 		serverId: r.rows[0].server_id ?? null,
 		viewFrom: r.rows[0].view_from,
 		viewTo: r.rows[0].view_to ?? null,
 		secretHash: r.rows[0].secret_hash ?? null,
-		shows: parseShows(r.rows[0].shows),
+		shows,
+		around: shareCircles(shows, r.rows[0].circle),
 		endsAt: r.rows[0].ends_at ?? null
 	};
-}
-
-/** visibleWindow over the relay's pool. */
-export function relayQuery(sql: string, params: unknown[]) {
-	return pool().query(sql, params);
 }
 
 export interface RelayTarget {

@@ -6,12 +6,8 @@ import { createShareToken } from '$lib/server/security/shareToken';
 import { queryLastFix } from '$lib/server/storage/lastFix';
 import { fetchTraccarWindow, resolveShareRelay } from '$lib/shared/relayDb';
 import { KEEP_DAYS, type ShareRequest } from '$lib/shared/shareRequest';
-import { isLiveWindow, visibleWindow } from '$lib/shared/shareRules';
 
 const DAY_MS = 86_400_000;
-/** makeShare's refusal of a drive whose link would show nothing. */
-export const NOTHING_VISIBLE =
-	'Nothing of this drive lies outside the hidden area. Show start and end to share it.';
 /** A drive older at its start than this is not offered as "this drive". */
 const RUNNING_LOOKBACK_MS = 2 * DAY_MS;
 
@@ -94,7 +90,7 @@ export function parseShareRequest(body: unknown): ShareRequest | string {
 			name: s.name === true,
 			speed: s.speed === true,
 			places: s.places === true,
-			ends: s.ends === true,
+			circle: s.circle !== false,
 			to: window.kind === 'live' && Number.isSafeInteger(s.to) ? (s.to as number) : null
 		},
 		password: password || null
@@ -118,13 +114,10 @@ export async function makeShare(
 	let viewTo: Date | null;
 	let expiresAt: Date | null;
 	if (w.kind === 'live') {
-		// With the start hidden nothing is shown until the device has left this spot.
 		const from =
 			w.start === 'drive'
 				? await runningDriveStart(serverId, deviceId)
-				: shows.ends
-					? await positionStart(serverId, deviceId)
-					: Date.now();
+				: await positionStart(serverId, deviceId);
 		if (from === null) return 'No drive is running.';
 		viewFrom = new Date(from);
 		// A live link ends with its window.
@@ -133,11 +126,6 @@ export async function makeShare(
 		viewFrom = new Date(w.from);
 		viewTo = new Date(w.to);
 		expiresAt = w.keep === null ? null : new Date(Date.now() + KEEP_DAYS[w.keep] * DAY_MS);
-		if (!shows.ends && !isLiveWindow(viewTo)) {
-			const seen = await visibleWindow(kmQuery, serverId, deviceId, viewFrom, viewTo, false);
-			// A window without length would show one position.
-			if (!seen.from || seen.from.getTime() === seen.to?.getTime()) return NOTHING_VISIBLE;
-		}
 	}
 	return createShareToken({
 		deviceId,
@@ -148,6 +136,6 @@ export async function makeShare(
 		secret: req.password,
 		placesUserId: shows.places ? userId : null,
 		createdBy: userId,
-		shows: { name: shows.name, speed: shows.speed, ends: shows.ends, to: shows.to }
+		shows: { name: shows.name, speed: shows.speed, circle: shows.circle, to: shows.to }
 	});
 }

@@ -38,7 +38,8 @@
 		boundsOf,
 		hidePlaces,
 		namedSpots,
-		reachesFurther
+		reachesFurther,
+		without
 	} from '$lib/picture/reviewTrack';
 	import { lookupPlaces } from '$lib/picture/places';
 	import { loadPlaces } from '$lib/stores/places';
@@ -50,7 +51,19 @@
 		saveFile,
 		shareFile
 	} from '$lib/picture/share';
-	import { drawnRuns, pictureEnds, type PicturePoint } from '$lib/picture/track';
+	import {
+		inCircles,
+		pictureEnds,
+		splitRuns,
+		type Circle,
+		type PicturePoint
+	} from '$lib/picture/track';
+
+	/** The user's Privacy circle; null = none set, and no switch. */
+	let { circle = null }: { circle?: Circle | null } = $props();
+	/** On every time the sheet opens. */
+	let circleOn = $state(true);
+	const around = $derived(circle && circleOn ? [circle] : []);
 
 	type Loaded = {
 		logo: HTMLImageElement | null;
@@ -170,18 +183,19 @@
 			interrupted = false;
 			videoFailed = false;
 			retries = 0;
+			circleOn = true;
 		};
 	});
 
-	// The places are those of the drawn line's ends, so they follow "Hide start and
-	// end". An answer counts only for the ends it was asked for.
-	const hidden = $derived(choices.hideEnds);
+	// The places are those of the drawn line's ends, so they follow the circle. An
+	// answer counts only for the ends it was asked for.
 	const wantPlaces = $derived(choices.placeNames);
 	/** A review's ways as they are drawn, and what the line art is fitted to. */
 	const review = $derived.by(() => {
 		const r = loaded?.review;
 		if (!r) return null;
-		const ways = choices.hideUsual ? hidePlaces(r.ways, r.review.places) : r.ways;
+		const usual = choices.hideUsual ? hidePlaces(r.ways, r.review.places) : r.ways;
+		const ways = without(usual, ([lng, lat]) => inCircles({ lat, lng }, around));
 		const everywhere = boundsOf(ways);
 		const mostly = boundsOf(ways, MOSTLY_TRIM);
 		const further = !!mostly && !!everywhere && reachesFurther(mostly, everywhere);
@@ -190,7 +204,7 @@
 	});
 	/** The spots the own names are looked up at: nothing hidden. */
 	function wholeSpots(l: Loaded): ReturnType<typeof namedSpots> {
-		if (!l.review) return pictureEnds(l.points, false);
+		if (!l.review) return pictureEnds(l.points);
 		const usual = l.review.review.places[0];
 		const spots = namedSpots(l.review.ways, usual);
 		return spots && [{ lat: usual[1], lng: usual[0] }, spots[1]];
@@ -201,7 +215,7 @@
 			: review
 				? namedSpots(review.ways, review.data.places[0])
 				: !loaded.review
-					? pictureEnds(loaded.points, hidden)
+					? pictureEnds(loaded.points, around)
 					: null
 	);
 	const endsKey = $derived(JSON.stringify(ends));
@@ -222,7 +236,7 @@
 		if (loaded.review) return null;
 		const names = { device: loaded.device, places };
 		const as = { ...choices, format };
-		return buildPicture(loaded.points, loaded.stats, loaded.drive.from, as, names);
+		return buildPicture(loaded.points, loaded.stats, loaded.drive.from, as, names, around);
 	});
 
 	// The map is drawn for one camera, ground and labelling. It waits for the place
@@ -290,14 +304,16 @@
 		const key = endsKey;
 		if (!wantPlaces || !asked) return;
 		// The user's own names are of where the drive began and ended, or of a
-		// review's usual place and far end, hidden or not: a name gives no position
-		// away. The map's names fill in the rest.
+		// review's usual place and far end, but none whose middle lies in the circle.
+		// The map's names fill in the rest.
+		const cut = around;
 		const drawn = untrack(() => loaded);
 		const whole = drawn && wholeSpots(drawn);
 		const ctl = new AbortController();
 		void (async () => {
 			const mine = (await loadPlaces()) ?? [];
-			const own = whole?.map((e) => placeAt(mine, e.lat, e.lng)?.name);
+			const free = mine.filter((p) => !inCircles({ lat: p.lat, lng: p.lon }, cut));
+			const own = whole?.map((e) => placeAt(free, e.lat, e.lng)?.name);
 			const names = await lookupPlaces(asked, ctl.signal, own);
 			if (!ctl.signal.aborted) found = { key, names };
 		})();
@@ -340,7 +356,7 @@
 
 		if (mime && !l.review) {
 			if (!shown) return;
-			const timeline = timelineOf(drawnRuns(l.points, c.hideEnds));
+			const timeline = timelineOf(splitRuns(l.points, around));
 			const paint = pictureFilm(m, timeline, ink, family, l.logo, map);
 			const ctl = new AbortController();
 			const { type, extension } = containerOf(mime);
@@ -498,6 +514,12 @@
 							{label}
 						</label>
 					{/each}
+					{#if circle}
+						<label>
+							<input type="checkbox" bind:checked={circleOn} />
+							Privacy circle
+						</label>
+					{/if}
 				</div>
 				<div class="actions">
 					{#if shareable}

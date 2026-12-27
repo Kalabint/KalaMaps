@@ -36,7 +36,6 @@ const data = {
 	locked: false as const,
 	live: false,
 	speed: true,
-	startHidden: false,
 	endsAt: null,
 	name: null,
 	viewFrom: new Date(START).toISOString(),

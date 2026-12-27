@@ -3,6 +3,7 @@
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import MultiSelect, { type Item } from '$lib/components/MultiSelect.svelte';
 	import PlaceList from '$lib/components/PlaceList.svelte';
+	import PrivacyCircle from '$lib/components/PrivacyCircle.svelte';
 	import RuleList from '$lib/components/RuleList.svelte';
 	import {
 		DEFAULT_POSITION_ITEMS,
@@ -194,6 +195,20 @@
 			</div>
 		</div>
 		<div class="set-row"><div class="set-info"><PlaceList /></div></div>
+	</div>
+
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Privacy circle</h4>
+				<span class="src">km_users.prefs</span>
+			</div>
+		</div>
+		<div class="set-row">
+			<div class="set-info">
+				<PrivacyCircle circle={data.prefs.privacyCircle} fallback={data.mapDefaults} {save} />
+			</div>
+		</div>
 	</div>
 
 	<div class="blk" id="messages">
