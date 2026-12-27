@@ -179,3 +179,55 @@ def test_the_backfill_waits_for_the_pruner_to_reach_the_newest_fix(monkeypatch, 
         "/api/jobs/5",
         "/api/devices/3/processing",
     ]
+
+
+def test_decimal_seconds_reach_the_id(tmp_path):
+    path = write(
+        tmp_path,
+        "60.25,4700000,800000,0,0,0,0,1,,,,,",
+        "0.1,1,0,0,0,0,0,1,,,,,",
+        "0,1,0,0,0,0,0,1,,,,,",
+        "0.2,1,0,0,0,0,0,1,,,,,",
+        "2,1,0,0,0,0,0,1,,,,,",
+        "0,1,0,0,0,0,0,1,,,,,",
+    )
+    ids = [ms for ms, _ in islice(cars.fixes(path, date(2026, 3, 2)), 6)]
+    assert ids[0] == ms_of(2026, 3, 2, 0, 1) + 250
+    # Of one time: the end of the second when it is free, else the next millisecond.
+    assert [ms - ids[0] for ms in ids] == [0, 100, 101, 300, 2300, 3291]
+
+
+class Busy:
+    """KalaMaps with a database that fails the first request of each kind."""
+
+    def __init__(self, job="done"):
+        self.job, self.asked, self.switched = job, [], 0
+
+    def call(self, method, path, body=None, ok=()):
+        if method == "PUT":
+            self.switched += 1
+            return None
+        if method == "POST":
+            return {"job": {"id": 7}}
+        self.asked.append(path)
+        if self.asked.count(path) == 1:
+            raise RuntimeError(f"{method} {path}: 500")
+        if path == "/api/jobs/7":
+            return {"job": {"status": self.job}}
+        return {"devices": [{"serverId": "s", "deviceId": 1, "prunedTo": "2026-03-02T00:00:00Z"}]}
+
+
+@pytest.mark.parametrize("job", ["done", "failed"])
+def test_a_failed_request_is_asked_again_and_a_failed_job_is_an_error(monkeypatch, job):
+    monkeypatch.setattr(cars.time, "sleep", lambda s: None)
+    device = {"serverId": "s", "id": 1}
+    feed = cars.Feed(device, iter([(0, {})]))
+    feed.sent_ms = ms_of(2026, 3, 2, 1)
+    km = Busy(job)
+    if job == "done":
+        cars.finish_setup(km, {"early": device}, {"early": feed}, True)
+    else:
+        with pytest.raises(RuntimeError, match="failed"):
+            cars.finish_setup(km, {"early": device}, {"early": feed}, True)
+    assert len(km.asked) == 4
+    assert km.switched == (job == "done")
