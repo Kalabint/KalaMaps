@@ -3,6 +3,7 @@ import { render, fireEvent, waitFor, cleanup } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 
 vi.mock('$app/navigation', () => ({ pushState: vi.fn() }));
+vi.mock('$lib/picture/places', () => ({ lookupPlaces: vi.fn() }));
 vi.mock('$lib/picture/draw', () => ({ drawPicture: vi.fn(), pictureInk: vi.fn() }));
 vi.mock('$lib/utils/tripReplayApi', async () => {
 	const { north } = await import('./fixes');
@@ -11,6 +12,8 @@ vi.mock('$lib/utils/tripReplayApi', async () => {
 
 import DrivePictureSheet from '$lib/components/DrivePictureSheet.svelte';
 import { loadChoices } from '$lib/picture/choices';
+import { drawPicture } from '$lib/picture/draw';
+import { lookupPlaces } from '$lib/picture/places';
 import { openPicture, pictureDrive } from '$lib/picture/open';
 import { pictureFileName } from '$lib/picture/share';
 
@@ -38,8 +41,18 @@ beforeEach(() => {
 	localStorage.clear();
 	vi.stubGlobal(
 		'fetch',
-		vi.fn(async () => ({ ok: true, json: async () => ({ stats: null }) }))
+		vi.fn(async (url: string) => ({
+			ok: true,
+			json: async () =>
+				url === '/api/devices'
+					? [
+							{ serverId: 'a1b2', id: 3, name: 'Other' },
+							{ serverId: 'a1b2', id: 30, name: 'Van / 2' }
+						]
+					: { stats: null }
+		}))
 	);
+	vi.mocked(lookupPlaces).mockReset().mockResolvedValue(['Zürich-Höngg', 'Bigton']);
 	vi.stubGlobal(
 		'Image',
 		class {
@@ -110,14 +123,72 @@ describe('DrivePictureSheet', () => {
 	});
 
 	it('hides start and end unless told otherwise, and remembers the choices', async () => {
-		expect(loadChoices()).toEqual({ format: 'story', ground: 'night', hideEnds: true });
+		const off = { deviceName: false, placeNames: false, coordinates: false };
+		expect(loadChoices()).toEqual({ format: 'story', ground: 'night', hideEnds: true, ...off });
 		const { getByRole } = await open();
-		await fireEvent.click(getByRole('checkbox'));
+		await fireEvent.click(getByRole('checkbox', { name: 'Hide start and end' }));
 		await fireEvent.click(getByRole('button', { name: 'Sticker' }));
-		expect(loadChoices()).toEqual({ format: 'sticker', ground: 'night', hideEnds: false });
+		await fireEvent.click(getByRole('checkbox', { name: 'Coordinates' }));
+		expect(loadChoices()).toEqual({
+			format: 'sticker',
+			ground: 'night',
+			hideEnds: false,
+			...off,
+			coordinates: true
+		});
 		expect(getByRole('button', { name: 'Day' })).toBeDisabled();
 		localStorage.setItem('km-picture', '{"format":"poster"');
 		expect(loadChoices().hideEnds).toBe(true);
+	});
+
+	const drawn = () => vi.mocked(drawPicture).mock.calls.at(-1)![1];
+	const said = () => drawn().captions.flatMap((c) => c.parts);
+
+	it('asks for places only when switched on, at the drawn ends, and names the file', async () => {
+		const { getByRole, save } = await open();
+		expect(lookupPlaces).not.toHaveBeenCalled();
+		await fireEvent.click(getByRole('checkbox', { name: 'Device name' }));
+		await fireEvent.click(getByRole('checkbox', { name: 'Place names' }));
+		await waitFor(() => expect(said()).toContain('Bigton'));
+		await waitFor(() => expect(save).not.toBeDisabled());
+		await fireEvent.click(save);
+		expect(saved).toEqual(['kalamaps-drive-2026-11-14-Van-2-Zürich-Höngg-Bigton-story.png']);
+		const hidden = vi.mocked(lookupPlaces).mock.calls[0][0];
+		// Another format is the same ends: no second look.
+		await fireEvent.click(getByRole('button', { name: 'Square' }));
+		expect(lookupPlaces).toHaveBeenCalledTimes(1);
+		await fireEvent.click(getByRole('checkbox', { name: 'Hide start and end' }));
+		await waitFor(() => expect(lookupPlaces).toHaveBeenCalledTimes(2));
+		const whole = vi.mocked(lookupPlaces).mock.calls[1][0];
+		expect(whole[0].lat).toBeLessThan(hidden[0].lat);
+		expect(whole[1].lat).toBeGreaterThan(hidden[1].lat);
+	});
+
+	it('never shows the true ends’ places once start and end are hidden', async () => {
+		localStorage.setItem('km-picture', '{"hideEnds":false,"placeNames":true}');
+		const { getByRole } = await open();
+		await waitFor(() => expect(said()).toContain('Bigton'));
+		vi.mocked(lookupPlaces).mockReturnValue(new Promise(() => {}));
+		vi.mocked(drawPicture).mockClear();
+		await fireEvent.click(getByRole('checkbox', { name: 'Hide start and end' }));
+		await waitFor(() => expect(drawPicture).toHaveBeenCalled());
+		expect(said()).not.toContain('Bigton');
+		expect(getByRole('button', { name: /Save/ })).toBeDisabled();
+		expect(getByRole('status').textContent).toContain('Looking up');
+	});
+
+	it('says so and still saves when no place is known', async () => {
+		vi.mocked(lookupPlaces).mockResolvedValue(null);
+		localStorage.setItem('km-picture', '{"placeNames":true}');
+		const { getByRole, save } = await open();
+		await waitFor(() => expect(getByRole('status').textContent).toBe('No place names found.'));
+		await waitFor(() => expect(save).not.toBeDisabled());
+		await fireEvent.click(save);
+		expect(saved).toEqual(['kalamaps-drive-2026-11-14-story.png']);
+		const box = getByRole('checkbox', { name: 'Place names' });
+		await fireEvent.click(box);
+		await fireEvent.click(box);
+		await waitFor(() => expect(lookupPlaces).toHaveBeenCalledTimes(2));
 	});
 
 	it('closes on the back button without going back again', async () => {

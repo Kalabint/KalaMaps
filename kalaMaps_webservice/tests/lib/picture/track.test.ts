@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { hideEnds, splitRuns, thin, trimLength } from '$lib/picture/track';
+import {
+	hideEnds,
+	pictureEnds,
+	splitRuns,
+	thin,
+	trimLength
+} from '$lib/picture/track';
 import { LAT_M, north } from './fixes';
 
 const ends = (runs: ReturnType<typeof splitRuns>) => [
@@ -99,5 +105,28 @@ describe('thin', () => {
 		const out = thin(run, 2);
 		for (const p of [run[0], run[1001], run[1502], run[2003], run[3999]]) expect(out).toContain(p);
 		expect(out.map((p) => p.x)).toEqual(out.map((p) => p.x).sort((a, b) => a - b));
+	});
+});
+
+describe('pictureEnds', () => {
+	const fixes = north(51, 100);
+	const metres = (p: { lat: number }) => (p.lat - 47) / LAT_M;
+
+	it('are the true ends with start and end shown', () => {
+		const [a, b] = pictureEnds(fixes, false)!;
+		expect([a.lat, b.lat]).toEqual([fixes[0].lat, fixes[50].lat]);
+	});
+
+	it('are the ends of the cut line with start and end hidden', () => {
+		const [a, b] = pictureEnds(fixes, true)!;
+		expect(metres(a)).toBeCloseTo(300, 0);
+		expect(metres(b)).toBeCloseTo(4700, 0);
+	});
+
+	it('names no spot of a drive that covered no way while hiding', () => {
+		const stand = north(20, 3, { speed: 0 });
+		expect(pictureEnds(stand, true)).toBeNull();
+		expect(pictureEnds(stand, false)).not.toBeNull();
+		expect(pictureEnds([], true)).toBeNull();
 	});
 });

@@ -165,3 +165,22 @@ export function thin<T extends { x: number; y: number; kmh: number }>(
 	out.push(run[run.length - 1]);
 	return out;
 }
+
+/**
+ * The ends of the drawn line, the only positions a picture may name: with start
+ * and end hidden they are the cut ones. null when there is no line, and when
+ * hiding cuts nothing because the drive covered no way.
+ */
+export function pictureEnds(
+	points: readonly PicturePoint[],
+	hidden: boolean
+): [{ lat: number; lng: number }, { lat: number; lng: number }] | null {
+	const all = splitRuns(points);
+	const last = all[all.length - 1];
+	if (hidden && last && !(last[last.length - 1].way > all[0][0].way)) return null;
+	const runs = hidden ? hideEnds(all) : all;
+	const tail = runs[runs.length - 1];
+	if (!tail) return null;
+	const at = ({ lat, lng }: WayPoint) => ({ lat, lng });
+	return [at(runs[0][0]), at(tail[tail.length - 1])];
+}

@@ -12,7 +12,14 @@ export const GROUNDS: [PictureGround, string][] = [
 	['day', 'Day']
 ];
 
-/** Start and end are hidden unless the user has said otherwise. */
+export const SWITCHES = [
+	['hideEnds', 'Hide start and end'],
+	['deviceName', 'Device name'],
+	['placeNames', 'Place names'],
+	['coordinates', 'Coordinates']
+] as const;
+
+/** Start and end are hidden and nothing is added unless the user has said otherwise. */
 export function loadChoices(): PictureChoices {
 	let kept: Partial<PictureChoices> = {};
 	try {
@@ -23,7 +30,10 @@ export function loadChoices(): PictureChoices {
 	return {
 		format: FORMATS.some(([f]) => f === kept.format) ? kept.format! : 'story',
 		ground: GROUNDS.some(([g]) => g === kept.ground) ? kept.ground! : 'night',
-		hideEnds: kept.hideEnds !== false
+		hideEnds: kept.hideEnds !== false,
+		deviceName: kept.deviceName === true,
+		placeNames: kept.placeNames === true,
+		coordinates: kept.coordinates === true
 	};
 }
 

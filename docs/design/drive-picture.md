@@ -10,8 +10,11 @@ The Picture button beside a drive's links (`TripLinks`) makes an image of that d
 
 ## Decisions
 
-- **Drawn in the browser, no base map.** Nothing goes to a server or a tile provider, so sending a picture publishes only the picture.
-- **What it never carries:** device name, place names, coordinates; not in the pixels, the file name or metadata.
+- **Drawn in the browser, no base map.** The picture goes nowhere until its maker sends it.
+- **What it carries is its maker's choice:** three switches, each off until turned on and remembered on the device. "Device name" puts the name from `/api/devices` with the date; "Place names" the names at start and end; "Coordinates" both ends to five decimals. Device and place names also go into the file name. Off, none of it is in the pixels, the file name or metadata.
+- **Place and coordinates are those of the drawn line's ends** (`pictureEnds`): with start and end hidden, the cut ones, never the true ones. A drive that covered no way has none while hiding.
+- **Place names come from the map's vector tiles** (`places.ts`: source `openmaptiles` of the style, layer `place`), no further service. Only with the switch on does the tile provider see which tiles around the two ends are asked for. Zoom 12 is the first with suburbs.
+- **Nearest place by reach:** distance over a reach per class (suburb, village, town, city; a bigger one reaches further), so the village someone is in wins over a city some way off; hamlets and beyond 1.5 reaches name nothing. It is nearest label, not a boundary test. A name missing at either end leaves the line out.
 - **Hide start and end, on by default:** 300 m of way, or a fifth of a short drive, is cut from each end of line, ribbon and profile. A drive that passes home again in its middle still shows that pass. The figures stay those of the whole drive.
 - **Figures come from the server** (`/api/drives/stats`), never off the drawn line. A missing one is left out.
 - **Gaps:** the map pages' chord gate depends on the camera and never fires with the whole drive in view, so the picture breaks the line by the fixes: a silence over 120 s (and over five times the drive's median spacing) with 200 m covered, or a step over 400 km/h that the reported speeds do not bear out. The latter adds no way, which drops a lone far position.

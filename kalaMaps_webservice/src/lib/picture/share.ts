@@ -2,9 +2,17 @@
 import { isoLocal } from '$lib/utils/dateLabels';
 import type { PictureFormat } from './model';
 
-/** The day and the format only: no device, place or coordinate travels in the name. */
-export function pictureFileName(from: number, format: PictureFormat): string {
-	return `kalamaps-drive-${isoLocal(new Date(from))}-${format}.png`;
+/** Letters and digits of any script; the rest, which a file system may refuse, joins them. */
+const safe = (name: string) =>
+	[...name.normalize('NFC').replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')]
+		.slice(0, 40)
+		.join('')
+		.replace(/^-+|-+$/g, '');
+
+/** The day, the names that are on the picture, the format. */
+export function pictureFileName(from: number, format: PictureFormat, names: string[] = []): string {
+	const parts = [isoLocal(new Date(from)), ...names.map(safe).filter(Boolean), format];
+	return `kalamaps-drive-${parts.join('-')}.png`;
 }
 
 export function canShareFile(file: File): boolean {

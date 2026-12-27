@@ -3,7 +3,7 @@
  * totals and choices in; draw.ts paints the result and adds nothing of its own.
  */
 import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
-import { hideEnds, splitRuns, thin, type PicturePoint, type WayPoint } from './track';
+import { hideEnds, pictureEnds, splitRuns, thin, type PicturePoint, type WayPoint } from './track';
 
 export type PictureFormat = 'story' | 'square' | 'sticker';
 export type PictureGround = 'night' | 'day';
@@ -13,6 +13,26 @@ export interface PictureChoices {
 	ground: PictureGround;
 	/** Cut a stretch off both ends of line, ribbon and profile. */
 	hideEnds: boolean;
+	/** What the maker adds to the picture; each is off until switched on. */
+	deviceName: boolean;
+	placeNames: boolean;
+	coordinates: boolean;
+}
+
+/** The names a switched-on line needs; null while unknown, and the line is left out. */
+export interface PictureNames {
+	device?: string | null;
+	/** At the ends of the drawn line (pictureEnds with the same hideEnds). */
+	places?: readonly [string, string] | null;
+}
+
+/** A line of text made of parts; draw.ts cuts the longest until it fits `room`. */
+export interface Caption extends Spot {
+	parts: string[];
+	join: string;
+	room: number;
+	/** In the text colour and heavier, not muted. */
+	strong: boolean;
 }
 
 /** The server's totals (queryTripStats); the picture measures none itself. */
@@ -73,8 +93,8 @@ export interface PictureModel {
 	end: Dot | null;
 	stops: Dot[];
 	ribbon: Ribbon | null;
-	day: Spot & { text: string };
-	time: Spot & { text: string };
+	/** Date, time and the lines the switches add. */
+	captions: Caption[];
 	figures: Figure[];
 	mark: Spot;
 }
@@ -290,10 +310,58 @@ interface Layout {
 	height: number;
 	track: Box;
 	ribbon: Box | null;
-	day: Spot;
-	time: Spot;
+	captions: Caption[];
 	figures: Spot[];
 	mark: Spot;
+}
+
+/** What the captions say; null or empty lines are not laid out. */
+interface Words {
+	day: string;
+	year: string;
+	clock: string;
+	device: string | null;
+	places: string[] | null;
+	coords: string[] | null;
+}
+
+const caption = (
+	at: Spot,
+	parts: string[],
+	room: number,
+	strong = false,
+	join = ' · '
+): Caption => ({ ...at, parts, room, strong, join });
+
+/**
+ * The place and coordinate lines under the date, at (x, y) on: each takes its
+ * own height, so the layout asks for `used` and moves what follows.
+ */
+function routeLines(
+	words: Words,
+	x: number,
+	y: number,
+	align: Spot['align'],
+	room: number,
+	heavy = false
+) {
+	const out: Caption[] = [];
+	let used = 0;
+	if (words.places) {
+		used += 64;
+		const [from, to] = words.places;
+		// No canvas here to measure with: a bold glyph is about 0.55 of its size.
+		if (to !== undefined && from.length + to.length + 3 > room / (48 * 0.55)) {
+			out.push(caption(spot(x, y + used, 48, align), [from], room, true));
+			used += 58;
+			out.push(caption(spot(x, y + used, 48, align), [`→ ${to}`], room, true));
+		} else out.push(caption(spot(x, y + used, 48, align), words.places, room, true, ' → '));
+	}
+	if (words.coords) {
+		used += 46;
+		out.push(caption(spot(x, y + used, 32, align), words.coords, room, heavy, '  →  '));
+	}
+	return { out, used };
 }
 
 const spot = (x: number, y: number, size: number, align: Spot['align'] = 'left'): Spot => ({
@@ -313,10 +381,11 @@ function row(n: number, x: number, w: number, y: number, size: number): Spot[] {
  * row; the mark at the foot. A wide track takes less height: the ribbon takes
  * some of what is left and the whole block, date included, centres in the rest.
  */
-function story(aspect: number, n: number): Layout {
+function story(aspect: number, n: number, words: Words): Layout {
 	const top = 150;
 	const bottom = 1750;
-	const head = 176;
+	const extra = routeLines(words, 0, 0, 'left', 920).used;
+	const head = 176 + extra;
 	const hero = n ? 236 : 0;
 	const rest = n > 1 ? 190 : 0;
 	const fixed = head + 50 + 150 + hero + rest;
@@ -331,8 +400,15 @@ function story(aspect: number, n: number): Layout {
 		height: 1920,
 		track: { x: 80, y, w: 920, h },
 		ribbon,
-		day: spot(80, y0 + 62, 64),
-		time: spot(80, y0 + 122, 42),
+		captions: [
+			caption(spot(80, y0 + 62, 64), [words.day], 920, true),
+			caption(
+				spot(80, y0 + 122, 42),
+				[`${words.year} · ${words.clock}`, ...(words.device ? [words.device] : [])],
+				920
+			),
+			...routeLines(words, 80, y0 + 126, 'left', 920).out
+		],
 		figures: n ? [spot(540, heroY, 220, 'center'), ...row(n - 1, 50, 980, heroY + 142, 84)] : [],
 		mark: spot(540, 1844, 40, 'center')
 	};
@@ -342,69 +418,111 @@ function story(aspect: number, n: number): Layout {
  * Square, 1080 x 1080. A wide track lies over ribbon and one row of figures; a
  * tall one stands beside a column of them.
  */
-function square(aspect: number, n: number): Layout {
-	const day = spot(64, 108, 50);
-	const time = spot(64, 160, 34);
+function square(aspect: number, n: number, words: Words): Layout {
+	const route = routeLines(words, 64, 164, 'left', 952);
+	const extra = route.used;
+	const captions = [
+		caption(spot(64, 108, 50), [words.day], 700, true),
+		caption(
+			spot(64, 160, 34),
+			[`${words.year} · ${words.clock}`, ...(words.device ? [words.device] : [])],
+			952
+		),
+		...route.out
+	];
 	const mark = spot(1016, 108, 34, 'right');
 	if (aspect < 0.85 && n) {
-		const gap = n > 3 ? 160 : 180;
-		const first = 510 - ((n - 1) * gap) / 2;
+		const gap = n > 3 ? 160 - extra / 4 : 180 - extra / 4;
+		// The column starts lower by most of what the captions took, clear of them.
+		const first = 510 + extra * 0.8 - ((n - 1) * gap) / 2;
 		return {
 			height: 1080,
-			track: { x: 48, y: 196, w: 620, h: 690 },
+			track: { x: 48, y: 196 + extra, w: 620, h: 690 - extra },
 			ribbon: { x: 64, y: 920, w: 952, h: 104 },
-			day,
-			time,
+			captions,
 			mark,
 			figures: Array.from({ length: n }, (_, i) =>
 				spot(1016, first + i * gap + (i ? 24 : 0), i ? 76 : 132, 'right')
 			)
 		};
 	}
-	const trackH = n ? 520 : 690;
+	const trackH = (n ? 520 : 690) - extra;
+	const top = 188 + extra;
 	const hero = spot(64, 966, n > 1 ? 112 : 140);
 	return {
 		height: 1080,
-		track: { x: 48, y: 188, w: 984, h: trackH },
-		ribbon: { x: 64, y: 188 + trackH + 24, w: 952, h: 96 },
-		day,
-		time,
+		track: { x: 48, y: top, w: 984, h: trackH },
+		ribbon: { x: 64, y: top + trackH + 24, w: 952, h: 96 },
+		captions,
 		mark,
 		figures: n ? [hero, ...row(n - 1, 440, 600, 966, 66)] : []
 	};
 }
 
 /** Sticker: as tall as its content, the line and the figures under it. */
-function sticker(aspect: number, n: number): Layout {
+function sticker(aspect: number, n: number, words: Words): Layout {
 	const h = clamp(980 / aspect, 300, 900);
 	const y = 50;
 	const heroY = y + h + 190;
 	const restY = heroY + (n > 1 ? 136 : 0);
 	const footY = (n ? restY : y + h) + 150;
+	// The device's name has a line of its own here: the date line is full.
+	const device = words.device ? 52 : 0;
+	const route = routeLines(words, 540, footY + device, 'center', 980, true);
+	const end = footY + device + route.used;
 	return {
-		height: Math.round(footY + 88),
+		height: Math.round(end + 88),
 		track: { x: 50, y, w: 980, h },
 		ribbon: null,
 		figures: n ? [spot(540, heroY, 170, 'center'), ...row(n - 1, 40, 1000, restY + 8, 80)] : [],
-		day: spot(540, footY, 40, 'center'),
-		time: spot(540, footY, 40, 'center'),
-		mark: spot(540, footY + 60, 36, 'center')
+		captions: [
+			caption(
+				spot(540, footY, 40, 'center'),
+				[`${words.day} ${words.year} · ${words.clock}`],
+				980,
+				true
+			),
+			...(words.device
+				? [caption(spot(540, footY + device, 40, 'center'), [words.device], 980, true)]
+				: []),
+			...route.out
+		],
+		mark: spot(540, end + 60, 36, 'center')
 	};
 }
 
 const LAYOUTS = { story, square, sticker };
 
+/** Both ends, or the one when they read the same. */
+const once = ([a, b]: readonly string[]) => (a === b ? [a] : [a, b]);
+
 export function buildPicture(
 	points: readonly PicturePoint[],
 	stats: PictureStats | null,
 	from: number,
-	choices: PictureChoices
+	choices: PictureChoices,
+	names: PictureNames = {}
 ): PictureModel {
 	let runs = splitRuns(points);
 	if (choices.hideEnds) runs = hideEnds(runs);
 	const plane = project(runs);
 	const values = figuresOf(stats);
-	const layout = LAYOUTS[choices.format](runs.length ? plane.aspect : 1, values.length);
+	const when = new Date(from);
+	const ends = pictureEnds(points, choices.hideEnds);
+	const said = choices.placeNames && ends ? names.places : null;
+	const coords =
+		choices.coordinates && ends
+			? ends.map((e) => `${e.lat.toFixed(5)}, ${e.lng.toFixed(5)}`)
+			: null;
+	const words: Words = {
+		day: when.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }),
+		year: String(when.getFullYear()),
+		clock: when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+		device: (choices.deviceName && names.device) || null,
+		places: said ? once(said) : null,
+		coords: coords && once(coords)
+	};
+	const layout = LAYOUTS[choices.format](runs.length ? plane.aspect : 1, values.length, words);
 
 	// Room inside the box for the line's own width and the end marks.
 	const pad = 30;
@@ -432,16 +550,6 @@ export function buildPicture(
 
 	const first = drawn[0]?.[0];
 	const lastRun = drawn[drawn.length - 1];
-	const when = new Date(from);
-	const day = when.toLocaleDateString(undefined, {
-		weekday: 'long',
-		day: 'numeric',
-		month: 'long'
-	});
-	const year = when.getFullYear();
-	const clock = when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-	const oneLine = choices.format === 'sticker';
-
 	return {
 		format: choices.format,
 		ground: choices.ground,
@@ -453,8 +561,7 @@ export function buildPicture(
 		end: lastRun ? { x: lastRun[lastRun.length - 1].x, y: lastRun[lastRun.length - 1].y } : null,
 		stops: stops.map(at),
 		ribbon: layout.ribbon && ribbonOf(runs, stops, layout.ribbon),
-		day: { ...layout.day, text: oneLine ? `${day} ${year} · ${clock}` : day },
-		time: { ...layout.time, text: oneLine ? '' : `${year} · ${clock}` },
+		captions: layout.captions,
 		figures: values.map((v, i) => ({ ...v, ...layout.figures[i], hero: i === 0 })),
 		mark: layout.mark
 	};

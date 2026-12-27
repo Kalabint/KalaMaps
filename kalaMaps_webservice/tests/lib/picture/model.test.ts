@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { drawPicture, type Ink } from '$lib/picture/draw';
+import { drawPicture, fitted, type Ink } from '$lib/picture/draw';
 import {
 	buildPicture,
 	figuresOf,
@@ -15,8 +15,13 @@ const choices = (p: Partial<PictureChoices> = {}): PictureChoices => ({
 	format: 'story',
 	ground: 'night',
 	hideEnds: false,
+	deviceName: false,
+	placeNames: false,
+	coordinates: false,
 	...p
 });
+const NAMES = { device: 'Test van', places: ['Littleby', 'Bigton'] as const };
+const said = (m: PictureModel) => m.captions.flatMap((c) => c.parts).join(' | ');
 const bounds = (m: PictureModel) => {
 	const all = m.runs.flat();
 	const xs = all.map((p) => p.x);
@@ -149,6 +154,65 @@ describe('buildPicture', () => {
 	it('has nothing to draw for a drive without fixes', () => {
 		const m = buildPicture([], STATS, FROM, choices({ hideEnds: true }));
 		expect([m.runs, m.start, m.end, m.ribbon]).toEqual([[], null, null, null]);
+	});
+});
+
+describe('what the switches add', () => {
+	const fixes = north(51, 100, { lat: 47.1234, lng: 1.5678 });
+	const build = (p: Partial<PictureChoices>, names = NAMES as Parameters<typeof buildPicture>[4]) =>
+		buildPicture(fixes, STATS, FROM, choices(p), names);
+	const all = { deviceName: true, placeNames: true, coordinates: true };
+
+	it.each(['story', 'square', 'sticker'] as const)('is nothing until switched on (%s)', (format) => {
+		expect(said(build({ format }))).not.toMatch(/Test van|Littleby|47\./);
+		const text = said(build({ format, ...all }));
+		expect(text).toContain('Test van');
+		expect(text).toContain('Littleby | Bigton');
+		expect(text).toContain('47.12340, 1.56780');
+	});
+
+	it.each(['story', 'square', 'sticker'] as const)(
+		'gets room of its own, inside the picture (%s)',
+		(format) => {
+			const m = build({ format, ...all });
+			const ys = m.captions.map((c) => c.y);
+			ys.slice(1).forEach((y, i) => expect(y - ys[i]).toBeGreaterThanOrEqual(30));
+			// The square's mark stands at the head, beside the date.
+			if (format !== 'square') expect(ys[ys.length - 1]).toBeLessThan(m.mark.y);
+			const below = format === 'sticker' ? m.figures[m.figures.length - 1].y : null;
+			const top = Math.min(...m.runs.flat().map((p) => p.y));
+			if (below === null) expect(top).toBeGreaterThan(ys[ys.length - 1]);
+			else expect(ys[0]).toBeGreaterThan(below);
+		}
+	);
+
+	it('gives the coordinates of the drawn ends, or of the true ones', () => {
+		const coords = (hideEnds: boolean) => said(build({ coordinates: true, hideEnds }));
+		expect(coords(false)).toContain('47.12340, 1.56780 | 47.16837, 1.56780');
+		expect(coords(true)).toContain('47.12610, 1.56780 | 47.16567, 1.56780');
+		expect(coords(true)).not.toContain('47.12340');
+	});
+
+	it('says a place once when start and end read the same, and nothing while unknown', () => {
+		const places = (p: readonly [string, string] | null) =>
+			build({ placeNames: true }, { places: p }).captions.map((c) => c.parts);
+		expect(places(['Bigton', 'Bigton'])).toContainEqual(['Bigton']);
+		expect(places(null)).toHaveLength(2);
+	});
+
+	it('gives two long places a line each', () => {
+		const places = ['Saint-Exemple-sur-la-Rivière', 'Oberunterhinterdorf'] as const;
+		const parts = build({ placeNames: true }, { places }).captions.map((c) => c.parts);
+		expect(parts).toContainEqual([places[0]]);
+		expect(parts).toContainEqual([`→ ${places[1]}`]);
+	});
+
+	it('cuts the longest part until the line fits, never a short one for it', () => {
+		const ctx = { measureText: (s: string) => ({ width: 10 * [...s].length }) as TextMetrics };
+		expect(fitted(ctx, ['Ab', 'Cd'], ' → ', 100)).toBe('Ab → Cd');
+		const out = fitted(ctx, ['Spot', 'An exceedingly long place name 🚐🚐'], ' → ', 200);
+		expect(out).toMatch(/^Spot → An exceed.*…$/);
+		expect(out.length).toBeLessThanOrEqual(20);
 	});
 });
 
