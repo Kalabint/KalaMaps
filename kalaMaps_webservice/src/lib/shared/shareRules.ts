@@ -105,10 +105,19 @@ export function inCircles(p: { lat: number; lng: number }, around: readonly Circ
 	return around.some((c) => metresBetween(c, p) <= c.m);
 }
 
-/** `inCircles` of a geometry in SQL; circleParams fills $n, $n+1 and $n+2. */
-export const inCirclesSql = (geom: string, n: number) => `EXISTS (
-	SELECT 1 FROM unnest($${n}::float8[], $${n + 1}::float8[], $${n + 2}::float8[]) AS c(lat, lng, m)
-	 WHERE ST_DistanceSphere(${geom}, ST_SetSRID(ST_MakePoint(c.lng, c.lat), 4326)) <= c.m)`;
+/**
+ * `inCircles` of a geometry in SQL; circleParams fills $n, $n+1 and $n+2. The boxes,
+ * made once, spare the rows far off: on 500,000 rows the test without them took
+ * several times the rest of the totals query.
+ */
+export const inCirclesSql = (geom: string, n: number) => {
+	const circles = `unnest($${n}::float8[], $${n + 1}::float8[], $${n + 2}::float8[]) AS c(lat, lng, m)`;
+	const at = 'ST_SetSRID(ST_MakePoint(c.lng, c.lat), 4326)';
+	// Metres to degrees, rounded up.
+	return `(${geom} && ANY (ARRAY(SELECT ST_Expand(${at},
+	    c.m / 100000 / greatest(cos(radians(c.lat)), 0.01), c.m / 100000) FROM ${circles}))
+	AND EXISTS (SELECT 1 FROM ${circles} WHERE ST_DistanceSphere(${geom}, ${at}) <= c.m))`;
+};
 
 export const circleParams = (around: readonly Circle[]) => [
 	around.map((c) => c.lat),
