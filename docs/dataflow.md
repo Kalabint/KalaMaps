@@ -460,6 +460,7 @@ Gotchas: one cookie per link, so several links coexist in a browser. The cookie 
 | `positionItems` | comma-separated keys of word characters, `.`, `-`, spaces, up to 300 characters | `fixTime,address,speed,parkedSince,totalDistance` | Rows of the `/map` device card, in order; empty or blank reads as the default |
 | `mainDevice` | `serverId:deviceId` string, or `null` | `null` | Device Pulse opens on; `null` = automatic. Only the format is validated, not that the device exists or is granted |
 | `pulseWidgets` | `null`, or up to 50 entries `id`, `id:full` or `id:col` (id matching `^[a-z][a-z0-9-]{0,39}$`, ids unique) | `null` | Ordered widgets of the Pulse Device tab with an optional width; `null` = the default layout. Ids no widget file defines are accepted (a layout outlives a removed widget) and dropped on render; see [Pulse widgets](design/pulse-widgets.html) |
+| `speedMarks` | `null`, or up to five whole numbers 5..300, ascending, no doubles | `null` | Speeds (km/h) marked in Route analysis and the Drive view; `null` = the server's `webservice.speed_marks_kmh`, `[]` = none |
 | `mapDefault` | `null`, or `{latitude ±90, longitude ±180, zoom}` with `zoom` `null` or > 0 | `null` | Home map view; `null` = the KalaMaps-wide default |
 
 `USER_PREFS_GUARDS` in `src/lib/userPrefs.ts` is the single statement of what is valid: this endpoint rejects with it and renders repair with it.
@@ -468,9 +469,9 @@ Gotchas: one cookie per link, so several links coexist in a browser. The cookie 
 
 **Device card:** selecting a device on `/map` (a live marker or a list row: the camera follow) opens a floating card, as Traccar's does, listing the `positionItems` keys the position has as a field or attribute; any other key shows raw, a missing value is left out, never 0. Footer links: Replay, Drives (`?device=serverId:id`), Device settings. Close hides the card only: the follow runs on until the device is clicked again, and the next selection shows the card again. The list scrolls to the followed row; a closed phone panel scrolls when it opens. Known keys: `src/lib/utils/deviceCardRows.ts`.
 
-**Gotcha:** `mapDefault`, and `deviceSecondary` when Traccar holds a field this build can show, are rewritten from the user's Traccar record on OIDC login (`routes/auth/callback/+server.ts`) and on connection Sync (`lib/server/users.ts`); Traccar wins, so a PUT of those can be overwritten.
 **Parked since:** `GET /api/devices/[id]/parked?server=` (session or key) answers `{serverId, deviceId, parked: {since, lat, lon} | null}` (`storage/parked.ts`). The place is the newest stored fix; `since` is the first fix after the last one more than 200 m (`MIN_TRIP_EXTENT_M`, as for a trip) from it, in `km_positions`, else `km_pruned`. `null` while the arrival is under 300 s old (`STOP_S`), when the fixes there span less and the newest reports 3 km/h or more (silent at speed), and when no stored fix lies farther off (standing since before the stored positions). The card asks as it opens and once after the live position has stayed 390 s around a place (`STOP_S` plus the loader's lag), and drops the answer when the live position is more than 200 m away. With an answer the foot has **Way there**: `geo:` on Android, Apple Maps on Apple devices, openstreetmap.org walking directions elsewhere.
 
+**Gotcha:** `mapDefault`, and `deviceSecondary` when Traccar holds a field this build can show, are rewritten from the user's Traccar record on OIDC login (`routes/auth/callback/+server.ts`) and on connection Sync (`lib/server/users.ts`); Traccar wins, so a PUT of those can be overwritten.
 
 ---
 

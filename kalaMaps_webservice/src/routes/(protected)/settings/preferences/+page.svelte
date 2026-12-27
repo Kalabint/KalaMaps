@@ -10,6 +10,7 @@
 		type Theme
 	} from '$lib/userPrefs';
 	import { KNOWN_POSITION_ITEMS } from '$lib/utils/deviceCardRows';
+	import { parseSpeedMarks, SPEED_MARKS_RULE } from '$lib/shared/speedMarks';
 
 	export let data;
 
@@ -60,6 +61,20 @@
 	function onRowsChange(e: CustomEvent<(string | number)[]>) {
 		rowKeys = e.detail.map(String);
 		void save({ positionItems: rowKeys.join(',') });
+	}
+
+	// null = the server's list; an emptied field is an own list of no marks.
+	$: ownMarks = data.prefs.speedMarks as number[] | null;
+	$: marksText = (ownMarks ?? data.serverSpeedMarks).join(', ');
+	$: serverMarksText = data.serverSpeedMarks.join(', ') || 'none';
+	async function setMarks(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const marks = parseSpeedMarks(input.value);
+		if (marks === null) {
+			errorMsg = SPEED_MARKS_RULE;
+			return;
+		}
+		if (await save({ speedMarks: marks })) input.value = marks.join(', ');
 	}
 
 	const PASSWORD_MIN = 8;
@@ -228,6 +243,47 @@
 					placeholder={`Empty: default (${DEFAULT_LABEL})`}
 					on:change={onRowsChange}
 				/>
+			</div>
+		</div>
+	</div>
+
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Speed charts</h4>
+				<span class="src">km_users.prefs</span>
+			</div>
+		</div>
+
+		<div class="set-row">
+			<div class="set-info">
+				<div class="keyline"><span class="kkey">Speed marks</span></div>
+				<div class="desc">
+					Lines at these speeds (km/h) in Route analysis and the drive chart, up to five. Empty: no
+					lines.
+				</div>
+			</div>
+			<div class="set-ctl">
+				<input
+					class="pw-input"
+					type="text"
+					inputmode="text"
+					aria-label="Speed marks, km/h"
+					data-testid="speed-marks"
+					value={marksText}
+					disabled={busy}
+					on:change={setMarks}
+				/>
+				<span class="state">
+					{#if ownMarks !== null}
+						<span class="override">Your own</span> ·
+						<button type="button" class="revert" on:click={() => save({ speedMarks: null })}>
+							use the server's ({serverMarksText})
+						</button>
+					{:else}
+						The server's list
+					{/if}
+				</span>
 			</div>
 		</div>
 	</div>

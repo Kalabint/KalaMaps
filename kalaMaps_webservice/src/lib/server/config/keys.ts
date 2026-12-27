@@ -4,10 +4,11 @@
  * the consuming worker. Adding a setting = one entry here + one worker default.
  */
 import { DEFAULT_QR_PARAMS, validateQrParams } from '$lib/shared/phoneQr';
+import { DEFAULT_SPEED_MARKS, parseSpeedMarks, SPEED_MARKS_RULE } from '$lib/shared/speedMarks';
 
 export interface SettingSchema {
 	key: string;
-	/** object: a JSON object, checked by its validator in OBJECT_VALIDATORS. */
+	/** object: a JSON object, checked by its validator in VALIDATORS. */
 	type: 'boolean' | 'number' | 'string' | 'enum' | 'object';
 	default: unknown;
 	enum?: string[];
@@ -102,6 +103,15 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		consumer: 'webservice'
 	},
 	{
+		key: 'webservice.speed_marks_kmh',
+		label: 'Speed marks',
+		help: 'Speeds in km/h drawn as lines across the speed charts, for everyone without a list of their own. Empty: no lines.',
+		type: 'string',
+		default: DEFAULT_SPEED_MARKS.join(', '),
+		description: `${SPEED_MARKS_RULE}. Route analysis and the Drive view draw them; a user's speedMarks preference wins.`,
+		consumer: 'webservice'
+	},
+	{
 		key: 'loader.coverage_window_days',
 		label: 'N of “Last N days”',
 		help: 'Days a device with History “Last N days” is loaded and kept in the input cache. Applies when a device is next set to it.',
@@ -189,9 +199,11 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	}
 ];
 
-/** Validators of the object-typed settings; plain functions stay out of the registry, which is sent to pages as data. */
-const OBJECT_VALIDATORS: Record<string, (value: unknown) => string | null> = {
-	'osmand.qr_params': validateQrParams
+/** Validators beyond the type; plain functions stay out of the registry, which is sent to pages as data. */
+const VALIDATORS: Record<string, (value: unknown) => string | null> = {
+	'osmand.qr_params': validateQrParams,
+	'webservice.speed_marks_kmh': (v) =>
+		parseSpeedMarks(v) === null ? `Expected: ${SPEED_MARKS_RULE}` : null
 };
 
 export function getSettingSchema(key: string): SettingSchema | undefined {
@@ -211,13 +223,13 @@ export function validateSettingValue(schema: SettingSchema, value: unknown): str
 			return null;
 		case 'string':
 			if (typeof value !== 'string') return 'Expected a string';
-			return null;
+			return VALIDATORS[schema.key]?.(value) ?? null;
 		case 'enum':
 			if (typeof value !== 'string' || !schema.enum?.includes(value))
 				return `Expected one of: ${schema.enum?.join(', ')}`;
 			return null;
 		case 'object': {
-			const check = OBJECT_VALIDATORS[schema.key];
+			const check = VALIDATORS[schema.key];
 			if (!check) return `No validator for ${schema.key}`;
 			return check(value);
 		}

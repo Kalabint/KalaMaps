@@ -21,6 +21,7 @@
 		data: {
 			serverNames?: Record<string, string>;
 			user?: { prefs?: { mainDevice?: string | null } };
+			speedMarks?: number[];
 		};
 	} = $props();
 
@@ -283,7 +284,7 @@
 				<div class="detail">
 					<div class="chart">
 						{#if series.has(d.startedAt)}
-							<DriveChart series={series.get(d.startedAt)!} />
+							<DriveChart series={series.get(d.startedAt)!} speedMarks={data.speedMarks} />
 						{:else}
 							<p class="muted">Loading…</p>
 						{/if}

@@ -9,6 +9,7 @@
  */
 
 import { parseDeviceRefKey } from '$lib/deviceRef';
+import { isSpeedMarks } from '$lib/shared/speedMarks';
 
 /**
  * The field shown on the SECOND line of a map sidebar device row, before the
@@ -59,6 +60,8 @@ export interface UserPrefs {
 	/** Home map view, copied from the user's Traccar record on OIDC login and on
 	 * connection Sync (Traccar wins); null = the KalaMaps-wide map default. */
 	mapDefault: MapView | null;
+	/** Speeds (km/h) marked in the speed charts; null = the server's, empty = none. */
+	speedMarks: number[] | null;
 	/**
 	 * Ordered entries of the Pulse Device tab, `id` or `id:full` / `id:col`; null = the
 	 * default layout (the widgets' own defaultOn, order and width). See docs/design/pulse-widgets.md.
@@ -142,6 +145,7 @@ export const USER_PREFS_DEFAULTS: UserPrefs = {
 	positionItems: DEFAULT_POSITION_ITEMS,
 	mainDevice: null,
 	mapDefault: null,
+	speedMarks: null,
 	pulseWidgets: null
 };
 
@@ -171,6 +175,7 @@ export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is U
 	mainDevice: (v): v is string | null =>
 		v === null || (typeof v === 'string' && parseDeviceRefKey(v) !== null),
 	mapDefault: (v): v is MapView | null => v === null || isMapView(v),
+	speedMarks: (v): v is number[] | null => v === null || isSpeedMarks(v),
 	pulseWidgets: isPulseWidgets
 };
 

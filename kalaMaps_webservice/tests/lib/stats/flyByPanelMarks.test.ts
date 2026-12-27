@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { render } from '@testing-library/svelte';
 import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
 import type { Corridor } from '$lib/components/stats/flyby';
+import { DEFAULT_SPEED_MARKS } from '$lib/shared/speedMarks';
 
 vi.mock('$lib/theme', async (original) => ({
 	...(await original<typeof import('$lib/theme')>()),
@@ -58,7 +59,7 @@ async function drawn(topKmh: number) {
 		topKmh
 	} as unknown as Corridor;
 	const { unmount } = render(FlyByPanel, {
-		props: { corridor, positionKm: null, mode: 'whole' }
+		props: { corridor, positionKm: null, mode: 'whole', speedMarks: DEFAULT_SPEED_MARKS }
 	});
 	await vi.waitFor(() => expect(ops.some((o) => o.op === 'fillText')).toBe(true));
 	unmount();

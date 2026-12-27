@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { nearestIndex, hasEngineRows } from '$lib/components/stats/DriveChart.svelte';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { render } from '@testing-library/svelte';
+import DriveChart, { nearestIndex, hasEngineRows } from '$lib/components/stats/DriveChart.svelte';
 
 // A trip's point times, epoch ms: 1 Hz, then a 100 s stop, then a 10 min gap.
 const T0 = Date.parse('2026-11-14T18:59:30.010Z');
@@ -50,5 +51,35 @@ describe('hasEngineRows: a drive view needs an engine channel', () => {
 	it('any engine channel with a value does', () => {
 		expect(hasEngineRows({ t: [1, 2], kmh: [10, 20], volts: [null, 12.4] })).toBe(true);
 		expect(hasEngineRows({ t: [1, 2], kmh: [10, 20], rpm: [900, 1200] })).toBe(true);
+	});
+});
+
+describe('DriveChart speed marks', () => {
+	// The chart measures its width.
+	beforeAll(() =>
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			}
+		)
+	);
+	afterAll(() => vi.unstubAllGlobals());
+
+	const series = { t: [T0, T0 + 1000, T0 + 2000], kmh: [0, 60, 100], rpm: [800, 2000, 3000] };
+	const marked = (speedMarks?: number[]) =>
+		[...render(DriveChart, { series, speedMarks }).container.querySelectorAll('[data-mark]')].map(
+			(l) => Number(l.getAttribute('data-mark'))
+		);
+
+	it('draws the marks the speed axis reaches, on the speed row only', () => {
+		expect(marked([50, 80, 120])).toEqual([50, 80]);
+	});
+
+	it('draws none for an empty list', () => {
+		expect(marked([])).toEqual([]);
+		expect(marked()).toEqual([]);
 	});
 });

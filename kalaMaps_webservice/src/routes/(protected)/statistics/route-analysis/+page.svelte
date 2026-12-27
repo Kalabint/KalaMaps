@@ -103,6 +103,7 @@
 	interface PageData {
 		user: SessionUser;
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
+		speedMarks: number[];
 		authorizedDevices?: FrontendDevice[];
 		serverNames?: Record<string, string>;
 		layerConfig: LayerTier[];
@@ -1169,6 +1170,7 @@
 		     and no section lit. bind:hoverKm keeps the map marker linked to the chart. -->
 		<div class:dock-chart={inDock}>
 			<FlyByPanel
+				speedMarks={data.speedMarks}
 				{corridor}
 				{strip}
 				sections={hasCursor ? sections : []}
@@ -1234,6 +1236,7 @@
 		<div class="drive-rows km-scroll" class:dock-chart={inDock}>
 			{#if series}
 				<DriveChart
+					speedMarks={data.speedMarks}
 					{series}
 					cursor={driveAt}
 					onhover={(ms) => (hoverKm = ms === null ? null : kmAtMs(ms))}

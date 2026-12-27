@@ -3,6 +3,7 @@ import { logger, genReqId } from '$lib/logger';
 import { fetchAuthorizedDevices } from './layout-helpers';
 import { serverNames } from '$lib/server/devices';
 import { getEffectiveSetting } from '$lib/server/settings';
+import { DEFAULT_SPEED_MARKS, parseSpeedMarks } from '$lib/shared/speedMarks';
 
 export const load: LayoutServerLoad = async (event) => {
 	const { fetch, locals, depends } = event;
@@ -30,5 +31,11 @@ export const load: LayoutServerLoad = async (event) => {
 				zoom
 			};
 
-	return { user, authorizedDevices, serverNames: servers, mapDefaults };
+	// The speed charts' marks: the user's own list, else the server's.
+	const speedMarks =
+		user.prefs.speedMarks ??
+		parseSpeedMarks(await getEffectiveSetting('webservice.speed_marks_kmh')) ??
+		DEFAULT_SPEED_MARKS;
+
+	return { user, authorizedDevices, serverNames: servers, mapDefaults, speedMarks };
 };

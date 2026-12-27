@@ -58,11 +58,13 @@ describe('Device card rows picker (preferences page)', () => {
 			data: {
 				prefs: {
 					positionItems,
+					speedMarks: null,
 					deviceSecondary: 'status',
 					hideDisabledDevices: false,
 					deviceBatteryText: true,
 					showInternalNames: false
 				},
+				serverSpeedMarks: [50, 80, 120],
 				deviceSecondaryFields: [{ value: 'status', label: 'Status' }],
 				passwordState: 'forbidden',
 				username: 'u'

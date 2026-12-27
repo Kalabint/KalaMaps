@@ -18,7 +18,6 @@
 		FOLLOW_SPAN_KM,
 		MIN_SPAN_KM,
 		SPEED_EDGES,
-		SPEED_MARKS_KMH,
 		TICK_MIN_PX,
 		TICK_STEPS_KM,
 		WHEEL_ZOOM,
@@ -31,6 +30,7 @@
 		type Section
 	} from '$lib/components/stats/flyby';
 	import { cssColour, themeVersion } from '$lib/theme';
+	import { SPEED_MARK_STYLE, speedMarkLines } from '$lib/shared/speedMarks';
 	import { tipLeft } from '$lib/components/stats/routeChart';
 	import type { Playback } from '$lib/utils/flybyPlayback';
 	import { wheelPixels } from '$lib/utils/wheel';
@@ -56,6 +56,8 @@
 	 * recorded trip's cursor, which the caller already drives).
 	 */
 	export let playback: Playback | null = null;
+	/** Speeds (km/h) marked across the plot. */
+	export let speedMarks: number[] = [];
 	/** The device's own fixes: distance along the corridor, speed and, for a trip, epoch ms. */
 	export let trail: TrailPoint[] = [];
 	/** Speed for the columns with no history, by km: a planned route's OSRM estimate. */
@@ -75,8 +77,8 @@
 	export let onpick: ((km: number, start: boolean) => void) | null = null;
 
 	const ML = 46;
-	/** Holds the numbers of SPEED_MARKS_KMH. */
-	const MR = 26;
+	/** Holds the speed marks' numbers. */
+	const MR = SPEED_MARK_STYLE.margin;
 	const MT = 40;
 	const MB = 26;
 	const BAND_H = 22;
@@ -256,20 +258,18 @@
 
 		// The marked speeds, under every other line. Their numbers stand at the right
 		// end: the left axis is for the speeds that move, and the two would collide.
-		ctx.strokeStyle = colour('--km-chart-guide-25');
-		ctx.fillStyle = colour('--km-chart-axis-label');
+		ctx.strokeStyle = colour(SPEED_MARK_STYLE.line);
+		ctx.fillStyle = colour(SPEED_MARK_STYLE.text);
 		ctx.lineWidth = 1;
-		ctx.font = '10px system-ui, sans-serif';
+		ctx.font = `${SPEED_MARK_STYLE.fontPx}px system-ui, sans-serif`;
 		ctx.textAlign = 'left';
 		ctx.textBaseline = 'middle';
-		for (const v of SPEED_MARKS_KMH) {
-			if (v >= topKmh) continue;
-			const y = Math.round(Y(v)) + 0.5;
+		for (const m of speedMarkLines(speedMarks, 0, topKmh, Y)) {
 			ctx.beginPath();
-			ctx.moveTo(px, y);
-			ctx.lineTo(px + pw + 3, y);
+			ctx.moveTo(px, m.y);
+			ctx.lineTo(px + pw + SPEED_MARK_STYLE.overshoot, m.y);
 			ctx.stroke();
-			ctx.fillText(String(v), px + pw + 5, y);
+			if (m.numbered) ctx.fillText(String(m.kmh), px + pw + SPEED_MARK_STYLE.textX, m.y);
 		}
 
 		// Section band: the one being travelled is lit, its neighbours are stubs.
@@ -799,6 +799,7 @@
 	$: hoverKmh = positionKm == null && hoverKm != null ? trailAt(trail, hoverKm, 'kmh') : null;
 	$: hoverTs = positionKm == null && hoverKm != null ? trailAt(trail, hoverKm, 'ts') : null;
 	$: wake(
+		speedMarks,
 		corridor,
 		strip,
 		sections,
