@@ -177,13 +177,7 @@ describe('what the switches add', () => {
 	);
 
 	it('gives the coordinates of the drawn ends', () => {
-		const around = [{ lat: 47.1234, lon: 1.5678, radiusM: 250 }];
-		const coords = said(
-			buildPicture(fixes, STATS, FROM, choices({ coordinates: true }), NAMES, around)
-		);
-		expect(coords).toContain('47.12610, 1.56780 | 47.16837, 1.56780');
-		expect(coords).not.toContain('47.12340');
-		expect(said(build({ coordinates: true }))).toContain('47.12340, 1.56780');
+		expect(said(build({ coordinates: true }))).toContain('47.12340, 1.56780 | 47.16837, 1.56780');
 	});
 
 	it('says a place once when start and end read the same, and nothing while unknown', () => {
@@ -258,9 +252,9 @@ describe('the map behind the line', () => {
 			lng: 1 + i * 0.0004 * (stepM / 100)
 		}));
 		for (const format of ['story', 'square'] as const)
-			for (const around of [[], [{ lat: fixes[0].lat, lon: fixes[0].lng, radiusM: 300 }]]) {
-				const m = buildPicture(fixes, STATS, FROM, choices({ format }), {}, around);
-				pictureEnds(fixes, around)!.forEach((end, i) => {
+			{
+				const m = buildPicture(fixes, STATS, FROM, choices({ format }));
+				pictureEnds(fixes)!.forEach((end, i) => {
 					const dot = i ? m.end! : m.start!;
 					expect(onMap(m, end).x).toBeCloseTo(dot.x, 3);
 					expect(onMap(m, end).y).toBeCloseTo(dot.y, 3);

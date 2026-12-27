@@ -11,11 +11,7 @@
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
 	import { laterToday, shareTime, shareHref } from '$lib/share/labels';
 	import { places } from '$lib/stores/places';
-	import type { Circle } from '$lib/shared/shareRules';
 	import type { ShareRequest } from '$lib/shared/shareRequest';
-
-	/** The user's Privacy circle; null = none set, and no switch. */
-	let { circle = null }: { circle?: Circle | null } = $props();
 
 	const HOUR_MS = 3_600_000;
 	const STORE = 'km.share';
@@ -36,8 +32,6 @@
 	let start = $state<'now' | 'drive'>('now');
 	let keep = $state<'week' | 'month' | 'ever'>('week');
 	let password = $state('');
-	/** Not remembered: on every time the sheet opens. */
-	let circleOn = $state(true);
 	let driveStart = $state<number | null>(null);
 	let made = $state<{ url: string; expiresAt: number | null } | null>(null);
 	let copied = $state(false);
@@ -67,7 +61,6 @@
 			start = 'now';
 			keep = 'week';
 			password = '';
-			circleOn = true;
 			made = t.share ? { url: shareHref(t.share.url), expiresAt: t.share.expiresAt } : null;
 			copied = false;
 			err = '';
@@ -124,7 +117,6 @@
 				name: shows.name,
 				speed: shows.speed,
 				places: shows.places,
-				circle: circleOn,
 				to: destination
 			},
 			password: password || null
@@ -336,10 +328,6 @@
 						{/if}
 					{/if}
 				</fieldset>
-				{#if circle}
-					{@render toggle('Privacy circle', circleOn, (v) => (circleOn = v))}
-				{/if}
-
 				<input
 					class="pw"
 					type="text"

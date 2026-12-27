@@ -8,7 +8,7 @@ import {
 	validateShareToken
 } from '$lib/server/security/shareToken';
 import { shareWindow } from '$lib/server/shareView';
-import { inCircles, isLiveWindow } from '$lib/shared/shareRules';
+import { isLiveWindow } from '$lib/shared/shareRules';
 import { sessionCookieOptions } from '$lib/server/security/session';
 import { beginPasswordAttempt, passwordAttemptOk } from '$lib/server/security/rateLimiter';
 import { clientAddress, clientKey } from '$lib/server/security/requestIdentity';
@@ -30,8 +30,7 @@ async function linkPlaces(scope: ShareTokenScope): Promise<NamedPlace[]> {
 		const serverId = scope.serverId ?? (await resolveShareRelay(null))?.serverId;
 		if (!serverId) return [];
 		const { from, to, live } = shareWindow(scope);
-		const places = await sharedPlaces(scope.placesUserId, serverId, scope.deviceId, from, to, live);
-		return places.filter((p) => !inCircles({ lat: p.lat, lng: p.lon }, scope.around));
+		return await sharedPlaces(scope.placesUserId, serverId, scope.deviceId, from, to, live);
 	} catch (e) {
 		logger.warn('share page: place names skipped', {
 			message: e instanceof Error ? e.message : String(e)

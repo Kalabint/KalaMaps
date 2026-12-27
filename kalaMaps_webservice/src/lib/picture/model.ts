@@ -6,14 +6,7 @@ import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
 import { fmtKm } from '$lib/utils/pulseCurves';
 import { dayAfter, daysBetween, periodTitle, parseReviewPeriod, weekday } from '$lib/shared/review';
 import type { ReviewData } from '$lib/shared/review';
-import {
-	pictureEnds,
-	splitRuns,
-	thin,
-	type Circle,
-	type PicturePoint,
-	type WayPoint
-} from './track';
+import { pictureEnds, splitRuns, thin, type PicturePoint, type WayPoint } from './track';
 import { cellFor, countWays, type Bounds, type Way } from './reviewTrack';
 
 export type PictureFormat = 'story' | 'square' | 'sticker';
@@ -45,7 +38,7 @@ export interface MapView {
 /** The names a switched-on line needs; null while unknown, and the line is left out. */
 export interface PictureNames {
 	device?: string | null;
-	/** At the ends of the drawn line (pictureEnds with the same circle). */
+	/** At the ends of the drawn line (pictureEnds). */
 	places?: readonly [string, string] | null;
 }
 
@@ -545,14 +538,13 @@ export function buildPicture(
 	stats: PictureStats | null,
 	from: number,
 	choices: PictureChoices,
-	names: PictureNames = {},
-	around: readonly Circle[] = []
+	names: PictureNames = {}
 ): PictureModel {
-	const runs = splitRuns(points, around);
+	const runs = splitRuns(points);
 	const plane = project(runs);
 	const values = figuresOf(stats);
 	const when = new Date(from);
-	const ends = pictureEnds(points, around);
+	const ends = pictureEnds(points);
 	const said = choices.placeNames && ends ? names.places : null;
 	const coords =
 		choices.coordinates && ends
@@ -624,7 +616,6 @@ export function buildPicture(
 
 export interface ReviewPicture {
 	data: ReviewData;
-	/** The ways as they are to be drawn: without what lies in the Privacy circle. */
 	ways: readonly Way[];
 	/** What the line art is fitted to. */
 	bounds: Bounds | null;

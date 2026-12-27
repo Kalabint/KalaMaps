@@ -5,7 +5,7 @@
 import { CLOSE_UNAUTHORISED, recheckSocket, type RecheckSocket } from './relayRecheck.js';
 import { subscribeShareChange } from './shareBus.js';
 import type { ShareView } from './shareFeed.js';
-import type { Circle, ShareShows } from './shareRules.js';
+import type { ShareShows } from './shareRules.js';
 
 const OPEN = 1;
 
@@ -17,7 +17,6 @@ export interface GuardedLink {
 	viewTo: Date | null;
 	secretHash: string | null;
 	shows: ShareShows;
-	around: Circle[];
 	endsAt: Date | null;
 }
 
@@ -31,16 +30,14 @@ export interface ShareGuardDeps {
 }
 
 /**
- * The cut a link's frames get: [view_from … view_to] outside its maker's circle. The
- * floor also drops Traccar's last-known position (pushed on subscribe) from before
- * the window.
+ * The cut a link's frames get: [view_from … view_to]. The floor also drops Traccar's
+ * last-known position (pushed on subscribe) from before the window.
  */
 export function shareView(link: GuardedLink): ShareView {
 	return {
 		viewFromMs: link.viewFrom.getTime(),
 		viewToMs: link.viewTo?.getTime(),
-		speed: link.shows.speed,
-		around: link.around
+		speed: link.shows.speed
 	};
 }
 

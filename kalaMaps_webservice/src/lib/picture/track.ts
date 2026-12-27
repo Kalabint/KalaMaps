@@ -1,6 +1,6 @@
 /**
- * The drive picture's track: where the line breaks, how far along each fix lies,
- * what the Privacy circle leaves out, and the thinning to the picture's pixels.
+ * The drive picture's track: where the line breaks, how far along each fix lies
+ * and the thinning to the picture's pixels.
  * Pure functions of the fixes; no canvas, no DOM.
  */
 
@@ -47,27 +47,13 @@ function medianSpacingS(points: readonly PicturePoint[]): number {
 	return dt.length ? dt[dt.length >> 1] : 0;
 }
 
-/** A user's Privacy circle: positions inside are left out of what they share. */
-export interface Circle {
-	lat: number;
-	lon: number;
-	radiusM: number;
-}
-
-export function inCircles(p: LatLng, around: readonly Circle[]): boolean {
-	return around.some((c) => metresBetween({ lat: c.lat, lng: c.lon }, p) <= c.radiusM);
-}
-
 /**
  * The track as unbroken runs. A silence with ground covered stays a gap (the way
  * across it still counts); an implausible jump breaks the line and counts
  * nothing, so a lone far position is a run of one and is dropped. A stand's
  * wander (both speeds 0) adds no way.
  */
-export function splitRuns(
-	points: readonly PicturePoint[],
-	around: readonly Circle[] = []
-): WayPoint[][] {
+export function splitRuns(points: readonly PicturePoint[]): WayPoint[][] {
 	const usable = points.filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
 	const silenceS = Math.max(GAP_S, GAP_SPACINGS * medianSpacingS(usable));
 	const runs: WayPoint[][] = [];
@@ -76,13 +62,7 @@ export function splitRuns(
 	for (let i = 0; i < usable.length; i++) {
 		const p = usable[i];
 		const q = usable[i - 1];
-		// The line breaks at a circle, and what lies inside adds no way.
-		if (inCircles(p, around)) {
-			if (run.length > 1) runs.push(run);
-			run = [];
-			continue;
-		}
-		if (q && !inCircles(q, around)) {
+		if (q) {
 			const d = metresBetween(q, p);
 			const s = Math.max((p.ts - q.ts) / 1000, 0.001);
 			const borne = ((q.speed + p.speed) / 2 / 3.6) * s;
@@ -141,10 +121,9 @@ export function thin<T extends { x: number; y: number; kmh: number }>(
 
 /** The ends of the drawn line, the only positions a picture may name; null without a line. */
 export function pictureEnds(
-	points: readonly PicturePoint[],
-	around: readonly Circle[] = []
+	points: readonly PicturePoint[]
 ): [{ lat: number; lng: number }, { lat: number; lng: number }] | null {
-	const runs = splitRuns(points, around);
+	const runs = splitRuns(points);
 	const tail = runs[runs.length - 1];
 	if (!tail) return null;
 	const at = ({ lat, lng }: WayPoint) => ({ lat, lng });

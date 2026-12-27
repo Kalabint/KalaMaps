@@ -43,6 +43,5 @@ nav_order: 18
 The drive picture's sheet, layouts and drawing (see [Drive picture](drive-picture.html)): the ways in place of the line, the days in place of the speed ribbon.
 
 - Device name, place names and map are the drive picture's switches, off at first.
-- The Privacy circle leaves its positions out of the ways (see [Drive picture](drive-picture.html)).
-- "Place names" reads "From A as far as B" through `lookupPlaces`; both spots are points of the drawn ways. The user's own names come first and are looked up at the spots of the whole track, but none whose middle lies in the circle, as in the drive picture. The page names the usual place the same way.
+- "Place names" reads "From A as far as B" through `lookupPlaces`; both spots are points of the drawn ways. The user's own names come first and are looked up at the usual place itself and the far end. The page names the usual place the same way.
 - The page's map is dark or bright by the Map preference (`mapDark`), like every base map.

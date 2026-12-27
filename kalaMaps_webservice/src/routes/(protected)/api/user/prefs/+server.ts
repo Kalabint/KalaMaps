@@ -1,6 +1,5 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { setUserPrefs } from '$lib/server/userPrefs';
-import { publishShareChange } from '$lib/shared/shareBus';
 import { USER_PREFS_GUARDS, USER_PREFS_KEYS, type UserPrefs } from '$lib/userPrefs';
 
 /**
@@ -23,8 +22,5 @@ export async function PUT(event: RequestEvent) {
 	}
 	if (Object.keys(patch).length === 0) throw error(400, 'No known preference in body');
 
-	const prefs = await setUserPrefs(user.id, patch);
-	// The sockets of this user's links take the circle up at once.
-	if ('privacyCircle' in patch) publishShareChange();
-	return json(prefs);
+	return json(await setUserPrefs(user.id, patch));
 }

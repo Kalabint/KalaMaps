@@ -37,14 +37,13 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 }));
 
 import { GET } from '../../../src/routes/tripshare/[token]/track/+server';
-import { inCircles } from '../../../src/lib/shared/shareRules';
 import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
 import { FIT_ZOOM } from '../../../src/lib/utils/tripReplayApi';
 
 const FROM = new Date('2026-01-01T00:00:00Z');
 const TO = new Date('2026-01-02T00:00:00Z');
 /** What a link made without switches shows. */
-const ALL = { name: false, speed: true, circle: true, to: null };
+const ALL = { name: false, speed: true, to: null };
 
 function event(query: string, opts: { peer?: string; socket?: EventEmitter } = {}) {
 	return {
@@ -65,8 +64,7 @@ beforeEach(() => {
 		serverId: 'alpha',
 		viewFrom: FROM,
 		viewTo: TO,
-		shows: ALL,
-		around: []
+		shows: ALL
 	});
 	m.relay.mockResolvedValue({ serverId: 'alpha' });
 	m.lod.mockResolvedValue({ positions: [], level: 12, detail: '4096m' });
@@ -84,8 +82,7 @@ describe('GET /tripshare/[token]/track', () => {
 			serverId: 'alpha',
 			viewFrom: new Date(from),
 			viewTo: null,
-			shows: ALL,
-			around: []
+			shows: ALL
 		};
 		m.validate.mockResolvedValue(scope);
 		const fix = { ts: from + 1, lat: 1, lon: 2, speedKmh: 0, courseDeg: null, altitudeM: null };
@@ -191,7 +188,7 @@ describe('GET /tripshare/[token]/track', () => {
 });
 
 describe('a link without a Traccar connection', () => {
-	const live = { deviceId: 7, serverId: 'osmand', viewFrom: FROM, viewTo: null, shows: ALL, around: [] };
+	const live = { deviceId: 7, serverId: 'osmand', viewFrom: FROM, viewTo: null, shows: ALL };
 
 	beforeEach(() => {
 		m.relay.mockResolvedValue(null);
@@ -230,7 +227,7 @@ describe('a link that is over', () => {
 });
 
 describe('what the switches leave out', () => {
-	const scope = { deviceId: 7, serverId: 'alpha', viewFrom: FROM, viewTo: TO, around: [] };
+	const scope = { deviceId: 7, serverId: 'alpha', viewFrom: FROM, viewTo: TO };
 
 	it('speed off: no speed on any position and no top speed', async () => {
 		m.validate.mockResolvedValue({ ...scope, shows: { ...ALL, speed: false } });
@@ -246,29 +243,27 @@ describe('what the switches leave out', () => {
 	});
 });
 
-describe('a link of a maker with a Privacy circle', () => {
+describe('a live link with a way ahead', () => {
 	// Invented: a way north from (10, 20), one fix a minute, about 111 m apart.
 	const north = (steps: number) => ({ lat: 10 + steps * 0.001, lng: 20 });
-	const circle = { lat: 10, lon: 20, radiusM: 300 };
 	let from: number;
 	let places = 0;
 
-	const scope = (around = [circle]) => ({
+	const scope = () => ({
 		deviceId: 7,
 		serverId: 'alpha',
 		viewFrom: new Date(from),
 		viewTo: null,
 		createdBy: 1,
-		shows: { ...ALL, to: 1 },
-		around
+		shows: { ...ALL, to: 1 }
 	});
 	/** The car's newest fix, at these steps north. */
 	const carAt = (steps: number, ts = Date.now()) => {
 		const { lat, lng } = north(steps);
 		m.lastFix.mockResolvedValue({ ts, lat, lon: lng, speedKmh: 40, courseDeg: 0 });
 	};
-	const ask = async (query: string, around = [circle]) => {
-		m.validate.mockResolvedValue(scope(around));
+	const ask = async (query: string) => {
+		m.validate.mockResolvedValue(scope());
 		return (await GET(event(query))).json();
 	};
 
@@ -279,7 +274,7 @@ describe('a link of a maker with a Privacy circle', () => {
 		m.query.mockImplementation(async (sql: string) => ({
 			rows: /FROM km_places/.test(sql) ? [place] : []
 		}));
-		// An earlier drive that runs from inside the circle to the place.
+		// An earlier drive to the place.
 		m.passes.mockResolvedValue([
 			{
 				fixes: new Float64Array(
@@ -287,23 +282,6 @@ describe('a link of a maker with a Privacy circle', () => {
 				)
 			}
 		]);
-		m.lod.mockImplementation(async () => ({
-			positions: [6, 1, 0, 8].map((n, i) => ({ ts: from + (i + 1) * 60_000, ...north(n) })),
-			level: 12,
-			detail: '4096m'
-		}));
-	});
-
-	const lats = (body: { positions: { lat: number }[] }) => body.positions.map((p) => p.lat);
-
-	it('sends no position from inside it, and the figures of the whole window', async () => {
-		const body = await ask('zoom=4');
-		expect(lats(body)).toEqual([north(6).lat, north(8).lat]);
-		expect(body.metadata).toMatchObject({ pointCount: 2, distanceKm: 12.5, maxKmh: 124 });
-	});
-
-	it('sends all of them with the switch off', async () => {
-		expect(lats(await ask('zoom=4', []))).toHaveLength(4);
 	});
 
 	it('asks the tail from just before the window when the archive has nothing of it', async () => {
@@ -313,18 +291,11 @@ describe('a link of a maker with a Privacy circle', () => {
 		expect(m.tail.mock.calls[0][2]).toBe(from - 1);
 	});
 
-	it('gets no way ahead while the car is inside, though another link filled the cache', async () => {
-		carAt(1);
-		expect((await ask('zoom=12&ahead=1', [])).ahead).toBeDefined();
-		expect((await ask('zoom=12&ahead=1')).ahead).toBeUndefined();
-	});
-
-	it('gets the way without the part inside and without where it was computed', async () => {
+	it('gets the way without where it was computed', async () => {
 		carAt(5);
 		const way = (await ask('zoom=12&ahead=1')).ahead;
 		expect(Object.keys(way).sort()).toEqual(['arrivesAt', 'line']);
 		expect(way.line.length).toBeGreaterThan(1);
-		for (const [lng, lat] of way.line) expect(inCircles({ lat, lng }, [circle])).toBe(false);
 	});
 
 	it('gets none computed for a position from before its window', async () => {

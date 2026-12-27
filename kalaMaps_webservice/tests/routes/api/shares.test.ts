@@ -50,7 +50,7 @@ const live = (over: object = {}) => ({
 	serverId: 's',
 	deviceId: 3,
 	window: { kind: 'live', start: 'now', until: Date.now() + HOUR },
-	shows: { name: true, speed: false, places: true, circle: true, to: null },
+	shows: { name: true, speed: false, places: true, to: null },
 	password: null,
 	...over
 });
@@ -109,7 +109,7 @@ describe('POST /api/shares', () => {
 			serverId: 's',
 			createdBy: 5,
 			placesUserId: 5,
-			shows: { name: true, speed: false, circle: true, to: null }
+			shows: { name: true, speed: false, to: null }
 		});
 		const { viewTo, expiresAt } = m.create.mock.calls[0][0];
 		expect(viewTo).toEqual(expiresAt);
@@ -124,7 +124,7 @@ describe('POST /api/shares', () => {
 		const past = { kind: 'live', start: 'now', until: Date.now() - 1000 };
 		await expect(post(live({ window: past }))).rejects.toMatchObject({ status: 400 });
 		await expect(
-			post(live({ shows: { name: false, speed: true, places: false, circle: true, to: 9 } }))
+			post(live({ shows: { name: false, speed: true, places: false, to: 9 } }))
 		).rejects.toMatchObject({ status: 400 });
 		expect(m.create).not.toHaveBeenCalled();
 	});
@@ -140,12 +140,6 @@ describe('POST /api/shares', () => {
 			viewTo: null,
 			expiresAt: null
 		});
-	});
-
-	it('keeps the circle’s switch, on when the request says nothing', async () => {
-		await post(live({ shows: { circle: false } }));
-		await post(live({ shows: {} }));
-		expect(m.create.mock.calls.map((c) => c[0].shows.circle)).toEqual([false, true]);
 	});
 
 	it('gives a drive its own window and the chosen lifetime', async () => {

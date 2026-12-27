@@ -90,7 +90,6 @@ export function parseShareRequest(body: unknown): ShareRequest | string {
 			name: s.name === true,
 			speed: s.speed === true,
 			places: s.places === true,
-			circle: s.circle !== false,
 			to: window.kind === 'live' && Number.isSafeInteger(s.to) ? (s.to as number) : null
 		},
 		password: password || null
@@ -136,6 +135,6 @@ export async function makeShare(
 		secret: req.password,
 		placesUserId: shows.places ? userId : null,
 		createdBy: userId,
-		shows: { name: shows.name, speed: shows.speed, circle: shows.circle, to: shows.to }
+		shows: { name: shows.name, speed: shows.speed, to: shows.to }
 	});
 }

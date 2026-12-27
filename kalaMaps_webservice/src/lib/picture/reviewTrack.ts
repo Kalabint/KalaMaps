@@ -69,23 +69,6 @@ export function reachesFurther(mostly: Bounds, all: Bounds): boolean {
 	return size(all) > 1.3 * size(mostly);
 }
 
-/** The ways without the points `hidden` picks; a way is split where it passes through. */
-export function without(ways: readonly Way[], hidden: (p: [number, number]) => boolean): Way[] {
-	const out: Way[] = [];
-	for (const way of ways) {
-		let run: Way = [];
-		for (const p of way) {
-			if (!hidden(p)) run.push(p);
-			else {
-				if (run.length > 1) out.push(run);
-				run = [];
-			}
-		}
-		if (run.length > 1) out.push(run);
-	}
-	return out;
-}
-
 /** The classes of "how often", from once to most. */
 export const LEVELS = 4;
 
@@ -165,8 +148,7 @@ const apart = (a: [number, number], b: [number, number]) =>
 
 /**
  * The two spots a review's picture may name: where the device is mostly based and
- * the far end of its ways. Both are points of the drawn ways, so with the usual
- * place in the Privacy circle the first lies outside it.
+ * the far end of its ways. Both are points of the drawn ways.
  */
 export function namedSpots(
 	ways: readonly Way[],

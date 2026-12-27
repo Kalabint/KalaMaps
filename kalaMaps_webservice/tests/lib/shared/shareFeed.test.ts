@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createSharePush, type ShareView } from '../../../src/lib/shared/shareFeed';
+import { createSharePush } from '../../../src/lib/shared/shareFeed';
 import type { PushEvent } from '../../../src/lib/shared/pushBus';
 import type { PushLatestRow } from '../../../src/lib/shared/pushRelay';
 
@@ -22,7 +22,7 @@ const position = (deviceId: number, fixTime: string) => ({
 	valid: true
 });
 
-function harness(latest: string | null, speed = true, around: ShareView['around'] = []) {
+function harness(latest: string | null, speed = true) {
 	const sent: string[] = [];
 	let listener: ((e: PushEvent) => void) | null = null;
 	const rows: PushLatestRow[] = [
@@ -42,7 +42,7 @@ function harness(latest: string | null, speed = true, around: ShareView['around'
 		},
 		loadLatest: async () => rows,
 		send: (f) => sent.push(f),
-		view: () => ({ viewFromMs: FROM, viewToMs: TO, speed, around })
+		view: () => ({ viewFromMs: FROM, viewToMs: TO, speed })
 	});
 	const emit = async (serverId: string, deviceId: number, fixTime: string) => {
 		listener?.({ serverId, deviceId, positions: [position(deviceId, fixTime)] });
@@ -80,13 +80,6 @@ describe('the live feed of a link to a device that sends straight here', () => {
 		await h.emit('osmand', 3, '2025-01-01T10:06:00.000Z');
 		expect(h.sent).toHaveLength(2);
 		for (const f of h.sent) expect(f).not.toContain('speed');
-	});
-
-	it('sends nothing from inside the circle, the newest fix neither', async () => {
-		const h = harness('2025-01-01T10:05:00.000Z', true, [{ lat: 1.5, lon: 2.5, radiusM: 150 }]);
-		await h.feed.start();
-		await h.emit('osmand', 3, '2025-01-01T10:06:00.000Z');
-		expect(h.sent).toEqual([]);
 	});
 
 	it('stops listening when the socket goes', () => {

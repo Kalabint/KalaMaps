@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { inCircles, pictureEnds, splitRuns, thin } from '$lib/picture/track';
+import { pictureEnds, splitRuns, thin } from '$lib/picture/track';
 import { LAT_M, north } from './fixes';
 
 const ends = (runs: ReturnType<typeof splitRuns>) => [
@@ -60,28 +60,10 @@ describe('thin', () => {
 	});
 });
 
-describe('a Privacy circle', () => {
-	const fixes = north(51, 100);
-	const metres = (p: { lat: number }) => (p.lat - 47) / LAT_M;
-	const at = (m: number, radiusM = 300) => ({ lat: 47 + m * LAT_M, lon: 1, radiusM });
-
-	it('breaks the line, keeps nothing inside and counts no way there', () => {
-		const around = [at(2500)];
-		const runs = splitRuns(fixes, around);
-		expect(runs).toHaveLength(2);
-		expect(runs.flat().some((p) => inCircles(p, around))).toBe(false);
-		expect(runs[1][0].way).toBeCloseTo(runs[0][runs[0].length - 1].way);
-	});
-
-	it('moves the ends to what is drawn', () => {
-		const [a, b] = pictureEnds(fixes, [at(0, 350)])!;
-		expect(metres(a)).toBeCloseTo(400, 0);
-		expect(metres(b)).toBeCloseTo(5000, 0);
+describe('pictureEnds', () => {
+	it('are the ends of the drawn line, none without one', () => {
+		const fixes = north(51, 100);
 		expect(pictureEnds(fixes)!.map((p) => p.lat)).toEqual([fixes[0].lat, fixes[50].lat]);
-	});
-
-	it('leaves no ends of a drive wholly inside', () => {
-		expect(pictureEnds(north(20, 3), [at(0)])).toBeNull();
 		expect(pictureEnds([])).toBeNull();
 	});
 });
