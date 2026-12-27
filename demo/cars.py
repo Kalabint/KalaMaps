@@ -122,10 +122,10 @@ def fixes(path, monday, after_ms=0):
 
 
 class Feed:
-    """One person's fixes, handed out as their time comes."""
+    """One device's fixes, handed out as their time comes."""
 
-    def __init__(self, person, stream):
-        self.person, self.stream = person, stream
+    def __init__(self, device, stream):
+        self.device, self.stream = device, stream
         self.next = next(stream)
         self.held = []  # a refused upload, to be sent again
         self.sent_ms = 0
@@ -142,7 +142,7 @@ class Feed:
         chunk = self.held or self.due(now_ms)
         if not chunk:
             return 0
-        if not km.send(self.person, chunk):
+        if not km.send(self.device, chunk):
             self.held = chunk
             return 0
         self.held, self.sent_ms = [], chunk[-1]["timestamp"]
@@ -212,8 +212,8 @@ class KalaMaps:
                 return
         raise RuntimeError(f"cannot sign in as {user!r}: was the password changed?")
 
-    def send(self, person, locations):
-        body = {"device_id": person.uid, "location": locations}
+    def send(self, device, locations):
+        body = {"device_id": device["uniqueId"], "location": locations}
         for wait in (1, 2, 5, 10, 30, 60, None):
             try:
                 status = self.request("POST", "/api/osmand", body)[0]
@@ -221,7 +221,7 @@ class KalaMaps:
                 status = e
             if status == 200:
                 return True
-            log.warning("%s: upload refused (%s)", person.name, status)
+            log.warning("%s: upload refused (%s)", device["name"], status)
             if wait is None:
                 return False
             time.sleep(wait)
@@ -297,8 +297,9 @@ def finish_setup(km, devices, feeds, history_long):
         while True:
             seen = known_devices(km)
             if all(
-                iso_ms(seen[f.person.key].get("lastFixtime")) >= f.sent_ms - 7_200_000
-                for f in feeds
+                iso_ms(seen[key].get("lastFixtime")) >= f.sent_ms - 7_200_000
+                for key, f in feeds.items()
+                if f.sent_ms
             ):
                 break
             time.sleep(5)
@@ -327,13 +328,13 @@ def send_history(km, feed, now_ms):
         total += sent
     if feed.held:
         raise RuntimeError("the receiver keeps refusing")
-    log.info("%s: %d past fixes sent", feed.person.name, total)
+    log.info("%s: %d past fixes sent", feed.device["name"], total)
 
 
 def live(km, feeds):
     while True:
         now = time.time()
-        for feed in feeds:
+        for feed in feeds.values():
             feed.flush(km, int(now * 1000))
         time.sleep(max(0.1, LIVE_EVERY_S - (time.time() - now)))
 
@@ -363,12 +364,12 @@ def main():
     # The files' weeks before the Monday do not exist; DEMO_DAYS loads less of them.
     since = max(monday, today - timedelta(days=days))
     since_ms = int(datetime(since.year, since.month, since.day, tzinfo=TZ).timestamp() * 1000)
-    feeds = []
+    feeds = {}
     for p in PEOPLE:
         after = max(iso_ms(devices[p.key].get("lastFixtime")), since_ms - 1)
-        feeds.append(Feed(p, fixes(DATA / f"{p.key}.csv.gz", monday, after)))
+        feeds[p.key] = Feed(devices[p.key], fixes(DATA / f"{p.key}.csv.gz", monday, after))
     history_long = not set_up_before(km, devices) or any(
-        f.next[0] < now_ms - 86_400_000 for f in feeds
+        f.next[0] < now_ms - 86_400_000 for f in feeds.values()
     )
     # Side by side: the receiver takes several uploads at once.
     failed = []
@@ -379,7 +380,7 @@ def main():
         except Exception as e:
             failed.append(e)
 
-    threads = [threading.Thread(target=history, args=(f,)) for f in feeds]
+    threads = [threading.Thread(target=history, args=(f,)) for f in feeds.values()]
     for t in threads:
         t.start()
     for t in threads:
@@ -389,7 +390,7 @@ def main():
     log.info("history sent in %.0f s", time.time() - started)
 
     def finish():
-        finish_setup(km, devices, [f for f in feeds if f.sent_ms], history_long)
+        finish_setup(km, devices, feeds, history_long)
         log.info("the demo is full after %.0f s", time.time() - started)
 
     threading.Thread(target=finish, daemon=True).start()
