@@ -30,16 +30,27 @@ function addScaleControl(map: maplibregl.Map): void {
 	});
 }
 
-export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.Map {
-	const map = new maplibregl.Map({
-		container,
-		style: MAP_STYLE_URL,
-		center: [vs.longitude, vs.latitude],
-		zoom: vs.zoom,
-		pitch: vs.pitch ?? 0,
-		bearing: vs.bearing ?? 0,
-		attributionControl: false
-	});
+/**
+ * Null where no map can be made (a browser without WebGL). MapLibre throws there,
+ * and a throw in a mount takes the rest of the page's mount work with it, the
+ * phone media queries of the layouts among it.
+ */
+export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.Map | null {
+	let map: maplibregl.Map;
+	try {
+		map = new maplibregl.Map({
+			container,
+			style: MAP_STYLE_URL,
+			center: [vs.longitude, vs.latitude],
+			zoom: vs.zoom,
+			pitch: vs.pitch ?? 0,
+			bearing: vs.bearing ?? 0,
+			attributionControl: false
+		});
+	} catch (e) {
+		console.error('[map] not made', e);
+		return null;
+	}
 
 	// MUST match the layout chrome's breakpoint (SidebarLayout/TopBar/BottomMenu
 	// flip at 1023px) — the old 767px cutoff left desktop control placement under

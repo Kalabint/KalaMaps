@@ -112,6 +112,7 @@
 		if (!el) return;
 		let dead = false;
 		const m = createKalaMap(el, { longitude: 8.2, latitude: 46.8, zoom: 6 });
+		if (!m) return;
 		map = m;
 		setGestures(m, false);
 		m.on('load', () => {
