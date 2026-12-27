@@ -23,8 +23,11 @@ function database({ stats = {}, counts = {}, devices = [], fail = false }: Db) {
 	kmQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
 		if (sql.includes('FROM km_workers')) return { rows: [] };
 		if (sql.includes('FROM km_devices d')) {
-			const ids = params[0] as number[] | null;
-			return { rows: devices.filter((d) => !ids || ids.includes(d.device_id)) };
+			const [servers, , ids] = params as [string[] | null, unknown, number[]];
+			const wanted = servers?.map((s, i) => `${s}:${ids[i]}`);
+			return {
+				rows: devices.filter((d) => !wanted || wanted.includes(`${d.server_id}:${d.device_id}`))
+			};
 		}
 		if (sql.includes('FROM pg_stats')) {
 			if (fail) throw new Error('canceling statement due to statement timeout');
@@ -66,7 +69,7 @@ function database({ stats = {}, counts = {}, devices = [], fail = false }: Db) {
 const sqlCalls = (part: string) => kmQuery.mock.calls.filter((c) => String(c[0]).includes(part));
 /** The "serverId:deviceId" pairs the bounded counts were run for. */
 const counted = () =>
-	sqlCalls('unnest(').flatMap((c) => {
+	sqlCalls(') bounded').flatMap((c) => {
 		const [servers, ids] = c[1] as [string[], number[]];
 		return servers.map((s, i) => `${s}:${ids[i]}`);
 	});

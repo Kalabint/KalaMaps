@@ -6,6 +6,7 @@ import { listDevices, setUserDevices } from '$lib/server/devices';
 import { hashPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
+import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);
@@ -110,14 +111,18 @@ export const actions: Actions = {
 		const id = parseInt(String(form.get('id')));
 		if (isNaN(id)) return fail(400, { devicesError: 'Invalid user id' });
 
-		const deviceIds = form
-			.getAll('deviceIds')
-			.map((v) => parseInt(String(v)))
-			.filter((n) => !isNaN(n));
-		await setUserDevices(id, deviceIds);
+		const posted = form.getAll('deviceIds').map((v) => parseDeviceRefKey(String(v)));
+		const devices = posted.filter((d) => d !== null);
+		// The set is replaced whole: a value that names no server must not empty it.
+		if (devices.length !== posted.length) {
+			return fail(400, { devicesError: 'Reload the page and try again' });
+		}
+		await setUserDevices(id, devices);
 
-		logger.info('User devices set', { id, count: deviceIds.length, by: admin.id });
-		await audit(admin, 'user-set-devices', `user:${id}`, { deviceIds });
+		logger.info('User devices set', { id, count: devices.length, by: admin.id });
+		await audit(admin, 'user-set-devices', `user:${id}`, {
+			deviceIds: devices.map(deviceRefKey)
+		});
 		return { devicesSaved: id };
 	},
 

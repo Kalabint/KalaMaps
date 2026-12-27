@@ -130,18 +130,20 @@ export async function getAllDeviceRefs(): Promise<DeviceRef[]> {
 
 /**
  * Replaces a user's ALLOW set with the given devices (admin UI). Scoped to
- * kind='allow' so KalaMaps-owned blocks are preserved; server_id is taken from
- * each device's km_devices row.
+ * kind='allow' so KalaMaps-owned blocks are preserved; a pair without a km_devices
+ * row gets no grant.
  */
-export async function setUserDevices(userId: number, deviceIds: number[]): Promise<void> {
+export async function setUserDevices(userId: number, devices: DeviceRef[]): Promise<void> {
 	await kmQuery(`DELETE FROM km_device_access WHERE user_id = $1 AND kind = 'allow'`, [userId]);
-	if (deviceIds.length > 0) {
+	if (devices.length > 0) {
 		await kmQuery(
 			`INSERT INTO km_device_access (server_id, user_id, device_id, kind)
 			 SELECT d.server_id, $1, d.device_id, 'allow'
-			 FROM km_devices d WHERE d.device_id = ANY($2::bigint[])
+			 FROM km_devices d
+			 WHERE (d.server_id, d.device_id) IN (
+			 	SELECT s, n FROM unnest($2::text[], $3::bigint[]) AS pairs(s, n))
 			 ON CONFLICT DO NOTHING`,
-			[userId, deviceIds]
+			[userId, devices.map((d) => d.serverId), devices.map((d) => d.deviceId)]
 		);
 	}
 	await endSharesWithoutRight(userId);
@@ -150,20 +152,21 @@ export async function setUserDevices(userId: number, deviceIds: number[]): Promi
 /** Set or clear a per-user block on a device (deny-override; non-admin only). */
 export async function setUserDeviceBlock(
 	userId: number,
-	deviceId: number,
+	{ serverId, deviceId }: DeviceRef,
 	blocked: boolean
 ): Promise<void> {
 	if (blocked) {
 		await kmQuery(
 			`INSERT INTO km_device_access (server_id, user_id, device_id, kind)
 			 SELECT d.server_id, $1, d.device_id, 'block'
-			 FROM km_devices d WHERE d.device_id = $2 ON CONFLICT DO NOTHING`,
-			[userId, deviceId]
+			 FROM km_devices d WHERE d.server_id = $2 AND d.device_id = $3 ON CONFLICT DO NOTHING`,
+			[userId, serverId, deviceId]
 		);
 	} else {
 		await kmQuery(
-			`DELETE FROM km_device_access WHERE user_id = $1 AND device_id = $2 AND kind = 'block'`,
-			[userId, deviceId]
+			`DELETE FROM km_device_access
+			 WHERE user_id = $1 AND server_id = $2 AND device_id = $3 AND kind = 'block'`,
+			[userId, serverId, deviceId]
 		);
 	}
 	await endSharesWithoutRight(userId);

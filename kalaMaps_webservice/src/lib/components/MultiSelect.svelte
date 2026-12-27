@@ -49,7 +49,7 @@
 	// point: form.reset() (and Svelte's property-only value/checked writes, which leave
 	// defaultChecked false) can wipe rendered checkboxes without the component ever
 	// hearing about it. Hidden inputs re-rendered from this Set cannot drift — and the
-	// server action keeps reading plain `deviceIds` integers, unchanged.
+	// server action reads the plain `deviceIds` values.
 	// Seeded once: after a save the reloaded row equals what we just posted, so
 	// re-syncing from the prop would only ever risk clobbering an in-progress edit.
 	let sel = new Set<Id>(selected);
