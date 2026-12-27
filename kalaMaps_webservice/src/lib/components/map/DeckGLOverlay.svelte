@@ -20,6 +20,8 @@
 	import { loadTile, recordDeckTile } from '$lib/utils/tileCache';
 	import { deckFader, stackedAlpha } from '$lib/utils/fade';
 
+	import { TrackChevronLayer } from '$lib/utils/chevronLayer';
+
 	// --- Props ---
 	// Map instance (REQUIRED)
 	export let map: maplibregl.Map | null = null;
@@ -234,6 +236,10 @@
 
 			case 'PathLayer':
 				return new PathLayer({ ...commonProps, ...config, ...pickOverride });
+
+			case 'TrackChevrons':
+				// Never pickable: a tap belongs to the line under it (chevronLayer.ts).
+				return new TrackChevronLayer({ ...commonProps, ...config, pickable: false });
 
 			case 'TripsLayer':
 				return new (config.layerClass ?? TripsLayer)({

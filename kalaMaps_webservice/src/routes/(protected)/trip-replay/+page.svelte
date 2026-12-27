@@ -31,6 +31,7 @@
 		nearestEndpointIndex,
 		type TrackSegment
 	} from '$lib/utils/follow/pathClick';
+	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { linkedTrip, urlSlice } from '$lib/utils/urlState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
@@ -821,6 +822,12 @@
 						},
 						updateTriggers: { getColor: [currentIndex, legendMax], data: [currentIndex] }
 					},
+					chevronConfig(`chevrons-${tripN}`, {
+						data: pathSegments,
+						positions,
+						base: basePositions,
+						behind: engaged ? currentIndex : null
+					}),
 					// The other marked drives, whole and at rest; each fades in and out on its own id.
 					...extras.map((e) => ({
 						id: `marked-${e.key}`,

@@ -41,6 +41,7 @@ import {
 	type TrackSegment
 } from '$lib/utils/follow/pathClick';
 import { casingLayer, coreLayer } from '$lib/utils/trackLine';
+import { chevronConfig } from '$lib/utils/chevronLayer';
 import { markerLayer } from '$lib/utils/mapMarker';
 import { deviceCss } from '$lib/utils/deviceColor';
 import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
@@ -80,7 +81,13 @@ const BUCKETS = 12;
 const bucketOf = (key: string) =>
 	[...key].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0) % BUCKETS;
 
-type Track = { base: TrackPoint[]; casing: number[][]; segments: TrackSegment[] };
+type Track = {
+	base: TrackPoint[];
+	/** What the segments were built from: the base and the refined patches. */
+	pos: TrackPoint[];
+	casing: number[][];
+	segments: TrackSegment[];
+};
 type Bucket = { casing: { path: number[][] }[]; core: TrackSegment[] };
 const emptyBuckets = (): Bucket[] =>
 	Array.from({ length: BUCKETS }, () => ({ casing: [], core: [] }));
@@ -487,6 +494,7 @@ export class PassesController {
 			onData: (pos, _detail, base) =>
 				this.#setTrack(m.key, {
 					base,
+					pos,
 					casing: pos.map((pt) => [pt.lng, pt.lat]),
 					segments: buildTrackSegments(pos)
 				})
@@ -577,7 +585,7 @@ export class PassesController {
 	 * apart from the buckets, so selecting never touches their data.
 	 */
 	#selected = $derived.by(() => {
-		let track: { casing: number[][]; segments: TrackSegment[] } | null;
+		let track: Track | null;
 		if (this.marks.length > 1) {
 			void this.#buckets; // a flush may have replaced the track
 			void this.#trackVersion;
@@ -591,10 +599,15 @@ export class PassesController {
 			const path = this.#path.current;
 			track =
 				path.length > 1
-					? { casing: path.map((pt) => [pt.lng, pt.lat]), segments: buildTrackSegments(path) }
+					? {
+							base: path,
+							pos: path,
+							casing: path.map((pt) => [pt.lng, pt.lat]),
+							segments: buildTrackSegments(path)
+						}
 					: null;
 		}
-		return track && { casing: [{ path: track.casing }], segments: track.segments };
+		return track && { ...track, casing: [{ path: track.casing }] };
 	});
 
 	/** The deck layer configs: the spot, the marked drives (casings under cores), the open drive on top. */
@@ -617,7 +630,12 @@ export class PassesController {
 			...(sel
 				? [
 						casingLayer('passes-selected-casing', sel.casing),
-						coreLayer('passes-selected-core', sel.segments)
+						coreLayer('passes-selected-core', sel.segments),
+						chevronConfig('passes-selected-chevrons', {
+							data: sel.segments,
+							positions: sel.pos,
+							base: sel.base
+						})
 					]
 				: []),
 			...(spot

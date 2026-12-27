@@ -42,6 +42,7 @@
 		type LayerTier
 	} from '$lib/utils/tripRefine';
 	import { drivenLineLayers, drivenSegments } from '$lib/utils/trackLine';
+	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import TrackProgress from '$lib/components/stats/TrackProgress.svelte';
 	import { NO_TRACK, NOT_MOVING, OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
@@ -1085,10 +1086,16 @@
 		: markerKm != null
 			? markerAt(markerKm, markerTrip, drawnTrip, activeCoords, activeCum)
 			: null;
+	// Apart from the configs below, which every hover rebuilds.
+	$: flySegments = source === 'live' ? drivenSegments($fly.trail) : [];
 	$: deckLayerConfigs = [
 		// The live trail in the track line's own speed colours, from the device's own
 		// fixes, so it needs no corridor. The part ahead is the map's prediction layer.
-		...(source === 'live' ? drivenLineLayers('flyby-trail', drivenSegments($fly.trail)) : []),
+		...drivenLineLayers('flyby-trail', flySegments),
+		// No end marks: the drive is not over, and the device's own marker is at its end.
+		...(flySegments.length
+			? [chevronConfig('flyby-trail-chevrons', { data: flySegments, ends: false })]
+			: []),
 		...(cursorPoint ? [markerLayer('route-cursor-marker', cursorPoint, 'cursor')] : []),
 		...(hoverPoint ? [markerLayer('route-hover-marker', hoverPoint, 'hover')] : [])
 	];

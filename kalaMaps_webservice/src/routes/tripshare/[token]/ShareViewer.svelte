@@ -28,6 +28,7 @@
 		nearestEndpointIndex,
 		nearestTsIndex
 	} from '$lib/utils/follow/pathClick';
+	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import type { PageData } from './$types';
@@ -254,6 +255,11 @@
 						},
 						updateTriggers: { getColor: [maxSpeed, positions.length] }
 					},
+					chevronConfig('track-chevrons', {
+						data: pathSegments,
+						positions,
+						base: basePositions
+					}),
 					...(selectedPos
 						? [
 								{

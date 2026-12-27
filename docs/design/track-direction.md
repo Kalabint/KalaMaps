@@ -1,0 +1,23 @@
+---
+title: Track direction
+parent: Design
+---
+
+# Which way a track was driven
+
+Every drawn single drive carries small chevrons pointing the way driven, and a
+round mark at its start and a square one at its end. The point cloud and marked
+bundles of many drives carry none: there the lines of many directions overlap.
+The live driven line has chevrons and no end marks.
+
+- Spaced about 90 px on the screen, computed per whole zoom step
+  (`utils/trackChevrons.ts`), so a pan computes nothing and nothing crawls.
+- A line refined by viewport patches is measured along its unrefined skeleton,
+  so arriving detail moves no chevron outside the stretch it refines.
+- The heading is read over a stretch; standing scatter gets none; where a road
+  doubles back or is driven twice, chevrons stay 30 px apart, so one direction
+  wins at a given place.
+- A very long drive doubles the spacing instead of exceeding 20,000.
+- They lie on the map (they turn with it), are white in a dark rim to read on
+  any speed colour and on a bright or dark ground, and are never pickable: a tap
+  belongs to the line.
