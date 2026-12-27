@@ -63,6 +63,8 @@ const AREA_M = Math.ceil(GRID_M * Math.SQRT1_2 + HIDDEN_M);
 const SETTLE_MS = 120_000;
 /** Far more than a device sends in that time. */
 const SETTLE_ROWS = 5000;
+/** The rows, nearest first, among which a sharp fix without spikes is sought: never the history. */
+const BELIEVED_ROWS = 1000;
 
 export type ShareQuery = (
 	sql: string,
@@ -134,21 +136,33 @@ const SHARP = `(accuracy IS NULL OR accuracy <= ${HIDDEN_M})`;
  * The fixes of either table next to one end of `range` ($1 server, $2 device).
  * `believed`: without spikes and rough fixes.
  */
-const spotSql = (range: string, dir: 'ASC' | 'DESC', believed: boolean, rows = 1) => `
+const spotSql = (range: string, dir: 'ASC' | 'DESC', believed: boolean, rows = 1) => {
+	const next = (columns: string, table: string, real: string, sharp: string) => {
+		const where = `${table} WHERE server_id = $1 AND deviceid = $2 AND ${range} AND ${real}`;
+		const order = `ORDER BY fixtime ${dir}`;
+		const from = believed
+			? `(SELECT * FROM ${where} ${order} LIMIT ${BELIEVED_ROWS}) n WHERE ${sharp}`
+			: where;
+		return `(SELECT ${TS}, ${columns} FROM ${from} ${order} LIMIT ${rows})`;
+	};
+	return `
 	SELECT ts, lat, lng FROM (
-		(SELECT ${TS}, ST_Y(geom)::float8 AS lat, ST_X(geom)::float8 AS lng
-		   FROM km_pruned
-		  WHERE server_id = $1 AND deviceid = $2 AND ${range}
-		    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)${believed ? ` AND ${SHARP}` : ''}
-		  ORDER BY fixtime ${dir} LIMIT ${rows})
+		${next(
+			'ST_Y(geom)::float8 AS lat, ST_X(geom)::float8 AS lng',
+			'km_pruned',
+			'NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)',
+			SHARP
+		)}
 		UNION ALL
-		(SELECT ${TS}, lat::float8, lon::float8
-		   FROM km_positions
-		  WHERE server_id = $1 AND deviceid = $2 AND ${range}
-		    AND NOT (lat = 0 AND lon = 0)${believed ? ` AND is_spike IS NOT TRUE AND ${SHARP}` : ''}
-		  ORDER BY fixtime ${dir} LIMIT ${rows})
+		${next(
+			'lat::float8, lon::float8 AS lng',
+			'km_positions',
+			'NOT (lat = 0 AND lon = 0)',
+			`is_spike IS NOT TRUE AND ${SHARP}`
+		)}
 	) s
 	ORDER BY ts ${dir} LIMIT ${rows}`;
+};
 
 /**
  * The first or last fix of the window ($3, $4) outside the areas ($5 to $7), of what

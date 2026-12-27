@@ -182,6 +182,26 @@ run('hidden ends in the database', () => {
 		for (const p of [spot(3000), spot(1200), home]) expect(inCircles(p, seen.around)).toBe(true);
 	});
 
+	it('seeks the sharp fix among the nearest rows only, not through the history', async () => {
+		await pruned(-5000, spot(3000));
+		await raw(-4999, spot(3000));
+		for (const [table, columns, values] of [
+			['km_pruned', 'geom, d_log2', 'ST_SetSRID(ST_MakePoint(20, 10), 4326), 0'],
+			['km_positions', 'lat, lon', '10, 20']
+		])
+			await kmQuery(
+				`INSERT INTO ${table} (server_id, id, deviceid, fixtime, accuracy, ${columns})
+				 SELECT 's', 1000000 + i, 1, $1::timestamp + i * interval '1 second', 900, ${values}
+				   FROM generate_series(1, 1200) AS i`,
+				[at(-3000).toISOString()]
+			);
+		await pruned(10, spot(1000));
+		const seen = await visibleWindow(kmQuery, 's', 1, at(0), at(100), true);
+		// The rough fix before the window stands alone: the sharp one is out of reach.
+		expect(seen.spots.some((p) => metresBetween(p, spot(3000)) < 1)).toBe(false);
+		expect(seen.spots.some((p) => metresBetween(p, home) < 1)).toBe(true);
+	});
+
 	it('takes the fix after a finished window for its end too', async () => {
 		await drive(steps(20));
 		// The last fix in the window is bad; the device is seen at its end afterwards.
