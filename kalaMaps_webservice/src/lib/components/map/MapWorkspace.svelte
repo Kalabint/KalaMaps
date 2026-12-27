@@ -174,6 +174,7 @@
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { AddressSearchControl } from '$lib/utils/addressSearchControl';
 	import { darkBackdrop, mountDarkening, type Darkening } from '$lib/utils/darkening';
+	import { mapDark } from '$lib/theme';
 	import { layerScope, type LayerScope } from '$lib/utils/fade';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { updateURL } from '$lib/utils/viewStateUrl';
@@ -496,6 +497,7 @@
 	// The map's one darkening: the darkest request of the enabled tools.
 	let darkLevel = $derived(Math.max(0, ...enabledTools.map((t) => t.dim ?? 0)));
 	let darkening = $state<Darkening | null>(null);
+	$effect(() => darkening?.ground($mapDark));
 	$effect(() => darkening?.set(darkLevel));
 
 	// Each enabled tool mounted once the map is up, keyed by name. Switched off,
@@ -753,6 +755,7 @@
 			{
 				...reveal,
 				id: 'point-route-pending-casing',
+				casing: true,
 				data: p.trips,
 				getPath: (d: PulseTrip) => d.path,
 				getTimestamps: (d: PulseTrip) => d.timestamps,
@@ -979,7 +982,7 @@
 	insetBottom={mapInsetBottom}
 	insetTop={framed ? frameTop : 0}
 	insetLeft={railW}
-	background={mapBackground ?? (darkLevel > 0 ? darkBackdrop(darkLevel) : undefined)}
+	background={mapBackground ?? (darkLevel > 0 ? darkBackdrop(darkLevel, $mapDark) : undefined)}
 	buildings3d={buildings3d && enabledTools.every((t) => t.buildings3d !== false)}
 >
 	{#snippet overlay(m)}

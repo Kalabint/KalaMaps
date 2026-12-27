@@ -19,6 +19,23 @@ import { decimateIdx } from '$lib/utils/flybyCorridor';
 export const CASING_WIDTH = 8;
 export const CASING_COLOR: [number, number, number, number] = [0, 0, 0, 235];
 export const CORE_WIDTH = 5;
+/**
+ * The casing on the dark map (mapPalette.ts): light, because the dark ends of the
+ * speed scale are as dark as the ground and a black edge does not part them.
+ */
+export const CASING_COLOR_DARK_MAP: [number, number, number, number] = [228, 231, 238, 220];
+
+/** A layer config as the dark map draws it: casings change colour, all else stays. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function onDarkMap(config: any): any {
+	return config.casing
+		? {
+				...config,
+				getColor: CASING_COLOR_DARK_MAP,
+				updateTriggers: { ...config.updateTriggers, getColor: 'dark-map' }
+			}
+		: config;
+}
 
 /** No history is not slow: a column with n = 0 carries no distribution. */
 export const NO_DATA_COLOR: [number, number, number, number] = [130, 130, 130, 200];
@@ -78,6 +95,7 @@ export function casingLayer(
 		...SHARED,
 		...extra,
 		id,
+		casing: true,
 		data: casings,
 		getPath: (d: { path: number[][] }) => d.path,
 		getColor: CASING_COLOR,

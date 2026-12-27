@@ -30,7 +30,11 @@ export const FOG_DEFAULTS: FogSettings = {
 	clearAt: 0.15
 };
 
-export function fogPaint(s: FogSettings): Record<string, unknown> {
+/** What has been seen on the dark map: lifted a little, a veil alone does not part it there. */
+const SEEN_ON_DARK = 'rgba(190, 204, 232, 0.16)'; // theme-lint: data colour (map paint)
+
+export function fogPaint(s: FogSettings, onDark = false): Record<string, unknown> {
+	const seen = onDark ? SEEN_ON_DARK : `rgba(${DARK_RGB}, 0)`;
 	const clearAt = Math.min(Math.max(s.clearAt, 0.001), 0.999);
 	return {
 		'heatmap-weight': 1,
@@ -43,9 +47,9 @@ export function fogPaint(s: FogSettings): Record<string, unknown> {
 			0,
 			`rgba(${DARK_RGB}, ${s.veil})`,
 			clearAt,
-			`rgba(${DARK_RGB}, 0)`,
+			seen,
 			1,
-			`rgba(${DARK_RGB}, 0)`
+			seen
 		],
 		'heatmap-opacity': 1
 	};
@@ -80,7 +84,7 @@ export function mountFog(m: FogMap, initial: FogSettings, dark: Darkening): Fog 
 	let swap: ReturnType<typeof createSourceSwap> | null = null;
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let fadeEnd = 0;
-	const paint = () => fogPaint({ ...settings, veil: dark.level });
+	const paint = () => fogPaint({ ...settings, veil: dark.wanted }, dark.onDark);
 	const unlevel = dark.onlevel(() => swap?.paint(paint()));
 	// The heatmap replaces the shared layer at its full opacity, so it waits for that layer's fade-in.
 	const apply = () => {

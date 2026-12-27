@@ -27,6 +27,7 @@ says what comes next; these say how and why.
 - [Drive picture](drive-picture.html): the shareable picture of one drive: drawn in the browser, what it carries, where the line breaks
 - [Traffic flow](traffic-flow.html): the Traffic map's moving streams: what counts as traffic, the walk over the direction modes, particles drawn without per-frame work
 - [Track direction](track-direction.html): the chevrons and end marks of a drawn drive: spacing, stability under pans and patches, where there are none
+- [Map look](map-look.html): the dark base map made from the one style, what follows the mode, the casings and the tools' darkening on it
 
 Retired designs (dev sim, trip-replay worker, pipeline-coordination drafts,
 data-and-viz) live in git history; their surviving decisions were folded into

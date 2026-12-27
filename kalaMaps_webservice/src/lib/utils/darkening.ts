@@ -10,9 +10,14 @@
  * layer hides under it at once and the tool paints the same level (`level`,
  * onlevel), so the map is darkened once, not twice. cover(false) fades the layer
  * back in from 0, crossing the tool's own darkness as that fades out.
+ *
+ * The requests are chosen on the bright map. On the dark one (ground(true),
+ * mapPalette.ts) the same request lays only DARK_SHARE of them, so that what is
+ * under it stays to be seen.
  */
 import type maplibregl from 'maplibre-gl';
 import { addFaded, FADE, fadeTo } from '$lib/utils/fade';
+import { DARK_GROUND, parseColour } from '$lib/utils/mapPalette';
 
 export const DARKEN = 'map-darkening';
 
@@ -21,10 +26,15 @@ const COLOUR = [12, 14, 22];
 export const DARK_RGB = COLOUR.join(', ');
 /** The basemap's background colour (liberty, MAP_STYLE_URL): #f8f4f0. */
 const BASEMAP_BG = [248, 244, 240];
+const DARK_BG = parseColour(DARK_GROUND)!;
+/** The part of a requested level that is laid on the dark map. */
+export const DARK_SHARE = 0.45;
 
 /** The darkening over the basemap background, as a CSS colour: the container under a canvas that has not drawn yet. */
-export function darkBackdrop(level: number): string {
-	const c = COLOUR.map((v, i) => Math.round(v * level + BASEMAP_BG[i] * (1 - level)));
+export function darkBackdrop(level: number, dark = false): string {
+	const l = dark ? level * DARK_SHARE : level;
+	const bg = dark ? DARK_BG : BASEMAP_BG;
+	const c = COLOUR.map((v, i) => Math.round(v * l + bg[i] * (1 - l)));
 	return `rgb(${c.join(', ')})`;
 }
 
@@ -42,9 +52,15 @@ export type DarkMap = Pick<
 >;
 
 export interface Darkening {
-	/** The level now wanted, 0..1. */
+	/** The level laid on the map, 0..1. */
 	readonly level: number;
+	/** The level asked for: what a tool draws whose own picture is the darkness (fog). */
+	readonly wanted: number;
+	readonly onDark: boolean;
+	/** The level now wanted, as it is meant on the bright map. */
 	set(level: number): void;
+	/** Whether the map under it is the dark one. */
+	ground(dark: boolean): void;
 	/** A tool draws the darkness itself: hide the layer under it. */
 	cover(on: boolean): void;
 	/** Calls fn with each new level; returns its unsubscribe. */
@@ -55,6 +71,8 @@ export interface Darkening {
 /** Waits for the style like the tools do: add at once, else on style.load. */
 export function mountDarkening(m: DarkMap): Darkening {
 	let level = 0;
+	let wanted = 0;
+	let onDark = false;
 	let covered = false;
 	/** The removal after a fade-out; a level before it takes the layer back. */
 	let removal: ReturnType<typeof setTimeout> | null = null;
@@ -98,16 +116,31 @@ export function mountDarkening(m: DarkMap): Darkening {
 		m.setLayoutProperty(DARKEN, 'visibility', covered ? 'none' : 'visible');
 	};
 	m.on('style.load', sync);
+	const relevel = () => {
+		const l = onDark ? wanted * DARK_SHARE : wanted;
+		if (l === level) return;
+		level = l;
+		sync();
+		for (const fn of listeners) fn(level);
+	};
 
 	return {
 		get level() {
 			return level;
 		},
+		get wanted() {
+			return wanted;
+		},
+		get onDark() {
+			return onDark;
+		},
 		set(l) {
-			if (l === level) return;
-			level = l;
-			sync();
-			for (const fn of listeners) fn(level);
+			wanted = l;
+			relevel();
+		},
+		ground(dark) {
+			onDark = dark;
+			relevel();
 		},
 		cover(on) {
 			if (on === covered) return;

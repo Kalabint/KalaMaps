@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
-import { applyTheme, cssColour, themeVersion } from '$lib/theme';
+import { applyMapLook, applyTheme, cssColour, mapDark, themeVersion } from '$lib/theme';
 
 /** A prefers-color-scheme: dark query the test can flip. */
 function fakeSystem(dark: boolean) {
@@ -73,6 +73,32 @@ describe('themeVersion', () => {
 		await observed();
 		stop();
 		expect(get(themeVersion)).toBe(before + 1);
+	});
+});
+
+describe('mapDark', () => {
+	afterEach(() => delete document.documentElement.dataset.map);
+
+	it('follows the app until the map has a mode of its own', async () => {
+		const system = fakeSystem(false);
+		let dark: boolean | null = null;
+		applyTheme('auto');
+		const stop = mapDark.subscribe((d) => (dark = d));
+		expect(dark).toBe(false);
+		system.set(true);
+		expect(dark).toBe(true);
+		applyMapLook('bright');
+		await observed();
+		expect(dark).toBe(false);
+		applyTheme('bright');
+		applyMapLook('dark');
+		await observed();
+		expect(dark).toBe(true);
+		applyMapLook('app');
+		await observed();
+		expect(dark).toBe(false);
+		stop();
+		expect(system.listeners.size).toBe(0);
 	});
 });
 

@@ -10,6 +10,14 @@ import { dayLabel } from '$lib/utils/dayLabel';
 import { fakeMap } from './fakeMap';
 
 describe('fogPaint', () => {
+	it('lifts what has been seen on the dark map instead of clearing to nothing', () => {
+		const stops = (onDark: boolean) =>
+			fogPaint(FOG_DEFAULTS, onDark)['heatmap-color'] as unknown[];
+		expect(stops(false).at(-1)).toMatch(/, 0\)$/);
+		expect(stops(true).at(-1)).not.toMatch(/, 0\)$/);
+		expect(stops(true)[4]).toBe(stops(false)[4]); // the veil itself
+	});
+
 	it('veils zero density and clears from clearAt up', () => {
 		const color = fogPaint({ ...FOG_DEFAULTS, veil: 0.6, clearAt: 0.2 })['heatmap-color'] as unknown[];
 		expect(color.slice(3)).toEqual([
