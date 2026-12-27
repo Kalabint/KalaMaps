@@ -15,6 +15,10 @@
 		distanceM: number;
 		maxKmh: number;
 		cut: boolean;
+		startLat?: number;
+		startLon?: number;
+		endLat?: number;
+		endLon?: number;
 	}
 
 	/** One device's list as it stands, for a list that merges several. */

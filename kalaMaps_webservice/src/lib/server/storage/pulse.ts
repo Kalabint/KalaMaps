@@ -103,6 +103,11 @@ export interface PulseTrip {
 	durationS: number;
 	distanceM: number;
 	maxKmh: number;
+	/** Where it starts and ends (its first and last fix that is not a dwell bead). */
+	startLat: number;
+	startLon: number;
+	endLat: number;
+	endLon: number;
 }
 
 /**
@@ -427,6 +432,9 @@ export async function queryPulseDays(
 	}));
 }
 
+/** Degrees to 5 decimals, about a metre. */
+const coord = (v: number) => Math.round(Number(v) * 1e5) / 1e5;
+
 /** Movement-gated trips for one device in [from, to), earliest first. */
 export async function queryPulseTrips(
 	timeZone: string,
@@ -442,6 +450,10 @@ export async function queryPulseTrips(
 		duration_s: number;
 		distance_m: number;
 		max_kmh: number;
+		start_lat: number;
+		start_lon: number;
+		end_lat: number;
+		end_lon: number;
 	}>(
 		PULSE_TRIPS_SQL,
 		[
@@ -462,7 +474,11 @@ export async function queryPulseTrips(
 		endedAt: Math.round(Number(row.ended_at)),
 		durationS: Math.round(Number(row.duration_s)),
 		distanceM: Math.round(Number(row.distance_m)),
-		maxKmh: Math.round(Number(row.max_kmh))
+		maxKmh: Math.round(Number(row.max_kmh)),
+		startLat: coord(row.start_lat),
+		startLon: coord(row.start_lon),
+		endLat: coord(row.end_lat),
+		endLon: coord(row.end_lon)
 	}));
 }
 

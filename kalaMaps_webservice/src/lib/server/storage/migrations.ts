@@ -124,6 +124,16 @@ END $$;`
 		])
 	},
 	{
+		id: 'share-token-places',
+		since: '2026-12-27',
+		what: 'km_share_tokens without places_user_id → bigint, nullable, referencing km_users',
+		removeWhen: REMOVE_WHEN,
+		runs: 'before-schema',
+		sql: addColumnsIfMissing('km_share_tokens', [
+			['places_user_id', 'bigint REFERENCES km_users(id) ON DELETE SET NULL']
+		])
+	},
+	{
 		id: 'share-token-server-backfill',
 		since: '2026-12-02',
 		what: 'km_share_tokens.server_id NULL → the sole enabled data connection, only while exactly one exists (the only unambiguous case; otherwise the rows stay NULL)',

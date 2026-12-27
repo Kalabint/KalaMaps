@@ -8,6 +8,32 @@ import { clientAddress, clientKey } from '$lib/server/security/requestIdentity';
 import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
 import { audit } from '$lib/server/security/audit';
 import { getLayerConfig, kmQuery } from '$lib/server/storage/kalamapsDb';
+import { sharedPlaces } from '$lib/server/storage/places';
+import { resolveShareRelay } from '$lib/shared/relayDb';
+import type { ShareTokenScope } from '$lib/server/security/shareToken';
+import type { NamedPlace } from '$lib/utils/places';
+import { logger } from '$lib/logger';
+
+/** The names the link's switch shows; none when it is off or they cannot be read. */
+async function linkPlaces(scope: ShareTokenScope): Promise<NamedPlace[]> {
+	if (scope.placesUserId === null) return [];
+	try {
+		const relay = await resolveShareRelay(scope.serverId);
+		if (!relay) return [];
+		return await sharedPlaces(
+			scope.placesUserId,
+			relay.serverId,
+			scope.deviceId,
+			scope.viewFrom,
+			scope.viewTo ?? new Date()
+		);
+	} catch (e) {
+		logger.warn('share page: place names skipped', {
+			message: e instanceof Error ? e.message : String(e)
+		});
+		return [];
+	}
+}
 
 /**
  * Token-gated view page (PUBLIC). Resolves the share token server-side and hands
@@ -51,7 +77,8 @@ export const load: PageServerLoad = async (event) => {
 		viewFrom: scope.viewFrom.toISOString(),
 		viewTo: scope.viewTo ? scope.viewTo.toISOString() : null,
 		// Zoom->LOD brackets for the client track loader (same pyramid as the map).
-		layerConfig: await getLayerConfig()
+		layerConfig: await getLayerConfig(),
+		places: await linkPlaces(scope)
 	};
 };
 

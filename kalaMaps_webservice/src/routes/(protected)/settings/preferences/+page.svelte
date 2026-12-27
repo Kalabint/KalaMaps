@@ -2,6 +2,7 @@
 	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import MultiSelect, { type Item } from '$lib/components/MultiSelect.svelte';
+	import PlaceList from '$lib/components/PlaceList.svelte';
 	import {
 		DEFAULT_POSITION_ITEMS,
 		parsePositionItems,
@@ -151,6 +152,16 @@
 				</div>
 			</div>
 		</div>
+	</div>
+
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Places</h4>
+				<span class="src">km_places</span>
+			</div>
+		</div>
+		<div class="set-row"><div class="set-info"><PlaceList /></div></div>
 	</div>
 
 	<div class="blk">

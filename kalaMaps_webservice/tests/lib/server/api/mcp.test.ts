@@ -13,6 +13,9 @@ const T0 = Date.parse('2026-03-01T08:00:00Z');
 /** The endpoints, answering with invented data. */
 const ANSWERS: Record<string, unknown> = {
 	'/api/devices': DEVICES,
+	'/api/places': {
+		places: [{ id: 1, name: 'Depot', icon: 'work', lat: 10.1235, lon: 20, radiusM: 100 }]
+	},
 	'/api/devices/1/last': {
 		fix: {
 			ts: T0,
@@ -31,7 +34,17 @@ const ANSWERS: Record<string, unknown> = {
 	},
 	'/api/drives': {
 		drives: [
-			{ startedAt: T0, endedAt: T0 + 600_000, durationS: 600, distanceM: 5000, maxKmh: 62 }
+			{
+				startedAt: T0,
+				endedAt: T0 + 600_000,
+				durationS: 600,
+				distanceM: 5000,
+				maxKmh: 62,
+				startLat: 10.1235,
+				startLon: 20,
+				endLat: 11,
+				endLon: 20
+			}
 		]
 	},
 	'/api/trip-replay/1': {
@@ -282,9 +295,18 @@ describe('tools', () => {
 				speed_kmh: null,
 				course_deg: 90,
 				altitude_m: null,
-				accuracy_m: 3
+				accuracy_m: 3,
+				place: 'Depot'
 			}
 		});
+		const drives = await call('drives', {
+			device: 'a:1',
+			from: '2026-03-01T00:00:00Z',
+			to: '2026-03-02T00:00:00Z'
+		});
+		expect(drives.data.drives[0]).toMatchObject({ from_place: 'Depot' });
+		// An end in no named place is left out, not given as empty.
+		expect(drives.data.drives[0]).not.toHaveProperty('to_place');
 		const activity = await call('activity', { device: 'a:1', days: 2 });
 		expect(activity.data.days).toEqual([
 			{ day: '2026-03-01', distance_km: 12.35, moving_s: 600, drives: 2 }

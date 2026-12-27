@@ -108,9 +108,24 @@ CREATE TABLE IF NOT EXISTS km_share_tokens (
 	-- connection (resolveShareRelay)
 	server_id text,
 	-- optional per-link secret (scrypt hash); NULL = the link is open to anyone holding it
-	secret_hash text
+	secret_hash text,
+	-- whose place names the link shows; NULL = none
+	places_user_id bigint REFERENCES km_users(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS km_share_tokens_expires_idx ON km_share_tokens (expires_at);
+
+-- Places a user has named (storage/places.ts). Each is its namer's alone.
+CREATE TABLE IF NOT EXISTS km_places (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
+	name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 40),
+	icon text NOT NULL DEFAULT 'place',
+	lat double precision NOT NULL,
+	lon double precision NOT NULL,
+	radius_m integer NOT NULL DEFAULT 300 CHECK (radius_m BETWEEN 50 AND 1000),
+	created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS km_places_user_idx ON km_places (user_id);
 
 -- Device registry, keyed (server_id, device_id). server_id is the km_connections
 -- slug — the multi-server key.

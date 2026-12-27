@@ -1,7 +1,8 @@
 /**
  * The place name at an end of a drive, read from the labels of the map's own
  * vector tiles (source `openmaptiles` of MAP_STYLE_URL, layer `place`): the
- * provider the map already draws from, asked only when "Place names" is on.
+ * provider the map already draws from, asked only when "Place names" is on and
+ * only for an end the user has not named.
  */
 import { MVTLoader } from '@loaders.gl/mvt';
 import { MAP_STYLE_URL } from '$lib/publicConfig';
@@ -104,8 +105,10 @@ async function tileSource(signal: AbortSignal): Promise<{ url: string; maxzoom: 
  */
 export async function lookupPlaces(
 	ends: readonly [LatLng, LatLng],
-	signal: AbortSignal
+	signal: AbortSignal,
+	own: readonly (string | undefined)[] = []
 ): Promise<[string, string] | null> {
+	if (own[0] && own[1]) return [own[0], own[1]];
 	const ctl = new AbortController();
 	const stop = () => ctl.abort();
 	signal.addEventListener('abort', stop);
@@ -114,7 +117,8 @@ export async function lookupPlaces(
 		const source = await tileSource(ctl.signal);
 		const z = Math.min(ZOOM, source.maxzoom);
 		const names = await Promise.all(
-			ends.map(async (at) => {
+			ends.map(async (at, i) => {
+				if (own[i]) return own[i];
 				const labels = await Promise.all(
 					tilesAround(at, z).map(async (t) => {
 						const url = source.url

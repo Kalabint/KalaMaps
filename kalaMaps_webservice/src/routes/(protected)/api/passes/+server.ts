@@ -27,7 +27,7 @@ async function driveOf(
 	p: Pass,
 	timeZone: string,
 	seen: Map<string, Promise<TripStats | null>>
-): Promise<Drive | null> {
+): Promise<Omit<Drive, 'startLat' | 'startLon' | 'endLat' | 'endLon'> | null> {
 	const mid = new Date((Date.parse(p.first) + Date.parse(p.last)) / 2);
 	const extent = await resolveTripExtent(p.serverId, p.deviceId, mid, TRIP_GAP_S);
 	if (!extent) return null;

@@ -70,6 +70,10 @@ const DRIVE: Fields = {
 	durationS: 'Seconds',
 	distanceM: 'Metres',
 	maxKmh: 'km/h',
+	startLat: 'Degrees',
+	startLon: 'Degrees',
+	endLat: 'Degrees',
+	endLon: 'Degrees',
 	cut: 'true: the drive runs past what was read'
 };
 
@@ -148,6 +152,23 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				lat: 'Degrees',
 				lon: 'Degrees'
 			}
+		}
+	},
+	{
+		method: 'GET',
+		route: '/(protected)/api/places',
+		summary: 'Places the key owner has named',
+		answer: {
+			places: [
+				{
+					id: 'Place id',
+					name: 'Name',
+					icon: 'home, work, school, shopping, sports, family or place',
+					lat: 'Degrees',
+					lon: 'Degrees',
+					radiusM: 'Metres'
+				}
+			]
 		}
 	},
 	{
