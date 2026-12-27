@@ -127,7 +127,7 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				ageS: 'Seconds since the fix',
 				lat: 'Degrees',
 				lon: 'Degrees',
-				speedKmh: 'km/h or null',
+				speedKmh: 'km/h to 0.1, or null',
 				courseDeg: 'Degrees or null',
 				altitudeM: 'Metres or null',
 				accuracyM: 'Metres or null'
@@ -175,6 +175,23 @@ export const ENDPOINTS: readonly Endpoint[] = [
 			usualMin: 'Median pass, minutes, or null',
 			fasterThan: 'Passes this drive beat',
 			paceKmh: 'Median moving speed, km/h'
+		}
+	},
+	{
+		method: 'GET',
+		route: '/(protected)/api/drives/stats',
+		summary: 'Totals of one drive at full detail, at most 72 h; stats null under two fixes',
+		query: [DEVICE, FROM, TO],
+		answer: {
+			stats: {
+				points: 'Stored fixes in the window',
+				distanceKm: 'km',
+				durationS: 'Seconds from the first fix to the last',
+				movingS: 'Seconds',
+				maxKmh: 'km/h',
+				avgKmh: 'km/h over the duration',
+				avgMovingKmh: 'km/h over the moving time'
+			}
 		}
 	},
 	{
@@ -339,18 +356,52 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	{
 		method: 'GET',
 		route: '/(protected)/api/predict-path',
-		summary: 'Likely path ahead from historical speed and heading',
+		summary:
+			'Likely way ahead: read off earlier drives through here in this direction, else from the speed statistics',
 		query: [
 			LAT,
 			LON,
-			p('course', 'number', 'Degrees, default 0'),
+			p('course', 'number', 'Degrees; the trail gives the direction first'),
 			p('speed', 'number', 'Present speed, km/h'),
 			p('horizon', 'number', 'Seconds, default 120, at most 300'),
-			p('steps', 'integer', 'Used when horizon is absent')
+			p('steps', 'integer', 'Used when horizon is absent, 10 s each'),
+			p('trail', 'string', 'Way so far, "lon,lat" joined by ";", newest first, at most 40 points'),
+			p('device', 'string', 'serverId:deviceId of the car, whose own drives count more')
 		],
 		answer: {
-			segments: [{ lon: 'Degrees', lat: 'Degrees', speed_kmh: 'km/h', t_s: 'Seconds from now' }],
-			horizon_s: 'Seconds covered'
+			source: '"driven" (earlier drives) or "statistics"',
+			segments: [
+				{
+					lon: 'Degrees',
+					lat: 'Degrees',
+					speed_kmh: 'km/h',
+					heading: 'Degrees',
+					t_s: 'Seconds from now',
+					eta_s: 'Seconds to the next point',
+					share: 'driven: share of the earlier drives that went on to here, 0..1',
+					n: 'statistics: fixes behind the point',
+					flow_heading: 'statistics: usual direction here, degrees or null'
+				}
+			],
+			horizon_s: 'Seconds covered',
+			requested_horizon_s: 'Seconds asked for, within the limits',
+			complete: 'false: the way stops short of the horizon',
+			passes: 'driven: drives the answer rests on',
+			branches: [
+				{
+					at: 'driven: index in segments where another way parts',
+					share: 'Share of the drives, 0..1',
+					segments: 'As segments'
+				}
+			],
+			ends: [
+				{
+					lon: 'Degrees',
+					lat: 'Degrees',
+					share: 'driven: share of the drives that stopped there for good, 0..1'
+				}
+			],
+			tiles_loaded: 'statistics: map tiles read'
 		}
 	},
 	{

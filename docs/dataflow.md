@@ -509,7 +509,7 @@ Owner of use and limits: [API and MCP](api.md). The list of what a key may call,
 | `DELETE /api/user/keys/[id]` | session | own key only, else 404 |
 | `GET /api/openapi.json` | session or key | OpenAPI 3.1 of the key endpoints |
 | `POST /api/mcp` | key | MCP server; GET and DELETE answer 405 |
-| `GET /api/devices/[id]/last?server=` | session or key | `{serverId, deviceId, fix}`: newest row of `km_positions` (spikes skipped), else of `km_pruned`; `fix.speedKmh` and the other measurements are null where not sent. `server` is needed when several servers carry the id (400) |
+| `GET /api/devices/[id]/last?server=` | session or key | `{serverId, deviceId, fix}`: newest row of `km_positions` (spikes skipped), else of `km_pruned`; `fix.speedKmh` (rounded to 0.1) and the other measurements are null where not sent. `server` is needed when several servers carry the id (400) |
 
 With a key: 401 `invalid_key` (unknown, deleted, expired, account disabled), 403 `key_not_allowed` (not listed, or outside `/api/`), 429 with `Retry-After`. Key creation and deletion are audited (`api-key-create`, `api-key-delete`).
 

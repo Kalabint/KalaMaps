@@ -46,6 +46,14 @@ describe('the list of what a key may call', () => {
 		for (const e of ENDPOINTS.filter((x) => x.method === 'GET')) {
 			const src = readFileSync(`src/routes${e.route}/+server.ts`, 'utf8');
 			const read = [...src.matchAll(/searchParams\.get\('([\w]+)'\)/g)].map((m) => m[1]);
+			// and through a helper of the same file, `num(url, 'lat')` or `num('lat')`
+			const helpers = src.matchAll(
+				/(?:function (\w+)|const (\w+) = )\((?:url: URL, )?(\w+): string(?:(?!\n\t?\}).)*?searchParams\.get\(\3\)/gs
+			);
+			for (const [, fn, arrow] of helpers) {
+				const calls = new RegExp(`\\b${fn ?? arrow}\\((?:[\\w.]*url, )?'(\\w+)'`, 'g');
+				read.push(...[...src.matchAll(calls)].map((m) => m[1]));
+			}
 			const named = (e.query ?? []).map((p) => p.name);
 			for (const name of read) expect(named, `${e.route} ${name}`).toContain(name);
 		}

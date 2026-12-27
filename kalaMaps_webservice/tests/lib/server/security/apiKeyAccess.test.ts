@@ -176,6 +176,7 @@ describe('every route and method of the app', () => {
 			'GET /api/drives',
 			'GET /api/drives/compare',
 			'GET /api/drives/series',
+			'GET /api/drives/stats',
 			'GET /api/drives/timeline',
 			'GET /api/fuposta',
 			'GET /api/h3-cell-dir',
