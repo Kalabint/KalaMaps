@@ -1,13 +1,14 @@
 <!--
   Review: a month or a year of one device. The ways as a picture fill the first
-  screen, under them the figures against the period before, the days and the
-  hours. The address holds device and period.
+  screen, under them the figures against the period before, the days, the places
+  and the hours. The address holds device and period.
 -->
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
+	import PlaceTimes from '$lib/components/stats/PlaceTimes.svelte';
 	import ReviewMap from '$lib/components/stats/ReviewMap.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
@@ -251,6 +252,9 @@
 		return out.filter((t): t is Tile => !!t);
 	});
 
+	// A period without a fix or a drive still has a device standing somewhere.
+	const filled = $derived(!!f && (!!f.drives || !!review?.days.length || !!review?.stays.length));
+
 	// ── Days ─────────────────────────────────────────────────────────────────
 
 	const calendar = $derived.by(() => {
@@ -321,7 +325,7 @@
 
 <main
 	class="review km-scroll"
-	class:more={!noDevices && !failed && (!review || !!f?.drives || !!review.days.length)}
+	class:more={!noDevices && !failed && (!review || filled)}
 	style:left="{insetLeft}px"
 	style:bottom="{insetBottom}px"
 >
@@ -402,7 +406,7 @@
 		</div>
 	</section>
 
-	{#if review && f && (f.drives || review.days.length)}
+	{#if review && f && filled}
 		<div class="wrap">
 			<section class="tiles">
 				{#each tiles as t (t.label)}
@@ -475,6 +479,17 @@
 						<span>short</span><i></i><span>{km(calendar.max)}</span>
 					</div>
 				</section>
+			{/if}
+
+			{#if review.stays.length}
+				{#key `${selected}|${review.period}`}
+					<PlaceTimes
+						stays={review.stays}
+						period={{ from: review.from, to: review.to, tz: review.tz }}
+						{title}
+						{driveHref}
+					/>
+				{/key}
 			{/if}
 
 			{#if hours && f.drives}
