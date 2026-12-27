@@ -368,6 +368,14 @@ A segment (chord between consecutive fixes) belongs to the day of its **earlier*
 
 **Gotcha, day labels:** `day` is `((fixtime AT TIME ZONE 'UTC') AT TIME ZONE tz)::date`: `fixtime` is naive UTC, so it is first marked as UTC, then shown in `tz`. `km_device_hour_cells.day` is a UTC date and is compared against the local `today` label, so `newToday` covers a UTC day around local midnight.
 
+### Review
+
+`GET /api/review?device=serverId:deviceId&period=YYYY-MM|YYYY[&tz=]`: the figures of a month or a year, the period before (`before`, null unless the records cover it whole; a running period is compared to the same day and time), every day with data, moving seconds per local hour for weekdays and weekends, and the frequent places.
+
+`GET /api/review/track?…` (same parameters): the period's ways from a coarse tier, per run `lon, lat` in 1e-5 degrees, each pair after the first as a step.
+
+Both are open to access keys; the MCP tool `review` reads the first. Decisions: [Review](design/review.html).
+
 ### Pulse routine
 
 **Path:** `GET /api/pulse/routine?device=&tz=&server=&days=`, the five "about you" cards on `/statistics` (routine, by time of day, trips vs usual, trip ends, usual places). Its own request, sent only while a shown widget needs `routine`: the multi-week trip query must not hold up `/api/pulse`. `days` is the page's chosen range, parsed and clamped exactly as `/api/pulse`'s (default 7, capped at 31).

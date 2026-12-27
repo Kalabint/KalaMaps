@@ -20,6 +20,14 @@ export const SWITCHES = [
 	['map', 'Map']
 ] as const;
 
+/** A review's picture: its own hiding switch, on at first; the others are a drive's. */
+export const REVIEW_SWITCHES = [
+	['hideUsual', 'Hide where it starts and ends most often'],
+	['deviceName', 'Device name'],
+	['placeNames', 'Place names'],
+	['map', 'Map']
+] as const;
+
 /** Start and end are hidden and nothing is added unless the user has said otherwise. */
 export function loadChoices(): PictureChoices {
 	let kept: Partial<PictureChoices> = {};
@@ -35,6 +43,7 @@ export function loadChoices(): PictureChoices {
 		deviceName: kept.deviceName === true,
 		placeNames: kept.placeNames === true,
 		coordinates: kept.coordinates === true,
+		hideUsual: kept.hideUsual !== false,
 		map: kept.map === true
 	};
 }

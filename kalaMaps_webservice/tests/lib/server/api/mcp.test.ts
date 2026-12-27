@@ -32,6 +32,22 @@ const ANSWERS: Record<string, unknown> = {
 		days: ['2026-02-28', '2026-03-01'],
 		devices: [{ byDay: [{ day: '2026-03-01', distanceM: 12345, movingS: 600, trips: 2 }] }]
 	},
+	'/api/review': {
+		period: '2026-03',
+		running: false,
+		since: '2026-01-01',
+		figures: {
+			distanceM: 12345,
+			drives: 2,
+			drivingS: 600,
+			daysDriven: 1,
+			longest: null,
+			farthestM: null,
+			newCells: null,
+			busiest: null
+		},
+		before: null
+	},
 	'/api/drives': {
 		drives: [
 			{
@@ -163,6 +179,7 @@ describe('handshake (up to 2025-11-25)', () => {
 			'last_position',
 			'activity',
 			'drives',
+			'review',
 			'drive_track',
 			'passes',
 			'usual_speed',
@@ -256,6 +273,7 @@ describe('tools', () => {
 		activity: { device: 'a:1', days: 2 },
 		drives: { device: 'a:1', ...range },
 		drive_track: { device: 'a:1', ...range },
+		review: { device: 'a:1', period: '2026-03' },
 		passes: { lat: 10, lon: 20, ...range },
 		usual_speed: { lat: 10, lon: 20, heading_deg: 90, hour_utc: 7 },
 		travel_time_area: { lat: 10, lon: 20, minutes: 5 }

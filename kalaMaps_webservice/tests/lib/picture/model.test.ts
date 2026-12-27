@@ -20,6 +20,7 @@ const choices = (p: Partial<PictureChoices> = {}): PictureChoices => ({
 	deviceName: false,
 	placeNames: false,
 	coordinates: false,
+	hideUsual: true,
 	map: false,
 	...p
 });
