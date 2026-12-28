@@ -10,6 +10,7 @@ import {
 	PLACE_WORDS,
 	RADIUS_DEFAULT_M,
 	RADIUS_MIN_M,
+	type DismissedPlace,
 	type NamedPlace,
 	type PlaceIcon
 } from '$lib/utils/places';
@@ -23,7 +24,7 @@ import type { Stay } from './stays';
 export const JOIN_M = 75;
 
 /** A stay of one device (serverId:deviceId), as far as places need it. */
-export type PlaceStay = Pick<Stay, 'at' | 'arrived' | 'left' | 'insideS' | 'drive'> & {
+export type PlaceStay = Pick<Stay, 'at' | 'arrived' | 'left' | 'insideS' | 'drive' | 'until'> & {
 	device: string;
 };
 
@@ -32,6 +33,11 @@ export interface FoundPlace {
 	key: string;
 	/** The user's place; null for one found. */
 	place: NamedPlace | null;
+	/**
+	 * Dismissed by the user: never shown, but kept, so that its word passes to no
+	 * other spot and its time still counts in the device's total.
+	 */
+	dismissed: boolean;
 	lat: number;
 	lon: number;
 	radiusM: number;
@@ -130,6 +136,7 @@ export function clusterStays(stays: readonly PlaceStay[]): FoundPlace[] {
 		out.push({
 			key: `spot:${at.lat.toFixed(5)},${at.lon.toFixed(5)}`,
 			place: null,
+			dismissed: false,
 			...at,
 			radiusM: Math.min(RADIUS_DEFAULT_M, Math.max(RADIUS_MIN_M, Math.ceil(reach / 10) * 10)),
 			stays: list
@@ -139,26 +146,56 @@ export function clusterStays(stays: readonly PlaceStay[]): FoundPlace[] {
 }
 
 /**
- * The user's places with their stays (placeAt decides), then the spots of the
- * rest. A named place without a stay is listed too.
+ * The user's places with their stays (placeAt decides), then the dismissed
+ * circles with theirs, then the spots of the rest. A named place without a stay
+ * is listed too. A named place goes first, so that naming a dismissed spot
+ * brings it back.
  */
 export function findPlaces(
 	stays: readonly PlaceStay[],
-	named: readonly NamedPlace[]
+	named: readonly NamedPlace[],
+	dismissed: readonly DismissedPlace[] = []
 ): FoundPlace[] {
 	const own = new Map<NamedPlace, FoundPlace>(
 		named.map((p) => [
 			p,
-			{ key: `place:${p.id}`, place: p, lat: p.lat, lon: p.lon, radiusM: p.radiusM, stays: [] }
+			{
+				key: `place:${p.id}`,
+				place: p,
+				dismissed: false,
+				lat: p.lat,
+				lon: p.lon,
+				radiusM: p.radiusM,
+				stays: []
+			}
+		])
+	);
+	const gone = new Map<DismissedPlace, FoundPlace>(
+		dismissed.map((d) => [
+			d,
+			{
+				key: `dismissed:${d.id}`,
+				place: null,
+				dismissed: true,
+				lat: d.lat,
+				lon: d.lon,
+				radiusM: d.radiusM,
+				stays: []
+			}
 		])
 	);
 	const rest: PlaceStay[] = [];
 	for (const s of stays) {
 		const place = placeAt(named, s.at[1], s.at[0]);
-		if (place) own.get(place)!.stays.push(s);
+		if (place) {
+			own.get(place)!.stays.push(s);
+			continue;
+		}
+		const circle = placeAt(dismissed, s.at[1], s.at[0]);
+		if (circle) gone.get(circle)!.stays.push(s);
 		else rest.push(s);
 	}
-	return [...own.values(), ...clusterStays(rest)];
+	return [...own.values(), ...gone.values(), ...clusterStays(rest)];
 }
 
 /** What the stays of one place add up to. */
@@ -187,13 +224,13 @@ export const WORK_MIN_WEEKS = 3;
 const NIGHT_H = 3;
 
 /** Local days the stays cover at night, and the hours of their working days. */
-function habitsOf(stays: readonly PlaceStay[], now: number) {
+function habitsOf(stays: readonly PlaceStay[]) {
 	const nights = new Set<number>();
 	const hours = new Map<number, number>();
 	for (const s of stays) {
 		if (s.insideS === null) continue;
 		const from = s.arrived!;
-		const to = s.left ?? now;
+		const to = s.until!;
 		const day = new Date(from);
 		day.setHours(0, 0, 0, 0);
 		// setDate keeps midnight over a clock change.
@@ -221,12 +258,12 @@ function habitsOf(stays: readonly PlaceStay[], now: number) {
 }
 
 /** Somebody sleeps there: its name is a street's, not a neighbour's. */
-export const sleptAt = (stays: readonly PlaceStay[], now: number): boolean =>
-	habitsOf(stays, now).nights >= HOME_MIN_NIGHTS;
+export const sleptAt = (stays: readonly PlaceStay[]): boolean =>
+	habitsOf(stays).nights >= HOME_MIN_NIGHTS;
 
 /** What one device's stays offer: at most one spot as Home and one as Work. */
-function habitualOf(places: readonly FoundPlace[], now: number) {
-	const seen = places.map((p) => ({ p, ...habitsOf(p.stays, now) }));
+function habitualOf(places: readonly FoundPlace[]) {
+	const seen = places.map((p) => ({ p, ...habitsOf(p.stays) }));
 	const has = (icon: PlaceIcon, at: (s: (typeof seen)[number]) => boolean) =>
 		seen.some((s) => s.p.place?.icon === icon && at(s));
 	const slept = (s: (typeof seen)[number]) => s.nights >= HOME_MIN_NIGHTS;
@@ -244,13 +281,15 @@ function habitualOf(places: readonly FoundPlace[], now: number) {
 				s.nights * 2 < s.workDays
 		)
 		.sort((a, b) => b.workH - a.workH)[0];
+	// A dismissed spot stays the home or the work, so that neither word moves on.
+	const free = (p: FoundPlace) => !p.place && !p.dismissed;
 	return {
 		home:
-			atHome && listed.has(atHome.p) && !atHome.p.place && !has('home', slept)
+			atHome && listed.has(atHome.p) && free(atHome.p) && !has('home', slept)
 				? { key: atHome.p.key, weight: atHome.nights }
 				: null,
 		work:
-			work && !work.p.place && !has('work', worked) ? { key: work.p.key, weight: work.workH } : null
+			work && free(work.p) && !has('work', worked) ? { key: work.p.key, weight: work.workH } : null
 	};
 }
 
@@ -274,7 +313,6 @@ export interface OfferedWord {
  */
 export function homeAndWork(
 	places: readonly FoundPlace[],
-	now: number,
 	deviceNames: ReadonlyMap<string, string>
 ): Map<string, OfferedWord> {
 	const own = new Map<string, Map<string, PlaceStay[]>>();
@@ -298,7 +336,7 @@ export function homeAndWork(
 			const stays = spots.get(p.key);
 			return stays ? [{ ...p, stays }] : [];
 		});
-		const got = habitualOf(mine, now);
+		const got = habitualOf(mine);
 		for (const icon of ['home', 'work'] as const) {
 			const spot = got[icon];
 			if (spot && spot.weight > (offered[icon].get(spot.key)?.weight ?? 0))
@@ -378,13 +416,21 @@ export function roomRadii(dots: readonly { x: number; y: number; r: number }[]):
 
 // ── Over the wire ────────────────────────────────────────────────────────────
 
-/** A stay as /api/places/stays sends it: lon, lat, arrived, left, insideS, drive. */
-export type StayRow = [number, number, number | null, number | null, number | null, number | null];
+/** A stay as /api/places/stays sends it: lon, lat, arrived, left, insideS, drive, until. */
+export type StayRow = [
+	number,
+	number,
+	number | null,
+	number | null,
+	number | null,
+	number | null,
+	number | null
+];
 
 export const stayOfRow = (
 	device: string,
-	[lon, lat, arrived, left, insideS, drive]: StayRow
-): PlaceStay => ({ device, at: [lon, lat], arrived, left, insideS, drive });
+	[lon, lat, arrived, left, insideS, drive, until]: StayRow
+): PlaceStay => ({ device, at: [lon, lat], arrived, left, insideS, drive, until });
 
 /** The periods the page offers, in days back from today; null: everything. */
 export const PLACE_PERIODS = { '30d': 30, '1y': 365, all: null } as const;

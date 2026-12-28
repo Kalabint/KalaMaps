@@ -15,6 +15,7 @@
 		figuresOf,
 		findPlaces,
 		homeAndWork,
+		JOIN_M,
 		sleptAt,
 		stayOfRow,
 		worthListing,
@@ -25,14 +26,24 @@
 		type StayRow
 	} from '$lib/shared/foundPlaces';
 	import { fmtStay } from '$lib/shared/stays';
-	import { placeSheet, places, removePlaces, savePlaces } from '$lib/stores/places';
+	import {
+		dismissSpot,
+		loadDismissed,
+		placeSheet,
+		places,
+		removePlaces,
+		restoreSpots,
+		savePlaces
+	} from '$lib/stores/places';
 	import { orderNames, suggestNames, type Suggestion } from '$lib/utils/placeSuggest';
-	import { PLACE_ICONS, type PlaceInput } from '$lib/utils/places';
+	import { PLACE_ICONS, type DismissedPlace, type PlaceInput } from '$lib/utils/places';
 	import { tripHref } from '$lib/utils/urlState';
 
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/places')!;
 	/** Requests for stays at once; each holds two statements of the pool. */
 	const AT_ONCE = 3;
+	/** The least time between two hand-overs of answers to the page. */
+	const HAND_OVER_MS = 1000;
 	const PERIODS: [PlacePeriod, string][] = [
 		['30d', '30 days'],
 		['1y', '1 year'],
@@ -59,23 +70,60 @@
 	let period = $state<PlacePeriod>('1y');
 	/** Stays by device key, of the chosen period; null: the read failed. */
 	let read = $state.raw(new Map<string, PlaceStay[] | null>());
-	let listFailed = $state(false);
+	let dismissed = $state.raw<DismissedPlace[]>([]);
+	/** Why there is no list. Without the dismissed ones "Save all" would name them. */
+	let listFailed = $state('');
+
+	async function readDevices(): Promise<{ key: string; name: string }[]> {
+		const res = await fetch('/api/devices');
+		if (!res.ok) throw new Error(String(res.status));
+		const list: { serverId: string; id: number; name: string }[] = await res.json();
+		return list
+			.map((d) => ({ key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }), name: d.name }))
+			.sort((a, b) => a.name.localeCompare(b.name));
+	}
 
 	onMount(async () => {
-		try {
-			const res = await fetch('/api/devices');
-			if (!res.ok) throw new Error(String(res.status));
-			const list: { serverId: string; id: number; name: string }[] = await res.json();
-			devices = list
-				.map((d) => ({ key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }), name: d.name }))
-				.sort((a, b) => a.name.localeCompare(b.name));
-		} catch {
-			listFailed = true;
+		const [list, gone] = await Promise.allSettled([readDevices(), loadDismissed()]);
+		if (list.status === 'rejected') listFailed = 'The devices could not be loaded.';
+		else if (gone.status === 'rejected') listFailed = 'The dismissed places could not be loaded.';
+		else {
+			dismissed = gone.value;
+			devices = list.value;
 		}
 	});
 
 	/** Aborted when the period changes: its requests are of no use any more. */
 	let reads = new AbortController();
+
+	// Every hand-over computes all places again, so answers gather for a while.
+	const waiting = new Map<string, PlaceStay[] | null>();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let handedAt = 0;
+
+	function handOver(): void {
+		clearTimeout(timer);
+		timer = undefined;
+		handedAt = Date.now();
+		read = new Map([...read, ...waiting]);
+		waiting.clear();
+	}
+
+	/** Takes one device's answer: at once when the page is due one or it is the last. */
+	function arrived(key: string, stays: PlaceStay[] | null): void {
+		waiting.set(key, stays);
+		const wait = handedAt + HAND_OVER_MS - Date.now();
+		if (wait <= 0 || read.size + waiting.size === devices!.length) handOver();
+		else timer ??= setTimeout(handOver, wait);
+	}
+
+	/** What a period that is left still held must not reach the next one. */
+	function drop(): void {
+		clearTimeout(timer);
+		timer = undefined;
+		handedAt = 0;
+		waiting.clear();
+	}
 
 	/** Reads the stays of these devices, AT_ONCE at a time; one that fails leaves the rest. */
 	function readStays(keys: string[], span: PlacePeriod, signal: AbortSignal): void {
@@ -93,7 +141,7 @@
 				} catch {
 					// Listed as failed below.
 				}
-				if (!signal.aborted) read = new Map(read).set(key, stays);
+				if (!signal.aborted) arrived(key, stays);
 			}
 		};
 		for (let i = 0; i < AT_ONCE; i++) void next();
@@ -111,7 +159,10 @@
 			span,
 			ctl.signal
 		);
-		return () => ctl.abort();
+		return () => {
+			ctl.abort();
+			drop();
+		};
 	});
 
 	function retry(): void {
@@ -131,13 +182,12 @@
 	const found = $derived(
 		findPlaces(
 			[...read.values()].flatMap((v) => v ?? []),
-			$places
+			$places,
+			dismissed
 		)
 	);
 	// Asked of all devices, so that a word stays the same under the device filter.
-	const words = $derived(
-		homeAndWork(found, Date.now(), new Map((devices ?? []).map((d) => [d.key, d.name])))
-	);
+	const words = $derived(homeAndWork(found, new Map((devices ?? []).map((d) => [d.key, d.name]))));
 
 	interface Row extends PlaceFigures {
 		p: FoundPlace;
@@ -156,8 +206,10 @@
 	/** Where the time is spent; the list adds the named ones. */
 	const top = $derived(worthListing(rows));
 	const inList = (r: Row) => !!r.p.place || top.has(r);
-	const listed = $derived(rows.filter(inList));
-	const folded = $derived(rows.filter((r) => !inList(r)));
+	// A dismissed one counts towards the totals above and is shown nowhere.
+	const offered = $derived(rows.filter((r) => !r.p.dismissed));
+	const listed = $derived(offered.filter(inList));
+	const folded = $derived(offered.filter((r) => !inList(r)));
 	let unfolded = $state(false);
 	const shown = $derived(unfolded ? [...listed, ...folded] : listed);
 
@@ -194,7 +246,7 @@
 
 	function optionsOf(p: FoundPlace): Suggestion[] {
 		const word = words.get(p.key);
-		const names = orderNames(tileNames.get(p.key) ?? [], sleptAt(p.stays, Date.now()));
+		const names = orderNames(tileNames.get(p.key) ?? [], sleptAt(p.stays));
 		return word ? [word, ...names.slice(0, 3)] : names;
 	}
 	const suggestion = (p: FoundPlace): Suggestion | undefined => {
@@ -215,23 +267,26 @@
 	);
 	const suggesting = $derived(shown.some((r) => !r.p.place && suggestion(r.p)));
 
-	let busy = $state(false);
+	/** The request under way; only naming is announced by the bar's button. */
+	let busy = $state<'save' | 'other' | null>(null);
 	let err = $state('');
-	/** The places the last tap made, to take back. */
-	let saved = $state.raw<number[]>([]);
+	/** What the last tap did, to take back. */
+	let last = $state.raw<{ did: 'Saved' | 'Dismissed'; ids: number[] } | null>(null);
+
+	const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 	async function save(inputs: PlaceInput[]): Promise<void> {
-		busy = true;
+		busy = 'save';
 		err = '';
 		const r = await savePlaces(inputs);
-		saved = r.ids;
+		last = r.ids.length ? { did: 'Saved', ids: r.ids } : null;
 		err = r.error ?? '';
-		busy = false;
+		busy = null;
 	}
 
 	/** Names every row of the list, also those never on screen, then saves what got one. */
 	async function saveAll(): Promise<void> {
-		busy = true;
+		busy = 'save';
 		const all = open.map((r) => r.p);
 		// One after the other: a tile request's time limit starts when it is made.
 		for (const p of all) await ask(p);
@@ -243,16 +298,37 @@
 		);
 	}
 
-	async function undo(): Promise<void> {
-		busy = true;
+	async function dismiss(p: FoundPlace): Promise<void> {
+		busy = 'other';
 		err = '';
 		try {
-			await removePlaces(saved);
-			saved = [];
+			// Later stays end up to JOIN_M off the middle and would else be a new spot.
+			const made = await dismissSpot({ ...p, radiusM: Math.max(p.radiusM, JOIN_M) });
+			dismissed = [...dismissed, made];
+			last = { did: 'Dismissed', ids: [made.id] };
+			if (picked?.key === p.key) picked = null;
 		} catch (e) {
-			err = e instanceof Error ? e.message : String(e);
+			err = why(e);
 		}
-		busy = false;
+		busy = null;
+	}
+
+	async function undo(): Promise<void> {
+		if (!last) return;
+		const { did, ids } = last;
+		busy = 'other';
+		err = '';
+		try {
+			if (did === 'Saved') await removePlaces(ids);
+			else {
+				await restoreSpots(ids);
+				dismissed = dismissed.filter((d) => !ids.includes(d.id));
+			}
+			last = null;
+		} catch (e) {
+			err = why(e);
+		}
+		busy = null;
 	}
 
 	function edit(p: FoundPlace): void {
@@ -323,7 +399,7 @@
 
 <main class="places" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
 	<div class="filters">
-		<select class="km-select" bind:value={device} disabled={busy} aria-label="Device">
+		<select class="km-select" bind:value={device} disabled={!!busy} aria-label="Device">
 			<option value="">All devices</option>
 			{#each devices ?? [] as d (d.key)}
 				<option value={d.key}>{d.name}</option>
@@ -334,7 +410,7 @@
 				<button
 					type="button"
 					aria-pressed={period === value}
-					disabled={busy}
+					disabled={!!busy}
 					onclick={() => {
 						period = value;
 						picked = null;
@@ -362,7 +438,7 @@
 
 	<div class="list km-scroll" bind:this={list}>
 		{#if listFailed}
-			<p class="quiet" role="alert">The devices could not be loaded.</p>
+			<p class="quiet" role="alert">{listFailed}</p>
 		{:else if !done}
 			<p class="quiet">
 				{devices ? `Reading ${read.size} of ${devices.length} devices…` : 'Loading…'}
@@ -407,12 +483,24 @@
 							<button
 								type="button"
 								class="act take"
-								disabled={busy}
+								disabled={!!busy}
 								title="Name it {s.name}"
 								aria-label="Name it {s.name}"
 								onclick={() => void save([input(r.p, s)])}
 							>
 								<span class="material-icons">check</span>
+							</button>
+						{/if}
+						{#if !r.p.place}
+							<button
+								type="button"
+								class="act"
+								disabled={!!busy}
+								title="Dismiss"
+								aria-label={s ? `Dismiss ${s.name}` : 'Dismiss'}
+								onclick={() => void dismiss(r.p)}
+							>
+								<span class="material-icons">close</span>
 							</button>
 						{/if}
 						<button
@@ -453,16 +541,20 @@
 		{/if}
 	</div>
 
-	{#if (done && open.length) || busy || saved.length || err}
+	{#if (done && open.length) || busy === 'save' || last || err}
 		<div class="bar">
 			{#if err}<p role="alert">{err}</p>{/if}
-			{#if saved.length}
-				<span>Saved {saved.length === 1 ? '1 place' : `${saved.length} places`}</span>
-				<button type="button" disabled={busy} onclick={() => void undo()}>Undo</button>
+			{#if last}
+				<span>{last.did} {last.ids.length === 1 ? '1 place' : `${last.ids.length} places`}</span>
+				<button type="button" disabled={!!busy} onclick={() => void undo()}>Undo</button>
 			{/if}
-			{#if busy || (done && open.length)}
-				<button type="button" class="go" disabled={busy} onclick={() => void saveAll()}>
-					{busy ? 'Saving…' : open.length === 1 ? 'Save 1 place' : `Save all ${open.length} places`}
+			{#if busy === 'save' || (done && open.length)}
+				<button type="button" class="go" disabled={!!busy} onclick={() => void saveAll()}>
+					{busy === 'save'
+						? 'Saving…'
+						: open.length === 1
+							? 'Save 1 place'
+							: `Save all ${open.length} places`}
 				</button>
 			{/if}
 		</div>

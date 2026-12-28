@@ -31,7 +31,7 @@
 	import { pointRouteStats } from '$lib/stores/pointRoute';
 	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 	import { buildCardRows } from '$lib/utils/deviceCardRows';
-	import { ParkedWatch, wayThereHref, type Parked } from '$lib/utils/parked';
+	import { ParkedWatch, type Parked } from '$lib/utils/parked';
 	import { cardCoverTop, clampOffset, FOLLOW_BAND_PX } from '$lib/utils/cardPlacement';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { nameSpot, places } from '$lib/stores/places';
@@ -402,18 +402,6 @@
 					>
 						<span class="material-icons">{here ? 'edit_location_alt' : 'add_location_alt'}</span>
 					</button>
-					<!-- Out of the app: the phone's own map app, or openstreetmap.org. -->
-					<a
-						class="dc-way"
-						href={wayThereHref(navigator.userAgent, parked.lat, parked.lon)}
-						target="_blank"
-						rel="noopener noreferrer"
-						title="Way there"
-						aria-label="Way there"
-						data-action="Way there"
-					>
-						<span class="material-icons">directions_walk</span>
-					</a>
 				{/if}
 			</div>
 		</div>

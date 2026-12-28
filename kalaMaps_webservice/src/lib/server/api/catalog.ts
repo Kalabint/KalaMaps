@@ -173,12 +173,20 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	},
 	{
 		method: 'GET',
+		route: '/(protected)/api/places/dismissed',
+		summary: 'Found places the key owner has dismissed',
+		answer: {
+			dismissed: [{ id: 'Dismissal id', lat: 'Degrees', lon: 'Degrees', radiusM: 'Metres' }]
+		}
+	},
+	{
+		method: 'GET',
 		route: '/(protected)/api/places/stays',
 		summary: 'The stays of one device between its drives, for finding its places',
 		query: [DEVICE, p('period', 'string', '30d, 1y (default) or all')],
 		answer: {
 			stays:
-				'Rows [lon, lat, arrived, left, insideS, drive]: epoch ms or null where no drive says; insideS is seconds inside the period; drive is the start of the drive that ended there'
+				'Rows [lon, lat, arrived, left, insideS, drive, until]: epoch ms or null where unknown; insideS is seconds inside the period; drive is the start of the drive that ended there; until is left, or the newest position while still there'
 		}
 	},
 	{
@@ -270,8 +278,9 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				arrived: 'Epoch ms; null: no drive on record ends here',
 				left: 'Epoch ms; null: still there, or left without a record',
 				drive: 'Start of the drive that ended here, epoch ms, or null',
-				running: 'true: still there',
-				lengthS: 'Seconds, to now while running; null unless both ends are known',
+				running: 'true: still there at the newest position',
+				until: 'Epoch ms it is counted to: left, or the newest position while running; or null',
+				lengthS: 'Seconds from arrived to until; null unless both are known',
 				insideS: 'The part of those inside the period'
 			}
 		}

@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 describe('DeviceCard', () => {
-	it('a standing device gets "Parked since" and the way there', async () => {
+	it('a standing device gets "Parked since" and its place', async () => {
 		const fetchSpy = vi.fn(async (url: string) =>
 			Response.json(
 				url === '/api/places'
@@ -56,12 +56,13 @@ describe('DeviceCard', () => {
 		);
 		vi.stubGlobal('fetch', fetchSpy);
 		try {
-			const { getByTestId, queryByLabelText } = render(DeviceCard, {
+			const { getByTestId } = render(DeviceCard, {
 				devices,
 				prefs: { ...prefs, positionItems: 'speed,parkedSince' }
 			});
 			pick('a1b2:7');
-			await vi.waitFor(() => expect(queryByLabelText('Way there')).not.toBeNull());
+			const spot = () => document.querySelector('[data-action="Name this place"]');
+			await vi.waitFor(() => expect(spot()).not.toBeNull());
 			const card = getByTestId('device-card');
 			expect(card.querySelector('[data-row=parkedSince] td')?.textContent).toContain('(1h ago)');
 			await vi.waitFor(() => expect(card.textContent).toContain('At Home'));
@@ -71,7 +72,7 @@ describe('DeviceCard', () => {
 				positions: { ...d.positions, 'a1b2:7': { ...d.positions['a1b2:7'], latitude: 46.01 } }
 			}));
 			await tick();
-			expect(queryByLabelText('Way there')).toBeNull();
+			expect(spot()).toBeNull();
 			expect(card.querySelector('[data-row=parkedSince]')).toBeNull();
 			expect(card.textContent).not.toContain('At Home');
 			expect(fetchSpy.mock.calls.filter(([u]) => u.includes('/parked'))).toHaveLength(1);

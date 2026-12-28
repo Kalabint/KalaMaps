@@ -72,6 +72,20 @@
 		new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', timeZone });
 	const clock = (minutes: number | null) =>
 		minutes === null ? '–' : time(minutes * 60_000, 'UTC');
+	const calendarDay = (ms: number) =>
+		new Date(ms).toLocaleDateString('en-CA', { timeZone: period.tz });
+	/** Of a running stay whose device was not heard from today: up to when it was. */
+	function silentSince(s: Stay): string | null {
+		const last = s.until ?? s.arrived!;
+		const today = calendarDay(Date.now());
+		if (calendarDay(last) >= today) return null;
+		return new Date(last).toLocaleDateString(undefined, {
+			day: 'numeric',
+			month: 'short',
+			...(calendarDay(last).slice(0, 4) !== today.slice(0, 4) && { year: 'numeric' }),
+			timeZone: period.tz
+		});
+	}
 	/** The time of leaving, with its date where that is not the day of arriving. */
 	const leftAt = (s: Stay) =>
 		day(s.left!) === day(s.arrived ?? s.left!)
@@ -165,6 +179,8 @@
 												→ {leftAt(s)}
 											{:else if !s.running}
 												· <span class="missing">left: not recorded</span>
+											{:else if silentSince(s)}
+												· <span class="missing">last position {silentSince(s)}</span>
 											{/if}
 										{/if}
 									</span>

@@ -6,7 +6,7 @@ import { PLACE_PERIODS, type PlacePeriod, type StayRow } from '$lib/shared/found
 import { staysOf } from '$lib/shared/stays';
 import { STOP_S, TRIP_GAP_S } from '$lib/shared/trips';
 import { queryTripRows } from './keptTrips';
-import { firstFix } from './review';
+import { firstFix, lastFix } from './review';
 
 const DAY_MS = 86_400_000;
 /** Drives read before the period, so that a stay over its start has an arrival. */
@@ -18,7 +18,10 @@ export async function queryPlaceStays(
 	period: PlacePeriod,
 	now: number = Date.now()
 ): Promise<StayRow[]> {
-	const since = await firstFix(serverId, deviceId);
+	const [since, seen] = await Promise.all([
+		firstFix(serverId, deviceId),
+		lastFix(serverId, deviceId)
+	]);
 	if (!since) return [];
 	const days = PLACE_PERIODS[period];
 	// Whole days, so that a day's requests ask for the same parts.
@@ -35,12 +38,12 @@ export async function queryPlaceStays(
 				[t.end_lon, t.end_lat]
 			]
 		})),
-		{ from, end: now + 1, now },
+		{ from, end: now + 1, now, seen: seen?.getTime() ?? null },
 		TRIP_GAP_S * 1000
 	);
 	// A halt shorter than a rest is no place: a tracker with ignition cuts a drive
-	// at a traffic light. One of unknown length stays.
+	// at a traffic light. One of unknown length stays, and the running one is none.
 	return stays
-		.filter((s) => s.lengthS === null || s.lengthS >= STOP_S)
-		.map((s) => [s.at[0], s.at[1], s.arrived, s.left, s.insideS, s.drive]);
+		.filter((s) => s.running || s.lengthS === null || s.lengthS >= STOP_S)
+		.map((s) => [s.at[0], s.at[1], s.arrived, s.left, s.insideS, s.drive, s.until]);
 }
