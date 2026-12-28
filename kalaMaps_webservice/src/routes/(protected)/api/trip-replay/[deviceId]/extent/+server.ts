@@ -1,6 +1,7 @@
 import { error, json } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { queryDriveAt, queryDriveStats } from '$lib/server/storage/drives';
+import { TRIP_GAP_S } from '$lib/shared/trips';
 import { authorizeDevices } from '$lib/server/security/permissions';
 import { queryTripQuality } from '$lib/server/storage/tripQuality';
 
@@ -39,7 +40,7 @@ export async function GET(event: RequestEvent) {
 	const at = new Date(atParam);
 	if (isNaN(at.getTime())) throw error(400, 'Invalid at');
 
-	const gapS = parseInt(url.searchParams.get('gap_s') ?? '900');
+	const gapS = parseInt(url.searchParams.get('gap_s') ?? String(TRIP_GAP_S));
 	if (isNaN(gapS) || gapS <= 0 || gapS > MAX_GAP_S) {
 		throw error(400, `gap_s must be 1..${MAX_GAP_S}`);
 	}

@@ -188,7 +188,7 @@ describe('usualPlace', () => {
 describe('the track', () => {
 	const row = (t: number, lon: number) => ({ t, lon, lat: 47 });
 
-	it('codes steps, and breaks between drives and at a silent gap', () => {
+	it('codes steps, joins a silence within a drive and breaks between drives', () => {
 		const runs = encodeTrack([
 			row(0, 8),
 			row(10, 8.001),
@@ -199,8 +199,7 @@ describe('the track', () => {
 		]);
 		expect(runs).toEqual([
 			[800_000, 4_700_000, 100, 0],
-			[800_200, 4_700_000, 100, 0],
-			[820_000, 4_700_000, 100, 0]
+			[800_200, 4_700_000, 100, 0, 19_700, 0, 100, 0]
 		]);
 	});
 

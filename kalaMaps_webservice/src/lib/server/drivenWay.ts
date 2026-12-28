@@ -8,6 +8,7 @@
  */
 import type { DeviceRef } from '$lib/deviceRef';
 import type { PassTrack } from '$lib/server/storage/passes';
+import { droveOn } from '$lib/shared/trips';
 
 /** Tracks are compared at points this far apart along the road, metres. */
 const STEP_M = 25;
@@ -22,8 +23,6 @@ const MIN_SHARED = 2;
 const STAND_S = 300;
 /** Fixes this close to each other while the clock runs are a car that stands. */
 const STAND_M = 150;
-/** A longer hop between two fixes is a hole: where the car went is not known. */
-const HOLE_M = 1000;
 /** Drives of unknown opinion added to the count: one drive alone is not a certainty. */
 const DOUBT = 0.5;
 /** A drive of the car itself says this many times as much as another's. */
@@ -127,7 +126,7 @@ function stepLine(from: number[], next: Iterable<number[]>): Line {
 			line.stood = true;
 			break;
 		}
-		if (hop > HOLE_M || wait >= STAND_S) break;
+		if (!droveOn(wait)) break;
 		// Fixes scattered about a standing car are not a way driven.
 		if (hop < 8) continue;
 		let done = 0;
