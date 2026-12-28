@@ -16,6 +16,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock('$lib/server/storage/lastFix', () => ({ queryLastFix: m.lastFix }));
 vi.mock('$lib/server/storage/passes', () => ({ queryPassTracks: m.passes }));
+vi.mock('$lib/server/storage/drives', () => ({ queryWindowStats: m.stats }));
 
 vi.mock('$lib/server/security/shareToken', () => ({
 	validateShareToken: m.validate,
@@ -30,7 +31,6 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	kmQuery: m.query,
 	queryLodTrack: m.lod,
 	queryLiveTail: m.tail,
-	queryTripStats: m.stats,
 	projectTraccarTail: () => [],
 	prefillDevice: m.prefill,
 	reachesLiveEdge: () => false

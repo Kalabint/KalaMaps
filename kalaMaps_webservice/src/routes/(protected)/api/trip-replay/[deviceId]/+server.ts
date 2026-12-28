@@ -10,6 +10,7 @@ import {
 	reachesLiveEdge
 } from '$lib/server/storage/kalamapsDb';
 import { resolveTraccarRelay, resolveSoleTraccarRelay } from '$lib/shared/relayDb';
+import { queryWindowDrive } from '$lib/server/storage/drives';
 import { authorizeDevices } from '$lib/server/security/permissions';
 
 type Bbox = { west: number; south: number; east: number; north: number };
@@ -125,7 +126,8 @@ export async function GET(event: RequestEvent) {
 			}
 		}
 
-		// Full-detail track distance (queryWindowDistanceKm) for the loaded window:
+		// The list's figure where the window is a drive, else the full-detail track
+		// distance (queryWindowDistanceKm) of the loaded window:
 		// LOD-independent, so the client shows a stable trip distance instead of a
 		// haversine sum that shrinks as the track is thinned. Computed ONLY for the
 		// coarse overview/tail load (no bbox, coarse zoom); a bbox/inner refine skips
@@ -134,7 +136,10 @@ export async function GET(event: RequestEvent) {
 		let distanceKm: number | null = null;
 		if (!bbox && (isNaN(zoom) ? 14 : zoom) <= 6) {
 			try {
-				distanceKm = await queryWindowDistanceKm(match.serverId, deviceId, from, to);
+				const at = await queryWindowDrive(match.serverId, deviceId, from, to);
+				distanceKm = at?.drive
+					? at.drive.distanceM / 1000
+					: await queryWindowDistanceKm(match.serverId, deviceId, from, to);
 			} catch (e) {
 				logger.warn('Trip replay: window distance failed', {
 					message: e instanceof Error ? e.message : String(e)

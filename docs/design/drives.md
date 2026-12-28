@@ -11,7 +11,7 @@ One statement cuts for Drives, Pulse, Review and the routine tiles (`TRIP_CTE`, 
 - **A tracker with ignition** also ends it where the ignition was off 60 s or more before it is on again. Shorter off stretches are restarts, stalls or a flickering line: at 45 s, 13 more drives of 1,205 came out in two.
 - **Its silent stand counts as off:** 420 s or more between two kept rows at most 20 m apart. The pruner often keeps no row with the ignition off, so the pair is all there is.
 - **Without ignition a stay ends it too** (`STAY_M`): a phone goes on reporting where it lies, so no silence says that it has arrived. It stays from the minute on whose next quarter of an hour scatters less than 40 m (root mean square, minute by minute) about its middle, with that minute among them. Before a silence 5 min of it are enough. A quarter of an hour at one place thus parts two drives whether the phone falls silent there or not; a shorter stop does not.
-- **Start and end** are the first and last row that is neither a dwell bead nor has the ignition off; next to a stay, the place of the stay.
+- **Start and end** are the first and last row that is neither a dwell bead nor has the ignition off below 3 km/h; next to a stay, the place of the stay. A tracker can report its ignition off while it drives on.
 - **A drive goes somewhere:** 200 m from its start (`MIN_TRIP_EXTENT_M`).
 
 ## Kept
@@ -62,7 +62,7 @@ Measured over 180 days, all devices, real data, 909 device-days, a day "differin
 ## Opening a drive
 
 - **The same drive everywhere.** A tap on a track, a drive link and a spot's passes give the list's drive around the instant (`queryDriveAt`): the run between two silences is found first, and its drives are read as the list reads them. The run is opened only where the list has no drive (between two of them, or a drive of a single fix), or where `/extent` is asked for another `gap_s`. Before, over 180 days, all devices, real data, a tap at the middle of 2,595 listed drives gave another window (by over 1 min) for 1,483, and one that held three drives or more for 448.
-- **Distance, time and top speed are the list's,** not a sum over `[from, to]`: the list counts the chords of its stands' rows and leaves out speeds of poor accuracy. Of 646 drives, a plain sum was off by over 1 % and 100 m for 32, and its top speed by over 1 km/h for 45. Moving time and points are those of the window.
+- **Distance, time and top speed are the list's,** not a sum over `[from, to]`: the list counts the chords of its stands' rows and leaves out speeds of poor accuracy. The drive card, replay, share page and picture take them for any window that is exactly a drive (`queryWindowDrive`). Of 646 drives, a plain sum was off by over 1 % and 100 m for 32, and its top speed by over 1 km/h for 45. Moving time and points are those of the window.
 - **The quality is an extra** (`/quality`): the card and track do not wait for it. When it comes after them, the card counts the warnings in its header, so nothing moves.
 - **Its corridor is read from 150 points at most** around each sampled fix. Against all points, 320 real drives, 19 devices: the same gap and jitter warnings, 28 corridor warnings for 27; the median offset moves by 2 cm in the median and 36 cm at p90.
 - **Scatter is measured on the plane** at the fix's latitude: p90 moves by 5 cm at most, no warning changes.
@@ -105,3 +105,21 @@ Truth: trackers and simulated people whose ignition is hidden from the statement
 - **It looks at one run only,** never past a silence, so a day read in parts gives the drives of the whole.
 - **A run that knows its ignition** in any row is left to it.
 - **Cost.** Server time, medians of alternating runs, before / with: the busiest phone over 31 days, trips 506 / 575 ms, days 538 / 587 ms, series 493 / 540 ms; the busiest car 844 / 850, 861 / 880 and 793 / 790 ms; the all-devices list 817 / 868 ms for 7 days, 2,670 / 2,804 ms for 31.
+
+## The figures, measured
+
+90 days per device, drives over 500 m. Real: five car trackers, truth the speed of the car's own bus integrated over drives it covers to 97 % (against the odometers of the three that send one it reads 0.4 to 1.9 % low). The tracker's own `odometer` is summed from its positions and `totalDistance` from Traccar's: neither is a truth. Simulated: the four people, truth the planned length of each trip. No phone has a truth.
+
+| distance, error | n | median | 90 % range | sum over all |
+|---|---|---|---|---|
+| real | 538 | +0.8 % | -1.7 to +8.0 % | +1.1 % |
+| real, under 2 km | 115 | +1.8 % | -2.0 to +18.9 % | +3.7 % |
+| real, over 50 km | 82 | +0.9 % | -0.5 to +2.9 % | +1.1 % |
+| simulated | 660 | +0.1 % | -0.9 to +3.7 % | +0.1 % |
+
+- **Within what the positions allow** and left alone: on the two cars whose odometer is read on every drive the sum of all drives is 0.8 % and 0.0 % under it. A short drive's error is some 20 m.
+- **Days and months** of simulated drives err by +0.2 and +0.1 % in the median; the real ones keep the bus speed's lean, so they add up.
+- **Top speed** against the bus: median -3 to +2 km/h per car, 95th percentile 0 to +5.
+- **Moving time**  Gaps of 2 s or less are taken whole. Drive card, per car, error against the bus, 9 in 10 drives within: 17.6, 15.5, 4.8, 8.1, 8.1 % before; 4.1, 7.7, 4.6, 3.0, 8.1 % with it. Simulated, against 1 Hz speeds: about 1 % both ways.
+- **A window's own chords are not the drive's.** With ignition off no longer setting a moving row aside, the busiest flickering tracker's drives with window and list over 100 m apart went from 35 to 3 of 320, with the same drives and km.
+

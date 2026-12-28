@@ -46,6 +46,7 @@
  */
 
 import { kmQueryLong } from './kalamapsDb';
+import { movingGap } from './movingGap';
 import { KNOTS_TO_KMH } from '$lib/shared/units';
 import { nextLocalDay, shiftDay } from '$lib/utils/pulseWindow';
 import { SPEED_BANDS } from '$lib/utils/speedBands';
@@ -141,7 +142,7 @@ export interface PulseTrip {
  */
 const seqCte = (columns = '', lags = '') => `
 	WITH base AS (
-		SELECT server_id, deviceid, fixtime, geom, t_log2,${columns}
+		SELECT server_id, deviceid, fixtime, geom, t_log2, speed,${columns}
 		       -- Ignition as the tracker says it, null when it does not. Cut out of
 		       -- the text: every row of the window passes here, so none is parsed.
 		       CASE btrim(split_part(split_part(attributes, '"ignition":', 2), ',', 1), ' }')
@@ -181,7 +182,8 @@ export const SEQ_CTE = seqCte(
  * SEQ_CTE's rows numbered into runs (trip_no): a silence of TRIP_GAP_S starts
  * one, and for a tracker with ignition so does a stop (RESTART_S, STAND_S).
  * \`aside\` marks the rows of a stand, which are no drive's start or end: dwell
- * beads and rows with the ignition off.
+ * beads and rows with the ignition off below MOVING_KMH (a tracker can report
+ * off while it drives on).
  */
 const TRIP_CTE = `
 	, switched AS (
@@ -197,7 +199,8 @@ const TRIP_CTE = `
 		FROM seq s
 		WINDOW w AS (PARTITION BY deviceid ORDER BY fixtime)
 	), tripped AS (
-		SELECT c.*, t_log2 IS NOT NULL OR ign IS FALSE AS aside,
+		SELECT c.*, t_log2 IS NOT NULL
+		         OR (ign IS FALSE AND COALESCE(speed, 0) * 1.852 < ${MOVING_KMH}) AS aside,
 		       CASE WHEN ign IS NULL AND (is_start = 1 OR said_ft IS NULL OR said_ft < start_ft)
 		            THEN date_bin('1 min', fixtime, '2000-01-01') END AS minute,
 		       sum(CASE WHEN is_start = 1
@@ -385,10 +388,8 @@ export const PULSE_SLOTS_SQL = `
 	SELECT width_bucket(fixtime, $7::timestamp[]) AS part,
 	       (extract(epoch FROM date_bin('15 min', COALESCE(prev_ft, fixtime), '1970-01-01')) * 1000)::float8 AS t,
 	       count(*)::int AS rows,
-	       (extract(epoch FROM sum(fixtime - prev_ft)
-	          FILTER (WHERE fixtime - prev_ft < make_interval(secs => $6) AND kmh >= $1)) * 1000000)::float8 AS moving_us,
 	       ${SPEED_BANDS.map(
-						(b, i) => `(extract(epoch FROM sum(fixtime - prev_ft)
+						(b, i) => `(extract(epoch FROM sum(${movingGap('kmh')})
 	          FILTER (WHERE fixtime - prev_ft < make_interval(secs => $6) AND kmh >= $1
 	                    AND kmh >= ${b.minKmh} AND kmh < ${Number.isFinite(b.maxKmh) ? b.maxKmh : '1e9'})) * 1000000)::float8 AS band_${i}`
 					).join(',\n\t       ')},

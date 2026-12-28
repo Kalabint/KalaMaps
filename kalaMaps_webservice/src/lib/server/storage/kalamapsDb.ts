@@ -6,6 +6,7 @@ import { hashPassword } from '$lib/server/security/password';
 import { migrationsSql } from '$lib/server/storage/migrations';
 import { fetchTraccarWindow, type RelayTarget, type TraccarPosition } from '$lib/shared/relayDb';
 import { addWayPoints } from '$lib/server/storage/wayPoints';
+import { movingGap } from '$lib/server/storage/movingGap';
 
 /**
  * kalamaps_db — the KalaMaps-owned database, mixed contents
@@ -1028,8 +1029,7 @@ export interface TripStats {
  * a 22.5 km trip reported avg 96 km/h against max 78. Totals answered here change
  * only when the trip changes, never when the camera moves.
  *
- * `movingS` sums the gap ENDING at each fix above MOVING_KMH, matching what the
- * client computed before, so the panel's Moving/Stopped split is unchanged.
+ * `movingS` sums the gap ENDING at each fix above MOVING_KMH (movingGap).
  */
 const MOVING_KMH = 3;
 
@@ -1050,7 +1050,7 @@ export async function queryTripStats(
 		WITH s AS (
 			SELECT fixtime, geom,
 			       COALESCE(speed, 0)::float * 1.852 AS kmh,
-			       lag(geom) OVER (ORDER BY fixtime)    AS prev_geom,
+			       ST_DistanceSphere(geom, lag(geom) OVER (ORDER BY fixtime)) AS chord,
 			       lag(fixtime) OVER (ORDER BY fixtime) AS prev_ft
 			FROM km_pruned
 			WHERE server_id = $1 AND deviceid = $2
@@ -1058,10 +1058,10 @@ export async function queryTripStats(
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 		)
 		SELECT count(*)::int                                        AS points,
-		       sum(ST_DistanceSphere(geom, prev_geom))              AS distance_m,
+		       sum(chord)                                           AS distance_m,
 		       extract(epoch FROM max(fixtime) - min(fixtime))::float8 AS duration_s,
 		       (sum(CASE WHEN kmh >= ${MOVING_KMH}
-		                 THEN extract(epoch FROM fixtime - prev_ft) END))::float8 AS moving_s,
+		                 THEN extract(epoch FROM ${movingGap('kmh', 'chord')}) END))::float8 AS moving_s,
 		       max(kmh)                                             AS max_kmh
 		FROM s`,
 		[serverId, deviceId, from.toISOString(), to.toISOString()]
