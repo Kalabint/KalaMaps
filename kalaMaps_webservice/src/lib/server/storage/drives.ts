@@ -30,14 +30,27 @@ const TIMELINE_TIER = 7;
 
 export type Drive = PulseTrip & { cut: boolean };
 
-/** Index-only scan of km_pruned_d_idx (server_id, deviceid, d_log2, fixtime). */
+/**
+ * Index-only scan of km_pruned_d_idx (server_id, deviceid, d_log2, fixtime). A
+ * device's whole life is hundreds of thousands of rows, so they are counted per
+ * quarter hour first and only those turned into local days: every zone offset
+ * since 1972 is a whole number of quarter hours, and converting and sorting
+ * each row costs more than reading it.
+ */
 const TIMELINE_SQL = `
-	SELECT to_char(((fixtime AT TIME ZONE 'UTC') AT TIME ZONE $1)::date, 'YYYY-MM-DD') AS day,
-	       count(*)::int AS n
-	FROM km_pruned
-	WHERE server_id = $2 AND deviceid = $3 AND d_log2 >= ${TIMELINE_TIER}
-	GROUP BY 1
-	ORDER BY 1`;
+	SELECT to_char(day, 'YYYY-MM-DD') AS day, sum(n)::int AS n
+	FROM (
+		SELECT ((quarter AT TIME ZONE 'UTC') AT TIME ZONE $1)::date AS day, n
+		FROM (
+			SELECT date_bin('15 minutes', fixtime, timestamp '2000-01-01') AS quarter,
+			       count(*) AS n
+			FROM km_pruned
+			WHERE server_id = $2 AND deviceid = $3 AND d_log2 >= ${TIMELINE_TIER}
+			GROUP BY 1
+		) quarters
+	) days
+	GROUP BY days.day
+	ORDER BY days.day`;
 
 /** [local day, tier-9 point count] for every day the device has any. */
 export async function queryDriveTimeline(
