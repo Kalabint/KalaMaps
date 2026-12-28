@@ -8,7 +8,7 @@
 	import { onMount, untrack } from 'svelte';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import type maplibregl from 'maplibre-gl';
-	import { mostTime, roomRadii } from '$lib/shared/foundPlaces';
+	import { roomRadii } from '$lib/shared/foundPlaces';
 	import { createKalaMap } from '$lib/utils/mapInit';
 
 	export interface PlaceDot {
@@ -16,6 +16,8 @@
 		lat: number;
 		lon: number;
 		named: boolean;
+		/** Where the time is spent: the camera frames these. */
+		main: boolean;
 		/** Seconds there; null unknown. */
 		totalS: number | null;
 	}
@@ -120,7 +122,8 @@
 		if (choice(key) !== choice(fitted)) held = false;
 		fitted = key;
 		if (held) return;
-		const frame = mostTime(dots);
+		const main = dots.filter((d) => d.main);
+		const frame = main.length ? main : dots;
 		const lons = frame.map((d) => d.lon);
 		const lats = frame.map((d) => d.lat);
 		// eslint-disable-next-line no-restricted-syntax -- the page's own map, no followed camera

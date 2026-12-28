@@ -6,7 +6,7 @@
  */
 import { MVTLoader } from '@loaders.gl/mvt';
 import { get, lookupPlaces, tileSource, tilesAround } from '$lib/picture/places';
-import { NAME_MAX, type PlaceIcon } from '$lib/utils/places';
+import { clipName, type PlaceIcon } from '$lib/utils/places';
 import { haversineM } from '$lib/utils/pulseRoutine';
 
 export interface Suggestion {
@@ -113,8 +113,6 @@ export function iconOf(cls: string): PlaceIcon {
 	return 'place';
 }
 
-const clip = (name: string): string => [...name.trim()].slice(0, NAME_MAX).join('').trim();
-
 /** Metres from a point to a line of [lon, lat]. */
 function toLine(lat: number, lon: number, line: readonly [number, number][]): number {
 	const kx = 111_195 * Math.cos((lat * Math.PI) / 180);
@@ -154,7 +152,10 @@ export function namesAt(
 		.map((p) => ({ p, m: haversineM(lat, lon, p.lat, p.lon) }))
 		.filter(({ m }) => m <= reach)
 		.sort((a, b) => a.m - b.m);
-	const out: Suggestion[] = pois.map(({ p }) => ({ name: clip(p.name), icon: iconOf(p.class) }));
+	const out: Suggestion[] = pois.map(({ p }) => ({
+		name: clipName(p.name),
+		icon: iconOf(p.class)
+	}));
 
 	const street = nearest(
 		around.streets,
@@ -162,7 +163,7 @@ export function namesAt(
 		STREET_M
 	);
 	const address = street && {
-		name: clip(
+		name: clipName(
 			[
 				street.name,
 				nearest(around.numbers, (n) => haversineM(lat, lon, n.lat, n.lon), NUMBER_M)?.number
@@ -305,7 +306,7 @@ export async function suggestNames(spot: {
 		// The locality is wider tiles of its own: asked only where nothing nearer has a name.
 		if (found.length) return found;
 		const town = (await lookupPlaces([at, at], new AbortController().signal))?.[0];
-		return town ? [{ name: clip(town), icon: 'place' }] : [];
+		return town ? [{ name: clipName(town), icon: 'place' }] : [];
 	} catch {
 		return [];
 	}
