@@ -740,7 +740,7 @@ CREATE OR REPLACE FUNCTION km_h3_todo_step(p_n int, p_mode text DEFAULT 'light',
                                            OUT remade bigint, OUT weight bigint)
 LANGUAGE plpgsql AS $ts$
 DECLARE v_hods smallint[]; v_cells bigint[]; h int; v_hod smallint; v_c bigint; v_w bigint;
-        v_p h3index; v_retry boolean := false; v_err text;
+        v_p h3index; v_retry boolean := false; v_err text; gone record;
 BEGIN
   remade := 0; weight := 0;
   -- the first entry not yet failed whose region no other worker holds; failed ones only when
@@ -753,11 +753,31 @@ BEGIN
   END IF;
   IF v_hod IS NULL THEN
     IF NOT EXISTS (SELECT 1 FROM km_h3_todo) THEN
-      DELETE FROM km_device_hour_cells hc
-       WHERE NOT EXISTS (SELECT 1 FROM km_devices d WHERE d.server_id = hc.server_id
-                            AND d.device_id = hc.deviceid AND d.h3_enabled AND NOT d.disabled)
-         AND NOT EXISTS (SELECT 1 FROM system_cursors c WHERE c.worker_name = 'h3'
-                            AND c.server_id = hc.server_id AND c.device_id = hc.deviceid);
+      -- every idle step comes by here, so it asks per device, not per hour row: the devices
+      -- holding hour rows are read off the primary key, one probe each.
+      FOR gone IN
+        WITH RECURSIVE dev(server_id, deviceid) AS (
+          (SELECT k.server_id, k.deviceid FROM km_device_hour_cells k
+            ORDER BY k.server_id, k.deviceid LIMIT 1)
+          UNION ALL
+          SELECT n.server_id, n.deviceid FROM dev CROSS JOIN LATERAL (
+            SELECT k.server_id, k.deviceid FROM km_device_hour_cells k
+             WHERE (k.server_id, k.deviceid) > (dev.server_id, dev.deviceid)
+             ORDER BY k.server_id, k.deviceid LIMIT 1) n)
+        SELECT dev.server_id, dev.deviceid FROM dev
+         WHERE NOT EXISTS (SELECT 1 FROM km_devices d WHERE d.server_id = dev.server_id
+                              AND d.device_id = dev.deviceid AND d.h3_enabled AND NOT d.disabled)
+           AND NOT EXISTS (SELECT 1 FROM system_cursors c WHERE c.worker_name = 'h3'
+                              AND c.server_id = dev.server_id AND c.device_id = dev.deviceid)
+      LOOP
+        -- the conditions again: the device may have come back since the list was read
+        DELETE FROM km_device_hour_cells hc
+         WHERE hc.server_id = gone.server_id AND hc.deviceid = gone.deviceid
+           AND NOT EXISTS (SELECT 1 FROM km_devices d WHERE d.server_id = hc.server_id
+                              AND d.device_id = hc.deviceid AND d.h3_enabled AND NOT d.disabled)
+           AND NOT EXISTS (SELECT 1 FROM system_cursors c WHERE c.worker_name = 'h3'
+                              AND c.server_id = hc.server_id AND c.device_id = hc.deviceid);
+      END LOOP;
       UPDATE km_h3_todo_episode SET w_total = 0, since = now() WHERE w_total > 0;
     END IF;
     RETURN;
