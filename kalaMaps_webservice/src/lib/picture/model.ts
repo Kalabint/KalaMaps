@@ -17,7 +17,7 @@ export type PictureKind = 'picture' | 'video' | 'gpx';
 export interface PictureChoices {
 	format: PictureFormat;
 	ground: PictureGround;
-	/** What the maker adds to the picture; each is off until switched on. */
+	/** What the maker adds to the picture. */
 	deviceName: boolean;
 	placeNames: boolean;
 	coordinates: boolean;

@@ -14,13 +14,13 @@
 	import type { ShareRequest } from '$lib/shared/shareRequest';
 
 	const HOUR_MS = 3_600_000;
-	const STORE = 'km.share';
+	const STORE = 'km.share.2';
 
 	/** The switches as this browser last left them. */
 	const remembered = {
 		name: true,
 		speed: true,
-		places: false,
+		places: true,
 		way: false,
 		placeId: null as number | null
 	};
