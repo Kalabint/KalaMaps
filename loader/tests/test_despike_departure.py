@@ -57,7 +57,7 @@ def test_teleport_during_the_first_span_is_dropped():
     res = despike(_track(parked + away + [(30, 0, 0), (60, 0, 0)]))
 
     # the first far fix came before the dwell counted and stays
-    assert [(p.id, why) for p, why in res.rejects] == [(7, "edge"), (8, "edge"), (9, "edge")]
+    assert [(p.id, why) for p, why in res.rejects] == [(7, "hop"), (8, "hop"), (9, "hop")]
 
 
 def test_jump_inside_the_lead_still_counts():
@@ -67,7 +67,7 @@ def test_jump_inside_the_lead_still_counts():
     res = despike(_track(parked + away + [(60, 0, 0), (60, 0, 0)]))
 
     assert res.rejects
-    assert {why for _, why in res.rejects} == {"edge"}
+    assert {why for _, why in res.rejects} == {"hop"}
 
 
 def test_teleport_right_after_a_short_stop_is_dropped():
@@ -77,4 +77,4 @@ def test_teleport_right_after_a_short_stop_is_dropped():
     pts = _track(drive + stop + jump)
     res = despike(pts)
 
-    assert [(p.id, why) for p, why in res.rejects] == [(pts[-4].id, "edge"), (pts[-3].id, "edge")]
+    assert [(p.id, why) for p, why in res.rejects] == [(pts[-4].id, "hop"), (pts[-3].id, "hop")]

@@ -15,7 +15,8 @@ idx_km_h3_agg_hour_r8) in 872 ms against 1,095 ms, with no extra index.
 WHY IT IS CACHED IN-PROCESS. The client re-polls every 50 m of device movement along the same
 road, so consecutive requests want the same tiles -- one device driving costs one load, not one
 per poll. A load queries only the tiles of the disk that are not cached. TTL is generous on
-purpose: a steering field minutes stale is indistinguishable from a fresh one.
+purpose: a steering field minutes stale is indistinguishable from a fresh one. Every gunicorn
+worker holds its own caches, so both are bounded by the rows they hold (_Cache).
 
 WHY STEERING IS HOUR-BLIND BUT SPEED IS NOT. Road geometry does not change by hour; congestion
 does. One query returns both an all-hours directional vector (dense, for steering) and an
@@ -32,6 +33,7 @@ carry.
 import math
 import threading
 import time
+from collections import OrderedDict
 
 import dir_bins
 import h3
@@ -43,8 +45,10 @@ from path_integrator import QMIN_N
 TILE_RES = 8
 CELL_RES = 12          # the ingestor's cell resolution (km_h3_agg.h3_index)
 TTL_S = 900.0          # a steering field this stale is indistinguishable from fresh
-MAX_TILES = 4000       # bound the cache; entries are small dicts per res-8 tile
-MAX_CELLS = 200000     # bound the decile cache; clears wholesale, the working set reloads in one poll
+# Rows held per process. A tile holds from none to thousands of rows, so a count of entries bounds
+# nothing. One drive of 20 min needed at most 63k tile rows and 67k decile rows (29 drives).
+TILE_ROWS = 150_000    # about 55 MB
+CELL_ROWS = 100_000    # about 60 MB
 N_HOUR_FLOOR = 20      # below this the hour-windowed speed is noise, fall back to all hours
 MAX_S_PER_FIX = 2.0    # t/n above this means the cell's speed is standing time, not travel
 # fmt: on
@@ -107,9 +111,49 @@ def _tile_sql(tiles):
     return _SQL.replace("{ranges}", " OR ".join(ranges)), params
 
 
+class _Cache:
+    """Entries (expires_at, rows, ...) in the order they were put, which with one TTL is the order
+    they expire. A put drops the expired ones, then the oldest until the rows held fit max_rows; the
+    entry just put always stays. An entry weighs its rows plus one, so empty ones are bounded too.
+    """
+
+    def __init__(self, max_rows):
+        self.max_rows = max_rows
+        self.rows = 0
+        self._entries = OrderedDict()
+
+    def __len__(self):
+        return len(self._entries)
+
+    def __getitem__(self, key):
+        return self._entries[key]
+
+    def get(self, key, default=None):
+        return self._entries.get(key, default)
+
+    def __setitem__(self, key, entry):
+        old = self._entries.pop(key, None)
+        if old:
+            self.rows -= 1 + len(old[1])
+        self._entries[key] = entry
+        self.rows += 1 + len(entry[1])
+        now = time.monotonic()
+        while len(self._entries) > 1:
+            oldest = next(iter(self._entries.values()))
+            if oldest[0] > now and self.rows <= self.max_rows:
+                break
+            self.rows -= 1 + len(self._entries.popitem(last=False)[1][1])
+
+    def clear(self):
+        self._entries.clear()
+        self.rows = 0
+
+
 _lock = threading.Lock()
-_cache = {}  # (tile_int, hour) -> (expires_at, {(cell,dir): row})
-_dcache = {}  # cell_int -> (expires_at, {(direction, hour): (n, deciles)}); {} = cell has no rows
+# (tile_int, hour) -> (expires_at, {(cell,dir): row})
+_cache = _Cache(TILE_ROWS)
+# cell_int -> (expires_at, {(direction, hour): (n, deciles)}, bins); {} = cell has no rows
+_dcache = _Cache(CELL_ROWS)
 
 
 def _dwell_speed(n_all, t_all, ss_all, n_h, t_h, ss_h):
@@ -181,8 +225,6 @@ class H3FlowField:
         bins = dir_bins.fetch(self.cur, [h3.int_to_str(c) for c in todo])
         exp = time.monotonic() + TTL_S
         with _lock:
-            if len(_dcache) > MAX_CELLS:
-                _dcache.clear()
             for c, rows in got.items():
                 _dcache[c] = (exp, rows, bins.get(h3.int_to_str(c), []))
 
@@ -195,7 +237,7 @@ class H3FlowField:
         """
         cell = int(h3.latlng_to_cell(lat, lon, CELL_RES), 16)
         self.prefetch_deciles([cell])
-        # another request's thread may have cleared the cache since the prefetch
+        # another request's thread may have evicted the entry since the prefetch
         _exp, rows, bins = _dcache.get(cell, (0.0, {}, []))
         if not bins:
             return None
@@ -249,8 +291,6 @@ class H3FlowField:
         self.tiles_loaded += len(missing)
         exp = time.monotonic() + TTL_S
         with _lock:
-            if len(_cache) > MAX_TILES:
-                _cache.clear()  # cheap bound: the working set reloads in one poll
             for t, rows in by_tile.items():
                 # empty tiles are cached too: that is what stops an off-network probe re-querying
                 _cache[(t, self.hour)] = (exp, rows)

@@ -381,6 +381,20 @@ BEGIN
     t_digest_state = (SELECT tdigest(x) FROM (VALUES (km_h3_agg_all.t_digest_state),(EXCLUDED.t_digest_state)) v(x)),
     a_digest_state = (SELECT tdigest(x) FROM (VALUES (km_h3_agg_all.a_digest_state),(EXCLUDED.a_digest_state)) v(x));
 
+  INSERT INTO km_h3_agg_by_hour (resolution, hour_of_day, cell, n, t, sum_speed,
+      t_digest_state, a_digest_state)
+  SELECT r.res::smallint, (time_bin % 24)::smallint, h3_cell_to_parent(h3_index::h3index, r.res)::bigint,
+    sum(n)::int, sum(t), sum(sum_speed), tdigest(t_digest_state), tdigest(a_digest_state)
+  FROM _h3_chunk, (VALUES (2),(4),(6)) r(res)
+  GROUP BY r.res, (time_bin % 24)::smallint, h3_cell_to_parent(h3_index::h3index, r.res)
+  ORDER BY 1, 2, 3
+  ON CONFLICT (resolution, hour_of_day, cell) DO UPDATE SET
+    n = km_h3_agg_by_hour.n + EXCLUDED.n,
+    t = km_h3_agg_by_hour.t + EXCLUDED.t,
+    sum_speed = km_h3_agg_by_hour.sum_speed + EXCLUDED.sum_speed,
+    t_digest_state = (SELECT tdigest(x) FROM (VALUES (km_h3_agg_by_hour.t_digest_state),(EXCLUDED.t_digest_state)) v(x)),
+    a_digest_state = (SELECT tdigest(x) FROM (VALUES (km_h3_agg_by_hour.a_digest_state),(EXCLUDED.a_digest_state)) v(x));
+
   -- a bin id is local to its cell: each goes to the parent's bin that holds its centre
   INSERT INTO km_h3_agg_by_dir (resolution, direction_bin, cell, n, t, sum_speed)
   SELECT 10::smallint, m.parent_bin, m.parent, sum(a.n)::int, sum(a.t), sum(a.sum_speed)
@@ -416,6 +430,81 @@ END $ing$;
 -- remade once however many days or crossings touched it. Workers and instances claim batches
 -- from it (km_h3_todo_step), the stored rows serving meanwhile, each batch replaced at once.
 -- The queue is derived: should it be lost it is filled again from the data (see ingestor.py).
+
+-- The hour rollup (km_h3_agg_by_hour) under some res-6 cells, for one hour of the day or all
+-- (p_hod NULL). Res 6 comes from km_h3_agg through the (hour, res-8 parent) index, so the
+-- caller holds those regions exclusively; res 4 and 2 come from the next finer level and
+-- need the coarse lock.
+CREATE OR REPLACE FUNCTION km_h3_by_hour_res6(p_cells6 bigint[], p_hod int)
+RETURNS void LANGUAGE plpgsql AS $bh6$
+DECLARE v_hours smallint[];
+BEGIN
+  v_hours := ARRAY(SELECT h::smallint FROM generate_series(0, 23) h WHERE p_hod IS NULL OR h = p_hod);
+  DELETE FROM km_h3_agg_by_hour
+   WHERE resolution = 6 AND hour_of_day = ANY(v_hours) AND cell = ANY(p_cells6);
+  INSERT INTO km_h3_agg_by_hour (resolution, hour_of_day, cell, n, t, sum_speed,
+      t_digest_state, a_digest_state)
+  SELECT 6, hour_of_day, h3_cell_to_parent(h3_index::h3index, 6)::bigint,
+    sum(n)::int, sum(t), sum(sum_speed), tdigest(t_digest_state), tdigest(a_digest_state)
+  FROM km_h3_agg
+  WHERE hour_of_day = ANY(v_hours)
+    AND h3_cell_to_parent(h3_index::h3index, 8) = ANY(ARRAY(
+          SELECT h3_cell_to_children(c::h3index, 8) FROM unnest(p_cells6) c))
+  GROUP BY hour_of_day, h3_cell_to_parent(h3_index::h3index, 6);
+END $bh6$;
+
+CREATE OR REPLACE FUNCTION km_h3_by_hour_coarse(p_cells6 bigint[], p_hod int)
+RETURNS void LANGUAGE plpgsql AS $bhc$
+DECLARE r int; v_par bigint[]; v_hours smallint[];
+BEGIN
+  v_hours := ARRAY(SELECT h::smallint FROM generate_series(0, 23) h WHERE p_hod IS NULL OR h = p_hod);
+  FOREACH r IN ARRAY ARRAY[4, 2] LOOP
+    v_par := ARRAY(SELECT DISTINCT h3_cell_to_parent(c::h3index, r)::bigint FROM unnest(p_cells6) c);
+    DELETE FROM km_h3_agg_by_hour
+     WHERE resolution = r AND hour_of_day = ANY(v_hours) AND cell = ANY(v_par);
+    INSERT INTO km_h3_agg_by_hour (resolution, hour_of_day, cell, n, t, sum_speed,
+        t_digest_state, a_digest_state)
+    SELECT r, hour_of_day, h3_cell_to_parent(cell::h3index, r)::bigint,
+      sum(n)::int, sum(t), sum(sum_speed), tdigest(t_digest_state), tdigest(a_digest_state)
+    FROM km_h3_agg_by_hour
+    WHERE resolution = r + 2 AND hour_of_day = ANY(v_hours)
+      AND cell = ANY(ARRAY(SELECT h3_cell_to_children(p::h3index, r + 2)::bigint FROM unnest(v_par) p))
+    GROUP BY hour_of_day, h3_cell_to_parent(cell::h3index, r);
+  END LOOP;
+END $bhc$;
+
+-- One step of the first fill of km_h3_agg_by_hour in an existing database: the next res-6
+-- regions, about p_points points of them (at least one), so chunks in them wait only briefly
+-- and everything else goes on. The place reached is the table's comment; after the last region
+-- res 4 and 2 are made from res 6 and the comment reads 'ready', from when the map reads the
+-- table. Chunks add to it meanwhile; a region's remake replaces what they added. Returns the
+-- regions made (0: nothing to do, or another instance is at it).
+CREATE OR REPLACE FUNCTION km_h3_by_hour_fill_step(p_points bigint DEFAULT 200000)
+RETURNS integer LANGUAGE plpgsql AS $bhf$
+DECLARE v_note text; v_cells bigint[];
+BEGIN
+  v_note := obj_description('km_h3_agg_by_hour'::regclass, 'pg_class');
+  IF v_note = 'ready' THEN RETURN 0; END IF;
+  IF NOT pg_try_advisory_xact_lock(hashtextextended('h3byhour', 0)) THEN RETURN 0; END IF;
+  SELECT array_agg(cell) INTO v_cells FROM (
+    SELECT cell, sum(n) OVER (ORDER BY cell) - n AS before FROM (
+      SELECT cell, n FROM km_h3_agg_all
+       WHERE resolution = 6 AND cell > coalesce(substring(v_note FROM 'filling (\d+)')::bigint, 0)
+       ORDER BY cell LIMIT 500) a) b
+   WHERE before < p_points;
+  IF v_cells IS NOT NULL THEN
+    PERFORM km_h3_lock_regions(v_cells, true);
+    PERFORM km_h3_by_hour_res6(v_cells, NULL);
+    EXECUTE format('COMMENT ON TABLE km_h3_agg_by_hour IS %L',
+                   'filling ' || (SELECT max(c) FROM unnest(v_cells) c));
+    RETURN cardinality(v_cells);
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('h3coarse', 0));
+  PERFORM km_h3_by_hour_coarse(
+    ARRAY(SELECT cell FROM km_h3_agg_all WHERE resolution = 6), NULL);
+  COMMENT ON TABLE km_h3_agg_by_hour IS 'ready';
+  RETURN 0;
+END $bhf$;
 
 -- km_h3_remake(cells9, hod, mode): make the statistics under those res-9 cells again, for
 -- hour of the day p_hod (NULL: every hour), and the rollups above them, each level from the
@@ -482,6 +571,10 @@ BEGIN
   JOIN km_dir_parent_bins(ARRAY(SELECT DISTINCT h3_index FROM _rm_kids), 10) m
     ON m.h3_index = a.h3_index AND m.bin = a.direction_bin
   GROUP BY m.parent_bin, m.parent;
+  -- the hour rollup: res 6 under the regions held, its coarser levels after the loop below
+  -- has taken the coarse lock
+  v_par := ARRAY(SELECT DISTINCT h3_cell_to_parent(c::h3index, 6)::bigint FROM unnest(p_cells9) c);
+  PERFORM km_h3_by_hour_res6(v_par, p_hod);
   FOREACH r IN ARRAY ARRAY[8, 6, 4, 2] LOOP
     -- res 4 and 2 span regions: the last step, under the coarse lock
     IF r = 4 THEN PERFORM pg_advisory_xact_lock(hashtextextended('h3coarse', 0)); END IF;
@@ -498,6 +591,8 @@ BEGIN
       AND cell IN (SELECT h3_cell_to_children(p::h3index, r + 2)::bigint FROM unnest(v_par) p)
     GROUP BY h3_cell_to_parent(cell::h3index, r);
   END LOOP;
+  PERFORM km_h3_by_hour_coarse(
+    ARRAY(SELECT DISTINCT h3_cell_to_parent(c::h3index, 6)::bigint FROM unnest(p_cells9) c), p_hod);
   DROP TABLE _rm_kids;
   DROP TABLE _rm_chunk;
   RETURN v_n;
@@ -740,7 +835,7 @@ CREATE OR REPLACE FUNCTION km_h3_todo_step(p_n int, p_mode text DEFAULT 'light',
                                            OUT remade bigint, OUT weight bigint)
 LANGUAGE plpgsql AS $ts$
 DECLARE v_hods smallint[]; v_cells bigint[]; h int; v_hod smallint; v_c bigint; v_w bigint;
-        v_p h3index; v_retry boolean := false; v_err text;
+        v_p h3index; v_retry boolean := false; v_err text; gone record;
 BEGIN
   remade := 0; weight := 0;
   -- the first entry not yet failed whose region no other worker holds; failed ones only when
@@ -753,11 +848,31 @@ BEGIN
   END IF;
   IF v_hod IS NULL THEN
     IF NOT EXISTS (SELECT 1 FROM km_h3_todo) THEN
-      DELETE FROM km_device_hour_cells hc
-       WHERE NOT EXISTS (SELECT 1 FROM km_devices d WHERE d.server_id = hc.server_id
-                            AND d.device_id = hc.deviceid AND d.h3_enabled AND NOT d.disabled)
-         AND NOT EXISTS (SELECT 1 FROM system_cursors c WHERE c.worker_name = 'h3'
-                            AND c.server_id = hc.server_id AND c.device_id = hc.deviceid);
+      -- every idle step comes by here, so it asks per device, not per hour row: the devices
+      -- holding hour rows are read off the primary key, one probe each.
+      FOR gone IN
+        WITH RECURSIVE dev(server_id, deviceid) AS (
+          (SELECT k.server_id, k.deviceid FROM km_device_hour_cells k
+            ORDER BY k.server_id, k.deviceid LIMIT 1)
+          UNION ALL
+          SELECT n.server_id, n.deviceid FROM dev CROSS JOIN LATERAL (
+            SELECT k.server_id, k.deviceid FROM km_device_hour_cells k
+             WHERE (k.server_id, k.deviceid) > (dev.server_id, dev.deviceid)
+             ORDER BY k.server_id, k.deviceid LIMIT 1) n)
+        SELECT dev.server_id, dev.deviceid FROM dev
+         WHERE NOT EXISTS (SELECT 1 FROM km_devices d WHERE d.server_id = dev.server_id
+                              AND d.device_id = dev.deviceid AND d.h3_enabled AND NOT d.disabled)
+           AND NOT EXISTS (SELECT 1 FROM system_cursors c WHERE c.worker_name = 'h3'
+                              AND c.server_id = dev.server_id AND c.device_id = dev.deviceid)
+      LOOP
+        -- the conditions again: the device may have come back since the list was read
+        DELETE FROM km_device_hour_cells hc
+         WHERE hc.server_id = gone.server_id AND hc.deviceid = gone.deviceid
+           AND NOT EXISTS (SELECT 1 FROM km_devices d WHERE d.server_id = hc.server_id
+                              AND d.device_id = hc.deviceid AND d.h3_enabled AND NOT d.disabled)
+           AND NOT EXISTS (SELECT 1 FROM system_cursors c WHERE c.worker_name = 'h3'
+                              AND c.server_id = hc.server_id AND c.device_id = hc.deviceid);
+      END LOOP;
       UPDATE km_h3_todo_episode SET w_total = 0, since = now() WHERE w_total > 0;
     END IF;
     RETURN;

@@ -68,5 +68,6 @@ def next_cell(cell_str: str, course: float) -> str:
 
 
 def neighbor_ints(cell_str: str) -> list[int]:
-    """Integer h3_index values for ring-1 neighbors (excluding center)."""
-    return [int(n, 16) for n in (set(h3.grid_disk(cell_str, 1)) - {cell_str})]
+    """Integer h3_index values for ring-1 neighbors (excluding center), in ascending order: the
+    order a set of strings comes in differs between processes, and sums and merges follow it."""
+    return sorted(int(n, 16) for n in h3.grid_disk(cell_str, 1) if n != cell_str)
