@@ -352,6 +352,32 @@ def _apply_sql(conn, texts):
             time.sleep(5)
 
 
+def _vacuum_unset(km):
+    """Whether km_pruned lacks the insert-vacuum setting; None without the table."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT NOT coalesce(reloptions::text LIKE '%autovacuum_vacuum_insert%', false) "
+            "FROM pg_class WHERE oid = to_regclass('km_pruned')"
+        )
+        row = cur.fetchone()
+    km.commit()
+    return row and row[0]
+
+
+def _first_vacuum(km):
+    """Mark the pages of a converted database all-visible, so that its tiles read the index
+    alone from this start on. Autovacuum does it later where this one fails."""
+    log.info("Vacuuming km_pruned")
+    km.autocommit = True
+    try:
+        with km.cursor() as cur:
+            cur.execute("VACUUM km_pruned")
+    except psycopg2.Error as e:
+        log.warning(f"VACUUM km_pruned left to autovacuum: {e}")
+    finally:
+        km.autocommit = False
+
+
 def bootstrap(km):
     """Migrations first (an older database to the current shape), then the schema, in one
     transaction under one lock timeout."""
@@ -359,7 +385,10 @@ def bootstrap(km):
     for path in (MIGRATIONS_FILE, SCHEMA_FILE):
         with open(path) as f:
             texts.append(f.read())
+    unset = _vacuum_unset(km)
     _apply_sql(km, texts)
+    if unset and _vacuum_unset(km) is False:
+        _first_vacuum(km)
     with km.cursor() as cur:
         cur.execute("SELECT count(*) FROM km_tiers")
         if cur.fetchone()[0] == 0:

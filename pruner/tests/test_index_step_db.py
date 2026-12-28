@@ -75,7 +75,20 @@ def km():
     _admin(f'DROP DATABASE "{name}" WITH (FORCE)')
 
 
+SETTING = "autovacuum_vacuum_insert_scale_factor"
+
+
+def table(km):
+    """km_pruned's options and whether it has been vacuumed."""
+    return run(
+        km,
+        "SELECT reloptions, last_vacuum IS NOT NULL FROM pg_class "
+        "JOIN pg_stat_user_tables ON relid = oid WHERE oid = 'km_pruned'::regclass",
+    )[0]
+
+
 def older(km):
+    run(km, f"ALTER TABLE km_pruned RESET ({SETTING})")
     run(km, f"DROP INDEX km_pruned_d7_idx, {', '.join(TILE)}")
     for name, what in GONE.items():
         run(km, f"CREATE INDEX {name} ON km_pruned {what}")
@@ -84,10 +97,16 @@ def older(km):
 def test_older_database_ends_like_a_new_one(km):
     new = indexes(km)
     assert {"km_pruned_d7_idx", *TILE} <= new.keys() and not GONE.keys() & new.keys()
+    assert table(km) == ([f"{SETTING}=0.02"], False)
     older(km)
     run(km, "CREATE INDEX owners_own ON km_pruned (deviceid)")
     pruner.bootstrap(km)
     assert indexes(km) == {**new, "owners_own": indexes(km)["owners_own"]}
+    assert table(km) == ([f"{SETTING}=0.02"], True)
+    # Set once: an owner's own value outlasts the next start.
+    run(km, f"ALTER TABLE km_pruned SET ({SETTING} = 0.1)")
+    pruner.bootstrap(km)
+    assert table(km)[0] == [f"{SETTING}=0.1"]
 
 
 def test_a_long_reader_is_waited_out(km, monkeypatch):

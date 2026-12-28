@@ -437,6 +437,9 @@ CREATE INDEX IF NOT EXISTS km_pruned_geom_idx ON km_pruned USING GIST (geom);
 --   geom:                    d5, d4 (boxes of zoomed-in track patches)
 --   geom, deviceid, fixtime: d12_i, d10_i, d8_i, d7_i, d6_i, INCLUDE every other
 --                            column a tile reads (index-only scan)
+-- autovacuum_vacuum_insert_scale_factor = 0.02 on the table: index-only needs all-visible
+-- pages. At 29 million rows a vacuum read 6 GB of GiST (20 s at autovacuum's pace) plus the
+-- new pages (4 s for 600,000 rows on a small copy).
 -- Full statements and the reasons: pruner/schema.sql.
 
 CREATE TABLE IF NOT EXISTS km_pruner_state (

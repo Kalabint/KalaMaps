@@ -100,6 +100,8 @@ END $$;
 -- step 5 | since 2026-12-28 | km_pruned with geom_d6/d9/d11/d14/d15 or geom_*_c -> geom_d*_i
 -- The coarse tiers' indexes carry what a tile reads (schema.sql). Built before the old ones
 -- go, as in step 4: writes to km_pruned wait meanwhile, and the disk holds both sets.
+-- An index-only scan needs all-visible pages: the table gets the vacuum setting of schema.sql
+-- here, once, and pruner.py vacuums it after the commit.
 DO $$
 BEGIN
   IF to_regclass('km_pruned') IS NULL THEN RETURN; END IF;
@@ -109,6 +111,7 @@ BEGIN
               to_regclass('km_pruned_geom_d11'), to_regclass('km_pruned_geom_d12_c'),
               to_regclass('km_pruned_geom_d14'), to_regclass('km_pruned_geom_d15')) IS NULL THEN RETURN; END IF;
   CREATE EXTENSION IF NOT EXISTS btree_gist;
+  ALTER TABLE km_pruned SET (autovacuum_vacuum_insert_scale_factor = 0.02);
   CREATE INDEX IF NOT EXISTS km_pruned_geom_d12_i ON km_pruned USING GIST (geom, deviceid, fixtime)
     INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 12;
   CREATE INDEX IF NOT EXISTS km_pruned_geom_d10_i ON km_pruned USING GIST (geom, deviceid, fixtime)

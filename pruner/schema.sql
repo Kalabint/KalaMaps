@@ -43,7 +43,10 @@ CREATE TABLE IF NOT EXISTS km_pruned (
     -- and remade. Format: docs/design/contracts.md, "Value notes".
     att_compressed jsonb,
     PRIMARY KEY (server_id, deviceid, id)
-);
+    -- A tile is index-only (below) on pages a vacuum has marked all-visible. The table is all
+    -- but insert-only, and at the default of a fifth the newest rows would be read from it for
+    -- months. A vacuum costs little more than reading the GiST indexes.
+) WITH (autovacuum_vacuum_insert_scale_factor = 0.02);
 -- The drive timeline, the review track and the farthest point read one device's beads of
 -- a level and coarser (literals, 7 and up). Partial: the finer beads are five rows in
 -- six and none of those reads wants them, and a read below 7 goes by km_pruned_fix_idx.
