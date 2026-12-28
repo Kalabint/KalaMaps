@@ -354,6 +354,14 @@ as movement (`t_log2` NULL; `stand_kmh`, `pruner_core.py`), so a short stop insi
 drive is in the archive. The following fix makes an edge only within `stand_next_s`
 (300 s, what a band reads past its end), so banded and batch runs decide alike.
 
+For a tracker with ignition the first fix after each change that holds
+`ignition_hold_s` (60 s, the drives' `RESTART_S`; shorter is a restart or a
+flickering line) stays too, so the archive says where a car was switched off and on.
+It is added beside the two-state machine, which keeps the same rows as without it. A
+row only this rule keeps has the finest `d_log2` and no `t_log2`, and stays out of
+the distance chain: a map zoomed out gains no dot at a parking place. Rows pruned
+before the rule keep what they have.
+
 ### Despike: now upstream in the loader
 
 Despike **moved from the pruner to the loader** (see the loader contract). The

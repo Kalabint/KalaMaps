@@ -45,6 +45,7 @@ import json
 import logging
 import multiprocessing as mp
 import os
+import re
 import signal
 import threading
 import time
@@ -597,8 +598,13 @@ def _level_input(km, server_id, device, floor, after, raw, src_rows, kept):
     return lead + kept
 
 
+# a quote inside a string value is escaped, so only the key itself matches
+_IGNITION = re.compile(r'"ignition":\s*(true|false)')
+
+
 def _point(r):
     # algorithm needs km/h; speed is the only converted value, and only here
+    ign = _IGNITION.search(r[9] or "")
     return Point(
         r[0],
         float(r[1]),
@@ -606,6 +612,7 @@ def _point(r):
         float(r[3]),
         (r[5] or 0.0) * SPEED_FACTOR,
         float(r[8] or 0.0),
+        None if ign is None else ign[1] == "true",
     )
 
 
