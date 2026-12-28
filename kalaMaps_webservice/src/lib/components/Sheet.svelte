@@ -41,7 +41,8 @@
 		entry = true;
 	});
 
-	function close(): void {
+	/** For a caller that is done with the sheet (bind:this). */
+	export function close(): void {
 		onclose();
 		if (entry) {
 			entry = false;

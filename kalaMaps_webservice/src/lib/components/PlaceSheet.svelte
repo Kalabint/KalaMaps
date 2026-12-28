@@ -1,13 +1,13 @@
 <!--
   Naming a place where it is met: name, icon and radius, the radius as a circle on
-  a small map; a tap on that map moves the place. A modal <dialog> the phone's back
-  button closes, mounted once in the protected layout (placeSheet opens it).
+  a small map; a tap on that map moves the place. Mounted once in the protected
+  layout (placeSheet opens it).
 -->
 <script lang="ts">
-	import { pushState } from '$app/navigation';
 	import { untrack } from 'svelte';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import type maplibregl from 'maplibre-gl';
+	import Sheet from './Sheet.svelte';
 	import TellMe from '$lib/components/TellMe.svelte';
 	import { createKalaMap } from '$lib/utils/mapInit';
 	import { placeSheet, removePlace, savePlace } from '$lib/stores/places';
@@ -21,7 +21,7 @@
 		type PlaceIcon
 	} from '$lib/utils/places';
 
-	let dialog: HTMLDialogElement | undefined = $state();
+	let sheet: ReturnType<typeof Sheet> | undefined = $state();
 	let mapEl: HTMLDivElement | undefined = $state();
 	let name = $state('');
 	/** The name is a word an icon put there, which the next icon may replace. */
@@ -33,19 +33,13 @@
 	let err = $state('');
 	/** Delete takes a second tap. */
 	let sure = $state(false);
-	/** Whether the history holds the entry this sheet pushed. */
-	let entry = false;
 
 	const open = $derived($placeSheet);
 	const edited = $derived(open?.place ?? null);
 
 	$effect(() => {
 		const o = open;
-		if (!dialog) return;
-		if (!o) {
-			if (dialog.open) dialog.close();
-			return;
-		}
+		if (!o) return;
 		untrack(() => {
 			name = o.place?.name ?? o.draft?.name ?? '';
 			filled = false;
@@ -55,11 +49,6 @@
 			err = '';
 			sure = false;
 		});
-		if (!dialog.open) {
-			dialog.showModal();
-			untrack(() => pushState('', {}));
-			entry = true;
-		}
 	});
 
 	/** The radius as a polygon: 64 points around the centre. */
@@ -164,7 +153,7 @@
 		err = '';
 		try {
 			await what();
-			close();
+			sheet?.close();
 		} catch (e) {
 			err = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -189,42 +178,20 @@
 		}
 		void act(() => savePlace(edited?.id ?? null, { name, icon, radiusM, ...at }));
 	}
-
-	function close(): void {
-		placeSheet.set(null);
-		if (entry) {
-			entry = false;
-			history.back();
-		}
-	}
-
-	/** The back button took the entry: close without going back a second time. */
-	function onPopState(): void {
-		if (!entry) return;
-		entry = false;
-		placeSheet.set(null);
-	}
 </script>
 
-<svelte:window onpopstate={onPopState} />
-
-<dialog
-	bind:this={dialog}
+<Sheet
+	bind:this={sheet}
+	open={!!open}
+	onclose={() => placeSheet.set(null)}
 	class="km-place"
-	aria-labelledby="km-place-title"
-	oncancel={(e) => {
-		e.preventDefault();
-		close();
-	}}
-	onclick={(e) => {
-		if (e.target === dialog) close();
-	}}
+	labelledby="km-place-title"
 >
 	{#if open}
 		<form onsubmit={submit}>
 			<header>
 				<h4 id="km-place-title">{edited ? 'Edit place' : 'Name this place'}</h4>
-				<button type="button" class="x" aria-label="Close" onclick={close}>
+				<button type="button" class="x" aria-label="Close">
 					<span class="material-icons">close</span>
 				</button>
 			</header>
@@ -283,57 +250,17 @@
 			</div>
 		</form>
 	{/if}
-</dialog>
+</Sheet>
 
 <style>
-	.km-place {
-		margin: auto auto 0;
-		width: 100%;
+	:global(dialog.km-sheet.km-place) {
 		max-width: 420px;
-		max-height: calc(100dvh - 24px);
-		box-sizing: border-box;
-		padding: 0;
-		border: 1px solid var(--km-divider-soft);
-		border-bottom: none;
-		border-radius: 12px 12px 0 0;
-		background: var(--km-surface-sunk);
-		color: var(--km-text);
-		box-shadow: 0 -6px 20px var(--km-shadow-45);
-	}
-	.km-place::backdrop {
-		background: var(--km-backdrop);
-	}
-	@media (min-width: 700px) {
-		.km-place {
-			margin: auto;
-			border-bottom: 1px solid var(--km-divider-soft);
-			border-radius: 12px;
-		}
 	}
 	form {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
 		padding: 8px 14px max(12px, env(safe-area-inset-bottom));
-	}
-	header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-	}
-	h4 {
-		margin: 0;
-		font-size: 15px;
-		font-weight: 600;
-		color: var(--km-text-strong);
-	}
-	.x {
-		display: flex;
-		padding: 6px;
-		background: none;
-		border: none;
-		color: var(--km-text-5);
-		cursor: pointer;
 	}
 	.name {
 		box-sizing: border-box;
@@ -379,32 +306,7 @@
 	.err {
 		color: var(--km-danger);
 	}
-	.actions {
-		display: flex;
-		gap: 8px;
-	}
-	.actions button {
-		flex: 1;
-		min-height: 44px;
-		border: 1px solid var(--km-border-strong);
-		border-radius: 8px;
-		background: var(--km-surface-raised);
-		color: var(--km-text);
-		font: inherit;
-		font-size: 14px;
-		font-weight: 600;
-		cursor: pointer;
-	}
-	.actions .go {
-		background: var(--km-primary-strong);
-		border-color: var(--km-primary-strong);
-		color: var(--km-on-accent);
-	}
 	.actions .del {
 		color: var(--km-danger);
-	}
-	.actions button:disabled {
-		opacity: 0.5;
-		cursor: default;
 	}
 </style>
