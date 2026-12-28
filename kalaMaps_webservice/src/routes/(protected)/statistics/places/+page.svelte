@@ -42,6 +42,8 @@
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/places')!;
 	/** Requests for stays at once; each holds two statements of the pool. */
 	const AT_ONCE = 3;
+	/** The least time between two hand-overs of answers to the page. */
+	const HAND_OVER_MS = 1000;
 	const PERIODS: [PlacePeriod, string][] = [
 		['30d', '30 days'],
 		['1y', '1 year'],
@@ -94,6 +96,35 @@
 	/** Aborted when the period changes: its requests are of no use any more. */
 	let reads = new AbortController();
 
+	// Every hand-over computes all places again, so answers gather for a while.
+	const waiting = new Map<string, PlaceStay[] | null>();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let handedAt = 0;
+
+	function handOver(): void {
+		clearTimeout(timer);
+		timer = undefined;
+		handedAt = Date.now();
+		read = new Map([...read, ...waiting]);
+		waiting.clear();
+	}
+
+	/** Takes one device's answer: at once when the page is due one or it is the last. */
+	function arrived(key: string, stays: PlaceStay[] | null): void {
+		waiting.set(key, stays);
+		const wait = handedAt + HAND_OVER_MS - Date.now();
+		if (wait <= 0 || read.size + waiting.size === devices!.length) handOver();
+		else timer ??= setTimeout(handOver, wait);
+	}
+
+	/** What a period that is left still held must not reach the next one. */
+	function drop(): void {
+		clearTimeout(timer);
+		timer = undefined;
+		handedAt = 0;
+		waiting.clear();
+	}
+
 	/** Reads the stays of these devices, AT_ONCE at a time; one that fails leaves the rest. */
 	function readStays(keys: string[], span: PlacePeriod, signal: AbortSignal): void {
 		const queue = [...keys];
@@ -110,7 +141,7 @@
 				} catch {
 					// Listed as failed below.
 				}
-				if (!signal.aborted) read = new Map(read).set(key, stays);
+				if (!signal.aborted) arrived(key, stays);
 			}
 		};
 		for (let i = 0; i < AT_ONCE; i++) void next();
@@ -128,7 +159,10 @@
 			span,
 			ctl.signal
 		);
-		return () => ctl.abort();
+		return () => {
+			ctl.abort();
+			drop();
+		};
 	});
 
 	function retry(): void {

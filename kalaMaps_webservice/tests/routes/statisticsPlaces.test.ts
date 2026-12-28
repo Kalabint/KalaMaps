@@ -84,3 +84,58 @@ describe('dismissing a found place', () => {
 		expect(fetchMock.mock.calls.some(([u]) => u.startsWith('/api/places/stays'))).toBe(false);
 	});
 });
+
+describe('the answers of the devices', () => {
+	/** Three devices whose stays are answered by hand, in the order asked. */
+	function held() {
+		const answer: (() => void)[] = [];
+		vi.stubGlobal('fetch', async (url: string) => {
+			if (url === '/api/devices')
+				return Response.json([1, 2, 3].map((id) => ({ serverId: 's', id, name: `d${id}` })));
+			if (url.startsWith('/api/places/stays'))
+				return new Promise<Response>((done) => answer.push(() => done(Response.json({ stays }))));
+			return Response.json(url === '/api/places' ? { places: [] } : { dismissed: [] });
+		});
+		vi.stubGlobal('IntersectionObserver', Observer);
+		vi.stubGlobal('ResizeObserver', Observer);
+		return answer;
+	}
+	const pass = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+	afterEach(() => vi.useRealTimers());
+
+	it('reach the page at most once a second, and at once with the last', async () => {
+		vi.useFakeTimers();
+		const answer = held();
+		const view = render(Places);
+		await pass();
+		answer[0]();
+		await pass();
+		view.getByText('Reading 1 of 3 devices…');
+		answer[1]();
+		await pass(900);
+		view.getByText('Reading 1 of 3 devices…');
+		await pass(100);
+		view.getByText('Reading 2 of 3 devices…');
+		answer[2]();
+		await pass();
+		expect(view.queryByText(/^Reading/)).toBeNull();
+	});
+
+	it('of a period that was left never arrive in the next', async () => {
+		vi.useFakeTimers();
+		const answer = held();
+		const view = render(Places);
+		await pass();
+		answer[0]();
+		await pass();
+		// Waits for its turn as the period changes.
+		answer[1]();
+		await pass();
+		await fireEvent.click(view.getByRole('button', { name: '30 days' }));
+		await pass(2000);
+		view.getByText('Reading 0 of 3 devices…');
+		answer[2]();
+		await pass(2000);
+		view.getByText('Reading 0 of 3 devices…');
+	});
+});
