@@ -4,6 +4,7 @@ import { tick } from 'svelte';
 import { cellToLatLng, latLngToCell } from 'h3-js';
 import PlacesMap from '$lib/components/pulse/widgets/PlacesMap.svelte';
 import { createKalaMap } from '$lib/utils/mapInit';
+import RangeTotals from '$lib/components/pulse/widgets/RangeTotals.svelte';
 import RoutineBlocks from '$lib/components/pulse/widgets/RoutineBlocks.svelte';
 import {
 	addWidget,
@@ -558,6 +559,34 @@ describe('revealScroll', () => {
 		expect(revealScroll({ top: 760, height: 300 }, { top: -50, bottom: 2000 }, 800)).toBe(
 			'nearest'
 		);
+	});
+});
+
+describe('full days card', () => {
+	afterEach(cleanup);
+	const days = Array.from({ length: 7 }, (_, i) => `2026-03-0${i + 1}`);
+	/** `driven`: indices of the days with a drive; the last one is today. */
+	const show = (driven: number[], loaded = true) =>
+		render(RangeTotals, {
+			ctx: {
+				days,
+				todayLabel: days[6],
+				detail: loaded ? {} : null,
+				byDay: driven.map((i) => ({ day: days[i], trips: 1, distanceM: 1000, movingS: 600 }))
+			} as unknown as PulseWidgetCtx
+		}).container;
+
+	it('says in one line that the full days had no drive, whatever today had', () => {
+		const card = show([6]);
+		expect(card.textContent).toContain('No drives in the last 6 full days.');
+		expect(card.querySelector('.stat')).toBeNull();
+	});
+	it('does not claim it before the days are read', () => {
+		expect(show([], false).textContent).not.toContain('No drives');
+	});
+	it('shows the streak from two days on', () => {
+		expect(show([5]).querySelector('.streak')).toBeNull();
+		expect(show([5, 6]).querySelector('.streak')?.textContent).toContain('2 days');
 	});
 });
 
