@@ -378,9 +378,55 @@ def _first_vacuum(km):
         km.autocommit = False
 
 
+# Indexes of km_pruned that steps 4 and 5 of migrations.sql have built replacements for.
+REPLACED_INDEXES = [
+    "km_pruned_d_idx",
+    "km_pruned_t_idx",
+    "km_pruned_d7_idx",
+    *(f"km_pruned_geom_d{n}" for n in range(6, 16)),
+    *(f"km_pruned_geom_d{n}_c" for n in (6, 7, 8, 10, 12)),
+]
+
+
+def _replaced_present(km):
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT n FROM unnest(%s) AS n WHERE to_regclass(n) IS NOT NULL", (REPLACED_INDEXES,)
+        )
+        names = [r[0] for r in cur.fetchall()]
+    km.commit()
+    return names
+
+
+def _drop_replaced(names):
+    """Drop them CONCURRENTLY, on a connection of its own: it waits for the transactions that
+    hold km_pruned while readers and writers go on. A plain DROP queues every later reader
+    behind that wait. One that fails stays, maybe marked invalid, until the next start."""
+    log.info(f"Dropping replaced indexes of km_pruned: {', '.join(names)}")
+    km = None
+    try:
+        km = connect()
+        km.autocommit = True
+        with km.cursor() as cur:
+            cur.execute("SET lock_timeout = 0")
+            # A pruner that is killed leaves no backend behind, waiting with the table's
+            # lock in the way of the next start's schema.
+            cur.execute("SET client_connection_check_interval = '10s'")
+            for name in names:
+                # migrations-lint: allow (CONCURRENTLY cannot run in the migration's transaction)
+                cur.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+        log.info("Replaced indexes of km_pruned dropped")
+    except psycopg2.Error as e:
+        log.warning(f"Replaced indexes of km_pruned left for the next start: {e}")
+    finally:
+        if km is not None:
+            km.close()
+
+
 def bootstrap(km):
     """Migrations first (an older database to the current shape), then the schema, in one
-    transaction under one lock timeout."""
+    transaction under one lock timeout. Returns the thread that drops replaced indexes,
+    None when there are none."""
     texts = []
     for path in (MIGRATIONS_FILE, SCHEMA_FILE):
         with open(path) as f:
@@ -399,7 +445,13 @@ def bootstrap(km):
             )
             log.info("Seeded km_tiers (13-tier pyramid)")
     km.commit()
+    drop = None
+    names = _replaced_present(km)
+    if names:
+        drop = threading.Thread(target=_drop_replaced, args=(names,), daemon=True)
+        drop.start()
     log.info("Bootstrap complete")
+    return drop
 
 
 def wait_for_source_table(km):
