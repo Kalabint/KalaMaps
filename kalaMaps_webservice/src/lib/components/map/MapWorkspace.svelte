@@ -40,8 +40,6 @@
 		buildings3d?: boolean;
 		/** It draws light on the ground: the map is dark under it (darkening.ts). */
 		darkGround?: boolean;
-		/** It only writes names: the track cloud keeps its dark-map rim under it. */
-		namesOnly?: boolean;
 		/** Shown under its row in the Layers panel while it is on (a tab tool: as its tab's panel). */
 		controls?: Snippet;
 		/**
@@ -686,8 +684,7 @@
 						keys: trackKeys,
 						visible: tracksVisible,
 						color: trackColor,
-						// Not under a tool that darkens the map or draws its own picture.
-						rim: enabledTools.every((t) => t.namesOnly)
+						under3d: toolLayers.some((c) => c.props?.extruded)
 					})
 				]),
 		...toolLayers,
