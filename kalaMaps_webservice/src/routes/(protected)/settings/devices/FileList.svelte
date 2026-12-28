@@ -1,6 +1,7 @@
 <!--
   The import files and where each stands: what the loader found in it, then load it, take
-  its positions out again, get the file back. Asks again while the loader is at one.
+  its positions out again, get the file back. Asks again while the loader is at one. Open
+  while a file waits for the user or the loader, else folded to one line.
 -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
@@ -9,6 +10,8 @@
 	import { WORKING, type FileAction, type ImportFile, type Seam } from '$lib/shared/trackImport';
 	import { importMapLink } from '$lib/utils/trackImport/mapLink';
 	import { postJson } from '$lib/utils/trackImport/upload';
+	import { count, facts, km, size, wayOf, when } from '$lib/utils/trackImport/card';
+	import FileCard from './FileCard.svelte';
 
 	let {
 		only = null,
@@ -29,6 +32,9 @@
 	const keyOf = (f: ImportFile) => deviceRefKey({ serverId: f.serverId, deviceId: f.deviceId });
 	const shown = $derived(only ? files.filter((f) => keyOf(f) === only) : files);
 	const checked = $derived(shown.filter((f) => f.status === 'checked'));
+	const pending = $derived(
+		shown.some((f) => ['checked', 'failed'].includes(f.status) || WORKING.includes(f.status))
+	);
 
 	export async function refresh() {
 		clearTimeout(timer);
@@ -81,19 +87,6 @@
 		for (const f of [...checked]) await run(f, 'go');
 	}
 
-	const count = (n: number) => n.toLocaleString('en-GB');
-	const counted = (n: number, what: string) => `${count(n)} ${what}${n === 1 ? '' : 's'}`;
-	const dayFmt = new Intl.DateTimeFormat('en-GB', {
-		day: '2-digit',
-		month: '2-digit',
-		year: 'numeric',
-		hour: '2-digit',
-		minute: '2-digit'
-	});
-	const when = (ms: number | null | undefined) => (ms == null ? '' : dayFmt.format(ms));
-	const km = (v: number) => `${v.toLocaleString('en-GB', { maximumFractionDigits: 1 })} km`;
-	const size = (b: number) =>
-		b < 1e6 ? `${Math.max(1, Math.round(b / 1000))} kB` : `${(b / 1e6).toFixed(1)} MB`;
 	const span = (s: number) =>
 		s < 120
 			? `${Math.round(s)} s`
@@ -102,33 +95,6 @@
 				: `${Math.round(s / 3600)} h`;
 	const seamText = (s: Seam) =>
 		`At ${when(s.ms)} the file and the device are ${km(s.meters / 1000)} apart within ${span(s.seconds)} (${count(Math.round(s.kmh))} km/h).`;
-
-	const REASONS: Record<string, string> = {
-		noTime: 'without a time',
-		place: 'without a valid place',
-		zero: 'at 0, 0 (no GPS fix)',
-		time: 'dated before 1990 or in the future',
-		duplicate: 'there twice',
-		sameTime: 'at the same instant as another'
-	};
-	const skippedText = (skipped: Record<string, number>) =>
-		Object.entries(skipped)
-			.map(([why, n]) => `${count(n)} ${REASONS[why] ?? why}`)
-			.join(', ');
-
-	const STATE: Record<ImportFile['status'], string> = {
-		uploading: 'Uploading',
-		stored: 'Waiting to be checked',
-		checking: 'Being checked',
-		checked: 'Checked, not imported yet',
-		go: 'Waiting to be imported',
-		loading: 'Being imported',
-		loaded: 'Imported',
-		remove: 'Waiting to be taken out',
-		removing: 'Being taken out',
-		removed: 'Taken out',
-		failed: 'Not imported'
-	};
 
 	const mapLink = (f: ImportFile) =>
 		importMapLink({ serverId: f.serverId, deviceId: f.deviceId }, f.content, {
@@ -144,141 +110,166 @@
 {/if}
 
 {#if shown.length}
-	<div class="fl-head">
-		<h4>Files</h4>
+	<details class="fl-box" open={!!only || pending}>
+		<summary>Imported files, {shown.length}</summary>
 		{#if checked.length > 1}
-			<button type="button" class="btn btn-accent" onclick={importAll}
-				>Import all {checked.length} checked</button
-			>
+			<div class="fl-all fl-actions">
+				<button type="button" class="btn btn-accent" onclick={importAll}
+					>Import all {checked.length} checked</button
+				>
+			</div>
 		{/if}
-	</div>
-	<ul class="fl">
-		{#each shown as f (f.id)}
-			{@const c = f.content}
-			<li data-status={f.status}>
-				<div class="fl-title">
-					<strong>{f.name}</strong>
-					<span>{c.format ?? f.kind ?? ''} · {size(f.size)}</span>
-				</div>
-				<div class="fl-sub">
-					{f.deviceName}{serverNames[f.serverId] ? ` · ${serverNames[f.serverId]}` : ''} · uploaded
-					{when(f.createdAt)}{f.uploadedBy ? ` by ${f.uploadedBy}` : ''}
-				</div>
-				<div class="fl-state" role="status">
-					{STATE[f.status]}{WORKING.includes(f.status) && f.progress
-						? `: ${counted(f.progress, 'point')}`
-						: ''}
-				</div>
-				{#if f.error}<div class="fl-warn">{f.error}</div>{/if}
-				{#if c.points !== undefined}
-					<div>
-						{counted(c.points, 'point')}{c.tracks ? `, ${counted(c.tracks, 'track')}` : ''}{c.points
-							? `, ${km(c.km ?? 0)}`
+
+		<ul class="fl">
+			{#each shown as f (f.id)}
+				{@const c = f.content}
+				{@const way = wayOf(f.status, c)}
+				{@const columns = facts(c)}
+				{@const server = serverNames[f.serverId]}
+				<FileCard
+					name={f.name}
+					meta={[c.format ?? f.kind, size(f.size)].filter(Boolean).join(' · ')}
+					download={`/api/devices/import/files/${f.id}/original`}
+					way={WORKING.includes(f.status) && f.progress
+						? { ...way, note: `${count(f.progress)} ${f.progress === 1 ? 'point' : 'points'}` }
+						: way}
+				>
+					{#snippet sub()}
+						for {f.deviceName}{server ? ` · ${server}` : ''} · {when(f.createdAt)}{f.uploadedBy
+							? ` by ${f.uploadedBy}`
 							: ''}
-					</div>
-					{#if c.points}<div>{when(c.first)} to {when(c.last)}</div>{/if}
-					{#if c.added !== undefined}
-						<div>
-							{count(c.added)} new, {count(c.present ?? 0)} already there{c.archived
-								? `, ${count(c.archived)} left out: of that time only the archive is kept`
-								: ''}
+					{/snippet}
+					{#if f.error}<p class="fl-warn">{f.error}</p>{/if}
+					{#if columns.length}
+						<div class="fl-facts">
+							{#each columns as column, i (i)}
+								<dl>
+									{#each column as r (r.label)}
+										<div>
+											<dt>{r.label}</dt>
+											<dd>{r.value}</dd>
+										</div>
+									{/each}
+								</dl>
+							{/each}
 						</div>
-					{/if}
-					{#if c.skipped && Object.keys(c.skipped).length}
-						<div class="fl-sub">Skipped: {skippedText(c.skipped)}</div>
 					{/if}
 					{#if c.jumps && c.fastest}
-						<div class="fl-warn">
+						<p class="fl-warn">
 							{seamText(c.fastest)}
 							{c.jumps > 1 ? `${count(c.jumps)} such places.` : ''} Is this the right device?
-						</div>
+						</p>
 					{:else if c.farthest && c.farthest.meters > 500}
-						<div class="fl-sub">{seamText(c.farthest)}</div>
+						<p class="fl-seam">{seamText(c.farthest)}</p>
 					{/if}
-				{/if}
-				<div class="fl-actions">
-					{#if f.status === 'checked' || f.status === 'removed'}
-						<button type="button" class="btn btn-accent" onclick={() => run(f, 'go')}
-							>{f.status === 'removed' ? 'Import again' : 'Import'}</button
-						>
-					{/if}
-					{#if f.status === 'failed'}
-						<button type="button" class="btn btn-ghost" onclick={() => run(f, 'retry')}
-							>Check again</button
-						>
-					{/if}
-					{#if f.loaded && (f.status === 'loaded' || f.status === 'failed')}
-						<button type="button" class="btn btn-ghost" onclick={() => takeOut(f)}>Take out</button>
-					{/if}
-					{#if f.status === 'loaded'}
-						<a class="btn btn-ghost" href={mapLink(f)}>Show on map</a>
-					{/if}
-					<a class="btn btn-ghost" href={`/api/devices/import/files/${f.id}/original`} download
-						>Download</a
-					>
-					{#if f.status === 'removed' || (!f.loaded && ['stored', 'checked', 'failed'].includes(f.status))}
-						<button type="button" class="btn btn-ghost" onclick={() => run(f, 'discard')}
-							>Remove from list</button
-						>
-					{/if}
-				</div>
-			</li>
-		{/each}
-	</ul>
+					<div class="fl-actions">
+						{#if f.status === 'checked' || f.status === 'removed'}
+							<button type="button" class="btn btn-accent" onclick={() => run(f, 'go')}
+								>{f.status === 'removed' ? 'Import again' : 'Import'}</button
+							>
+						{/if}
+						{#if f.status === 'failed'}
+							<button type="button" class="btn btn-accent" onclick={() => run(f, 'retry')}
+								>Check again</button
+							>
+						{/if}
+						{#if f.status === 'loaded'}
+							<a class="btn btn-ghost" href={mapLink(f)}>Show on map</a>
+						{/if}
+						{#if f.loaded && (f.status === 'loaded' || f.status === 'failed')}
+							<button type="button" class="btn btn-ghost" onclick={() => takeOut(f)}
+								>Take out</button
+							>
+						{/if}
+						{#if f.status === 'removed' || (!f.loaded && ['stored', 'checked', 'failed'].includes(f.status))}
+							<button type="button" class="btn btn-ghost" onclick={() => run(f, 'discard')}
+								>Remove from list</button
+							>
+						{/if}
+					</div>
+				</FileCard>
+			{/each}
+		</ul>
+	</details>
 {/if}
 
 <style>
-	.fl-head {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.5rem;
-		margin-top: 1rem;
+	.fl-box {
+		margin-bottom: 1rem;
+		font-size: 0.8125rem;
+		color: var(--km-text);
 	}
-	.fl-head h4 {
-		margin: 0;
-		font-size: 0.875rem;
+	summary {
+		padding: 0.75rem 0;
+		cursor: pointer;
+		color: var(--km-text-muted);
+	}
+	summary:hover {
 		color: var(--km-text-strong);
 	}
 	.fl {
+		display: flex;
+		flex-direction: column;
+		gap: 0.625rem;
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
-	.fl li {
-		padding: 0.625rem 0;
-		border-bottom: 1px solid var(--km-divider);
-		line-height: 1.5;
-		overflow-wrap: anywhere;
+	.fl-facts {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+		gap: 0.25rem 2rem;
+		margin: 0.875rem 0 0;
+		padding: 0.625rem 0.75rem;
+		border-radius: var(--km-r-sm);
+		background: var(--km-surface-sunk);
+		font-size: 0.75rem;
 	}
-	.fl-title {
+	dl {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		margin: 0;
+	}
+	dl div {
 		display: flex;
 		justify-content: space-between;
 		gap: 0.75rem;
-		color: var(--km-text-strong);
 	}
-	.fl-title span {
+	dt {
 		flex-shrink: 0;
 		color: var(--km-text-muted);
 	}
-	.fl-sub {
-		color: var(--km-text-muted);
-	}
-	.fl-state {
+	dd {
+		margin: 0;
+		text-align: right;
+		font-variant-numeric: tabular-nums;
 		color: var(--km-text-strong);
 	}
-	.fl-warn {
+	.fl-warn,
+	.fl-seam {
+		margin: 0.625rem 0 0;
 		color: var(--km-warn-text);
+	}
+	.fl-seam {
+		color: var(--km-text-muted);
 	}
 	.fl-actions {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.5rem;
-		margin-top: 0.5rem;
+		margin-top: 0.75rem;
 	}
-	.btn {
+	.fl-actions:not(:has(*)) {
+		display: none;
+	}
+	.fl-all {
+		justify-content: flex-end;
+		margin: 0 0 0.625rem;
+	}
+	.fl-actions .btn {
 		width: auto;
+		min-height: 44px;
 		margin: 0;
 		text-decoration: none;
 	}

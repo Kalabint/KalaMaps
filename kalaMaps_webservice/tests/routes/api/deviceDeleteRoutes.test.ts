@@ -89,48 +89,42 @@ describe('DELETE /api/devices/[id]', () => {
 });
 
 describe('GET /api/devices/[id]/export', () => {
+	const URL_ = 'http://localhost/api/devices/7/export?serverId=srv';
+	const exportAs = async (name: string) => {
+		queryMock.mockResolvedValue({ rows: [{ name }], rowCount: 1 } as never);
+		streamMock.mockImplementation(async (_s, _d, _n, write) => {
+			await write('<gpx>part</gpx>');
+		});
+		return exportGet(ev(true, { url: URL_ }));
+	};
+
 	it('403 for a non-admin, nothing streamed', async () => {
-		const e = ev(false, { url: 'http://localhost/api/devices/7/export?serverId=srv&format=csv' });
-		expect(await status(exportGet(e))).toBe(403);
+		expect(await status(exportGet(ev(false, { url: URL_ })))).toBe(403);
 		expect(streamMock).not.toHaveBeenCalled();
 	});
 
 	it('409 when the device is unknown or already deleted', async () => {
 		queryMock.mockResolvedValue({ rows: [], rowCount: 0 } as never);
-		const e = ev(true, { url: 'http://localhost/api/devices/7/export?serverId=srv' });
-		expect(await status(exportGet(e))).toBe(409);
+		expect(await status(exportGet(ev(true, { url: URL_ })))).toBe(409);
 		expect(streamMock).not.toHaveBeenCalled();
 	});
 
-	it('400 for a bad format', async () => {
-		const e = ev(true, { url: 'http://localhost/api/devices/7/export?serverId=srv&format=pdf' });
-		expect(await status(exportGet(e))).toBe(400);
-	});
-
-	it('admin: streams the file with the format headers', async () => {
-		queryMock.mockResolvedValue({ rows: [{}], rowCount: 1 } as never);
-		streamMock.mockImplementation(async (_s, _d, _f, write) => {
-			await write('<gpx>part</gpx>');
-		});
-		const res = await exportGet(
-			ev(true, { url: 'http://localhost/api/devices/7/export?serverId=srv&format=gpx' })
-		);
+	it('admin: streams a GPX named after the device', async () => {
+		const res = await exportAs('Grün/1: "van"');
 		expect(res.status).toBe(200);
 		expect(res.headers.get('content-type')).toContain('application/gpx+xml');
-		expect(res.headers.get('content-disposition')).toContain('device-srv-7.gpx');
-		expect(streamMock).toHaveBeenCalledWith('srv', 7, 'gpx', expect.any(Function));
+		expect(res.headers.get('content-disposition')).toBe(
+			`attachment; filename*=UTF-8''${encodeURIComponent('Grün-1- -van-.gpx')}`
+		);
+		expect(streamMock).toHaveBeenCalledWith('srv', 7, 'Grün/1: "van"', expect.any(Function));
 		// the body is the stream the export wrote, in order
 		expect(await new Response(res.body).text()).toBe('<gpx>part</gpx>');
 	});
 
-	it('csv: text/csv headers and the csv filename', async () => {
-		queryMock.mockResolvedValue({ rows: [{}], rowCount: 1 } as never);
-		streamMock.mockResolvedValue(undefined);
-		const res = await exportGet(
-			ev(true, { url: 'http://localhost/api/devices/7/export?serverId=srv&format=csv' })
-		);
-		expect(res.headers.get('content-type')).toContain('text/csv');
-		expect(res.headers.get('content-disposition')).toContain('device-srv-7.csv');
+	it('a device without a name goes by its ids', async () => {
+		const res = await exportAs('  ');
+		expect(res.headers.get('content-disposition')).toContain('device-srv-7.gpx');
+		expect(streamMock).toHaveBeenCalledWith('srv', 7, 'srv:7', expect.any(Function));
 	});
 });
 

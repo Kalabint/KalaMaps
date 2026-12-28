@@ -1,8 +1,8 @@
 """One file of tracks -> fixes. The format is told from the content, never from the name.
 
-GPX 1.0 / 1.1, the KalaMaps CSV, GeoJSON and Google's Records / Timeline. Everything is read
-as a stream. The files are untrusted: a DOCTYPE is refused (nothing can be expanded), a line
-or value without an end is cut off. Speeds leave in knots (as KalaMaps stores them), None
+GPX 1.0 / 1.1, GeoJSON and Google's Records / Timeline. Everything is read as a stream. The
+files are untrusted: a DOCTYPE is refused (nothing can be expanded), a value without an end
+is cut off. Speeds leave in knots (as KalaMaps stores them), None
 where the file has none; a time without a zone is UTC.
 """
 
@@ -27,12 +27,10 @@ MAX_FIXES = 5_000_000
 # reads as standing: the despiker would take a moving one for a jump.
 DERIVE_GAP_MS = 3_600_000
 _CHUNK = 1 << 16
-_MAX_LINE = 1_000_000
 _MAX_VALUE = 200_000_000  # characters of one JSON value
 
 CUT_OFF = "The file is cut off or damaged."
-UNKNOWN = "Not a GPX, CSV, GeoJSON or Google Timeline file."
-CSV_HEAD = "fixtime,lat,lon,speed_kmh,course,altitude_m,accuracy_m"
+UNKNOWN = "Not a GPX, GeoJSON or Google Timeline file."
 
 
 class TrackFileError(Exception):
@@ -158,41 +156,6 @@ def _parse_gpx(stream, sink):
     if seen["route"] and not seen["timed"] and not seen["track"]:
         raise TrackFileError("This file holds a planned route without times, not a recorded one.")
     return f"GPX {state['version']}".strip(), seen["trk"]
-
-
-# ── KalaMaps CSV ────────────────────────────────────────────────────────────
-
-
-def _parse_csv(text, sink):
-    head = False
-    while line := text.readline(_MAX_LINE):
-        if len(line) >= _MAX_LINE:
-            raise TrackFileError(UNKNOWN)
-        s = line.rstrip("\r\n")
-        if not head:
-            if s.strip() != CSV_HEAD:
-                raise TrackFileError("Only the CSV that KalaMaps exports can be read.")
-            head = True
-            continue
-        if not s.strip():
-            continue
-        c = s.split(",")
-        if len(c) != 7:
-            # an export ends with a line break, so a short last line is a cut file
-            if not line.endswith("\n"):
-                raise TrackFileError(CUT_OFF)
-            sink(NAN, NAN, NAN)
-            continue
-        sink(
-            time_ms(c[0]),
-            _num(c[1]),
-            _num(c[2]),
-            speed=_at_least_zero(_num(c[3])) * KMH_TO_KNOTS,
-            course=_num(c[4]),
-            altitude=_num(c[5]),
-            accuracy=_at_least_zero(_num(c[6])),
-        )
-    return "KalaMaps CSV"
 
 
 # ── JSON: GeoJSON and Google's exports ──────────────────────────────────────
@@ -527,12 +490,9 @@ def parse(stream, now_ms):
         else:
             tracks = None  # the other formats name no tracks
             text = io.TextIOWrapper(stream, encoding=encoding, newline="")
-            if start[0] in "{[":
-                fmt = _parse_json(text, sink)
-            elif start.startswith("fixtime,"):
-                fmt = _parse_csv(text, sink)
-            else:
+            if start[0] not in "{[":
                 raise TrackFileError(UNKNOWN)
+            fmt = _parse_json(text, sink)
     except UnicodeError as e:
         raise TrackFileError(UNKNOWN) from e
     except (EOFError, OSError) as e:  # a cut or broken gzip stream

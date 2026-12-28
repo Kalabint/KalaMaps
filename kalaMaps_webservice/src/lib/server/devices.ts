@@ -80,12 +80,12 @@ export async function listDevices(): Promise<KmDevice[]> {
 	return r.rows.map(rowToDevice);
 }
 
-/** The phones: devices that send over the OsmAnd protocol (Settings > Connections). */
-export async function listPhones(): Promise<KmDevice[]> {
-	const r = await kmQuery<DeviceRow>(
-		"SELECT server_id, device_id, name, disabled, last_fixtime, unique_id FROM km_devices WHERE source = 'osmand' ORDER BY server_id, device_id"
+/** How many phones there are: devices that send over the OsmAnd protocol. */
+export async function countPhones(): Promise<number> {
+	const r = await kmQuery<{ n: string }>(
+		"SELECT count(*) AS n FROM km_devices WHERE source = 'osmand'"
 	);
-	return r.rows.map(rowToDevice);
+	return parseInt(r.rows[0].n);
 }
 
 export async function listUserDevices(userId: number): Promise<KmDevice[]> {
@@ -275,13 +275,13 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 	const r =
 		userId === null
 			? await kmQuery<DeviceRow>(
-					`SELECT server_id, device_id, name, disabled, h3_enabled, unique_id,
+					`SELECT server_id, device_id, name, disabled, h3_enabled, unique_id, last_fixtime,
 					        (EXTRACT(EPOCH FROM coverage_window) / 86400)::int AS coverage_days,
 					        (source = 'osmand' AND disabled AND last_fixtime IS NULL) AS dismissable, source
 					 FROM km_devices ORDER BY server_id, device_id`
 				)
 			: await kmQuery<DeviceRow>(
-					`SELECT m.server_id, m.device_id, m.name, m.disabled, m.h3_enabled, m.unique_id,
+					`SELECT m.server_id, m.device_id, m.name, m.disabled, m.h3_enabled, m.unique_id, m.last_fixtime,
 					        (EXTRACT(EPOCH FROM m.coverage_window) / 86400)::int AS coverage_days, m.source
 					 FROM km_devices m
 					 JOIN km_device_access a

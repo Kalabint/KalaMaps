@@ -11,6 +11,14 @@ vi.stubGlobal(
 	vi.fn().mockResolvedValue(new Response(JSON.stringify({ devices: [] }), { status: 200 }))
 );
 
+/** The page reads its import files when it is drawn; `files` answers that read. */
+let files: unknown[] = [];
+const answers = (other: () => Response) =>
+	vi.mocked(fetch).mockImplementation(async (url) =>
+		String(url) === '/api/devices/import/files' ? new Response(JSON.stringify({ files })) : other()
+	);
+answers(() => new Response(JSON.stringify({ devices: [] })));
+
 import DevicesPage from '../../../src/routes/(protected)/settings/devices/+page.svelte';
 
 const dev = (over: Record<string, unknown>) => ({
@@ -74,6 +82,49 @@ describe('Devices page: phone rows', () => {
 	});
 });
 
+describe('Devices page: Setup and last fix', () => {
+	it('the actions are one group, each with a name for screen readers and a tooltip', () => {
+		const r = render(DevicesPage, { data: page(true, [dev({ dismissable: true })]) });
+		const acts = [...r.getByRole('group', { name: 'Actions for Kala phone' }).children];
+		expect(acts.map((b) => b.getAttribute('aria-label'))).toEqual(
+			['Set up', 'Edit', 'Import tracks into', 'Dismiss', 'Delete'].map((w) => `${w} Kala phone`)
+		);
+		for (const b of acts) expect(b.getAttribute('title')).toBeTruthy();
+	});
+
+	const setup = (c: HTMLElement) => c.querySelector('[aria-label="Set up Kala phone"]');
+
+	it('Setup opens the QR card under the row, a second click closes it', async () => {
+		const r = render(DevicesPage, { data: page(true, [dev({})]) });
+		await fireEvent.click(setup(r.container)!);
+		expect(r.getByTestId('phone-created-uid')).toHaveTextContent('kp1');
+		expect(r.getByTestId('phone-qr').querySelector('svg')).not.toBeNull();
+		await fireEvent.click(setup(r.container)!);
+		expect(r.queryByTestId('phone-created')).toBeNull();
+	});
+
+	it('Setup is for a phone with an identifier, and for admins', () => {
+		for (const [admin, d] of [
+			[true, TRACCAR],
+			[true, dev({ uniqueId: undefined })],
+			[false, dev({})]
+		] as const) {
+			const r = render(DevicesPage, { data: page(admin, [d]) });
+			expect(r.container.querySelector('[aria-label^="Set up"]')).toBeNull();
+			r.unmount();
+		}
+	});
+
+	it("every source says when it was last heard of; Traccar's date is a contact", () => {
+		const at = new Date(Date.now() - 3 * 3600_000).toISOString();
+		const text = (d: unknown) => render(DevicesPage, { data: page(true, [d]) }).container;
+		expect(text(dev({ lastFixtime: at }))).toHaveTextContent('last fix 3h ago');
+		expect(text(dev({ source: 'import', lastFixtime: at }))).toHaveTextContent('last fix 3h ago');
+		expect(text({ ...TRACCAR, lastFixtime: at })).toHaveTextContent('seen 3h ago');
+		expect(text(dev({}))).toHaveTextContent('no fix yet');
+	});
+});
+
 describe('Devices page: delete (admin only)', () => {
 	const marker = (over: Record<string, unknown> = {}) => ({
 		serverId: 'tc',
@@ -101,7 +152,7 @@ describe('Devices page: delete (admin only)', () => {
 		expect(container.querySelector('.deleted-blk')).toBeNull();
 	});
 
-	it('Delete opens a held danger question with the export downloads before it', async () => {
+	it('Delete opens a held danger question with the export before it', async () => {
 		const { container } = render(DevicesPage, { data: page(true, [TRACCAR]) });
 		await fireEvent.click(container.querySelector('button.dev-delete')!);
 		const q = get(openQuestion);
@@ -112,9 +163,7 @@ describe('Devices page: delete (admin only)', () => {
 		expect(q?.body).toContain('thinned positions');
 		expect(q?.body).toContain('cannot be undone');
 		// the owner's order: export first, then the destructive delete
-		expect(q?.links?.map((l) => l.label)).toEqual(['Download GPX', 'Download CSV']);
-		expect(q?.links?.[0]?.href).toBe('/api/devices/1/export?serverId=tc&format=gpx');
-		expect(q?.links?.[1]?.href).toBe('/api/devices/1/export?serverId=tc&format=csv');
+		expect(q?.links).toEqual([{ label: 'Export', href: '/api/devices/1/export?serverId=tc' }]);
 		q?.answer(false);
 	});
 
@@ -131,9 +180,7 @@ describe('Devices page: delete (admin only)', () => {
 	});
 
 	it('a successful delete posts the serverId and leaves the background-purge note', async () => {
-		vi.mocked(fetch).mockResolvedValue(
-			new Response(JSON.stringify({ ok: true, purge: 'pending' }), { status: 200 })
-		);
+		answers(() => new Response(JSON.stringify({ ok: true, purge: 'pending' }), { status: 200 }));
 		const { container } = render(DevicesPage, { data: page(true, [TRACCAR]) });
 		await fireEvent.click(container.querySelector('button.dev-delete')!);
 		get(openQuestion)?.answer(true);
@@ -177,7 +224,7 @@ describe('Devices page: delete (admin only)', () => {
 		const lifted = render(DevicesPage, {
 			data: page(true, [], [marker({ purgedAt: '2026-12-14T09:05:00.000Z' })])
 		});
-		vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+		answers(() => new Response(JSON.stringify({ ok: true }), { status: 200 }));
 		await fireEvent.click(lifted.container.querySelector('.undo-del')!);
 		await vi.waitFor(() =>
 			expect(fetch).toHaveBeenCalledWith(
@@ -191,9 +238,7 @@ describe('Devices page: delete (admin only)', () => {
 		const refused = render(DevicesPage, {
 			data: page(true, [], [marker({ purgedAt: '2026-12-14T09:05:00.000Z' })])
 		});
-		vi.mocked(fetch).mockResolvedValue(
-			new Response(JSON.stringify({ message: 'Device is still being removed' }), { status: 409 })
-		);
+		answers(() => new Response(JSON.stringify({ message: 'Device is still being removed' }), { status: 409 }));
 		await fireEvent.click(refused.container.querySelector('.undo-del')!);
 		await vi.waitFor(() =>
 			expect(refused.container.querySelector('.del-err')?.textContent).toBe(
@@ -296,5 +341,59 @@ describe('Devices page: the phone card under its row', () => {
 		expect(r.getByTestId('phone-name')).toBe(input);
 		expect(input.value).toBe('half typed');
 		expect(rows(r.container)[2]).toContainElement(input);
+	});
+});
+
+describe('Devices page: the import files', () => {
+	const file = (id: number, status: string, deviceId = 1) => ({
+		id,
+		serverId: 'tc',
+		deviceId,
+		deviceName: 'Car',
+		name: `walk-${id}.gpx`,
+		kind: 'gpx',
+		size: 100,
+		status,
+		progress: 0,
+		error: null,
+		loaded: status === 'loaded',
+		createdAt: Date.UTC(2026, 11, 1, 10),
+		uploadedBy: null,
+		content: {}
+	});
+	const draw = async (list: unknown[], isAdmin = true) => {
+		files = list;
+		const r = render(DevicesPage, { data: page(isAdmin, [TRACCAR]) });
+		if (isAdmin && list.length) await r.findByText(/Imported files/);
+		else await new Promise((res) => setTimeout(res));
+		return r;
+	};
+	const box = (c: HTMLElement) => c.querySelector<HTMLDetailsElement>('details.fl-box');
+
+	it.each(['checked', 'failed', 'checking', 'loading'])(
+		'are there with the panel closed, open while one is %s',
+		async (status) => {
+			const r = await draw([file(1, 'loaded'), file(2, status)]);
+			expect(r.container.querySelector('.imp')).toBeNull();
+			expect(box(r.container)).toHaveProperty('open', true);
+			expect(r.container).toHaveTextContent('walk-2.gpx');
+			r.unmount();
+		}
+	);
+
+	it('fold to one line when nothing waits, and are listed once with the panel open', async () => {
+		const r = await draw([file(1, 'loaded'), file(2, 'removed', 9)]);
+		expect(box(r.container)).toHaveProperty('open', false);
+		expect(box(r.container)?.querySelector('summary')).toHaveTextContent('Imported files, 2');
+		await fireEvent.click(r.getByRole('button', { name: 'Import tracks into Car' }));
+		expect(r.container.querySelectorAll('details.fl-box')).toHaveLength(1);
+		// opened from one device's row: its files, unfolded
+		expect(box(r.container)).toHaveProperty('open', true);
+		expect(box(r.container)?.querySelector('summary')).toHaveTextContent('Imported files, 1');
+	});
+
+	it('nothing without files, and nothing for a non-admin', async () => {
+		expect(box((await draw([])).container)).toBeNull();
+		expect(box((await draw([file(1, 'checked')], false)).container)).toBeNull();
 	});
 });

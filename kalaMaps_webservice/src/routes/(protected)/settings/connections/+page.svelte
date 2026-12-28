@@ -550,14 +550,10 @@
 	<PhoneGuide
 		origin={$page.url.origin}
 		autoRegister={data.autoRegister}
-		phones={data.phones}
+		phoneCount={data.phoneCount}
 		qrParams={data.qrParams}
 		startAdding={$page.url.searchParams.get('guide') === 'phone'}
-		startEditId={$page.url.searchParams.has('edit')
-			? parseInt($page.url.searchParams.get('edit') ?? '', 10) || 0
-			: null}
 		onadded={() => invalidateAll()}
-		onedited={() => invalidateAll()}
 	/>
 </div>
 

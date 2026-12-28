@@ -81,6 +81,8 @@ export interface Darkening {
 	/** The level asked for: what a tool draws whose own picture is the darkness (fog). */
 	readonly wanted: number;
 	readonly onDark: boolean;
+	/** The layer the darkness lies under, a tool's own too; undefined: on top. */
+	readonly before: string | undefined;
 	/** The level now wanted, as it is meant on the bright map. */
 	set(level: number): void;
 	/** Whether the map under it is the dark one. */
@@ -93,7 +95,7 @@ export interface Darkening {
 }
 
 /** Waits for the style like the tools do: add at once, else on style.load. */
-export function mountDarkening(m: DarkMap): Darkening {
+export function mountDarkening(m: DarkMap, before?: string): Darkening {
 	let level = 0;
 	let wanted = 0;
 	let onDark = false;
@@ -129,7 +131,8 @@ export function mountDarkening(m: DarkMap): Darkening {
 						paint: { 'background-color': `rgb(${DARK_RGB})` }
 					},
 					'background-opacity',
-					level
+					level,
+					before
 				);
 			} catch {
 				return; // "Style is not done loading": style.load calls again
@@ -149,6 +152,7 @@ export function mountDarkening(m: DarkMap): Darkening {
 	};
 
 	return {
+		before,
 		get level() {
 			return level;
 		},

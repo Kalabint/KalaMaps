@@ -321,7 +321,7 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 
 Every `km_positions` row of the window that is not `is_spike`; a `km_pruned` row only where its raw row (same id) is gone. `(0, 0)` is left out. A null is left out, never written as 0; a stored 0 is written, although Traccar stores 0 for an altitude a tracker did not send.
 
-`<speed>` is m/s with no unit attribute, here and in the device export (`/api/devices/[id]/export`), as OsmAnd and Garmin's extension read it. The device export's CSV is km/h.
+`<speed>` is m/s with no unit attribute, here and in the device export (`/api/devices/[id]/export`), as OsmAnd and Garmin's extension read it.
 
 ---
 
@@ -407,7 +407,7 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 ### Pulse routine
 
-**Path:** `GET /api/pulse/routine?device=&tz=&server=&days=`, the five "about you" cards on `/statistics` (routine, by time of day, trips vs usual, trip ends, usual places). Its own request, sent only while a shown widget needs `routine`: the multi-week trip query must not hold up `/api/pulse`. `days` is the page's chosen range, parsed and clamped exactly as `/api/pulse`'s (default 7, capped at 31).
+**Path:** `GET /api/pulse/routine?device=&tz=&server=&days=`, the four "about you" cards on `/statistics` (routine, by time of day, trips vs usual, usual places). Its own request, sent only while a shown widget needs `routine`: the multi-week trip query must not hold up `/api/pulse`. `days` is the page's chosen range, parsed and clamped exactly as `/api/pulse`'s (default 7, capped at 31).
 
 **Auth:** same scope rule as `/api/pulse`. `device` is required (400); outside the scope, or an empty scope, → 403 (not the empty 200 of `/api/pulse`). A query error → 500.
 
@@ -415,7 +415,7 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 **Reads:** `km_device_hour_cells` rows with at least one cell reaching 119 days back from the range start (the usual range scores the 8 earlier 7-day weeks against their own 56 days), and the `/api/pulse` trip query over `km_pruned` across the range plus the 56 days before it. A device without H3 statistics has no hour rows, so its scores read thin while its trips still count. The maths is `src/lib/utils/pulseRoutine.ts`.
 
-**Response:** `{routine, blocks, hourly, trips, ends, thin, places}`.
+**Response:** `{routine, blocks, hourly, trips, thin, places}`.
 
 | Field | Meaning |
 |-------|---------|
@@ -423,15 +423,14 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 | `blocks` | The score per local block 0–6, 6–12, 12–18, 18–24, with `possible` = block hours × the range's days. Its own thin rule: in the block W ≥ 5 h and ≥ half the block's usual weekly hours, B ≥ 1 h; the 80 h baseline rule does not apply |
 | `hourly` | `{days, scores, unscored}`: `days` = the range's local day labels, oldest first; `scores[day][hour]` = 1 − JSD between that single logged hour's cells and B's cells for the same local hour of day. Null (never 0) when the hour has no row or no cells, or B holds under 5 hours for that hour of day. `unscored`: `[day index, hour]` for the latter, the logged hours that have no usual yet, so the card does not show them as not logged |
 | `trips` | `{countW, usualPerWeek, medianKmW, medianKmB, binsW, binsB, pointsW, pointsB}`, bins < 1, 1–3, 3–10, 10–30, 30–100, 100+ km; `usualPerWeek` and `binsB` are B ÷ 8 (per week); the B figures are null when `thin`. `pointsW` = `[hour, km, day]` per range trip, `pointsB` = `[hour, km]` per baseline trip: `hour` is the local start as a fractional hour 0..24 (device time zone), `km` rounded to 0.1 and clamped to 0.1 (log axis), `day` the local day label; no coordinates |
-| `ends` | `{known, endsKnown, tripsW, top}`: B's trip starts and ends clustered greedily within 300 m; a place with ≥ 2 is known; `endsKnown` = W trips ending within 300 m of one. `top` = the 4 largest place counts. `nodes` = the known places, at most 8, biggest first: `{id, x, y, ends, loops, elsewhere}`; `x`/`y` are metres east/north of the centroid of the shown nodes (no absolute coordinates), `ends` = baseline starts + ends, `loops` = W trips starting and ending there, `elsewhere` = W trips with one end there and the other at no shown node. `edges` = `{a, b, n}` per pair of node ids (`a` < `b`) with W trips between them, either direction; a trip belongs to the nearest shown node within 300 m. `neither` = W trips with no end at a shown node. Null when `thin` |
 | `thin` | B has under 80 logged hours: no usual to compare against |
 | `places` | `{size, visited, top}`: the cells holding 90 % of B's time, how many W visited, the top two shares. Null when `thin` |
 
 ### Pulse places
 
-**Path:** `GET /api/pulse/places?device=&tz=&server=&days=`, behind the combined places widget (`places-map`: usual cells, new ground, trip places; it replaces `explored` and `usual-places`, which stay registered but off by default). Parsing, scope rule and errors are `/api/pulse/routine`'s; the windows are the same (W = the range, B = the 56 days before it), and trips and hour rows both read over B plus W.
+**Path:** `GET /api/pulse/places?device=&tz=&server=&days=`, behind the combined places widget (`places-map`: new ground, trip places; it replaces `explored` and `usual-places`, which stay registered but off by default). Parsing, scope rule and errors are `/api/pulse/routine`'s; the windows are the same (W = the range, B = the 56 days before it), and the trips are read over B plus W.
 
-**Response:** `{places, cells, newCells, newPrev, totalEver}`. `places` = the known places (at least 2 trip starts or ends within 300 m), most ends first: `{lon, lat, ends, w, b, to, elsewhere}`. `w` and `b` are 24 departures per local hour of day (`tz`), for trips starting in W and in B. A trip starts at, and ends at, the nearest known place within 300 m, else it is "elsewhere" and not listed. `to` = `[place index, trips]` for the trips leaving the place, W and B together; `elsewhere` = those that ended outside every known place. `cells` = `[{id, share, visited}]` (`id` = the hex H3 index, as h3-js reads it), the H3 cells holding 90 % of B's time (the cells of `places` in `/api/pulse/routine`), `null` when B is thin. `newCells` = hex ids of the cells whose first-ever day for the device falls in W, `newPrev` = the count first seen in the equally long window before W, `totalEver` = distinct cells ever logged; all three from `queryPulseNewGround`, the same `first_seen` pass as `cellDiscovery` in `/api/pulse`, and `today` = the local day of the request. The widget sums `cellArea` over `newCells` and shows `totalEver` × 0.105 km² (mean res-9 area). Coordinates have 5 decimals, shares 4.
+**Response:** `{places, newCells, newPrev, totalEver}`. `places` = the known places (at least 2 trip starts or ends within 300 m), most ends first: `{lon, lat, ends, w, b, to, elsewhere}`. `w` and `b` are 24 departures per local hour of day (`tz`), for trips starting in W and in B. A trip starts at, and ends at, the nearest known place within 300 m, else it is "elsewhere" and not listed. `to` = `[place index, trips]` for the trips leaving the place, W and B together; `elsewhere` = those that ended outside every known place. `newCells` = hex ids of the cells whose first-ever day for the device falls in W, `newPrev` = the count first seen in the equally long window before W, `totalEver` = distinct cells ever logged; all three from `queryPulseNewGround`, the same `first_seen` pass as `cellDiscovery` in `/api/pulse`, and `today` = the local day of the request. The widget sums `cellArea` over `newCells` and shows `totalEver` × 0.105 km² (mean res-9 area). Coordinates have 5 decimals.
 
 ### Live Bridge
 

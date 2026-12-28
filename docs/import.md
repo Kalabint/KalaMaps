@@ -9,7 +9,7 @@ nav_order: 4
 Settings > Devices > **Import tracks** (administrators) reads tracks from files: history from before KalaMaps, a stretch a tracker missed, or a watch or another app. The button in a device's row opens it with that device chosen.
 
 1. **Choose the files** and say which device they belong to: a new one, or one you have. One choice covers all files and can be changed per file.
-2. **Upload.** KalaMaps stores each file and checks it. The list then shows the points, the first and last time, the distance, how many are new and how many the device already has, and where the file and the device's own track are far apart.
+2. **Upload.** KalaMaps stores each file and checks it. The list of imported files, under the Import tracks button with the panel open or closed, then shows the points, the first and last time, the distance, how many are new and how many the device already has, and where the file and the device's own track are far apart.
 3. **Import.** Nothing is added before this.
 
 **Take out** removes what a file added; the file stays in the list and can be imported again. **Download** gives the original back.
@@ -21,7 +21,7 @@ A device that is off or keeps only a limited history takes no file, and one stil
 | File | Where it comes from |
 | --- | --- |
 | GPX 1.0 and 1.1 | Watches, sports apps (the "export GPX" of an activity), loggers |
-| KalaMaps CSV or GPX | Settings > Devices > Delete offers both downloads; `GET /api/devices/[id]/export` |
+| KalaMaps GPX | Settings > Devices > Delete offers it as **Export**; `GET /api/devices/[id]/export` |
 | GeoJSON | A `LineString` with `coordTimes`, or points with a `time` or `timestamp` property |
 | Google Timeline | Android: Settings app > Location > Location services > Timeline > Export Timeline data. iPhone: Google Maps > your picture > Settings > Location & Privacy > Export Timeline data |
 | Google `Records.json` | An older [Google Takeout](https://takeout.google.com) of the Location History |

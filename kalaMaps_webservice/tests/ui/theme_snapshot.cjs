@@ -566,6 +566,7 @@ state('settings-devices-hover', '/settings/devices', { ready: '.dtable', steps: 
 state('settings-devices-no-match', '/settings/devices', { ready: '.dtable', steps: (s) => s.type('[aria-label="Search devices"]', 'zzzz') });
 both('settings-devices-delete', '/settings/devices', { ready: '.dtable', steps: seq(click('.dev-delete'), (s) => s.wait('dialog[open]')) });
 state('settings-devices-phone-edit', '/settings/devices', { ready: '.dtable', steps: seq(click('.dev-edit'), (s) => s.wait('.phone-card')), optional: true });
+state('settings-devices-phone-setup', '/settings/devices', { ready: '.dtable', steps: seq(click('[aria-label^="Set up"]'), (s) => s.wait('.phone-card')), optional: true });
 both('settings-connections', '/settings/connections', { tall: true, ready: '#phone' });
 both('settings-connections-edit', '/settings/connections', {
 	tall: true,
@@ -604,18 +605,6 @@ const guide3 = seq(guide2, click('.guide .acts .btn-accent'), (s) => s.type('.gu
 state('settings-connections-guide-3', '/settings/connections?guide=1', { ready: '.guide', action: guideOk, steps: guide3 });
 state('settings-connections-guide-4', '/settings/connections?guide=1', { ready: '.guide', action: guideOk, steps: seq(guide3, click('.guide .acts .btn-accent'), (s) => s.pause(500)) });
 both('settings-phone-add', '/settings/connections?guide=phone', { tall: true, ready: '.phone-card' });
-state('settings-phone-setup', '/settings/connections', {
-	tall: true,
-	ready: '#phone',
-	steps: seq((s) => s.text('.phones .abtn', 'Set'), (s) => s.wait('.phone-card'), (s) => s.all('details.manual:not([open]) > summary', 2)),
-	optional: true
-});
-state('settings-phone-edit', '/settings/connections', {
-	tall: true,
-	ready: '#phone',
-	steps: seq((s) => s.text('.phones .abtn', 'Edit'), (s) => s.wait('.phone-card')),
-	optional: true
-});
 state('settings-qr', '/settings/connections', {
 	tall: true,
 	ready: '#phone',

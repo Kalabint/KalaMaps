@@ -106,6 +106,7 @@ export function mountFog(m: FogMap, initial: FogSettings, dark: Darkening): Fog 
 			paint: paint(),
 			opacity: 'heatmap-opacity',
 			maxzoom: 19,
+			before: dark.before,
 			onshown: dark.cover
 		});
 		fadeEnd = performance.now() + FADE.ms;

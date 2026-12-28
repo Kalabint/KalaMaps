@@ -87,7 +87,7 @@ def test_left_out_points_are_counted():
         ('{"nothing": 1}', "Not a GPX"),
         ("[" * 100_000, "cut off"),
         ("a,b\n1,2\n", "Not a GPX"),
-        ("fixtime,lat,lon,speed_kmh,course,altitude_m,accuracy_m\n2024-05-01 10:00:00,47", "cut"),
+        ("fixtime,lat,lon\n2024-05-01 10:00:00,47,8\n", "Not a GPX"),
     ],
 )
 def test_refused_files(data, message):
@@ -108,15 +108,6 @@ def test_encodings():
     assert len(parse(text.encode("utf-16"))) == 1
     latin = text.replace('version="1.0"?', 'version="1.0" encoding="windows-1252"?')
     assert len(parse(latin.encode("cp1252"))) == 1
-
-
-def test_kalamaps_csv():
-    track = parse(
-        "fixtime,lat,lon,speed_kmh,course,altitude_m,accuracy_m\n2024-05-01 10:00:00,47,8,36,,412,5\n"
-    )
-    [fix] = track.fixes(0, 1)
-    assert fix[:3] == (T0, 47.0, 8.0) and fix[3] == pytest.approx(36 / 1.852)
-    assert fix[4:7] == (None, 412.0, 5.0) and track.tracks is None
 
 
 @pytest.mark.parametrize(

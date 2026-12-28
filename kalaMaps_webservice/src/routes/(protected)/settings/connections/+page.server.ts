@@ -7,7 +7,12 @@ import {
 	deleteConnection,
 	getDataSource
 } from '$lib/server/connections';
-import { syncServerDevices, setCoverage, setProcessingFlag, listPhones } from '$lib/server/devices';
+import {
+	syncServerDevices,
+	setCoverage,
+	setProcessingFlag,
+	countPhones
+} from '$lib/server/devices';
 import { syncServerUsers, type UserSyncResult } from '$lib/server/users';
 import { getOidcDiscovery } from '$lib/server/config';
 import { getEffectiveSetting } from '$lib/server/settings';
@@ -24,7 +29,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 		duplicates: await duplicateServerPairs(),
 		autoRegister: await autoRegister(),
 		phoneServerId: serverId(),
-		phones: await listPhones(),
+		phoneCount: await countPhones(),
 		qrParams: (await getEffectiveSetting('osmand.qr_params')) as QrParams
 	};
 };
