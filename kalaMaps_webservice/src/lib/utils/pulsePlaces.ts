@@ -13,14 +13,13 @@
 import { cellArea } from 'h3-js';
 import {
 	KNOWN_MIN_ENDS,
-	PLACE_RADIUS_M,
 	buildShare,
 	baselineThin,
 	clusterPoints,
-	haversineM,
+	nearestPlace,
+	tripPoints,
 	usualCells,
 	type HourRow,
-	type Place,
 	type RoutineTrip
 } from './pulseRoutine';
 
@@ -70,25 +69,6 @@ export const round = (v: number, dp: number): number => {
 	return Math.round(v * f) / f;
 };
 
-/** Index of the nearest place within the radius, or -1. */
-export function nearestPlace(
-	places: readonly Place[],
-	lon: number,
-	lat: number,
-	radiusM = PLACE_RADIUS_M
-): number {
-	let best = -1;
-	let bestD = radiusM;
-	places.forEach((p, i) => {
-		const d = haversineM(p.lat, p.lon, lat, lon);
-		if (d < bestD) {
-			best = i;
-			bestD = d;
-		}
-	});
-	return best;
-}
-
 /**
  * `trips` cover [b[0], w[1]); W's are those starting from w[0] on. The hour rows
  * feed the usual cells under the same baseline-thin rule as the routine card.
@@ -101,9 +81,7 @@ export function computePlaces(
 	localHour: (t: number) => number
 ): PulsePlacesCore {
 	const ordered = [...trips].sort((x, y) => x.startedAt - y.startedAt);
-	const pts: [number, number][] = [];
-	for (const t of ordered) pts.push([t.startLon, t.startLat], [t.endLon, t.endLat]);
-	const known = clusterPoints(pts)
+	const known = clusterPoints(tripPoints(ordered))
 		.filter((p) => p.ends >= KNOWN_MIN_ENDS)
 		.sort((x, y) => y.ends - x.ends);
 

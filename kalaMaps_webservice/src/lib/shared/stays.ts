@@ -4,7 +4,7 @@
  * (docs/design/review.md).
  */
 import { placeAt, type NamedPlace } from '$lib/utils/places';
-import { haversineM, PLACE_RADIUS_M } from '$lib/utils/pulseRoutine';
+import { haversineM, median, PLACE_RADIUS_M } from '$lib/utils/pulseRoutine';
 import { dayAfter, daysBetween, weekday } from './review';
 
 export interface StayDrive {
@@ -97,6 +97,28 @@ export function staysOf(
 
 // ── Per place ────────────────────────────────────────────────────────────────
 
+/**
+ * Spots in the order met: an item joins the first spot within PLACE_RADIUS_M, else
+ * founds one. A spot stands at the mean of what it holds.
+ */
+export function spotsOf<T>(
+	items: readonly T[],
+	of: (item: T) => [number, number]
+): { at: [number, number]; items: T[] }[] {
+	const spots: { at: [number, number]; items: T[] }[] = [];
+	for (const item of items) {
+		const [lon, lat] = of(item);
+		const spot = spots.find((p) => haversineM(p.at[1], p.at[0], lat, lon) <= PLACE_RADIUS_M);
+		if (!spot) spots.push({ at: [lon, lat], items: [item] });
+		else {
+			spot.items.push(item);
+			const n = spot.items.length;
+			spot.at = [spot.at[0] + (lon - spot.at[0]) / n, spot.at[1] + (lat - spot.at[1]) / n];
+		}
+	}
+	return spots;
+}
+
 /** A spot without a name has a row of its own from this many stays, or this much time. */
 export const SPOT_MIN_STAYS = 3;
 export const SPOT_MIN_S = 86_400;
@@ -184,7 +206,7 @@ export function groupStays(
 ): PlaceStays[] {
 	const clock = localClock(period.tz);
 	const named = new Map<NamedPlace, Stay[]>();
-	const spots: { at: [number, number]; stays: Stay[] }[] = [];
+	const unnamed: Stay[] = [];
 	for (const s of stays) {
 		const [lon, lat] = s.at;
 		const place = placeAt(places, lat, lon);
@@ -192,15 +214,7 @@ export function groupStays(
 			const list = named.get(place);
 			if (list) list.push(s);
 			else named.set(place, [s]);
-			continue;
-		}
-		const spot = spots.find((p) => haversineM(p.at[1], p.at[0], lat, lon) <= PLACE_RADIUS_M);
-		if (!spot) spots.push({ at: [lon, lat], stays: [s] });
-		else {
-			spot.stays.push(s);
-			const n = spot.stays.length;
-			spot.at = [spot.at[0] + (lon - spot.at[0]) / n, spot.at[1] + (lat - spot.at[1]) / n];
-		}
+		} else unnamed.push(s);
 	}
 
 	// The place with the most stays stands for its namesakes.
@@ -224,15 +238,15 @@ export function groupStays(
 		)
 	);
 	const rare: Stay[] = [];
-	for (const spot of spots) {
+	for (const spot of spotsOf(unnamed, (s) => s.at)) {
 		const row = summarise(
-			{ key: `spot:${spot.stays[0].at.join(',')}`, kind: 'spot', place: null, at: spot.at },
-			spot.stays,
+			{ key: `spot:${spot.items[0].at.join(',')}`, kind: 'spot', place: null, at: spot.at },
+			spot.items,
 			period,
 			clock
 		);
 		if (row.count >= SPOT_MIN_STAYS || (row.totalS ?? 0) >= SPOT_MIN_S) rows.push(row);
-		else rare.push(...spot.stays);
+		else rare.push(...spot.items);
 	}
 	rows.sort((a, b) => (b.totalS ?? -1) - (a.totalS ?? -1));
 	if (rare.length)
@@ -261,8 +275,7 @@ export function middleOfDay(minutes: readonly number[]): number {
 			start = i;
 		}
 	const line = s.map((_, i) => s[(start + i) % s.length] + (start + i >= s.length ? 1440 : 0));
-	const mid = (line.length - 1) / 2;
-	return Math.round((line[Math.floor(mid)] + line[Math.ceil(mid)]) / 2) % 1440;
+	return Math.round(median(line)!) % 1440;
 }
 
 export interface UsualTimes {

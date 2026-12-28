@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import { isValidCell, latLngToCell } from 'h3-js';
 import {
 	computePlaces,
-	nearestPlace,
 	newGroundKm2,
 	placesHeader,
 	RES9_KM2,
@@ -12,6 +11,7 @@ import {
 	usualCells,
 	usualPlaces,
 	buildShare,
+	nearestPlace,
 	DAY_MS,
 	type HourRow,
 	type RoutineTrip

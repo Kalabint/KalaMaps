@@ -367,17 +367,35 @@ export interface TripEnds {
 
 const M_PER_DEG = 111_320;
 
+/** Index of the nearest place within PLACE_RADIUS_M, or -1. */
+export function nearestPlace(places: readonly Place[], lon: number, lat: number): number {
+	let best = -1;
+	let bestD = PLACE_RADIUS_M;
+	places.forEach((p, i) => {
+		const d = haversineM(p.lat, p.lon, lat, lon);
+		if (d < bestD) {
+			best = i;
+			bestD = d;
+		}
+	});
+	return best;
+}
+
+/** Every trip's start and end, in time order. */
+export function tripPoints(trips: readonly RoutineTrip[]): [number, number][] {
+	return [...trips]
+		.sort((a, b) => a.startedAt - b.startedAt)
+		.flatMap((t): [number, number][] => [
+			[t.startLon, t.startLat],
+			[t.endLon, t.endLat]
+		]);
+}
+
 /** B's trip starts and ends (time order) cluster into places; W's trip ends are tested against them. */
 export function tripEnds(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripEnds {
-	const pts: [number, number][] = [];
-	for (const t of [...tripsB].sort((a, b) => a.startedAt - b.startedAt)) {
-		pts.push([t.startLon, t.startLat], [t.endLon, t.endLat]);
-	}
-	const places = clusterPoints(pts);
+	const places = clusterPoints(tripPoints(tripsB));
 	const known = places.filter((p) => p.ends >= KNOWN_MIN_ENDS);
-	const endsKnown = tripsW.filter((t) =>
-		known.some((p) => haversineM(p.lat, p.lon, t.endLat, t.endLon) < PLACE_RADIUS_M)
-	).length;
+	const endsKnown = tripsW.filter((t) => nearestPlace(known, t.endLon, t.endLat) >= 0).length;
 
 	const shown = [...known].sort((a, b) => b.ends - a.ends).slice(0, MAX_NODES);
 	const lon0 = shown.reduce((s, p) => s + p.lon, 0) / (shown.length || 1);
@@ -393,24 +411,11 @@ export function tripEnds(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripEnds
 		loops: 0,
 		elsewhere: 0
 	}));
-	/** Nearest shown place within the radius, or -1. */
-	const at = (lat: number, lon: number): number => {
-		let best = -1;
-		let bestD = PLACE_RADIUS_M;
-		shown.forEach((p, i) => {
-			const d = haversineM(p.lat, p.lon, lat, lon);
-			if (d < bestD) {
-				bestD = d;
-				best = i;
-			}
-		});
-		return best;
-	};
 	const pair = new Map<number, number>();
 	let neither = 0;
 	for (const t of tripsW) {
-		const s = at(t.startLat, t.startLon);
-		const e = at(t.endLat, t.endLon);
+		const s = nearestPlace(shown, t.startLon, t.startLat);
+		const e = nearestPlace(shown, t.endLon, t.endLat);
 		if (s < 0 && e < 0) neither++;
 		else if (s >= 0 && s === e) nodes[s].loops++;
 		else if (s >= 0 && e >= 0) {

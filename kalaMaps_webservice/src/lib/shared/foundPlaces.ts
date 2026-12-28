@@ -3,7 +3,7 @@
  * which of them is home and which work. Nothing here names anything on its own:
  * the page offers, the user taps (docs/design/places.md).
  */
-import { haversineM } from '$lib/utils/pulseRoutine';
+import { haversineM, median } from '$lib/utils/pulseRoutine';
 import {
 	placeAt,
 	RADIUS_DEFAULT_M,
@@ -11,6 +11,7 @@ import {
 	type NamedPlace,
 	type PlaceIcon
 } from '$lib/utils/places';
+import type { Stay } from './stays';
 
 /**
  * Ends within this of a spot's middle are that spot. The ends of one spot's stays
@@ -19,20 +20,10 @@ import {
  */
 export const JOIN_M = 75;
 
-/** A stay of one device, as far as places need it. */
-export interface PlaceStay {
-	/** Device key, serverId:deviceId. */
+/** A stay of one device (serverId:deviceId), as far as places need it. */
+export type PlaceStay = Pick<Stay, 'at' | 'arrived' | 'left' | 'insideS' | 'drive'> & {
 	device: string;
-	/** [lon, lat] */
-	at: [number, number];
-	/** Epoch ms; null: unknown. */
-	arrived: number | null;
-	left: number | null;
-	/** Seconds inside the period; null unless both ends are known. */
-	insideS: number | null;
-	/** Start of the drive that ended here. */
-	drive: number | null;
-}
+};
 
 export interface FoundPlace {
 	/** Stable while the stays are: the named place's id, or the spot's position. */
@@ -52,12 +43,6 @@ export interface PlaceFigures {
 	/** Epoch ms of the newest arrival, or departure where no arrival is known. */
 	last: number | null;
 }
-
-const median = (v: number[]): number => {
-	v.sort((a, b) => a - b);
-	const mid = (v.length - 1) / 2;
-	return (v[Math.floor(mid)] + v[Math.ceil(mid)]) / 2;
-};
 
 /** Stays whose ends share a cell of about 10 m, weighed as one point. */
 interface Bin {
@@ -127,8 +112,8 @@ export function clusterStays(stays: readonly PlaceStay[]): FoundPlace[] {
 		const free = (lat: number, lon: number) => near(lat, lon, JOIN_M).filter((b) => !taken.has(b));
 		const ends = (of: Bin[]) => of.flatMap((b) => b.stays);
 		const middle = (of: PlaceStay[]) => ({
-			lat: median(of.map((s) => s.at[1])),
-			lon: median(of.map((s) => s.at[0]))
+			lat: median(of.map((s) => s.at[1]))!,
+			lon: median(of.map((s) => s.at[0]))!
 		});
 		let members = free(seed.lat, seed.lon);
 		const first = middle(ends(members));

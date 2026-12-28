@@ -34,7 +34,7 @@ import {
 	type ReviewPeriod,
 	type ReviewTrack
 } from '$lib/shared/review';
-import { staysOf } from '$lib/shared/stays';
+import { spotsOf, staysOf } from '$lib/shared/stays';
 
 /** Read this far past both ends of a month, so a drive over the edge comes whole (drives.ts). */
 const PAD_MS = 6 * 3_600_000;
@@ -173,32 +173,18 @@ async function readPeriods(
 
 // ── Figures ──────────────────────────────────────────────────────────────────
 
-const PLACE_M = 300;
-
 function metres(a: [number, number], b: [number, number]): number {
 	const x = (b[0] - a[0]) * 111_320 * Math.cos((a[1] * Math.PI) / 180);
 	return Math.hypot(x, (b[1] - a[1]) * 110_540);
 }
 
-/**
- * Where the drives start and end most often: ends within PLACE_M of each other
- * are one place. null without drives.
- */
+/** Where the drives start and end most often; null without drives. */
 export function usualPlace(trips: readonly Trip[]): [number, number] | null {
-	const places: { at: [number, number]; n: number }[] = [];
-	for (const end of trips.flatMap((t) => t.ends)) {
-		const near = places.find((p) => metres(p.at, end) <= PLACE_M);
-		if (!near) places.push({ at: [...end], n: 1 });
-		else {
-			near.n++;
-			near.at = [
-				near.at[0] + (end[0] - near.at[0]) / near.n,
-				near.at[1] + (end[1] - near.at[1]) / near.n
-			];
-		}
-	}
-	places.sort((a, b) => b.n - a.n);
-	return places[0]?.at ?? null;
+	const spots = spotsOf(
+		trips.flatMap((t) => t.ends),
+		(end) => end
+	);
+	return spots.sort((a, b) => b.items.length - a.items.length)[0]?.at ?? null;
 }
 
 const driveOf = ({ startedAt, endedAt, distanceM }: Trip): ReviewDrive => ({
