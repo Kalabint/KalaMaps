@@ -417,7 +417,7 @@ describe('SharePicture', () => {
 		expect(view.getByRole('status').textContent).toContain('Started over');
 	});
 
-	it('gives up after three recordings with a hole in them', async () => {
+	it('says so when a recording ends with nothing', async () => {
 		canRecord();
 		vi.mocked(recordVideo).mockResolvedValue(null);
 		keep({ tab: 'video' });
@@ -426,7 +426,7 @@ describe('SharePicture', () => {
 		await waitFor(() =>
 			expect(view.getByRole('status').textContent).toBe('The video could not be made.')
 		);
-		expect(recordVideo).toHaveBeenCalledTimes(3);
+		expect(recordVideo).toHaveBeenCalledTimes(1);
 		expect(view.getByRole('button', { name: /Save/ })).toBeDisabled();
 	});
 

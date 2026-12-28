@@ -35,7 +35,7 @@ The Share button beside a drive's links (`TripLinks`) opens one sheet (`ShareShe
 - **The distance counts to the picture's own figure** by the share of the drawn line reached. The other figures stand from the start.
 - **Recorded by `MediaRecorder` from the canvas**, in real time: MP4 (H.264) where the browser records it, else WebM; neither, no choice shown. WebCodecs would be faster but needs a container writer, a package.
 - **720 px across.** With the CPU slowed fourfold in a desktop Chrome, 1080 recorded about 13 frames a second, 720 24 to 27.
-- **No video with a hole:** a page sent to the background or a wait over 1 s between frames discards the recording, which starts over.
+- **A stall is a still, not a lost video:** the video's clock runs on by 100 ms per frame at most, so the drive goes on where it stood and the file gets longer. A page sent to the background discards the recording, which starts over.
 - **The file carries no name or place** in its metadata; the browser writes a recording time.
 
 ## GPX
