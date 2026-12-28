@@ -172,7 +172,7 @@ Rebuild them one by one. Reads and writes go on (`CONCURRENTLY`); do not restart
 
 ```bash
 for i in km_positions_pending_idx km_positions_pkey km_positions_fix_idx \
-         km_pruned_pkey km_pruned_fix_idx km_pruned_d7_idx \
+         km_pruned_pkey km_pruned_fix_idx km_pruned_d7_i \
          km_h3_agg_pkey idx_km_h3_agg_hour_r8 idx_km_h3_agg_hour_r10; do
   docker compose -f /path/to/kalamaps/docker-compose.yml exec kalamaps_postgis \
     psql -U kalamaps_user -d kalamaps_db -c "REINDEX INDEX CONCURRENTLY $i"

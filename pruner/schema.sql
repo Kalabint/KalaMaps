@@ -50,7 +50,9 @@ CREATE TABLE IF NOT EXISTS km_pruned (
 -- The drive timeline, the review track and the farthest point read one device's beads of
 -- a level and coarser (literals, 7 and up). Partial: the finer beads are five rows in
 -- six and none of those reads wants them, and a read below 7 goes by km_pruned_fix_idx.
-CREATE INDEX IF NOT EXISTS km_pruned_d7_idx   ON km_pruned (server_id, deviceid, d_log2, fixtime) WHERE d_log2 >= 7;
+-- geom is in it so that a track or a farthest point is read from the index alone. The
+-- track names its tiers (d_log2 = ANY): with d_log2 >= N the planner takes a GiST index.
+CREATE INDEX IF NOT EXISTS km_pruned_d7_i     ON km_pruned (server_id, deviceid, d_log2, fixtime) INCLUDE (geom) WHERE d_log2 >= 7;
 -- coverage gap-scan: lead(fixtime) over the per-device pruned timeline without a sort
 -- (an index that leads with the LOD level gives no pure fixtime order, which falls back to
 -- an external sort: see the data-driven completeness detector in pruner.py).

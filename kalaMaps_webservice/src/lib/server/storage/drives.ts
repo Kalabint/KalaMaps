@@ -32,7 +32,7 @@ const TIMELINE_TIER = 7;
 export type Drive = PulseTrip & { cut: boolean };
 
 /**
- * Index-only scan of km_pruned_d7_idx (server_id, deviceid, d_log2, fixtime). A
+ * Index-only scan of km_pruned_d7_i (server_id, deviceid, d_log2, fixtime). A
  * device's whole life is hundreds of thousands of rows, so they are counted per
  * quarter hour first and only those turned into local days: every zone offset
  * since 1972 is a whole number of quarter hours, and converting and sorting

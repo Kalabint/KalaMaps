@@ -33,6 +33,7 @@ GONE = {
         for n in (6, 7, 8, 10, 12)
     },
 }
+D7_IDX = "(server_id, deviceid, d_log2, fixtime) WHERE d_log2 >= 7"
 # The coarse tiers' indexes, which a new database has in place of theirs.
 TILE = [f"km_pruned_geom_d{n}_i" for n in (6, 7, 8, 10, 12)]
 
@@ -89,14 +90,14 @@ def table(km):
 
 def older(km):
     run(km, f"ALTER TABLE km_pruned RESET ({SETTING})")
-    run(km, f"DROP INDEX km_pruned_d7_idx, {', '.join(TILE)}")
+    run(km, f"DROP INDEX km_pruned_d7_i, {', '.join(TILE)}")
     for name, what in GONE.items():
         run(km, f"CREATE INDEX {name} ON km_pruned {what}")
 
 
 def test_older_database_ends_like_a_new_one(km):
     new = indexes(km)
-    assert {"km_pruned_d7_idx", *TILE} <= new.keys() and not GONE.keys() & new.keys()
+    assert {"km_pruned_d7_i", *TILE} <= new.keys() and not GONE.keys() & new.keys()
     assert table(km) == ([f"{SETTING}=0.02"], False)
     older(km)
     run(km, "CREATE INDEX owners_own ON km_pruned (deviceid)")
@@ -109,6 +110,17 @@ def test_older_database_ends_like_a_new_one(km):
     assert table(km)[0] == [f"{SETTING}=0.1"]
 
 
+@pytest.mark.parametrize("both", [False, True])
+def test_the_btree_without_geom_gives_way(km, both):
+    new = indexes(km)
+    if not both:
+        run(km, "DROP INDEX km_pruned_d7_i")
+    run(km, f"CREATE INDEX km_pruned_d7_idx ON km_pruned {D7_IDX}")
+    for _ in range(2):
+        pruner.bootstrap(km)
+        assert indexes(km) == new
+
+
 def test_a_long_reader_is_waited_out(km, monkeypatch):
     new = indexes(km)
     older(km)
@@ -118,7 +130,7 @@ def test_a_long_reader_is_waited_out(km, monkeypatch):
         cur.execute("SELECT count(*) FROM km_pruned")  # the transaction keeps its lock
     release = threading.Timer(4, reader.rollback)
     release.start()
-    # A start that fails as a whole would build km_pruned_d7_idx again on every try.
+    # A start that fails as a whole would build km_pruned_d7_i again on every try.
     retries = []
     monkeypatch.setattr(pruner.log, "warning", lambda msg, *a: retries.append(msg))
     pruner.bootstrap(km)
