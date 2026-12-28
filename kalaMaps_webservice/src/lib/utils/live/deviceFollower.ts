@@ -1,3 +1,4 @@
+import { get } from 'svelte/store';
 import { followDevice } from '$lib/stores/shared';
 
 // -------------------------------------------------------------
@@ -25,15 +26,20 @@ async function handleVisibilityChange() {
 }
 
 export async function requestWakeLock(): Promise<void> {
+	// One lock at a time: a second one would be left held after the release.
+	if (wakeLock) return;
 	// Only browsers that implement the API will have navigator.wakeLock
 	if ('wakeLock' in navigator) {
 		try {
-			wakeLock = await (
+			const lock = await (
 				navigator as Navigator & {
 					wakeLock: { request(type: 'screen'): Promise<WakeLockSentinel> };
 				}
 			).wakeLock.request('screen');
-			wakeLock.addEventListener('release', () => {
+			// Unfollowed, or another request answered, while this one was on its way.
+			if (wakeLock || get(followDevice) === null) return void lock.release().catch(() => {});
+			wakeLock = lock;
+			lock.addEventListener('release', () => {
 				// Wake Lock released
 				wakeLock = null;
 			});
