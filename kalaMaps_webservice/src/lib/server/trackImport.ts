@@ -67,14 +67,13 @@ export async function addPiece(id: number, at: number, data: Buffer): Promise<tr
 }
 
 /** Which of the loader's formats the first bytes look like, or null. */
-export function fileKind(head: Buffer): 'gpx' | 'csv' | 'json' | null {
+export function fileKind(head: Buffer): 'gpx' | 'json' | null {
 	const utf16 = (head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff);
 	const text = utf16
 		? new TextDecoder(head[0] === 0xff ? 'utf-16le' : 'utf-16be').decode(head)
 		: head.toString('utf8').replace(/^\uFEFF/, '');
 	const start = text.trimStart();
 	if (start.startsWith('{') || start.startsWith('[')) return 'json';
-	if (start.startsWith('fixtime,')) return 'csv';
 	return start.startsWith('<') && start.includes('<gpx') ? 'gpx' : null;
 }
 
@@ -131,7 +130,7 @@ export async function finishUpload(
 			return refused(
 				400,
 				found
-					? 'Not a GPX, CSV, GeoJSON or Google Timeline file.'
+					? 'Not a GPX, GeoJSON or Google Timeline file.'
 					: 'The file did not arrive whole, or it is too large.'
 			);
 		}
