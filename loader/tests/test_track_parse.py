@@ -159,3 +159,30 @@ def test_a_long_json_array_is_read_item_by_item():
     item = '{"timestampMs":"%d","latitudeE7":470000000,"longitudeE7":80000000}'
     data = '{"locations":[' + ",".join(item % (T0 + i * 1000) for i in range(20_000)) + "]}"
     assert len(parse(data)) == 20_000
+
+
+def test_a_drive_saved_as_gpx_comes_back():
+    """The file the webservice's export writes: its own test holds the writer to it."""
+    path = os.path.join(
+        os.path.dirname(__file__), "../../kalaMaps_webservice/tests/lib/server/drive.gpx"
+    )
+    with open(path, "rb") as f:
+        track = parse(f.read())
+    t = 1_785_758_400_000  # 2026-08-03 12:00:00 UTC
+    # ms, lat, lon, speed (knots), course, altitude, accuracy
+    want = [
+        (t, 47.37, 8.54, 5, 90, 412.5, 3),
+        (t + 1289, 47.3712345, 8.5412345, 27.5, 271.5, -3.25, 3),
+        (t + 2500, 47.37, 8.54, None, None, None, None),
+        (t + 3000, 47.37, 8.54, 0, 0, 0, 3),
+    ]
+    got = track.fixes(0, 9)
+    assert len(got) == len(want) and not track.skipped
+    for fix, (ms, lat, lon, speed, course, altitude, accuracy) in zip(got, want):
+        assert fix[:3] == (ms, lat, lon)
+        assert fix[4:7] == (course, altitude, accuracy)
+        if speed is None:
+            # the import works out its own, and says so
+            assert fix[7] is True
+        else:
+            assert fix[3] == pytest.approx(speed, abs=2e-4) and fix[7] is False

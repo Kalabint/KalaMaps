@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // asserted directly: time order, GPX 1.1 shape, CSV header + rows.
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmTransaction: vi.fn() }));
 
+import { readFileSync } from 'node:fs';
 import { kmTransaction } from '$lib/server/storage/kalamapsDb';
 import {
 	exportRow,
@@ -12,6 +13,7 @@ import {
 	gpxOpen,
 	gpxPoint,
 	gpxClose,
+	streamDriveGpx,
 	csvHead,
 	csvLine,
 	streamPrunedExport
@@ -81,9 +83,9 @@ describe('row formatting', () => {
 		);
 	});
 
-	it('GPX: a valid 1.1 document, one trkpt per fix, speed in km/h', () => {
+	it('GPX: a valid 1.1 document, one trkpt per fix, speed in m/s', () => {
 		const gpx =
-			gpxOpen('srv', 7) +
+			gpxOpen('srv:7') +
 			gpxPoint(exportRow(row('2026-08-03 12:00:00.000'))) +
 			gpxPoint(exportRow(row('2026-08-03 12:01:00.000', { altitude: null }))) +
 			gpxClose();
@@ -91,8 +93,8 @@ describe('row formatting', () => {
 		expect(gpx).toContain('<gpx version="1.1"');
 		expect(gpx).toContain('<trkpt lat="47.37" lon="8.54">');
 		expect(gpx).toContain('<time>2026-08-03T12:00:00.000Z</time>');
-		// 5 knots -> 9.26 km/h, the unit the app shows
-		expect(gpx).toContain('<speed unit="km/h">9.26</speed>');
+		// 5 knots in m/s, what OsmAnd and Garmin's extension read
+		expect(gpx).toContain('<speed>2.5722</speed>');
 		expect(gpx).toContain('<course>90</course>');
 		expect(gpx).toContain('<ele>412.5</ele>');
 		// the row without altitude carries no <ele>
@@ -101,7 +103,31 @@ describe('row formatting', () => {
 	});
 
 	it('GPX: the track name is XML-escaped', () => {
-		expect(gpxOpen('a&b', 1)).toContain('<name>a&amp;b:1</name>');
+		expect(gpxOpen('a<&>"\u0001b')).toContain('<name>a&lt;&amp;&gt;&quot;b</name>');
+		expect(gpxOpen(null)).not.toContain('<name>');
+	});
+
+	it.each([
+		['times', '<time>'],
+		['speed', '<speed>'],
+		['speed', '<course>'],
+		['speed', '<accuracy'],
+		['height', '<ele>']
+	])('GPX: without %s there is no %s, the rest stays', (part, tag) => {
+		const all = { times: true, speed: true, height: true };
+		const r = exportRow(row('2026-08-03 12:00:00.000'));
+		const without = gpxPoint(r, { ...all, [part]: false });
+		expect(gpxPoint(r)).toContain(tag);
+		expect(without).not.toContain(tag);
+		expect(without).toContain('<trkpt lat="47.37" lon="8.54">');
+		expect(without.match(/<(time|speed|ele)>/g)).toHaveLength(2);
+	});
+
+	it('GPX: a missing value is left out, never written as 0', () => {
+		const bare = { speed: null, course: null, altitude: null, accuracy: null };
+		expect(gpxPoint(exportRow(row('2026-08-03 12:00:00.000', bare)))).toBe(
+			'<trkpt lat="47.37" lon="8.54"><time>2026-08-03T12:00:00.000Z</time></trkpt>\n'
+		);
 	});
 
 	it('CSV: header then one row per fix, empty fields for nulls', () => {
@@ -187,5 +213,58 @@ describe('streamPrunedExport', () => {
 		// header + full batch + short batch: 3 writes, no fourth FETCH after a short batch
 		expect(chunks).toHaveLength(3);
 		expect(calls.filter((c) => c.sql.startsWith('FETCH'))).toHaveLength(2);
+	});
+});
+describe('streamDriveGpx', () => {
+	const ALL = { times: true, speed: true, height: true };
+	const from = new Date('2026-08-03T12:00:00Z');
+	const to = new Date('2026-08-03T13:00:00Z');
+
+	/** The file loader/tests/test_track_parse.py reads back; the two tests hold one contract. */
+	it('writes the file the import reads back', async () => {
+		script(
+			{ rows: [] },
+			{
+				rows: [
+					row('2026-08-03 12:00:00'),
+					row('2026-08-03 12:00:01.289', {
+						lat: '47.3712345',
+						lon: '8.5412345',
+						speed: '27.5',
+						course: '271.5',
+						altitude: '-3.25'
+					}),
+					row('2026-08-03 12:00:02.5', {
+						speed: null,
+						course: null,
+						altitude: null,
+						accuracy: null
+					}),
+					row('2026-08-03 12:00:03', { speed: '0', course: '0', altitude: '0' })
+				]
+			}
+		);
+		let file = '';
+		await streamDriveGpx('srv', 7, from, to, 'Trial <cart> & co', ALL, (c) => {
+			file += c;
+		});
+		expect(file).toBe(readFileSync('tests/lib/server/drive.gpx', 'utf8'));
+	});
+
+	it('reads the window from both tables, without jumps and nothing twice', async () => {
+		script({ rows: [] }, { rows: [] });
+		let file = '';
+		await streamDriveGpx('srv', 7, from, to, null, ALL, (c) => {
+			file += c;
+		});
+		const { sql, params } = calls[0];
+		expect(params).toEqual(['srv', 7, from.toISOString(), to.toISOString()]);
+		expect(sql).toContain('FROM km_positions WHERE server_id = $1 AND deviceid = $2');
+		expect(sql).toContain('is_spike IS NOT TRUE');
+		// an archived row only where its raw row is gone
+		expect(sql).toContain('FROM km_pruned p');
+		expect(sql).toContain('NOT EXISTS (SELECT 1 FROM km_positions r');
+		expect(sql).toContain('ORDER BY w.fixtime');
+		expect(file).toBe(gpxOpen(null) + gpxClose());
 	});
 });
