@@ -66,7 +66,6 @@ def _verify(monkeypatch, device_row, state=None):
         return [(None, (datetime(2026, 1, 1), 7), 3, 5, None, 0)]
 
     monkeypatch.setattr(pruner, "archive_gaps", gaps)
-    monkeypatch.setattr(pruner, "_window_marks", lambda km, s, d, at: ({"2026-12-11": "x"}, ""))
     monkeypatch.setattr(
         pruner,
         "repair_gap",

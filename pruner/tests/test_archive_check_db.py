@@ -1,5 +1,5 @@
-"""The recent window's check reads gap by gap only from the first day that changed since it was
-last found sound. Whatever a check of the whole window repairs, it repairs too.
+"""The check of a window asks the database for the gaps to repair alone (bad_only). Each kind
+of fault is among them, and repaired.
 
 Runs only against a throwaway database (KM_TEST_THROWAWAY_DB=1 and KM_DB=kmi_...), which it
 creates and drops. All coordinates are invented."""
@@ -56,8 +56,8 @@ def run(km, sql, *args):
 
 @pytest.fixture(scope="module")
 def template():
-    """An archive of DAYS days of driving with two silent days, found sound once. Each test works
-    on a copy of its files, which keeps every row's xmin."""
+    """An archive of DAYS days of driving with two silent days, found sound. Each test works
+    on a copy of it."""
     name = os.environ["KM_DB"]
     _admin(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
     _admin(f'CREATE DATABASE "{name}"')
@@ -98,7 +98,7 @@ def template():
     # the first check archives what lies before the incremental run's start, the next finds it sound
     for later in (0, pruner.VERIFY_RECENT_S):
         assert pruner.verify_archive(km, SID, DEV, tiers, NOW + later)[1] is False
-    assert pruner.load_state(km, SID, DEV)[1]["verify_seen"]
+    assert pruner.archive_gaps(km, SID, DEV, FIRST, END, bad_only=True) == []
     km.close()
     yield name
     _admin(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
@@ -135,22 +135,6 @@ def repairs(monkeypatch, check):
         )
         check()
     return calls
-
-
-def both(km, monkeypatch):
-    """(repairs of a check of the whole window, repairs of the recent check)."""
-    window = pruner.VERIFY_WINDOW_DAYS * 86400
-    top = newest(km)
-    state = pruner.load_state(km, SID, DEV)[1]
-    whole = repairs(
-        monkeypatch,
-        lambda: pruner._check_window(km, SID, DEV, [], top - window, window + 1, float("inf")),
-    )
-    recent = repairs(
-        monkeypatch,
-        lambda: pruner._check_recent(km, SID, DEV, [], state, top, float("inf")),
-    )
-    return whole, recent
 
 
 def bead(km, day, n=0):
@@ -270,10 +254,8 @@ def drop_whole_gaps(km):
 
 
 def history_loaded_again(km):
-    # dropped and found sound without it, then back with one row more
+    # the cache dropped whole gaps, then got them back with one row more
     drop_whole_gaps(km)
-    state = pruner.load_state(km, SID, DEV)[1]
-    pruner._check_recent(km, SID, DEV, [], state, newest(km), float("inf"))
     run(km, "INSERT INTO km_positions SELECT * FROM gone")
     late(km, bead(km, 14, 3)[0], 5)
 
@@ -292,35 +274,29 @@ FAULTS = [
 ]
 
 
+def check(km, tiers):
+    """One check of the recent window: the rows it wrote."""
+    window = pruner.VERIFY_WINDOW_DAYS * 86400
+    args = (km, SID, DEV, tiers, newest(km) - window, window + 1, float("inf"))
+    kept, finished, _ = pruner._check_window(*args)
+    assert finished
+    return kept
+
+
 @pytest.mark.parametrize("fault", FAULTS)
-def test_the_recent_check_finds_what_a_whole_check_finds(km, monkeypatch, fault):
+def test_a_fault_is_found_and_repaired(km, monkeypatch, fault):
     fault(km)
-    whole, recent = both(km, monkeypatch)
-    assert whole and recent == whole
-
-
-def test_an_unchanged_window_is_not_read_gap_by_gap(km, monkeypatch):
-    monkeypatch.setattr(pruner, "archive_gaps", lambda *a, **k: pytest.fail("read again"))
-    state = pruner.load_state(km, SID, DEV)[1]
-    assert pruner._check_recent(km, SID, DEV, [], state, newest(km), float("inf")) == (0, True)
+    found = repairs(monkeypatch, lambda: check(km, []))
+    assert found
+    every_gap = pruner.archive_gaps
+    with monkeypatch.context() as m:
+        m.setattr(pruner, "archive_gaps", lambda *a, bad_only: every_gap(*a))
+        assert repairs(monkeypatch, lambda: check(km, [])) == found  # as from every gap
+    check(km, pruner.load_tiers(km))
+    assert pruner.archive_gaps(km, SID, DEV, FIRST, END, bad_only=True) == []
+    assert repairs(monkeypatch, lambda: check(km, [])) == []
 
 
 def test_whole_gaps_the_cache_dropped_are_sound(km, monkeypatch):
     drop_whole_gaps(km)
-    state = pruner.load_state(km, SID, DEV)[1]
-    assert both(km, monkeypatch) == ([], [])
-    pruner._check_recent(km, SID, DEV, [], state, newest(km), float("inf"))
-    assert pruner.load_state(km, SID, DEV)[1]["verify_seen"] != state["verify_seen"]
-
-
-def test_a_repair_is_checked_again_until_sound(km):
-    late_upload(km)
-    before = pruner.load_state(km, SID, DEV)[1]["verify_seen"]
-    tiers = pruner.load_tiers(km)
-    pruner._check_recent(km, SID, DEV, tiers, {"verify_seen": before}, newest(km), float("inf"))
-    assert pruner.load_state(km, SID, DEV)[1]["verify_seen"] == before  # not sound when marked
-    pruner._check_recent(km, SID, DEV, tiers, {"verify_seen": before}, newest(km), float("inf"))
-    after = pruner.load_state(km, SID, DEV)[1]["verify_seen"]
-    assert after != before
-    gaps = pruner.archive_gaps(km, SID, DEV, FIRST, END, bad_only=True)
-    assert gaps == []
+    assert repairs(monkeypatch, lambda: check(km, [])) == []
