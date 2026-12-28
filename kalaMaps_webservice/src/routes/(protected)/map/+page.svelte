@@ -505,7 +505,6 @@
 			label: 'Place names',
 			icon: 'label',
 			on: true,
-			namesOnly: true,
 			onmapready: (m) => {
 				const l = mountPlaceLabels(m);
 				l.set($places);

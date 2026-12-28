@@ -198,19 +198,4 @@ describe('onDarkMap', () => {
 		expect(edge.props.getColor(ahead)).toEqual(EDGE_COLOR_DARK_MAP);
 		expect(core.props.getColor(ahead)[3]).toBe(255);
 	});
-
-	it('rims a point cloud in its one layer, the points that much wider', () => {
-		const cloud = {
-			id: 'cloud',
-			darkRim: true,
-			extensions: [],
-			props: { pointRadiusMinPixels: 2 }
-		};
-		const drawn = onDarkMap(cloud);
-		expect(drawn).toHaveLength(1);
-		expect(drawn[0].props.pointRadiusMinPixels).toBe(3);
-		expect(drawn[0].depthTest).toBe(true);
-		expect(drawn[0].extensions).toHaveLength(1);
-		expect(onDarkMap({ ...cloud, darkRim: false })[0].props).toBe(cloud.props);
-	});
 });

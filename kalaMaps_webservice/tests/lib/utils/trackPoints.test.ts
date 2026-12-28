@@ -41,10 +41,4 @@ describe('buildTrackPointsConfig', () => {
 		const config = buildTrackPointsConfig({ url: 'u', keys: new Set(), visible: true });
 		expect(config.stacked).toBe(true);
 	});
-
-	it('marks the cloud for a rim on the dark map only when asked', () => {
-		const opts = { url: 'u', keys: new Set<string>(), visible: true };
-		expect(buildTrackPointsConfig(opts).darkRim).toBe(false);
-		expect(buildTrackPointsConfig({ ...opts, rim: true }).darkRim).toBe(true);
-	});
 });

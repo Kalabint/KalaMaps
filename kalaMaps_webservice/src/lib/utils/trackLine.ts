@@ -10,7 +10,6 @@ import { PathStyleExtension } from '@deck.gl/extensions';
 import type { TrackSegment } from '$lib/utils/follow/pathClick';
 import { speedColorKmh } from '$lib/utils/colormap';
 import { decimateIdx } from '$lib/utils/flybyCorridor';
-import { withPointRim } from '$lib/utils/pointRim';
 
 /**
  * Casing 8 px, core 5 px: the outline the eye sees is the MARGIN either side of
@@ -90,7 +89,6 @@ function edged(config: any): any[] {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function onDarkMap(config: any): any[] {
 	if (config.darkEdge) return edged(config);
-	if (config.darkRim) return [withPointRim(config, EDGE_COLOR_DARK_MAP)];
 	if (!config.casing) return [config];
 	const getColor =
 		config.casing === 'forecast'

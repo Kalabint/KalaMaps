@@ -30,10 +30,7 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
   white edge glares on a thin line.
 - **The forecast's casing takes the same grey**, each vertex keeping its alpha. A light one shows
   through the translucent core and turns its colours pale.
-- **The point cloud gets a grey rim round the whole, in its one draw call** (`pointRim.ts`): a
-  point's middle is written nearer in depth than its rim, so no rim covers a middle. A second
-  layer would decode and hold millions of points twice, and a rim per point by colour alone turns
-  a dense track grey. Off while a tool darkens the map or draws its own picture; place names do not.
+- **The point cloud gets no edge:** it is drawn as on the bright map.
 - **The place dots** of villages, towns and cities are a black image in the style; the dark map
   names a light one of its own (contrast 7.4; black has 1.3).
 - **Darkening by tools** (`darkening.ts`) is chosen on the bright map; the dark one gets a share
