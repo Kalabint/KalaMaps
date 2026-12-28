@@ -228,7 +228,7 @@ export async function GET(event: RequestEvent) {
 			try {
 				// The maker's place as it is now; deleted = no way ahead.
 				const place = await kmQuery<{ lat: number; lon: number; radiusM: number }>(
-					`SELECT lat, lon, radius_m AS "radiusM" FROM km_places WHERE id = $1 AND user_id = $2`,
+					`SELECT lat, lon, radius_m AS "radiusM" FROM km_user_places WHERE id = $1 AND user_id = $2`,
 					[scope.shows.to, scope.createdBy]
 				);
 				const to = place.rows[0];

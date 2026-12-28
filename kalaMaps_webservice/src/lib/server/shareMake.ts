@@ -103,7 +103,7 @@ export async function makeShare(
 ): Promise<{ token: string; expiresAt: Date | null } | string> {
 	const { serverId, deviceId, window: w, shows } = req;
 	if (shows.to !== null) {
-		const own = await kmQuery('SELECT 1 FROM km_places WHERE id = $1 AND user_id = $2', [
+		const own = await kmQuery('SELECT 1 FROM km_user_places WHERE id = $1 AND user_id = $2', [
 			shows.to,
 			userId
 		]);

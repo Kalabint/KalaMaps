@@ -174,7 +174,7 @@ const toFix = (r: Row): Fix => ({
 async function placesOf(client: pg.PoolClient, userIds: number[]) {
 	const r = await client.query<NamedPlace & { userId: number }>(
 		`SELECT id::int AS id, user_id::int AS "userId", name, icon, lat, lon, radius_m AS "radiusM"
-		   FROM km_places WHERE user_id = ANY($1) ORDER BY name, id`,
+		   FROM km_user_places WHERE user_id = ANY($1) ORDER BY name, id`,
 		[userIds]
 	);
 	const by = new Map<number, NamedPlace[]>();
@@ -496,7 +496,7 @@ export async function deliverOne(): Promise<boolean> {
 		   JOIN km_msg_rules r ON r.id = e.rule_id
 		   JOIN km_msg_targets t ON t.id = r.target_id
 		   LEFT JOIN km_devices d ON d.server_id = r.server_id AND d.device_id = r.device_id
-		   LEFT JOIN km_places p ON p.id = r.place_id
+		   LEFT JOIN km_user_places p ON p.id = r.place_id
 		  WHERE e.id = $1`,
 		[claimed.rows[0].id, MAX_AGE_MS / 1000]
 	);
