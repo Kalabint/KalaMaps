@@ -8,9 +8,9 @@ const ends = (runs: ReturnType<typeof splitRuns>) => [
 ];
 
 describe('splitRuns', () => {
-	it('keeps a silence with ground covered as a gap and counts the way across it', () => {
+	it('breaks between drives and counts the way between them', () => {
 		const a = north(20, 100);
-		const b = north(20, 100, { lat: 47 + 5000 * LAT_M, t: 600_000 });
+		const b = north(20, 100, { lat: 47 + 5000 * LAT_M, t: 1_200_000 });
 		const runs = splitRuns([...a, ...b]);
 		expect(runs.map((r) => r.length)).toEqual([20, 20]);
 		expect(ends(runs)[1]).toBeCloseTo(6900, -1);
@@ -22,13 +22,11 @@ describe('splitRuns', () => {
 		expect(splitRuns([...a, ...rest])).toHaveLength(1);
 	});
 
-	it('drops a lone far position and its way', () => {
-		const fixes = north(30, 100);
-		fixes[15] = { ...fixes[15], lat: fixes[15].lat + 0.5, lng: 2 };
-		const runs = splitRuns(fixes);
-		expect(runs.map((r) => r.length)).toEqual([15, 14]);
-		expect(Math.max(...runs.flat().map((p) => p.lng))).toBe(1);
-		expect(ends(runs)[1]).toBeLessThan(2900);
+	it('joins a tunnel the car came out of far away, within a drive', () => {
+		const a = north(10, 100, { speed: 0 });
+		const b = north(10, 100, { lat: 47 + 5000 * LAT_M, t: 14_000, speed: 90 });
+		expect(splitRuns([...a, ...b])).toHaveLength(1);
+		expect(ends(splitRuns([...a, ...b]))[1]).toBeGreaterThan(4900);
 	});
 
 	it('keeps a tracker that sends rarely in one line', () => {

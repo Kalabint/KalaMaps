@@ -8,6 +8,10 @@ parent: Design
 One statement cuts for Drives, Pulse, Review and the routine tiles (`TRIP_CTE`, `storage/pulse.ts`), on read, from `km_pruned`. Nothing is stored (finished days are held in memory, see "Kept"), so a change applies to all of history.
 
 - **A silence of 15 min** ends a drive, for every device.
+- **Within a drive every fix is joined to the next** (`droveOn`, `shared/trips.ts`), a tunnel as a
+  straight line: the drive picture, drive chart, Review map, passes and the way ahead. Wild fixes
+  are the despiker's to remove. Against the odometer on simulated cars, a bound on the speed over
+  the chord cut 4 of 14 Gubrist drives (a held position jumps at the far end) and no wild fix.
 - **A tracker with ignition** also ends it where the ignition was off 60 s or more before it is on again. Shorter off stretches are restarts, stalls or a flickering line: at 45 s, 13 more drives of 1,205 came out in two.
 - **Its silent stand counts as off:** 420 s or more between two kept rows at most 20 m apart. The pruner often keeps no row with the ignition off, so the pair is all there is.
 - **Without ignition a stay ends it too** (`STAY_M`): a phone goes on reporting where it lies, so no silence says that it has arrived. It stays from the minute on whose next quarter of an hour scatters less than 40 m (root mean square, minute by minute) about its middle, with that minute among them. Before a silence 5 min of it are enough. A quarter of an hour at one place thus parts two drives whether the phone falls silent there or not; a shorter stop does not.

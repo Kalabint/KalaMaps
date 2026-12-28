@@ -4,6 +4,7 @@
  * Pure functions of the fixes; no canvas, no DOM.
  */
 
+import { droveOn, MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 import { haversineM } from '$lib/utils/pulseRoutine';
 
 export interface PicturePoint {
@@ -21,30 +22,12 @@ export interface WayPoint extends PicturePoint {
 	way: number;
 }
 
-/** A silence longer than this, with ground covered across it, is a gap. */
-const GAP_S = 120;
-/** ...and longer than this many of the drive's usual spacings, for trackers that send rarely. */
-const GAP_SPACINGS = 5;
-/** Ground that has to be covered for a break, metres: a stand is no gap. */
-const GAP_M = 200;
-/** Faster than this and not borne out by the reported speeds: a bad position, not a drive. */
-const JUMP_KMH = 400;
-
-function medianSpacingS(points: readonly PicturePoint[]): number {
-	const dt = points.slice(1).map((p, i) => (p.ts - points[i].ts) / 1000);
-	dt.sort((a, b) => a - b);
-	return dt.length ? dt[dt.length >> 1] : 0;
-}
-
 /**
- * The track as unbroken runs. A silence with ground covered stays a gap (the way
- * across it still counts); an implausible jump breaks the line and counts
- * nothing, so a lone far position is a run of one and is dropped. A stand's
- * wander (both speeds 0) adds no way.
+ * The track as unbroken runs, broken between drives; the way across counts where
+ * the car moved. A stand's wander (both speeds 0) adds none.
  */
 export function splitRuns(points: readonly PicturePoint[]): WayPoint[][] {
 	const usable = points.filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
-	const silenceS = Math.max(GAP_S, GAP_SPACINGS * medianSpacingS(usable));
 	const runs: WayPoint[][] = [];
 	let run: WayPoint[] = [];
 	let way = 0;
@@ -53,15 +36,12 @@ export function splitRuns(points: readonly PicturePoint[]): WayPoint[][] {
 		const q = usable[i - 1];
 		if (q) {
 			const d = haversineM(q.lat, q.lng, p.lat, p.lng);
-			const s = Math.max((p.ts - q.ts) / 1000, 0.001);
-			const borne = ((q.speed + p.speed) / 2 / 3.6) * s;
-			const jump = d > GAP_M && (d / s) * 3.6 > JUMP_KMH && d > 2 * borne + GAP_M;
-			const silent = s > silenceS && d > GAP_M;
-			if (jump || silent) {
+			// A stand's long silence at one spot needs no gap in the line.
+			if (!droveOn((p.ts - q.ts) / 1000) && d > MIN_TRIP_EXTENT_M) {
 				if (run.length > 1) runs.push(run);
 				run = [];
 			}
-			if (!jump && (q.speed > 0 || p.speed > 0 || silent)) way += d;
+			if (q.speed > 0 || p.speed > 0 || d > MIN_TRIP_EXTENT_M) way += d;
 		}
 		run.push({ ...p, way });
 	}

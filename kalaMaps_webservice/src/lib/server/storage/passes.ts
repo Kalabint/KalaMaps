@@ -12,11 +12,13 @@ import type { DeviceRef } from '$lib/deviceRef';
  */
 
 /**
- * Longest segment still read as a drive. Past it, the line is a tunnel or a
- * dropout bridged by the pruner and would claim passes along kilometres nobody
- * was seen on. Measured p99 of kept-fix spacing on a busy corridor: 36-784 m.
+ * How far from the spot a fix is looked for: a spot up to this far inside a tunnel
+ * gets its passes, the middle of a long one does not, since a longer reach reads
+ * several times as long. Bounds the read, not what counts as driven (droveOn).
  */
-const SEG_MAX_M = 1000;
+const REACH_M = 500;
+/** A longer segment's chord says nothing about the speed: a position held in a tunnel jumps. */
+const SPEED_SEG_M = 1000;
 
 export const MAX_RADIUS_M = 100;
 export const DEFAULT_RADIUS_M = 15;
@@ -28,7 +30,7 @@ export interface Pass {
 	/** First and last time a segment of this run was nearest the spot. */
 	first: string;
 	last: string;
-	/** Mean speed of the crossing segments (km/h); null when their fixes share a timestamp. */
+	/** Mean speed of the crossing segments (km/h); null across a hole or without elapsed time. */
 	kmh: number | null;
 }
 
@@ -38,8 +40,8 @@ export interface PassesResult {
 }
 
 interface PassSearch {
-	/** Longest segment still read as a drive, metres. */
-	segMaxM: number;
+	/** How far beyond the radius candidate fixes are looked for, metres. */
+	reachM: number;
 	/** Further conditions on the candidate fixes (km_pruned p), as SQL. */
 	fixes?: string;
 	/** Further conditions on the segments through the spot (s.a_g to s.b_g), as SQL. */
@@ -51,10 +53,10 @@ interface PassSearch {
 /**
  * The passes at a spot as CTEs, the last one `passes`. Parameters: $1 server ids,
  * $2 device ids (paired), $3 lng, $4 lat, $5 from, $6 to, $7 radius m. fixtime is
- * naive UTC. Candidate fixes are searched out to radius + segMaxM / 2: a segment
- * of segMaxM that passes within the radius has an end within that.
+ * naive UTC. Candidate fixes are searched out to radius + reachM: a segment up to
+ * twice reachM long that passes within the radius has an end within that.
  */
-const passesCtes = ({ segMaxM, fixes = '', segments = '', visits }: PassSearch) => `
+const passesCtes = ({ reachM, fixes = '', segments = '', visits }: PassSearch) => `
 WITH want AS (SELECT * FROM unnest($1::text[], $2::bigint[]) AS u(server_id, deviceid)),
 pt AS (SELECT ST_SetSRID(ST_MakePoint($3::float8, $4::float8), 4326) AS g),
 -- Fixes near the spot, through the GiST index. The window is padded by one gap
@@ -64,13 +66,13 @@ cand AS (
 	FROM km_pruned p
 	JOIN want w ON w.server_id = p.server_id AND w.deviceid = p.deviceid, pt
 	WHERE p.geom && ST_MakeEnvelope(
-	        $3::float8 - ($7::float8 + ${segMaxM / 2}) / (111320 * cos(radians($4::float8))),
-	        $4::float8 - ($7::float8 + ${segMaxM / 2}) / 111320,
-	        $3::float8 + ($7::float8 + ${segMaxM / 2}) / (111320 * cos(radians($4::float8))),
-	        $4::float8 + ($7::float8 + ${segMaxM / 2}) / 111320, 4326)
+	        $3::float8 - ($7::float8 + ${reachM}) / (111320 * cos(radians($4::float8))),
+	        $4::float8 - ($7::float8 + ${reachM}) / 111320,
+	        $3::float8 + ($7::float8 + ${reachM}) / (111320 * cos(radians($4::float8))),
+	        $4::float8 + ($7::float8 + ${reachM}) / 111320, 4326)
 	  AND p.fixtime >= $5::timestamp - interval '${TRIP_GAP_S} s'
 	  AND p.fixtime <= $6::timestamp + interval '${TRIP_GAP_S} s'
-	  AND ST_DWithin(p.geom::geography, pt.g::geography, $7::float8 + ${segMaxM / 2})${fixes}
+	  AND ST_DWithin(p.geom::geography, pt.g::geography, $7::float8 + ${reachM})${fixes}
 ),
 -- A visit is a device's run of candidates with no gap over one trip gap.
 -- Probing the neighbours of every candidate cost two btree lookups each (over a
@@ -116,7 +118,7 @@ hit AS (
 	SELECT s.server_id, s.deviceid,
 	       -- time at the point of the segment nearest the spot, interpolated
 	       s.a_t + (s.b_t - s.a_t) * ST_LineLocatePoint(l.line, pt.g) AS t,
-	       CASE WHEN s.b_t > s.a_t
+	       CASE WHEN s.b_t > s.a_t AND ST_Length(l.line::geography) <= ${SPEED_SEG_M}
 	            THEN ST_Length(l.line::geography) / extract(epoch FROM s.b_t - s.a_t) * 3.6 END AS kmh
 	FROM segs s, pt, LATERAL (SELECT ST_MakeLine(s.a_g, s.b_g) AS line) l
 	WHERE s.a_t IS NOT NULL
@@ -129,7 +131,6 @@ hit AS (
 	        $4::float8 - ($7::float8 + 10) / 111320,
 	        $3::float8 + ($7::float8 + 10) / (111320 * cos(radians($4::float8))),
 	        $4::float8 + ($7::float8 + 10) / 111320, 4326)
-	  AND ST_Length(l.line::geography) <= ${segMaxM}
 	  AND ST_DWithin(l.line::geography, pt.g::geography, $7::float8)${segments}
 ),
 ev AS (
@@ -146,7 +147,7 @@ passes AS (
 )`;
 
 // $8 limit, $9 offset.
-const SQL = `${passesCtes({ segMaxM: SEG_MAX_M })}
+const SQL = `${passesCtes({ reachM: REACH_M })}
 SELECT server_id AS "serverId", deviceid::int AS "deviceId",
        to_char(t_first, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS first,
        to_char(t_last, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS last,
@@ -200,8 +201,8 @@ export interface PassTrack extends DeviceRef {
 	fixes: Float64Array;
 }
 
-/** A longer hop at the spot is a hole in the track, not a road that was seen. */
-const TRACK_SEG_M = 300;
+/** The reach for the tracks: past the spacing of their candidate fixes (64 m tier). */
+const TRACK_REACH_M = 150;
 /** Newest visits looked at: what bounds the read on a corridor with thousands. */
 const TRACK_VISITS = 400;
 /** Seconds of the track before the pass, to compare with the way the car came. */
@@ -216,7 +217,7 @@ const HEADING_COS = 0.7;
 // 64 to 130 m, so one is always within the pad, and there are a sixth as many.
 // The fix after the window tells a car that stood from a track that was cut.
 const TRACKS_SQL = `${passesCtes({
-	segMaxM: TRACK_SEG_M,
+	reachM: TRACK_REACH_M,
 	fixes: '\n\t  AND p.d_log2 >= 6',
 	segments: `
 	  AND cos(ST_Azimuth(s.a_g::geography, s.b_g::geography) - radians($8::float8)) > ${HEADING_COS}`,

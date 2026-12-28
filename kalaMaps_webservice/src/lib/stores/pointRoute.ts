@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store';
+import { TRIP_GAP_S } from '$lib/shared/trips';
 import type { TrackPoint } from '$lib/utils/follow/trackLod';
 import { fetchDriveTrack, tripReplayUrl } from '$lib/utils/tripReplayApi';
 
@@ -62,8 +63,7 @@ export const pointRouteError = writable<string | null>(null);
  */
 export const pointRouteLateQuality = writable<TripQuality | null>(null);
 
-/** A gap this long ends a trip (a stop, not a pause at a light). */
-export const TRIP_GAP_S = 15 * 60;
+export { TRIP_GAP_S };
 
 /** In-flight request; a second click aborts the first rather than racing it. */
 let inflight: AbortController | null = null;

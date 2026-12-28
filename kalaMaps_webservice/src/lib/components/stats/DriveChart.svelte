@@ -1,51 +1,28 @@
 <!--
   One drive as stacked rows on a shared time axis: speed, then each engine
   channel the device sent. Every pruned row is drawn (no averaging); a silence
-  or a long stand's gap (breaksBefore) breaks the line.
+  that ends a trip breaks the line.
   Hovering reads all rows at that instant; `cursor` marks an instant while the
   pointer is elsewhere. `onhover` hears each fix the pointer moves onto, `onpick`
   a press and the drag after it, as FlyByPanel's.
 -->
 <script module lang="ts">
+	import { droveOn, TRIP_GAP_S } from '$lib/shared/trips';
 	import { tripHref } from '$lib/utils/urlState';
 	import type { PointRouteStats } from '$lib/stores/pointRoute';
 
 	type Col = (number | null)[];
 
-	/** A stand's rows further apart than this break a row's line: no data in between. */
-	const GAP_MS = 120_000;
-	/**
-	 * The pruner's settle_sec and stand_kmh (pruner_core.py). A car that moves keeps
-	 * a row every 8 m; one that covers no 8 m for SETTLE_MS counts as standing and
-	 * keeps only the stand's edges, both under STAND_KMH.
-	 */
-	const SETTLE_MS = 60_000;
-	const STAND_KMH = 1;
-
-	/**
-	 * For each fix, whether the line breaks before it. With the car moving at either
-	 * end, rows more than SETTLE_MS and one usual spacing (the median, for trackers
-	 * that send rarely) apart are a silence: the thinning leaves no such step.
-	 * Between a stand's edges it does, so those break after GAP_MS only.
-	 */
-	export function breaksBefore(t: readonly number[], kmh: readonly (number | null)[]): boolean[] {
-		const steps = t.slice(1).map((v, i) => v - t[i]);
-		const usual = [...steps].sort((a, b) => a - b)[steps.length >> 1] ?? 0;
-		const silence = SETTLE_MS + usual;
-		const stands = (i: number) => kmh[i] !== null && (kmh[i] as number) < STAND_KMH;
-		return t.map((v, i) => {
-			if (i === 0) return false;
-			const limit = stands(i - 1) && stands(i) ? Math.max(GAP_MS, silence) : silence;
-			return v - t[i - 1] > limit;
-		});
-	}
-
 	/**
 	 * Index of the time in `times` (ascending, epoch ms) nearest `ms`, the later
-	 * one on a tie; -1 when none is within `within` ms (by default the chart's own
-	 * gap, beyond which there is no data at `ms`).
+	 * one on a tie; -1 when none is within `within` ms (by default a trip's gap,
+	 * beyond which there is no data at `ms`).
 	 */
-	export function nearestIndex(times: readonly number[], ms: number, within = GAP_MS): number {
+	export function nearestIndex(
+		times: readonly number[],
+		ms: number,
+		within = TRIP_GAP_S * 1000
+	): number {
 		if (!times.length) return -1;
 		let lo = 0;
 		let hi = times.length - 1;
@@ -119,7 +96,6 @@
 	/** Fix times are never null (queryDriveSeries). */
 	const t = $derived((series.t ?? []) as number[]);
 	const t0 = $derived(t[0] ?? 0);
-	const breaks = $derived(breaksBefore(t, series.kmh ?? []));
 	const span = $derived(Math.max(1, (t[t.length - 1] ?? 0) - t0));
 	/** Every row keeps the marks' right margin, as they share the time axis. */
 	const MR = $derived(speedMarks.length ? SPEED_MARK_STYLE.margin : 6);
@@ -171,7 +147,7 @@
 				open = false;
 				continue;
 			}
-			const cmd = !open || breaks[i] ? 'M' : 'L';
+			const cmd = !open || !droveOn((t[i] - t[i - 1]) / 1000) ? 'M' : 'L';
 			d += `${cmd}${x(t[i]).toFixed(1)},${y(v).toFixed(1)}`;
 			open = true;
 		}

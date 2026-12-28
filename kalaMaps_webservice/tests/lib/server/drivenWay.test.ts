@@ -188,6 +188,21 @@ describe('drivenWay', () => {
 		expect(w.ends).toEqual([]);
 	});
 
+	it('goes through a tunnel with the time the earlier drives took', () => {
+		const through = () => {
+			const t = drive(north(5000), { kmh: 90 });
+			const kept: number[] = [];
+			for (let i = 0; i < t.fixes.length; i += 3) {
+				const n = (t.fixes[i + 1] - CAR.lat) * KY;
+				if (n <= 200 || n >= 3400) kept.push(...t.fixes.slice(i, i + 3));
+			}
+			return { ...t, fixes: Float64Array.from(kept) };
+		};
+		const w = drivenWay(times(3, through), { ...CAR, kmh: 90, horizonS: 180 })!;
+		const out = w.segments.find((p) => metres(p)[1] >= 3400)!;
+		expect(out.t_s).toBeCloseTo(3400 / 25, -1);
+	});
+
 	it('is less sure of one drive than of many, and has no answer without any', () => {
 		const share = (n: number) => drivenWay(times(n, () => drive(north(2500))), CAR)!.segments[0].share;
 		expect(share(1)).toBeLessThan(0.7);
