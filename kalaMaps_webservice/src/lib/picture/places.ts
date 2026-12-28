@@ -1,7 +1,7 @@
 /**
  * The place name at an end of a drive, read from the labels of the map's own
  * vector tiles (source `openmaptiles` of MAP_STYLE_URL, layer `place`): the
- * provider the map already draws from, asked only when "Place names" is on and
+ * provider the map already draws from, asked only when "Names of my places" is on and
  * only for an end the user has not named.
  */
 import { MVTLoader } from '@loaders.gl/mvt';

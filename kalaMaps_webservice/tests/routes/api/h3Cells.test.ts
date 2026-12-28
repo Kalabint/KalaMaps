@@ -78,3 +78,14 @@ describe('GET /api/h3-cells, one hour zoomed far out', () => {
 		expect(sql).toContain('FROM km_h3_agg_all WHERE resolution = 6::smallint');
 	});
 });
+
+describe('GET /api/h3-cells without time_bin', () => {
+	// A Wednesday at 14 h local time: hour 62 of the week.
+	const wednesday = new Date(2026, 0, 7, 14).getTime();
+
+	it('takes the hour of the day for collapse=day', async () => {
+		now = wednesday;
+		const { params } = await tile('7', '?collapse=day', null);
+		expect(params).toEqual([7, 1, 1, 14]);
+	});
+});

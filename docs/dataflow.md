@@ -130,14 +130,14 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_log2 >= 3` is the
 
 **Query parameters:**
 
-| Param                        | Default              | Description                                                                                                      |
-| ---------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `resolution`                 | from zoom            | H3 resolution, clamped 2–12 (`src/lib/shared/h3Resolution.ts`: z<2→2, z<4→4, z<7→6, z<10→8, z<13→10, else 12)    |
-| `collapse`                   | `none`               | Time aggregation: `none` (hour-of-week, heavy only), `day` (hour-of-day), `all`                                  |
-| `time_bin`                   | current hour-of-week | 0–167 (`none`) or 0–23 (`day`). Send it with `day`: the default is above 23 for most of the week and answers 400 |
-| `speed_floor` / `speed_ceil` | 0 / 200              | km/h band for `occ`: occupancy counts only time moving inside the band (ceil ≥ 200 = open-ended)                 |
-| `accel_thresh`               | 2.5                  | m/s² threshold (clamp 0.5–15) for the symmetric hard-accel/hard-brake shares                                     |
-| `min_n`                      | 5                    | Cells with fewer contributions are left out (clamp 1–1000)                                                       |
+| Param                        | Default   | Description                                                                                                   |
+| ---------------------------- | --------- | ------------------------------------------------------------------------------------------------------------- |
+| `resolution`                 | from zoom | H3 resolution, clamped 2–12 (`src/lib/shared/h3Resolution.ts`: z<2→2, z<4→4, z<7→6, z<10→8, z<13→10, else 12) |
+| `collapse`                   | `none`    | Time aggregation: `none` (hour-of-week, heavy only), `day` (hour-of-day), `all`                               |
+| `time_bin`                   | now       | 0–167 (`none`) or 0–23 (`day`). Default: the current hour of the week, with `day` the current hour of the day |
+| `speed_floor` / `speed_ceil` | 0 / 200   | km/h band for `occ`: occupancy counts only time moving inside the band (ceil ≥ 200 = open-ended)              |
+| `accel_thresh`               | 2.5       | m/s² threshold (clamp 0.5–15) for the symmetric hard-accel/hard-brake shares                                  |
+| `min_n`                      | 5         | Cells with fewer contributions are left out (clamp 1–1000)                                                    |
 
 **Response:** JSON array of `{h3_index, n, mean_speed, occ, accel_share, brake_share, p10, p50, p90}`. `n` is the contribution count (sufficiency gate; not a fix count, see [n/t weighting](design/h3-light-heavy-mode.html)); `mean_speed = sum_speed / t` (time-weighted km/h); `occ` is dwell seconds inside the speed band, derived from the time-weighted speed tdigest; the accel/brake shares come from the 0-centered signed acceleration tdigest at ±`accel_thresh`; p10/p50/p90 are time-weighted speed percentiles. No geometry, DeckGL derives cell boundaries client-side from the `h3_index`.
 

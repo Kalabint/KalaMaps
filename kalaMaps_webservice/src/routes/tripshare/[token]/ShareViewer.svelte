@@ -32,6 +32,7 @@
 	import { segmentProps } from '$lib/utils/trackLine';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
+	import { driveGoesOn } from '$lib/shared/trips';
 	import { shareTime } from '$lib/share/labels';
 	import type { PageData } from './$types';
 
@@ -183,6 +184,8 @@
 	const ageMs = $derived(latest ? Math.max(0, now - latest.ts) : null);
 	const isLive = $derived(ageMs !== null && ageMs < LIVE_AGE_MS);
 	const recentlyActive = $derived(ageMs !== null && ageMs < FOLLOW_ON_LOAD_AGE_MS);
+	// A boolean of its own: the layers are rebuilt when it turns, not with every tick of `now`.
+	const underWay = $derived(data.live && driveGoesOn(positions, now));
 	const ageLabel = $derived(ageMs === null ? '' : isLive ? 'live' : formatAge(ageMs));
 
 	// Trip summary over the stable base — a mid-track viewport patch must not re-run
@@ -308,7 +311,8 @@
 					chevronConfig('track-chevrons', {
 						data: pathSegments,
 						positions,
-						base: basePositions
+						base: basePositions,
+						ends: underWay ? 'start' : true
 					}),
 					...(selectedPos
 						? [
