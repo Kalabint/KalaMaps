@@ -42,7 +42,7 @@ An open socket is told at once (`shareBus.ts`, in process) and checks again befo
 
 Stored as `km_share_tokens.shows`. NULL, on every link made otherwise, is: no name, speed, whole window, no way ahead.
 
-- **Device name**: in the page only, never in the link preview, which says nothing about who.
+- **Device name**: in the page, and in the link's preview in a chat ("Van on KalaMaps", and that it is live), so a forwarded link says who. Switched off, or behind a password not entered, the preview names nobody.
 - **Speed**: hides the figures, the colours and the gauge. A track with times still lets a reader work out how fast it went; only the figures are left out.
 - **Place names** (on at first): the maker's own places where the track starts, ends or rests (`km_share_tokens.places_user_id`, see [Places](places.html)).
 - **Nothing hides places in a share:** automatic hiding and a circle per user were both built and dropped, since the first can be worked out from two shares and the second goes stale with a move.

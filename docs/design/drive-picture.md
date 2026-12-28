@@ -13,7 +13,7 @@ The Share button beside a drive's links (`TripLinks`) opens one sheet (`ShareShe
 - **Drawn in the browser.** The picture goes nowhere until its maker sends it.
 - **What it carries is its maker's choice,** remembered on the device: "Device name", "Names of my places" and "Map" are on at first, "Coordinates" off. Every switch is offered in every format and does what it says. The first two are one value each with the link's switches of the same words.
 - **The device's name is the headline,** with date and time in one line under it; switched off, the date is. A long name takes two lines and shrinks, it is never cut.
-- **Device and place names also go into the file name.** Switched off, none of it is in the pixels, the file name or metadata.
+- **The device's name leads the file name** of picture, video and GPX ("Van 2026-11-14.gpx"); place names follow the date. Switched off, none of it is in the pixels, the file name or metadata.
 - **Place and coordinates are those of the drawn line's ends** (`pictureEnds`).
 - **The user's own names come first** ([Places](places.html)); what follows is for an end without one.
 - **Place names come from the map's vector tiles** (`places.ts`: source `openmaptiles` of the style, layer `place`), no further service. Only with the switch on does the tile provider see which tiles around the two ends are asked for. Zoom 12 is the first with suburbs.
@@ -41,4 +41,4 @@ The Share button beside a drive's links (`TripLinks`) opens one sheet (`ShareShe
 ## GPX
 
 - **The third kind is the drive's record, not its picture:** whoever may see the device saves one drive as a file other tools read. It takes the stored positions (`/api/drives/export`, [Data flow](../dataflow.html)), not the drawn ones: those are thinned for the screen. The line art stays as the preview, to show which drive it is.
-- **Its switches say what the file carries:** times, speed and height are on, the other stored values are off, since a tracker may send more than one wants to pass on, and the device's name follows the one choice of link and picture. Off, the name is in neither the track nor the file name.
+- **Its switches say what the file carries:** all are on at first, the other stored values too, and the device's name follows the one choice of link and picture. Off, the name is in neither the track nor the file name, the endpoint's included.

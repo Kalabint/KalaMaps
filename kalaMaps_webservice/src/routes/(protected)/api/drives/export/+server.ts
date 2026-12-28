@@ -1,4 +1,5 @@
 import { error, type RequestEvent } from '@sveltejs/kit';
+import { gpxFileName } from '$lib/picture/share';
 import { streamDriveGpx } from '$lib/server/deviceExport';
 import { requireDeviceParam } from '$lib/server/security/permissions';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
@@ -10,8 +11,8 @@ const MAX_SPAN_H = 72;
  * GET /api/drives/export?device=&from=&to=&times=&speed=&height=&name=&other=
  *
  * This window of the device as a GPX file, every stored position of it. `times`,
- * `speed` and `height` are on unless 0; the device's name only with `name=1`, the
- * other stored values only with `other=1`.
+ * `speed` and `height` are on unless 0; the device's name, in the file and leading
+ * its name, only with `name=1`, the other stored values only with `other=1`.
  */
 export async function GET(event: RequestEvent) {
 	const { serverId, deviceId } = await requireDeviceParam(event);
@@ -51,11 +52,11 @@ export async function GET(event: RequestEvent) {
 				);
 		}
 	});
-	// Whoever saves the file names it; this name says no device.
 	return new Response(stream, {
 		headers: {
 			'content-type': 'application/gpx+xml; charset=utf-8',
-			'content-disposition': `attachment; filename="kalamaps-drive-${from.toISOString().slice(0, 10)}.gpx"`,
+			// A device's name may hold any letter, which a header carries only encoded.
+			'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(gpxFileName(from.getTime(), [name ?? '']))}`,
 			'cache-control': 'no-store'
 		}
 	});

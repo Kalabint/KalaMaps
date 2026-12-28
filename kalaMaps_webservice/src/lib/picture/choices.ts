@@ -55,8 +55,8 @@ export const GPX_SWITCHES = [
 ] as const;
 
 /**
- * Device name, places and map are on, coordinates off. A GPX file is a record of the
- * drive, so its measurements are on.
+ * Everything is on but the coordinates. A GPX file is a record of the drive, with
+ * every value stored.
  */
 export function loadChoices(): ShareChoices {
 	let kept: Partial<ShareChoices> = {};
@@ -76,7 +76,7 @@ export function loadChoices(): ShareChoices {
 		times: kept.times !== false,
 		speed: kept.speed !== false,
 		height: kept.height !== false,
-		other: kept.other === true,
+		other: kept.other !== false,
 		linkSpeed: kept.linkSpeed !== false,
 		way: kept.way === true,
 		placeId: typeof kept.placeId === 'number' ? kept.placeId : null

@@ -162,7 +162,7 @@ describe('SharePicture', () => {
 			times: true,
 			speed: true,
 			height: true,
-			other: false
+			other: true
 		};
 		expect(loadChoices()).toMatchObject(first);
 		localStorage.setItem('km-share-3', '{"tab":"picture"}');
@@ -183,7 +183,7 @@ describe('SharePicture', () => {
 		await waitFor(() => expect(said()).toContain('Bigton'));
 		await waitFor(() => expect(save).not.toBeDisabled());
 		await fireEvent.click(save);
-		expect(saved).toEqual(['kalamaps-drive-2026-11-14-Van-2-Zürich-Höngg-Bigton-story.png']);
+		expect(saved).toEqual(['Van-2 2026-11-14-Zürich-Höngg-Bigton-story.png']);
 		// Another format is the same ends: no second look.
 		await fireEvent.click(getByRole('button', { name: 'Square' }));
 		expect(lookupPlaces).toHaveBeenCalledTimes(1);
@@ -317,9 +317,9 @@ describe('SharePicture', () => {
 		expect(renderBasemap).not.toHaveBeenCalled();
 		expect(lookupPlaces).not.toHaveBeenCalled();
 		expect(asked().at(-1)).toContain('device=a1b2%3A30');
-		expect(asked().at(-1)).toContain('&times=1&speed=1&height=1&name=0&other=0');
+		expect(asked().at(-1)).toContain('&times=1&speed=1&height=1&name=0&other=1');
 		await fireEvent.click(getByRole('checkbox', { name: 'Other values' }));
-		await waitFor(() => expect(asked().at(-1)).toContain('&other=1'));
+		await waitFor(() => expect(asked().at(-1)).toContain('&other=0'));
 		await waitFor(() => expect(save).not.toBeDisabled());
 		await fireEvent.click(save);
 		await fireEvent.click(getByRole('checkbox', { name: 'Height' }));
@@ -329,7 +329,7 @@ describe('SharePicture', () => {
 		await fireEvent.click(save);
 		expect(saved).toEqual([
 			'kalamaps-drive-2026-11-14.gpx',
-			'kalamaps-drive-2026-11-14-Van-2.gpx'
+			'Van-2 2026-11-14.gpx'
 		]);
 		await fireEvent.click(getByRole('button', { name: 'Picture' }));
 		await waitFor(() => expect(save).not.toBeDisabled());
