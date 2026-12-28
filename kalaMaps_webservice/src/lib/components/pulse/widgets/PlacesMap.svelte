@@ -20,7 +20,8 @@
 	import type maplibregl from 'maplibre-gl';
 	import { cellToBoundary } from 'h3-js';
 	import { turboHex } from '$lib/utils/colormap';
-	import { createKalaMap } from '$lib/utils/mapInit';
+	import { loadOnVisible } from '$lib/utils/loadOnVisible';
+	import { startReconnect } from '$lib/utils/reconnect';
 	import { rangeLabel } from '../helpers';
 	import { haversineM } from '$lib/utils/pulseRoutine';
 	import { placesHeader, type PulsePlaces } from '$lib/utils/pulsePlaces';
@@ -46,6 +47,8 @@
 	let mapEl = $state<HTMLDivElement>();
 	let map: maplibregl.Map | null = null;
 	let styleReady = $state(false);
+	// The card sits far down the page: MapLibre and the basemap are fetched as it comes near.
+	let near = $state(false);
 	let labels = $state.raw<PlaceLabels | null>(null);
 	$effect(() => labels?.set($places));
 
@@ -114,75 +117,81 @@
 
 	$effect(() => {
 		const el = mapEl;
-		if (!el) return;
+		if (!el || !near) return;
 		let dead = false;
-		const m = createKalaMap(el, { longitude: 8.2, latitude: 46.8, zoom: 6 });
-		if (!m) return;
-		map = m;
-		setGestures(m, false);
-		m.on('load', () => {
+		let made: maplibregl.Map | null = null;
+		const build = ({ createKalaMap }: typeof import('$lib/utils/mapInit')) => {
 			if (dead) return;
-			m.addSource('pm-cells', { type: 'geojson', data: empty() });
-			m.addSource('pm-new', { type: 'geojson', data: empty() });
-			m.addSource('pm-links', { type: 'geojson', data: empty() });
-			m.addSource('pm-places', { type: 'geojson', data: empty() });
-			m.addLayer({
-				id: 'pm-cells',
-				type: 'fill',
-				source: 'pm-cells',
-				filter: ['get', 'visited'],
-				// theme-lint: data colour (places drawn on the base map)
-				paint: { 'fill-color': '#3b82f6', 'fill-opacity': ['get', 'op'] }
+			const m = createKalaMap(el, { longitude: 8.2, latitude: 46.8, zoom: 6 });
+			if (!m) return;
+			map = made = m;
+			// Already full screen if the module arrived after the tap.
+			setGestures(m, full);
+			m.on('load', () => {
+				if (dead) return;
+				m.addSource('pm-cells', { type: 'geojson', data: empty() });
+				m.addSource('pm-new', { type: 'geojson', data: empty() });
+				m.addSource('pm-links', { type: 'geojson', data: empty() });
+				m.addSource('pm-places', { type: 'geojson', data: empty() });
+				m.addLayer({
+					id: 'pm-cells',
+					type: 'fill',
+					source: 'pm-cells',
+					filter: ['get', 'visited'],
+					// theme-lint: data colour (places drawn on the base map)
+					paint: { 'fill-color': '#3b82f6', 'fill-opacity': ['get', 'op'] }
+				});
+				// Usual cells not visited in the range: outline only.
+				m.addLayer({
+					id: 'pm-cells-out',
+					type: 'line',
+					source: 'pm-cells',
+					filter: ['!', ['get', 'visited']],
+					// theme-lint: data colour (places drawn on the base map)
+					paint: { 'line-color': '#3b82f6', 'line-width': 1 }
+				});
+				m.addLayer({
+					id: 'pm-new',
+					type: 'fill',
+					source: 'pm-new',
+					paint: { 'fill-color': NEW_FILL, 'fill-opacity': 1 }
+				});
+				m.addLayer({
+					id: 'pm-links',
+					type: 'line',
+					source: 'pm-links',
+					// theme-lint: data colour (places drawn on the base map)
+					paint: { 'line-color': '#3b82f6', 'line-width': ['get', 'w'] }
+				});
+				m.addLayer({
+					id: 'pm-places',
+					type: 'circle',
+					source: 'pm-places',
+					// theme-lint: data colour (places drawn on the base map)
+					paint: {
+						'circle-color': ['case', ['get', 'sel'], '#93c5fd', '#2563eb'],
+						'circle-radius': ['min', 14, ['+', 3, ['*', 1.5, ['sqrt', ['get', 'ends']]]]],
+						'circle-stroke-color': '#fff',
+						'circle-stroke-width': ['case', ['get', 'sel'], 2, 0]
+					}
+				});
+				m.on('click', 'pm-places', (e) => {
+					const i = e.features?.[0]?.properties?.i;
+					if (typeof i === 'number' && data) selKey = keyOf(data.places[i]);
+				});
+				m.on('mouseenter', 'pm-places', () => (m.getCanvas().style.cursor = 'pointer'));
+				m.on('mouseleave', 'pm-places', () => (m.getCanvas().style.cursor = ''));
+				labels = mountPlaceLabels(m);
+				styleReady = true;
 			});
-			// Usual cells not visited in the range: outline only.
-			m.addLayer({
-				id: 'pm-cells-out',
-				type: 'line',
-				source: 'pm-cells',
-				filter: ['!', ['get', 'visited']],
-				// theme-lint: data colour (places drawn on the base map)
-				paint: { 'line-color': '#3b82f6', 'line-width': 1 }
-			});
-			m.addLayer({
-				id: 'pm-new',
-				type: 'fill',
-				source: 'pm-new',
-				paint: { 'fill-color': NEW_FILL, 'fill-opacity': 1 }
-			});
-			m.addLayer({
-				id: 'pm-links',
-				type: 'line',
-				source: 'pm-links',
-				// theme-lint: data colour (places drawn on the base map)
-				paint: { 'line-color': '#3b82f6', 'line-width': ['get', 'w'] }
-			});
-			m.addLayer({
-				id: 'pm-places',
-				type: 'circle',
-				source: 'pm-places',
-				// theme-lint: data colour (places drawn on the base map)
-				paint: {
-					'circle-color': ['case', ['get', 'sel'], '#93c5fd', '#2563eb'],
-					'circle-radius': ['min', 14, ['+', 3, ['*', 1.5, ['sqrt', ['get', 'ends']]]]],
-					'circle-stroke-color': '#fff',
-					'circle-stroke-width': ['case', ['get', 'sel'], 2, 0]
-				}
-			});
-			m.on('click', 'pm-places', (e) => {
-				const i = e.features?.[0]?.properties?.i;
-				if (typeof i === 'number' && data) selKey = keyOf(data.places[i]);
-			});
-			m.on('mouseenter', 'pm-places', () => (m.getCanvas().style.cursor = 'pointer'));
-			m.on('mouseleave', 'pm-places', () => (m.getCanvas().style.cursor = ''));
-			labels = mountPlaceLabels(m);
-			styleReady = true;
-		});
+		};
+		void import('$lib/utils/mapInit').then(build, () => startReconnect(location.href));
 		return () => {
 			dead = true;
 			styleReady = false;
 			labels?.destroy();
 			labels = null;
-			m.remove();
+			made?.remove();
 			map = null;
 		};
 	});
@@ -191,7 +200,8 @@
 
 	// Cells and places follow the data; the camera only moves on a new load.
 	$effect(() => {
-		if (!map || !styleReady) return;
+		// styleReady first: the map is not state, so this order keeps the effect subscribed.
+		if (!styleReady || !map) return;
 		const d = data;
 		const cellFeatures: GeoJSON.Feature[] = [];
 		if (d?.cells) {
@@ -374,7 +384,16 @@
 			{#if data.newCells.length}<span><i style:background={NEW_FILL}></i>new ground</span>{/if}
 		</div>
 	{/if}
-	<div class="map" bind:this={mapEl}></div>
+	<div
+		class="map"
+		bind:this={mapEl}
+		use:loadOnVisible={{
+			load: () => (near = true),
+			// Not before the data: until then the page is short and the card looks near.
+			allowed: !near && status !== 'loading',
+			ahead: 1
+		}}
+	></div>
 	{#if place && data}
 		<div class="detail">
 			<div class="kv two">
