@@ -165,7 +165,7 @@ default). Nothing is computed at the door (`geom` is built by the pruner at the
 
 ### Despike (in the loader, in place)
 
-Three-pass (P0 accuracy / P1 kinematic / P2 dwell-excursion; no speed
+Three-pass (P0 accuracy / P1 jump / P2 dwell-excursion; no speed
 ceiling). Flags `is_spike = true`, keeps the row (audit/evidence); consumers read
 `WHERE is_spike = false`. The frontier never advances past an open excursion
 (needs the next fix), bounded by a 24 h defer.
