@@ -616,7 +616,8 @@
 		flex-direction: column;
 		align-items: center;
 		padding-top: 44px;
-		padding-bottom: 16px;
+		/* Clear of the map's credit, two lines on a narrow phone. */
+		padding-bottom: 28px;
 		background: linear-gradient(transparent, var(--km-glass) 40%);
 		text-align: center;
 	}

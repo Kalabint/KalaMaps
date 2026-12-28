@@ -4,7 +4,8 @@
  */
 import { speedColorKmh, turboColor } from '$lib/utils/colormap';
 import { calendarShade } from './calendar';
-import { MAP_CREDIT } from './basemap';
+import { FULL_CREDIT } from './basemap';
+import { DATA_CREDIT } from '$lib/publicConfig';
 import {
 	WEB_WIDTHS,
 	type Dot,
@@ -470,7 +471,13 @@ function backdrop(
 	ctx.restore();
 }
 
-/** Figures (from the `first` on), captions, the mark and the map's credit. */
+/** A sticker without a map carries its mark alone. */
+function creditOf(m: PictureModel, map: CanvasImageSource | null): string | null {
+	if (map) return FULL_CREDIT;
+	return m.format === 'sticker' ? null : DATA_CREDIT;
+}
+
+/** Figures (from the `first` on), captions, the mark and the credit. */
 function words(
 	ctx: CanvasRenderingContext2D,
 	m: PictureModel,
@@ -508,11 +515,15 @@ function words(
 		write(ctx, text, c.x, c.y, outline);
 	}
 	mark(ctx, m, ink, family, logo, outline);
-	if (map) {
+	const credit = creditOf(m, map);
+	if (credit) {
 		ctx.textAlign = m.credit.align;
 		ctx.fillStyle = ink.muted;
 		ctx.font = font(family, 500, m.credit.size);
-		ctx.fillText(MAP_CREDIT, m.credit.x, m.credit.y);
+		const wide = ctx.measureText(credit).width;
+		const room = m.credit.x - 16;
+		if (wide > room) ctx.font = font(family, 500, (m.credit.size * room) / wide);
+		ctx.fillText(credit, m.credit.x, m.credit.y);
 	}
 	ctx.restore();
 }

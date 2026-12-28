@@ -10,7 +10,8 @@
 	// Static on purpose: preloaded beside the page's code. An import() on mount lands
 	// while the figures are read and drawn, and holds them up.
 	import maplibregl from 'maplibre-gl';
-	import { MAP_CREDIT, quietMapStyle } from '$lib/picture/basemap';
+	import { FULL_CREDIT, quietMapStyle } from '$lib/picture/basemap';
+	import { DATA_CREDIT } from '$lib/publicConfig';
 	import { WEB_TOKENS } from '$lib/picture/draw';
 	import { LEVELS, cellFor, countWays, type Bounds, type Way } from '$lib/picture/reviewTrack';
 	import { cssColour, mapDark } from '$lib/theme';
@@ -133,7 +134,7 @@
 <div class="rm">
 	<div class="canvas" bind:this={el}></div>
 	{#if failed}<p>No map available.</p>{/if}
-	<span class="credit">{MAP_CREDIT}</span>
+	<span class="credit">{failed ? DATA_CREDIT : FULL_CREDIT}</span>
 </div>
 
 <style>
@@ -155,10 +156,14 @@
 	}
 	.credit {
 		position: absolute;
+		left: 6px;
 		right: 6px;
 		bottom: 3px;
-		z-index: 2;
+		/* Above the page's shade over the foot, which hid it. */
+		z-index: 3;
 		font-size: 9px;
+		line-height: 1.2;
+		text-align: right;
 		color: var(--km-text-muted);
 		pointer-events: none;
 	}
