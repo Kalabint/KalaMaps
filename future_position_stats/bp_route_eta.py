@@ -14,72 +14,57 @@ bp_route_eta = Blueprint("bp_route_eta", __name__)
 # cell a device stood still in reports its dwell. A ~15 m cell costs at most 10.8 s here.
 MIN_TRAVERSAL_KMH = 5.0
 
-# Reads the live device/server-blind km_h3_agg directly (no matviews). Exact-cell reads
-# at res12 — each cell is at most 24×12=288 rows, so the GROUP BYs are cheap.
-# Time-weighted: mean km/h = ss/t. t3 derives m2 across the hour×dir rows for the cell using
-# the parallel-variance combine (SUM(m2) + SUM(ss²/t) − SUM(ss)²/SUM(t)).
+# Longest stretch of a route priced by one cell, metres: about the radius of a res-12 cell, so
+# that each cell a segment crosses is read. A router's vertices sit at bends and junctions, and
+# one vertex's cell often holds the standing there, not the road that follows.
+SAMPLE_M = 10.0
+
+# Reads the live device/server-blind km_h3_agg directly (no matviews): one primary-key probe per
+# route cell, at most 24×12=288 rows, the three tiers summed from it (this hour and these
+# directions, these directions, all). A join of the cell list to the table, once per tier, is
+# planned as a scan of the whole table on a route of thousands of cells.
+# Time-weighted: mean km/h = ss/t. m2 of tier 3 is derived across the hour×dir rows of the cell
+# with the parallel-variance combine (SUM(m2) + SUM(ss²/t) − SUM(ss)²/SUM(t)).
 SQL_ROUTE_ETA = """
 WITH
   route_cells(cell, dbin_a, dbin_b, dist_m) AS (VALUES {values}),
-  hour_now AS (SELECT EXTRACT(hour FROM NOW())::smallint AS h),
-  t1 AS (
-    SELECT rc.cell,
-           SUM(s.n)::bigint AS n,
-           SUM(s.sum_speed) AS ss,
-           SUM(s.t)         AS t
-    FROM   route_cells rc
-    JOIN   km_h3_agg s
-               ON  s.h3_index       = rc.cell
-               AND s.direction_bin IN (rc.dbin_a, rc.dbin_b)
-               AND s.hour_of_day    = (SELECT h FROM hour_now)
-    GROUP  BY rc.cell
-    HAVING SUM(s.n) >= {n_floor}
-  ),
-  t2 AS (
-    SELECT rc.cell,
-           SUM(s.n)::bigint AS n,
-           SUM(s.sum_speed) AS ss,
-           SUM(s.t)         AS t
-    FROM   route_cells rc
-    JOIN   km_h3_agg s
-               ON  s.h3_index       = rc.cell
-               AND s.direction_bin IN (rc.dbin_a, rc.dbin_b)
-    GROUP  BY rc.cell
-    HAVING SUM(s.n) >= {n_floor}
-  ),
-  t3 AS (
-    SELECT rc.cell,
-           SUM(s.n)::bigint AS n,
-           SUM(s.sum_speed) AS ss,
-           SUM(s.t)         AS t,
-           SUM(s.m2) + SUM(s.sum_speed * s.sum_speed / NULLIF(s.t, 0))
-             - POWER(SUM(s.sum_speed), 2) / NULLIF(SUM(s.t), 0) AS m2
-    FROM   route_cells rc
-    JOIN   km_h3_agg s ON s.h3_index = rc.cell
-    GROUP  BY rc.cell
-    HAVING SUM(s.n) >= {n_floor}
-  )
+  hour_now AS (SELECT EXTRACT(hour FROM NOW())::smallint AS h)
 SELECT
   rc.cell,
   rc.dist_m,
   CASE
-    WHEN t1.t IS NOT NULL THEN t1.ss / NULLIF(t1.t, 0)
-    WHEN t2.t IS NOT NULL THEN t2.ss / NULLIF(t2.t, 0)
-    WHEN t3.t IS NOT NULL THEN t3.ss / NULLIF(t3.t, 0)
-    ELSE NULL
+    WHEN a.n1 >= {n_floor} THEN a.ss1 / NULLIF(a.t1, 0)
+    WHEN a.n2 >= {n_floor} THEN a.ss2 / NULLIF(a.t2, 0)
+    WHEN a.n3 >= {n_floor} THEN a.ss3 / NULLIF(a.t3, 0)
   END AS speed_kmh,
   CASE
-    WHEN t1.n IS NOT NULL THEN 1
-    WHEN t2.n IS NOT NULL THEN 2
-    WHEN t3.n IS NOT NULL THEN 3
-    ELSE NULL
+    WHEN a.n1 >= {n_floor} THEN 1
+    WHEN a.n2 >= {n_floor} THEN 2
+    WHEN a.n3 >= {n_floor} THEN 3
   END AS tier,
-  t3.m2 AS m2,
-  t3.t  AS t_all
-FROM   route_cells rc
-LEFT   JOIN t1 ON t1.cell = rc.cell
-LEFT   JOIN t2 ON t2.cell = rc.cell
-LEFT   JOIN t3 ON t3.cell = rc.cell
+  CASE WHEN a.n3 >= {n_floor} THEN a.m2 END AS m2,
+  CASE WHEN a.n3 >= {n_floor} THEN a.t3 END AS t_all
+FROM route_cells rc
+CROSS JOIN LATERAL (
+  SELECT SUM(n) FILTER (WHERE mine AND now) AS n1,
+         SUM(sum_speed) FILTER (WHERE mine AND now) AS ss1,
+         SUM(t) FILTER (WHERE mine AND now) AS t1,
+         SUM(n) FILTER (WHERE mine) AS n2,
+         SUM(sum_speed) FILTER (WHERE mine) AS ss2,
+         SUM(t) FILTER (WHERE mine) AS t2,
+         SUM(n) AS n3,
+         SUM(sum_speed) AS ss3,
+         SUM(t) AS t3,
+         SUM(m2) + SUM(sum_speed * sum_speed / NULLIF(t, 0))
+           - POWER(SUM(sum_speed), 2) / NULLIF(SUM(t), 0) AS m2
+  FROM (
+    SELECT s.n, s.sum_speed, s.t, s.m2,
+           s.direction_bin IN (rc.dbin_a, rc.dbin_b) AS mine,
+           s.hour_of_day = (SELECT h FROM hour_now) AS now
+    FROM   km_h3_agg s
+    WHERE  s.h3_index = rc.cell
+  ) rows
+) a
 """
 
 
@@ -100,21 +85,24 @@ def route_eta():
         pass
 
     segments = []
-    seg_cell_full: list[int | None] = []
-    seg_dist_full: list[float] = []
+    # per route segment: its pieces as (cell, metres)
+    seg_pieces: list[list[tuple[int, float]]] = []
 
     for i in range(len(coords) - 1):
         lon1, lat1 = coords[i]
         lon2, lat2 = coords[i + 1]
         d = h3_utils.haversine_m(lon1, lat1, lon2, lat2)
-        seg_dist_full.append(d)
-        if d < 0.1:
-            seg_cell_full.append(None)
-            continue
-        b = h3_utils.bearing(lat1, lon1, lat2, lon2)
-        cell_int = int(h3.latlng_to_cell(lat1, lon1, H3_RES), 16)
-        seg_cell_full.append(cell_int)
-        segments.append((cell_int, b, d))
+        pieces = []
+        if d >= 0.1:
+            bearing = h3_utils.bearing(lat1, lon1, lat2, lon2)
+            n = math.ceil(d / SAMPLE_M)
+            for k in range(n):
+                u = (k + 0.5) / n
+                lat, lon = lat1 + (lat2 - lat1) * u, lon1 + (lon2 - lon1) * u
+                cell_int = int(h3.latlng_to_cell(lat, lon, H3_RES), 16)
+                pieces.append((cell_int, d / n))
+                segments.append((cell_int, bearing, d / n))
+        seg_pieces.append(pieces)
 
     if not segments:
         return jsonify({"error": "Route too short"}), 400
@@ -257,14 +245,10 @@ def route_eta():
 
     fallback_speed = max(fallback_kmh or p50_speed or 0.0, MIN_TRAVERSAL_KMH)
     eta_profile = [0.0] * len(coords)
-    for i in range(len(seg_dist_full) - 1, -1, -1):
-        d = seg_dist_full[i]
-        c = seg_cell_full[i]
-        s = cell_speed_map.get(c, fallback_speed) if c is not None else fallback_speed
-        if s > 0 and d > 0:
-            eta_profile[i] = eta_profile[i + 1] + d / (s / 3.6)
-        else:
-            eta_profile[i] = eta_profile[i + 1]
+    for i in range(len(seg_pieces) - 1, -1, -1):
+        eta_profile[i] = eta_profile[i + 1] + sum(
+            d / (cell_speed_map.get(c, fallback_speed) / 3.6) for c, d in seg_pieces[i]
+        )
 
     return jsonify(
         {
