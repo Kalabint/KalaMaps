@@ -3,6 +3,7 @@
  * server's drive segmentation (pulse.ts, behind /api/drives) and the client's
  * live drive state (liveDelta.ts).
  */
+import { haversineM } from '$lib/utils/flybyCorridor';
 
 /** A silence this long ends a trip. */
 export const TRIP_GAP_S = 15 * 60;
@@ -34,3 +35,24 @@ export const MIN_TRIP_EXTENT_M = 200;
  * card says since when it is parked (parked.ts).
  */
 export const STOP_S = 300;
+
+/**
+ * Whether the drive the fixes end in still goes on at `now`, by the two rules
+ * above: not silent for a trip's gap, and farther than MIN_TRIP_EXTENT_M from
+ * the last fix at some time within STOP_S of it. A track shorter than that
+ * counts as going on.
+ */
+export function driveGoesOn(
+	fixes: readonly { ts: number; lat: number; lng: number }[],
+	now: number
+): boolean {
+	const last = fixes[fixes.length - 1];
+	if (!last || !droveOn((now - last.ts) / 1000)) return false;
+	for (let i = fixes.length - 2; i >= 0; i--) {
+		const p = fixes[i];
+		// The first fix this far back still counts: the way from it may lie within STOP_S.
+		if (haversineM(p.lng, p.lat, last.lng, last.lat) > MIN_TRIP_EXTENT_M) return true;
+		if (last.ts - p.ts >= STOP_S * 1000) return false;
+	}
+	return true;
+}

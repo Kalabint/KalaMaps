@@ -45,8 +45,9 @@ export interface ChevronLayerProps {
 	base?: readonly TrackPoint[];
 	/** Playback: the fix the playhead has reached; what lies ahead is fainter. Null: all alike. */
 	behind?: number | null;
-	/** Marks at the start and the end; off for a line still being driven. */
-	ends?: boolean;
+	/** Marks at the start and the end; off for a line still being driven, 'start' for
+	 *  one that has its start and no end yet. */
+	ends?: boolean | 'start';
 }
 
 // A type, not an interface: deck's layer state is an indexed record.
@@ -123,7 +124,7 @@ export class TrackChevronLayer extends CompositeLayer<ChevronLayerProps> {
 			...(this.props.ends
 				? [
 						new IconLayer<State['ends'][number]>(this.getSubLayerProps({ id: 'ends' }), {
-							data: ends,
+							data: this.props.ends === 'start' ? ends.slice(0, 1) : ends,
 							getPosition: (d) => d.position as [number, number],
 							getIcon: (d) => (d.end ? END : START),
 							getSize: END_PX

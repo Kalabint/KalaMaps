@@ -10,9 +10,9 @@ export const KNOWN_KINDS: Record<string, { service: string }> = {
 	// wipes km_pruned (selected devices or all) and re-prunes — manual only
 	'pruner.rebuild': { service: 'pruner' },
 	// wipes ALL derived h3 state (agg tables + h3 cursors, one tx); the ingestor's live
-	// loop then re-ingests from km_pruned. Auto-queued by the ingestor's devscan
-	// reconcile whenever a device leaves the h3 set (the device-blind agg cannot
-	// subtract a device's contribution); also creatable manually for a full rebuild.
+	// loop then re-ingests from km_pruned. Created by hand only: a device that
+	// leaves the h3 set is worked off by the ingestor's cell queue instead
+	// (reconcile_dropped).
 	'fuposta.rebuild': { service: 'fuposta' }
 };
 

@@ -15,6 +15,8 @@
 // No map, no stores: consumers hand in a `fetchWindow` (their endpoint) and an
 // `onData` sink; every emission is a fresh array (safe for Svelte reactivity).
 
+import { viewChordGate } from './pathClick';
+
 export interface TrackPoint {
 	ts: number; // epoch ms
 	lat: number;
@@ -457,6 +459,26 @@ export class LodTrackLoader {
 		// tier server-side, and a fixed zoom keeps the request deterministic.
 		const z = bracket < lc.length ? lc[bracket].minZoom : 24;
 		this.fetchViewport(inflated, bracket, z);
+	}
+
+	/**
+	 * After a camera settle: ask for the finer points of what the map shows and
+	 * return the chord gate for it (`gate` itself while it still fits).
+	 */
+	refineView(
+		bounds: { getWest(): number; getSouth(): number; getEast(): number; getNorth(): number },
+		zoom: number,
+		gate: number
+	): number {
+		if (!this.hasOverview) return gate;
+		const view = {
+			west: bounds.getWest(),
+			south: bounds.getSouth(),
+			east: bounds.getEast(),
+			north: bounds.getNorth()
+		};
+		this.requestVisible(view, zoom);
+		return viewChordGate(gate, view);
 	}
 
 	/** Fetch a bbox patch. Latest settle wins (aborts the prior viewport fetch);

@@ -65,12 +65,13 @@ export async function GET(event: RequestEvent) {
 
 	if (isNaN(z) || isNaN(x) || isNaN(y)) throw error(400, 'Invalid tile coordinates');
 
-	const timeBinParam = url.searchParams.get('time_bin');
-	const timeBin = timeBinParam !== null ? parseInt(timeBinParam) : currentHourOfWeek();
-
 	const collapseParam = url.searchParams.get('collapse');
 	let collapse: 'none' | 'day' | 'all' =
 		collapseParam === 'day' ? 'day' : collapseParam === 'all' ? 'all' : 'none';
+
+	const timeBinParam = url.searchParams.get('time_bin');
+	const nowBin = collapse === 'day' ? currentHourOfWeek() % 24 : currentHourOfWeek();
+	const timeBin = timeBinParam !== null ? parseInt(timeBinParam) : nowBin;
 
 	const resolutionParam = url.searchParams.get('resolution');
 	const resolution =

@@ -29,10 +29,11 @@
 		buildTrackSegments,
 		chordGated,
 		trackSegment,
-		nearestEndpointIndex,
+		clickedFixTs,
 		type TrackSegment
 	} from '$lib/utils/follow/pathClick';
 	import { chevronConfig } from '$lib/utils/chevronLayer';
+	import { segmentProps } from '$lib/utils/trackLine';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { linkedTrip, urlSlice } from '$lib/utils/urlState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
@@ -785,17 +786,12 @@
 
 	// isPast read live from currentIndex here (not baked into the segment), re-run
 	// by the getColor updateTrigger without a rebuild. Ahead dims only once engaged.
-	const routeProps = {
-		getPath: (d: TrackSegment) => d.path,
-		getColor: (d: TrackSegment) => {
-			return speedColorKmh(d.speed, !engaged || d.idx < currentIndex ? 180 : 50);
-		},
-		getWidth: 3,
-		widthMinPixels: 2,
-		widthMaxPixels: 24,
-		capRounded: true,
-		jointRounded: true
-	};
+	const routeProps = segmentProps(
+		(d) => speedColorKmh(d.speed, !engaged || d.idx < currentIndex ? 180 : 50),
+		3,
+		2,
+		24
+	);
 
 	// The dark map's edge under the route: which of it is still ahead (trackLine.ts).
 	// Read on each recolouring (the layers' updateTriggers).
@@ -830,13 +826,7 @@
 							// By idx, not a plain slice: the chord gate drops segments, so array
 							// position no longer equals the fix index trailStart/currentIndex are in.
 							data: pathSegments.filter((s) => s.idx >= trailStart && s.idx < currentIndex),
-							getPath: (d: TrackSegment) => d.path,
-							getColor: (d: TrackSegment) => speedColorKmh(d.speed),
-							getWidth: 5,
-							widthMinPixels: 3,
-							widthMaxPixels: 36,
-							capRounded: true,
-							jointRounded: true
+							...segmentProps((d) => speedColorKmh(d.speed), 5, 3, 36)
 						},
 						updateTriggers: { getColor: [currentIndex], data: [currentIndex] }
 					},
@@ -924,21 +914,7 @@
 	// points all sit outside a tight zoom still refine.
 	const refineScheduler = createBurstDebounce(refineVisible);
 	function refineVisible(): void {
-		if (!map || !loader.hasOverview) return;
-		const b = map.getBounds();
-		// Chord gate threshold: 2× the viewport diagonal. Only reassigned when it
-		// changes by >15% (a zoom, not a pan) — a pan reassigning the same value still
-		// invalidates `$: pathSegments` and re-tessellates the WHOLE PathLayer (the
-		// A lag trace: 44 of 45 full rebuilds were pan-settles reassigning an
-		// unchanged threshold over the whole-track segment set).
-		const diag = 2 * Math.hypot(b.getEast() - b.getWest(), b.getNorth() - b.getSouth());
-		if (!Number.isFinite(maxSegLenDeg) || Math.abs(diag - maxSegLenDeg) > maxSegLenDeg * 0.15) {
-			maxSegLenDeg = diag;
-		}
-		loader.requestVisible(
-			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
-			mapZoom()
-		);
+		if (map) maxSegLenDeg = loader.refineView(map.getBounds(), mapZoom(), maxSegLenDeg);
 	}
 
 	// Quiesce the map BEFORE SvelteKit tears it down on client-side navigation. While
@@ -958,14 +934,10 @@
 	});
 
 	function onPathClick(e: CustomEvent) {
-		const { feature, coordinate, layer } = e.detail;
-		if (layer?.id !== `full-route-${tripN}` && layer?.id !== `trail-${tripN}`) return;
-		if (feature?.idx === undefined || !coordinate) return;
-
-		const targetIdx = nearestEndpointIndex(positions, feature.idx as number, coordinate);
-		if (targetIdx === null) return;
+		const ts = clickedFixTs(positions, e.detail, [`full-route-${tripN}`, `trail-${tripN}`]);
+		if (ts === null) return;
 		engaged = true;
-		playheadTs = positions[targetIdx].ts;
+		playheadTs = ts;
 		snapToTimestamp(playheadTs);
 		// Load fine detail around the clicked spot when it falls outside the loaded
 		// window — the same idiom the timeline slider uses.

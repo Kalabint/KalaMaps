@@ -27,14 +27,12 @@
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import { onceBoth } from '$lib/utils/follow/onceBoth';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
-	import {
-		buildTrackSegments,
-		nearestEndpointIndex,
-		nearestTsIndex
-	} from '$lib/utils/follow/pathClick';
+	import { buildTrackSegments, clickedFixTs, nearestTsIndex } from '$lib/utils/follow/pathClick';
 	import { chevronConfig } from '$lib/utils/chevronLayer';
+	import { segmentProps } from '$lib/utils/trackLine';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
+	import { driveGoesOn } from '$lib/shared/trips';
 	import { shareTime } from '$lib/share/labels';
 	import type { PageData } from './$types';
 
@@ -186,6 +184,8 @@
 	const ageMs = $derived(latest ? Math.max(0, now - latest.ts) : null);
 	const isLive = $derived(ageMs !== null && ageMs < LIVE_AGE_MS);
 	const recentlyActive = $derived(ageMs !== null && ageMs < FOLLOW_ON_LOAD_AGE_MS);
+	// A boolean of its own: the layers are rebuilt when it turns, not with every tick of `now`.
+	const underWay = $derived(data.live && driveGoesOn(positions, now));
 	const ageLabel = $derived(ageMs === null ? '' : isLive ? 'live' : formatAge(ageMs));
 
 	// Trip summary over the stable base — a mid-track viewport patch must not re-run
@@ -241,15 +241,8 @@
 	/** Click a route segment → move the playhead to its nearest endpoint (the
 	 *  map-side twin of tapping the graph). Shared resolver with /trip-replay. */
 	function onPathClick(e: CustomEvent): void {
-		const { feature, coordinate, layer } = e.detail as {
-			feature?: { idx?: number };
-			coordinate?: number[];
-			layer?: { id?: string };
-		};
-		if (layer?.id !== 'track' || feature?.idx === undefined || !coordinate) return;
-		const targetIdx = nearestEndpointIndex(positions, feature.idx, coordinate);
-		if (targetIdx === null) return;
-		const targetTs = positions[targetIdx].ts;
+		const targetTs = clickedFixTs(positions, e.detail, ['track']);
+		if (targetTs === null) return;
 		scrubTs = targetTs;
 		ensureDetail(targetTs);
 		// Mid-playback: continue from the clicked spot, like a timeline drop.
@@ -268,16 +261,13 @@
 						pickable: true, // click-to-scrub (onPathClick); overlay widens the pick radius
 						props: {
 							data: pathSegments,
-							getPath: (d: { path: number[][] }) => d.path,
-							getColor: (d: { speed: number }) => {
-								// Without speed the line is one colour: the other would tell it.
-								return data.speed ? speedColorKmh(d.speed, 220) : [10, 132, 255, 220];
-							},
-							getWidth: 4,
-							widthMinPixels: 3,
-							widthMaxPixels: 28,
-							capRounded: true,
-							jointRounded: true
+							// Without speed the line is one colour: the other would tell it.
+							...segmentProps(
+								(d) => (data.speed ? speedColorKmh(d.speed, 220) : [10, 132, 255, 220]),
+								4,
+								3,
+								28
+							)
 						},
 						updateTriggers: { getColor: [positions.length] }
 					},
@@ -321,7 +311,8 @@
 					chevronConfig('track-chevrons', {
 						data: pathSegments,
 						positions,
-						base: basePositions
+						base: basePositions,
+						ends: underWay ? 'start' : true
 					}),
 					...(selectedPos
 						? [
@@ -924,20 +915,7 @@
 	const refineScheduler = createBurstDebounce(refineVisible);
 
 	function refineVisible(): void {
-		if (!map || !loader.hasOverview) return;
-		const b = map.getBounds();
-		// Chord gate threshold: 2× the viewport diagonal. Only reassigned when it
-		// changes by >15% (a zoom, not a pan) — otherwise every settle re-tessellates
-		// the whole PathLayer. ($state dedupes bit-equal E/W pans; the guard also
-		// covers the small N/S-pan drift from mercator latitude scaling.)
-		const diag = 2 * Math.hypot(b.getEast() - b.getWest(), b.getNorth() - b.getSouth());
-		if (!Number.isFinite(maxSegLenDeg) || Math.abs(diag - maxSegLenDeg) > maxSegLenDeg * 0.15) {
-			maxSegLenDeg = diag;
-		}
-		loader.requestVisible(
-			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
-			mapZoom()
-		);
+		if (map) maxSegLenDeg = loader.refineView(map.getBounds(), mapZoom(), maxSegLenDeg);
 	}
 
 	// ── The link's end ──────────────────────────────────────────────────────────
