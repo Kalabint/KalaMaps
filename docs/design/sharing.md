@@ -5,7 +5,7 @@ parent: Design
 
 # Sharing a position
 
-A share link shows one device over one window to whoever holds it. It is made with the Share button (device card; on a drive the Link tab of the sheet, see [Drive picture](drive-picture.html)), on Settings → Share links (administrators), or by a phone through Traccar (`/api/share-tokens`).
+A share link shows one device over one window to whoever holds it. It is made with the Share button (device card; on a drive the Link tab of the sheet, see [Drive picture](drive-picture.html)), on Settings → Share links (administrators; everyone else sees and ends their own links there), or by a phone through Traccar (`/api/share-tokens`).
 
 ## Who is answered what
 

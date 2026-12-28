@@ -130,6 +130,6 @@ Truth: trackers and simulated people whose ignition is hidden from the statement
 - **Within what the positions allow** and left alone: on the two cars whose odometer is read on every drive the sum of all drives is 0.8 % and 0.0 % under it. A short drive's error is some 20 m.
 - **Days and months** of simulated drives err by +0.2 and +0.1 % in the median; the real ones keep the bus speed's lean, so they add up.
 - **Top speed** against the bus: median -3 to +2 km/h per car, 95th percentile 0 to +5.
-- **Moving time**  Gaps of 2 s or less are taken whole. Drive card, per car, error against the bus, 9 in 10 drives within: 17.6, 15.5, 4.8, 8.1, 8.1 % before; 4.1, 7.7, 4.6, 3.0, 8.1 % with it. Simulated, against 1 Hz speeds: about 1 % both ways.
+- **Moving time** takes of the gap before a moving fix at most twice the time its chord needs at the fix's speed (`movingGap`); gaps of 2 s or less are taken whole. Drive card, per car, error against the bus, 9 in 10 drives within: 17.6, 15.5, 4.8, 8.1, 8.1 % before; 4.1, 7.7, 4.6, 3.0, 8.1 % with it. Simulated, against 1 Hz speeds: about 1 % both ways.
 - **A window's own chords are not the drive's.** With ignition off no longer setting a moving row aside, the busiest flickering tracker's drives with window and list over 100 m apart went from 35 to 3 of 320, with the same drives and km.
 
