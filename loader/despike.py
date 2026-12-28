@@ -1,76 +1,62 @@
 """
 Despike pre-pass — upstream data cleaning, decoupled from decimation.
 
-Corpus-validated (stationary excursions >150 m 263 -> 0, the spike window 0
-kept, moving tracks untouched). Input: any point with .id / .t / .lon / .lat /
-.speed (km/h) / .acc (m) — the service passes pruner_core.Point. Service
-addition here: DespikeResult.unresolved_t0 (commit-cursor deferral).
-
-Three passes, cheap to expensive, each on the survivors of the previous.
+Input: any point with .id / .t / .lon / .lat / .speed (km/h) / .acc (m).
 Delete-only: a fix is kept verbatim or dropped; nothing is ever moved or
-synthesized (MUST 4). Deterministic, single forward scan.
+synthesized. Deterministic, single forward scan, no speed ceiling: planes and
+trains are real.
 
-  P0  accuracy ceiling   — ONE-SIDED: a fix CLAIMING > acc_ceiling_m is unusable
-      at any LOD and is dropped; a low/absent value proves nothing (the 34 km
-      spike claimed 11.7 m — accuracy must never be a keep-reason). Catches the
-      device-fooled LBS chains whose Doppler agrees with the false motion
-      (a diagonal chain: acc 130-140 m, plausible speeds).
+One measure runs through all of it: does the device's own speed (Doppler, it
+knows nothing of the position) account for the way between two fixes? A JUMP is
+a step that outruns the faster of its two ends by more than jump_kmh.
 
-  P1  kinematic          — implied-vs-device disagreement: min implied speed
-      over BOTH edges (so a teleport doesn't flag its innocent neighbours)
-      > kin_implied_min AND device < kin_device_max AND ratio > kin_ratio.
-      Catches the device~0 teleports (incl. post-gap ones — NO dt restriction,
-      the 34 km spike sits at dt=138 s). M4: legit ratio maxes at 8.54x.
+  P0  accuracy ceiling   — ONE-SIDED: a fix CLAIMING > acc_ceiling_m is dropped;
+      a low or absent value proves nothing (a 34 km spike claimed 11.7 m).
+      Exception: a moving fix whose step from or to a neighbour is what its own
+      speed says. Some phones claim 150-350 m on every fix of a train ride they
+      track to a few per cent. A chain of a mast's places can agree with its
+      speed too, but it leads back to the stay: P2 drops it there.
 
-  P2  dwell-excursion machine — the load-bearing prong. While the recent
-      window is a settled dwell (span >= anchor_span_sec, robust scatter <=
-      anchor_scatter_m), points beyond bar = bar_k * max(scatter, floor) from
-      the FROZEN centre (the excursion must not drag the
-      reference) open an excursion buffer. Resolution is EVENT-DRIVEN:
-        - RETURN  — next fix back inside the bar (wall-clock gaps don't
-          matter: S6's return arrives after a 55-min phone-off gap; S5 shows
-          50-110 min gaps are normal). The bracketed excursion is judged:
-            drift — median device speed < jitter_gate (S2 streaks, S1 slow
-                    drift; device~0 wander out-and-back at any magnitude)
-            ramp  — speed > ramp_kmh within ramp_sec of leaving a CONFIRMED
-                    dwell (S6: 0->192 km/h in 10 s; S1 fooled burst at 100 kn;
-                    no ground vehicle departs a parking spot like that, and a
-                    plane is already fast at cruise and never brackets back
-                    to one staypoint)
-            edge  — peak displacement RATE from the dwell: max over the
-                    excursion of dist(frozen centre, q)/(q.t - t0)
-                    > edge_kmh, t0 = the last accepted fix inside the bar.
-                    A dwell is only recognised after anchor_span_sec, so
-                    after a short stop the car is often well out by then;
-                    the fixes it sent in between stay accepted and count as
-                    the excursion's lead (ramp, edge and snap read
-                    them). Subsumes the classic teleport (34 km in 138 s =
-                    896 km/h) and still fires when another pass has thinned
-                    the buffer (S6 after P0: 3.5 km reached ~75 s after
-                    leaving = 168 km/h from standstill). Long gaps
-                    self-protect: big dt -> low rate. 147 km/h is the
-                    measured real-travel max; the threshold sits above it.
-          No rule fired -> legit short out-and-back (the S2 side lobe), kept.
-        - REAL MOVE — excursion outlasts real_move_sec observed: a genuine
-          departure (any trip, a plane after takeoff); everything kept,
-          machine unanchors and re-settles wherever the device lands.
-        - END OF DATA — conservative keep, reported as `unresolved` (service
-          integration: the commit cursor must not advance past an open
-          excursion — defer the tail to the next run instead).
+  P1  jump               — a fix entered and left by a jump that ends up near
+      where it began: aside and back. So does a run of still fixes on one spot
+      (a cached place sent again). Progress along the way is no jump, however
+      fast: devices report 0 km/h on network fixes of a ride.
 
-      NO speed ceiling anywhere — planes are legit (S4-family constraint).
-      Spikes never enter the window, so they cannot poison the reference
-      (the GP-despiking literature's core lesson, done with median/MAD).
+  P2  dwell-excursion machine. While the recent window is a settled dwell (span
+      >= anchor_span_sec, robust scatter <= anchor_scatter_m), a fix beyond
+      bar = bar_k * max(scatter, floor) from the centre opens an excursion. The
+      centre stays FROZEN: the excursion must not drag its own reference.
+        - RETURN, the next fix inside the bar, however late. Dropped as
+            drift — slow (median speed < jitter_gate), unless the way was
+                    travelled (carried by the device's speed, no jump) and
+                    either driven (a tenth of it above ride_kmh: a car that
+                    parks out there has a median of 0) or as long as a walk to
+                    a shop (trip_sec; fake trips measured stay below)
+            edge  — got further from the dwell than edge_kmh allows
+            hop   — crossed the bar by a jump, out or back
+            snap  — the way back is missing: path about as long as the reach,
+                    with an unseen stretch in it
+        - MOVE, still out after real_move_sec: kept, the machine settles
+          wherever the device ends up. A slow one is a move if it ended further
+          out than drift gets (a short drive and the parking after it) and not
+          by a teleport; back near the dwell it is judged as drift.
+        - END OF DATA: kept, reported as `unresolved`. The commit cursor must
+          not advance past an open excursion (DespikeResult.unresolved_t0).
 
-Corpus mapping: S1 teleports -> P1/edge; S1 fooled burst -> ramp; S1 slow
-drift -> drift; S2 streaks -> drift, side lobe -> no-rule keep; S3 circuit ->
-inside bar, untouched; S6 -> ramp (Doppler agrees, return after gap); planes
--> real-move keep.
+      Time and speed out count from the last fix inside the bar, or from the
+      first of a run on the very same coordinates: a tracker without satellites
+      repeats its last place, and a tunnel is no teleport. A dwell is only
+      recognised after anchor_span_sec, so after a short stop the car is often
+      well out by then; the fixes sent in between stay accepted and count as the
+      excursion's lead.
+
+The rules and what they were measured on: docs/design/contracts.md.
 """
 
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right, insort
 from collections import Counter, deque
 from dataclasses import dataclass
 from statistics import median
@@ -97,53 +83,46 @@ def _m(lat1, lon1, lat2, lon2):
     return _R * 2 * math.asin(math.sqrt(x))
 
 
+def _d(a, b):
+    return _m(a.lat, a.lon, b.lat, b.lon)
+
+
 @dataclass
 class DespikeConfig:
     acc_ceiling_m: float = 100.0
-    kin_implied_min_kmh: float = 50.0
-    kin_device_max_kmh: float = 5.0
-    kin_ratio: float = 10.0
+    acc_match: float = 0.5  # over the ceiling a step may differ from the own speed by this share
+    jump_kmh: float = 50.0  # a step this much faster than the device's own speed is a jump
+    still_kmh: float = 5.0  # fixes of a run on one spot are slower than this
+    run_max_sec: float = 60.0  # longer on one spot is a stay
     window_sec: float = 900.0  # trailing window for the robust dwell reference
-    max_window_points: int = 1000  # ...also hard-cap the window by COUNT. The window
-    # is bounded by fixtime (900 s), but a malfunctioning
-    # device re-transmits the same buffered fixes
-    # thousands of times (same fixtime, distinct id): a
-    # device has a 37,259-row window over just 179 distinct
-    # fixtimes (re-sent over 5 days of servertime). They
-    # all fall in one fixtime-window, so anchor()'s
-    # per-point medians go O(N*W) and wedge the loader at
-    # 101% CPU. 1000 exceeds the corpus max 900 s window
-    # (683, so the cap never triggers there -> verdicts
-    # unchanged); on clean data 1000 fixes still span
-    # >=300 s (the anchor_span gate) up to 3.3 Hz, past
-    # real density (p99 = 1 Hz). A duplicate storm is
-    # stationary, so capping keeps the dwell and drops
-    # no spike.
+    max_window_points: int = 1000  # ...also capped by COUNT: a malfunctioning device
+    # re-sends the same buffered fixes thousands of times (37,259 rows on 179
+    # fixtimes measured). Clean data stays below it (683 in 900 s measured), and
+    # 1000 fixes still span anchor_span_sec at up to 3.3 Hz.
     anchor_span_sec: float = 300.0  # window must cover this long to count as a dwell
     anchor_scatter_m: float = 100.0  # ...and have robust scatter below this
     scatter_floor_m: float = 16.0
     bar_k: float = 4.0  # excursion bar = bar_k * max(scatter, floor)
-    jitter_gate_kmh: float = 2.778  # returning excursion, median device speed below = drift
-    ramp_kmh: float = 150.0  # this fast within ramp_sec of leaving a dwell = fooled
-    ramp_sec: float = 30.0
+    jitter_gate_kmh: float = 2.778  # an excursion with a median speed below is slow
+    ride_kmh: float = 20.0  # faster than on foot
+    trip_sec: float = 600.0  # fake slow trips measured: up to 563 s; real walks from 626 s
+    carried_share: float = 0.25  # the own speed accounts for at least this much of the way.
+    # Not half: a walk between network fixes at 0 km/h reaches a third
+    drift_reach_m: float = 400.0  # a drift the own speed knows nothing of stays within
     edge_kmh: float = 150.0  # departure-edge implied speed above = teleport
     real_move_sec: float = 900.0  # excursion observed this long = genuine departure
-    # (longest fooled excursion = 248 s; the cap
-    # must comfortably exceed it or storms escape as
-    # "moves" and the post-move re-anchor window is blind)
-    snap_path_frac: float = 1.3  # returning excursion with path < frac * disp has no
-    # return leg in the data — it teleported back (a real
-    # return DRIVES back: a return path = 1.75x disp).
-    # Applied only when disp > 2 * bar.
+    # (longest fooled excursion = 248 s; the cap must comfortably exceed it or
+    # storms escape as "moves" and the post-move re-anchor window is blind)
+    snap_path_frac: float = 1.3  # a real way back is driven: path 1.75 x reach measured
 
 
 @dataclass
 class DespikeResult:
     kept: list
-    rejects: list  # (DPoint, reason) — reasons: acc kin drift ramp edge
+    rejects: list  # (DPoint, reason) — reasons: acc jump drift edge hop snap
     unresolved: int
-    exc_log: list  # per resolved excursion: dict(verdict, n, t0, t1,
-    #   max_disp_m, path_m, med_kmh) — verdict "keep"/reason
+    exc_log: list  # per excursion: dict(verdict, n, t0, t1, max_disp_m, path_m,
+    #   med_kmh) — verdict "keep"/"move"/"unresolved"/reason
 
     @property
     def n_in(self) -> int:
@@ -162,216 +141,277 @@ class DespikeResult:
         return None
 
 
-def _kinematic_flags(pts, cfg):
+def _dt(a, b):
+    return max(b.t - a.t, 1.0)
+
+
+def _kmh(d, a, b):
+    return d / _dt(a, b) * 3.6
+
+
+def _excess(d, a, b):
+    """How much faster than the device's own speed it covered the d metres from a to b."""
+    return _kmh(d, a, b) - max(a.speed, b.speed)
+
+
+def _poor_flags(pts, cfg):
+    """P0: ids over the accuracy ceiling that no step to a neighbour bears out."""
+    bad = set()
+    for i, p in enumerate(pts):
+        if not p.acc or p.acc <= cfg.acc_ceiling_m:
+            continue
+        steps = [(pts[i - 1], p)] if i else []
+        if i + 1 < len(pts):
+            steps.append((p, pts[i + 1]))
+        moving = p.speed > cfg.jitter_gate_kmh
+        if not moving or all(
+            abs(_kmh(_d(a, b), a, b) - p.speed) > cfg.acc_match * p.speed for a, b in steps
+        ):
+            bad.add(p.id)
+    return bad
+
+
+def _jump_flags(pts, cfg):
+    """P1: ids of fixes, or runs of still fixes on one spot, that lie aside of the way."""
     bad = set()
     n = len(pts)
-    for i, p in enumerate(pts):
-        if p.speed > cfg.kin_device_max_kmh:
-            continue
-        edges = []
-        if i > 0:
-            a = pts[i - 1]
-            edges.append(_m(a.lat, a.lon, p.lat, p.lon) / max(p.t - a.t, 1.0) * 3.6)
-        if i < n - 1:
-            b = pts[i + 1]
-            edges.append(_m(p.lat, p.lon, b.lat, b.lon) / max(b.t - p.t, 1.0) * 3.6)
-        if not edges:
-            continue
-        m = min(edges)
-        if m > cfg.kin_implied_min_kmh and m > cfg.kin_ratio * max(p.speed, 1.0):
-            bad.add(i)
+    i = 1
+    while i < n - 1:
+        before, p = pts[i - 1], pts[i]
+        d_in = _d(before, p)
+        if _excess(d_in, before, p) > cfg.jump_kmh:
+            j = i
+            while (
+                j + 1 < n
+                and max(p.speed, pts[j + 1].speed) <= cfg.still_kmh
+                and pts[j + 1].t - p.t <= cfg.run_max_sec
+                and _d(p, pts[j + 1]) <= cfg.scatter_floor_m
+            ):
+                j += 1
+            if j == n - 1:
+                break
+            after = pts[j + 1]
+            d_out = _d(pts[j], after)
+            # noise within a dwell is no jump of a whole run
+            seen = j == i or min(d_in, d_out) > cfg.bar_k * cfg.scatter_floor_m
+            if (
+                seen
+                and _excess(d_out, pts[j], after) > cfg.jump_kmh
+                and 2 * _d(before, after) < d_in + d_out
+            ):
+                bad.update(q.id for q in pts[i : j + 1])
+                i = j
+        i += 1
     return bad
+
+
+class _Window:
+    """The trailing fixes, their latitudes and longitudes kept sorted: the centre of
+    the dwell costs no pass over the window, and its scatter is only worked out for a
+    fix that is far enough out to need it."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.fixes: deque = deque()
+        self.lats: list = []
+        self.lons: list = []
+
+    def add(self, p):
+        fixes, cfg = self.fixes, self.cfg
+        fixes.append(p)
+        insort(self.lats, p.lat)
+        insort(self.lons, p.lon)
+        while len(fixes) > 1 and (
+            p.t - fixes[0].t > cfg.window_sec or len(fixes) > cfg.max_window_points
+        ):
+            q = fixes.popleft()
+            del self.lats[bisect_left(self.lats, q.lat)]
+            del self.lons[bisect_left(self.lons, q.lon)]
+
+    def _mostly_within(self, values, centre, reach):
+        inside = bisect_right(values, centre + reach) - bisect_left(values, centre - reach)
+        return 2 * inside >= len(values)
+
+    def left_by(self, p):
+        """(lat, lon, bar) of the settled dwell p lies outside of, or None."""
+        cfg, fixes, n = self.cfg, self.fixes, len(self.fixes)
+        if n < 5 or fixes[-1].t - fixes[0].t < cfg.anchor_span_sec:
+            return None
+        h = n // 2
+        lats, lons = self.lats, self.lons
+        clat = lats[h] if n % 2 else (lats[h - 1] + lats[h]) / 2
+        clon = lons[h] if n % 2 else (lons[h - 1] + lons[h]) / 2
+        far = _m(p.lat, p.lon, clat, clon)
+        if far <= cfg.bar_k * cfg.scatter_floor_m:
+            return None
+        # quick no for a moving device: a median distance within anchor_scatter_m
+        # needs half of the latitudes and of the longitudes that close
+        reach = math.degrees(cfg.anchor_scatter_m / _R) * 1.001
+        if not self._mostly_within(lats, clat, reach):
+            return None
+        reach /= max(math.cos(math.radians(min(abs(clat) + 0.01, 90.0))), 1e-9)
+        if not self._mostly_within(lons, clon, reach):
+            return None
+        scatter = median(_m(q.lat, q.lon, clat, clon) for q in fixes)
+        if scatter > cfg.anchor_scatter_m:
+            return None
+        bar = cfg.bar_k * max(scatter, cfg.scatter_floor_m)
+        return (clat, clon, bar) if far > bar else None
+
+    def departure(self, dwell):
+        """The fix the way out starts from, and the accepted fixes after it."""
+        clat, clon, bar = dwell
+        left, lead = None, []
+        for q in reversed(self.fixes):
+            if left is None:
+                # half of the window lies within the scatter, so within the bar
+                if _m(q.lat, q.lon, clat, clon) <= bar:
+                    left = q
+                else:
+                    lead.append(q)
+            elif (q.lat, q.lon) == (left.lat, left.lon):
+                left = q
+            else:
+                break
+        return left, lead[::-1]
 
 
 def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
     cfg = cfg or DespikeConfig()
-    rejects = []
-    flagged = {}  # id -> reason; flagged points are ALWAYS rejected,
-    # but still serve as excursion EVIDENCE below
 
-    # P0 — accuracy ceiling (one-sided)
-    for p in points:
-        if p.acc and p.acc > cfg.acc_ceiling_m:
-            flagged[p.id] = "acc"
-            rejects.append((p, "acc"))
+    # Flagged fixes are always dropped, but serve P2 as evidence.
+    flagged = dict.fromkeys(_poor_flags(points, cfg), "acc")
+    good = [p for p in points if p.id not in flagged]
+    flagged |= dict.fromkeys(_jump_flags(good, cfg), "jump")
+    rejects = [(p, flagged[p.id]) for p in points if p.id in flagged]
 
-    # P1 — kinematic disagreement, on P0 survivors (neighbour adjacency after
-    # the acc removals, so a high-acc chain doesn't shield a teleport's edges)
-    s0 = [p for p in points if p.id not in flagged]
-    bad = _kinematic_flags(s0, cfg)
-    for i, p in enumerate(s0):
-        if i in bad:
-            flagged[p.id] = "kin"
-            rejects.append((p, "kin"))
-
-    # P2 — dwell-excursion machine. Flagged points never enter the window or
-    # the output, but while an excursion is open they join its evidence
-    # (shadow members): S6's ramp lives in fixes P0 already rejected — the
-    # classification must still see them or the thinned remainder slips through.
     kept: list = []
-    win: deque = deque()
-    exc: list = []  # unflagged excursion members (keep candidates)
-    shadow: list = []  # flagged members — evidence only
-    pre_flagged: list = []  # flagged fixes since the last accepted point: if an
-    # excursion opens, they are its earliest evidence
-    # (S6's 0->192 ramp is entirely acc-flagged and
-    # precedes the first unflagged far fix)
     exc_log: list = []
-    frozen = None  # (clat, clon, bar) at candidacy open
-    left = None  # last accepted fix inside the bar of the frozen dwell
+    win = _Window(cfg)
+    dwell = None  # (lat, lon, bar), frozen while an excursion is open
+    left = None  # last fix at the dwell
     lead: list = []  # accepted fixes after it, already beyond the bar
+    exc: list = []  # fixes of the open excursion that may be kept
+    shadow: list = []  # its flagged ones, evidence only
+    pre_flagged: list = []  # flagged fixes since the last accepted one: the earliest
+    # evidence of an excursion that opens now (0 -> 192 km/h, all over the ceiling)
 
-    def trim(t):
-        while len(win) > 1 and t - win[0].t > cfg.window_sec:
-            win.popleft()
-        while len(win) > cfg.max_window_points:
-            win.popleft()
+    def reach_of(fixes):
+        clat, clon, _bar = dwell
+        return max(_m(clat, clon, q.lat, q.lon) for q in fixes)
 
-    def anchor():
-        if len(win) < 5 or win[-1].t - win[0].t < cfg.anchor_span_sec:
-            return None
-        clat = median(p.lat for p in win)
-        clon = median(p.lon for p in win)
-        scat = median(_m(p.lat, p.lon, clat, clon) for p in win)
-        if scat > cfg.anchor_scatter_m:
-            return None
-        return clat, clon, cfg.bar_k * max(scat, cfg.scatter_floor_m)
+    def classify(ret, back):
+        """Why the excursion goes, or None. ret is the fix that ends it: inside the bar
+        (back) or the first one after real_move_sec. The edge tests need a closed
+        bracket: a real departure gets away fast as well."""
+        bar = dwell[2]
+        way = [left]
+        for q in (*lead, *exc, ret):
+            if (q.lat, q.lon) != (way[-1].lat, way[-1].lon):
+                way.append(q)
+        steps = [(_d(a, b), a, b) for a, b in zip(way, way[1:])]
+        # small ones are a receiver catching up with a car by a few dozen metres
+        hops = [
+            (a, b)
+            for d, a, b in steps
+            if (over := _excess(d, a, b)) > cfg.jump_kmh and over / 3.6 * _dt(a, b) > bar / 2
+        ]
 
-    def classify(ret=None, edges=True):
-        """Judge an excursion. exc holds the keep-candidates; ramp, edge and
-        snap draw on lead+exc+shadow (evidence); drift's median uses exc only
-        (the verdict applies to what would be kept). ret = the returning point.
-        edges=False at the move-hatch: a REAL departure (a plane) shows a huge
-        displacement rate too — the edge tests are only valid on a closed
-        bracket, the ramp test is dwell-anchored and safe everywhere (a plane
-        taxis first; nothing departs a parking spot at >150 km/h in 30 s)."""
-        clat, clon, bar = frozen
-        ev = sorted(lead + exc + shadow, key=lambda q: q.t)
-        if median(q.speed for q in exc) < cfg.jitter_gate_kmh:
-            return "drift"
-        t0 = left.t
-        if any(q.speed > cfg.ramp_kmh and q.t - t0 <= cfg.ramp_sec for q in ev):
-            return "ramp"
-        if not edges:
+        speeds = sorted(q.speed for q in exc)
+        if median(speeds) < cfg.jitter_gate_kmh:
+            own = sum(min(d, max(a.speed, b.speed) / 3.6 * (b.t - a.t)) for d, a, b in steps)
+            carried = own >= cfg.carried_share * sum(d for d, _, _ in steps)
+            travelled = carried and not hops
+            ridden = travelled and speeds[int(0.9 * (len(speeds) - 1))] >= cfg.ride_kmh
+            if back:
+                real = ridden or travelled and ret.t - left.t >= cfg.trip_sec
+            else:
+                end, reach = reach_of([ret]), reach_of(exc)
+                drift = 2 * cfg.bar_k * cfg.scatter_floor_m if carried else cfg.drift_reach_m
+                teleport = any(2 * d > end and _excess(d, a, b) > cfg.edge_kmh for d, a, b in steps)
+                real = ridden or reach > drift and 2 * end >= reach and not teleport
+            if not real:
+                return "drift"
+        if not back:
             return None
-        # peak displacement rate from the dwell (out-teleport / impossible
-        # transit; long phone-off gaps self-protect: big dt -> low rate).
-        # Only the EXCESS beyond the bar counts — a fix just past the bar a
-        # second after the last in-bar fix is a lap, not a teleport (S3).
-        if (
-            max((_m(clat, clon, q.lat, q.lon) - bar) / max(q.t - t0, 1.0) * 3.6 for q in ev)
-            > cfg.edge_kmh
-        ):
+
+        # Only the EXCESS beyond the bar counts: a fix just past it a second after the
+        # last one inside is a lap. Long gaps protect themselves: big dt, low rate.
+        ev = sorted(lead + exc + [q for q in shadow if flagged[q.id] == "acc"], key=lambda q: q.t)
+        if max(_kmh(reach_of([q]) - bar, left, q) for q in ev) > cfg.edge_kmh:
             return "edge"
-        # return-edge: drove out, TELEPORTED back (S1 fooled burst: 1.3 km out
-        # at "110 km/h", then snap to the dwell — a real return drives back)
-        if ret is not None:
-            last = ev[-1]
-            if (
-                _m(last.lat, last.lon, ret.lat, ret.lon) / max(ret.t - last.t, 1.0) * 3.6
-            ) > cfg.edge_kmh:
-                return "edge"
-        # snapback: the return leg is MISSING from the path — out 1.3 km, path
-        # ~= disp, yet here we are back at the dwell (gap-masked teleport-back;
-        # the S1 fooled mid-speed family: 10-110 km/h, 150 m-1.3 km, returning
-        # with no driven return). A real out-and-back covers the leg twice.
-        disp = max(_m(clat, clon, q.lat, q.lon) for q in ev)
-        if disp > 2 * bar:
+        if any((reach_of([a]) > bar) != (reach_of([b]) > bar) for a, b in hops):
+            return "hop"
+        reach = reach_of(ev)
+        if reach > 2 * bar and max(d for d, _, _ in steps) > bar / 2:
             # with a lead the way out started at the last fix inside the bar
             legs = [left, *ev] if lead else ev
-            path = sum(_m(a.lat, a.lon, b.lat, b.lon) for a, b in zip(legs, legs[1:]))
-            if path < cfg.snap_path_frac * disp:
+            if sum(_d(a, b) for a, b in zip(legs, legs[1:])) < cfg.snap_path_frac * reach:
                 return "snap"
         return None
 
     def log_exc(verdict):
-        clat, clon, _bar = frozen
         ev = sorted(exc + shadow, key=lambda q: q.t)
-        path = sum(_m(a.lat, a.lon, b.lat, b.lon) for a, b in zip(ev, ev[1:]))
         exc_log.append(
             {
                 "verdict": verdict,
                 "n": len(ev),
                 "t0": ev[0].t,
                 "t1": ev[-1].t,
-                "max_disp_m": max(_m(clat, clon, q.lat, q.lon) for q in ev),
-                "path_m": path,
+                "max_disp_m": reach_of(ev),
+                "path_m": sum(_d(a, b) for a, b in zip(ev, ev[1:])),
                 "med_kmh": median(q.speed for q in ev),
             }
         )
 
-    for p in points:
-        flag = flagged.get(p.id)
+    def close(ret, back):
+        nonlocal dwell, exc, shadow
+        if back:
+            # over the ceiling and it led nowhere: P0's exception was for a ride
+            poor = [q for q in exc if q.acc > cfg.acc_ceiling_m]
+            flagged.update((q.id, "acc") for q in poor)
+            rejects.extend((q, "acc") for q in poor)
+            shadow += poor
+            exc = [q for q in exc if q.id not in flagged]
+        reason = classify(ret, back) if exc else "acc"
+        log_exc(reason or ("keep" if back else "move"))
+        if reason:
+            rejects.extend((q, reason) for q in exc)
+        else:
+            kept.extend(exc)
+        dwell, exc, shadow = None, [], []
 
-        if frozen is not None:
-            clat, clon, bar = frozen
-            if flag is not None:
-                # already rejected; far flagged fixes still count as evidence
-                if _m(p.lat, p.lon, clat, clon) > bar:
+    for p in points:
+        if dwell is not None:
+            outside = _m(p.lat, p.lon, dwell[0], dwell[1]) > dwell[2]
+            if p.id in flagged:
+                if outside:
                     shadow.append(p)
                 continue
-            if _m(p.lat, p.lon, clat, clon) <= bar:
-                # RETURN — the stationary bracket closed; judge the excursion
-                reason = classify(ret=p) if exc else "drift"
-                log_exc((reason or "keep") if exc else "shadow")
-                if exc:
-                    if reason:
-                        rejects.extend((q, reason) for q in exc)
-                    else:
-                        kept.extend(exc)  # legit out-and-back
-                exc, shadow = [], []
-                frozen = None
-                win.append(p)
-                trim(p.t)
-                kept.append(p)
-            elif p.t - (exc or shadow)[0].t > cfg.real_move_sec:
-                # outlasted the bracket window. Drift with no real speed is
-                # still drift however long it wanders (S2's 10-min device~0
-                # streaks), and an impossible departure is still impossible
-                # even if the return misses the frozen bar (the post-spike
-                # fix lands in the dwell zone but >bar from the frozen centre).
-                # Edge tests stay OFF here — a real departure looks fast too.
-                reason = classify(edges=False) if exc else "drift"
-                log_exc(reason or "move")
-                if exc:
-                    if reason:
-                        rejects.extend((q, reason) for q in exc)
-                    else:
-                        kept.extend(exc)
-                exc, shadow = [], []
-                frozen = None
-                win = deque([p])
-                trim(p.t)
-                kept.append(p)
-            else:
+            if outside and p.t - min(q[0].t for q in (exc, shadow) if q) <= cfg.real_move_sec:
                 exc.append(p)
-            continue
-
-        if flag is not None:
+                continue
+            close(p, back=not outside)
+            if outside:
+                win = _Window(cfg)
+        elif p.id in flagged:
             pre_flagged.append(p)
             continue
-        a = anchor()
-        if a is not None and _m(p.lat, p.lon, a[0], a[1]) > a[2]:
-            frozen = a
-            # at least half of the window lies within the scatter, so within the bar
-            lead = []
-            for q in reversed(win):
-                if _m(q.lat, q.lon, a[0], a[1]) <= a[2]:
-                    left = q
-                    break
-                lead.append(q)
-            exc = [p]
-            shadow = [q for q in pre_flagged if _m(q.lat, q.lon, a[0], a[1]) > a[2]]
+        else:
+            dwell = win.left_by(p)
+            if dwell is not None:
+                left, lead = win.departure(dwell)
+                exc = [p]
+                shadow = [q for q in pre_flagged if reach_of([q]) > dwell[2]]
+                pre_flagged = []
+                continue
             pre_flagged = []
-            continue
-        win.append(p)
-        trim(p.t)
+        win.add(p)
         kept.append(p)
-        pre_flagged = []
 
     unresolved = len(exc)
-    if exc or shadow:
+    if exc:
         log_exc("unresolved")
-        kept.extend(exc)  # end of data: conservative keep
+        kept.extend(exc)
 
     return DespikeResult(kept, rejects, unresolved, exc_log)

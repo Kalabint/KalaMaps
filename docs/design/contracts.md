@@ -77,10 +77,9 @@ losing unconsumed rows.
 
 Scope note: the **despike pre-pass is BUILT** (spike
 chains rendered across open country on the km_pruned map). Validated
-in `loader/despike.py`. The invariants are pinned by `loader/tests/test_despike.py`:
-S1 >150 m 263→0, S6 fooled spike 0 kept, S3 circuit / S2 side lobe / S5 trip
-untouched. The tests are the
-record.
+in `loader/despike.py`. The rules are pinned by `loader/tests/test_despike_rules.py`
+(invented tracks), the invariants by `loader/tests/test_despike.py` (recorded ones):
+S1 >150 m 263→0, S6 fooled spike 0 kept, S3 circuit untouched. The tests are the record.
 
 **Despike location: LOADER, not pruner (revised).** Despike runs
 once at ingest in the loader and materialises an `is_spike` flag on
@@ -359,10 +358,25 @@ drive is in the archive. The following fix makes an edge only within `stand_next
 Despike **moved from the pruner to the loader** (see the loader contract). The
 pruner no longer runs a despike pre-pass; it reads already-clean rows
 (`WHERE is_spike = false`, fixtime below a ceiling derived from `km_loader_state.despiked_fixtime`) and runs only
-**two-state machine → LOD chains** per band. The despike algorithm itself is
-unchanged (P0 accuracy ceiling, P1 speed disagreement, P2 dwell-excursion
-bracket, no speed ceiling); only its home changed, so h3 and trip analytics get clean
-input too instead of the map being the only beneficiary.
+**two-state machine → LOD chains** per band, so h3 and trip analytics get clean input too.
+
+The filter only deletes, has no speed ceiling, and asks one question throughout: does
+the device's own speed account for the way between two fixes? The passes are described in
+`loader/despike.py`; what is decided about them:
+
+| Rule | Why it is like that |
+| --- | --- |
+| P0: an accuracy above 100 m drops a fix, unless its own speed bears out a step to a neighbour | some phones claim 150 to 350 m on every fix of a train ride; without the exception the whole ride goes |
+| P1: only a jump aside **and back** is dropped, single or a cached place sent again | network fixes of a ride say 0 km/h; dropped for their speed alone, real progress goes |
+| P2: an excursion with a median speed near 0 is drift only if it was not travelled | a short drive and the parking after it has a median of 0 and is a real drive |
+| P2: a jump over the edge of the stay ends the benefit of the doubt, a jump further out does not | receivers catch up with a car by a few dozen metres after a tunnel |
+
+Left out, measured on the same labelled cases: dropping every short excursion that comes
+back to the stay (it takes short errands with it), dropping runs of 0 km/h fixes by speed
+alone (most lie along the way), carrying ignition or motion through the filter (what is
+still lost of the cars' driving, 0.5 %, is short slow manoeuvres). Not solved: a night drift
+the phone smooths itself, with a matching speed and no jump, looks like a short trip and
+stays.
 
 **Current state:** despike lives in `loader/despike.py` and runs in the loader; the
 pruner reads already-clean rows (`is_spike = false`) and no longer vendors or runs a
@@ -598,7 +612,10 @@ changing them silently would desynchronize archive eras. Era
 marker, 2026-12-12: the settle test's window now starts at the newest fix at
 or before `settle_sec` back (it used to drop every fix older, so only a fix
 exactly 60 s back could settle); rows pruned before that date and not rebuilt
-come from the old test. The runtime-tunable surface is `km_tiers` plus the
+come from the old test. Era marker, 2026-12-28: the despike judges by the device's own
+speed (P0's exception, P1 aside and back, travelled excursions kept); `is_spike` set
+earlier comes from the rules before it, which dropped short drives followed by parking
+and rides with a poor accuracy. The runtime-tunable surface is `km_tiers` plus the
 `loader.*`/`pruner.*` keys; a tier change is semantics-changing under the
 mixed-era rule and needs `pruner.rebuild` for uniform output.
 
