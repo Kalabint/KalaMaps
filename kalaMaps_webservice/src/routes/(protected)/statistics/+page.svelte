@@ -40,7 +40,7 @@
 	import { LiveData } from '$lib/stores/shared';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
-	import { liveSeries, mergeSeries, type LiveFix } from '$lib/utils/pulseLive';
+	import { extendSeries, liveSeries, mergeSeries, type LiveFix } from '$lib/utils/pulseLive';
 	import { fmtDistance } from '$lib/utils/route_eta.js';
 	import { ago } from '$lib/utils/settingsPage';
 	import { urlSlice } from '$lib/utils/urlState';
@@ -202,7 +202,8 @@
 		if (!key) return;
 		const req = ++devReq;
 		devLoading = true;
-		liveFixes = [];
+		liveExtra = [];
+		liveLast = null;
 		devError = null;
 		if (wantsRoutine) void loadRoutine(key, range);
 		const parts = wantedParts;
@@ -215,7 +216,9 @@
 			const row = (body.devices ?? [])[0] as DeviceRow | undefined;
 			devRow = row ? { ...row, lastFixMs: lastFixOf(row.byDay) } : null;
 			detail = body.detail ?? null;
-			liveFixes = (detail?.tail ?? []).map(([t, lon, lat, kmh]) => ({ t, lon, lat, kmh }));
+			const tail = (detail?.tail ?? []).map(([t, lon, lat, kmh]) => ({ t, lon, lat, kmh }));
+			liveExtra = liveSeries(tail);
+			liveLast = tail[tail.length - 1] ?? null;
 			nowMs = Date.now();
 			if (!day || !devDays.includes(day)) day = todayLabel;
 		} catch (e) {
@@ -390,29 +393,30 @@
 	// Live: the tail from the last pruned row, then every relay fix for the
 	// selected device. LiveData is keyed by deviceRefKey, so the selected
 	// (server, device) reads its own entry.
-	let liveFixes = $state<LiveFix[]>([]);
+	// Of those fixes only the newest and the series they sum to are kept.
+	let liveLast = $state.raw<LiveFix | null>(null);
+	let liveExtra = $state.raw<[number, number][]>([]);
 	$effect(() => {
 		const ref = selected ? parseDeviceRefKey(selected) : null;
 		const p = ref ? $LiveData.positions?.[deviceRefKey(ref)] : undefined;
 		const t = p?.fixTime ? Date.parse(p.fixTime) : NaN;
 		if (!p || !Number.isFinite(t) || devLoading) return;
-		const last = untrack(() => liveFixes[liveFixes.length - 1]?.t ?? devRow?.lastFixMs ?? 0);
-		if (t <= last) return;
-		liveFixes.push({
-			t,
-			lon: p.longitude,
-			lat: p.latitude,
-			kmh: (p.speed ?? 0) * KNOTS_TO_KMH
-		});
+		const prev = untrack(() => liveLast);
+		if (t <= (prev?.t ?? untrack(() => devRow?.lastFixMs) ?? 0)) return;
+		const fix = { t, lon: p.longitude, lat: p.latitude, kmh: (p.speed ?? 0) * KNOTS_TO_KMH };
+		if (prev)
+			liveExtra = extendSeries(
+				untrack(() => liveExtra),
+				prev,
+				fix
+			);
+		liveLast = fix;
 		nowMs = Date.now();
 	});
-	const liveExtra = $derived(liveSeries(liveFixes));
 	const series = $derived(mergeSeries(detail?.series ?? [], liveExtra));
 	const lastFix = $derived(
-		Math.max(
-			devRow?.lastFixMs ?? devices.get(selected ?? '')?.lastFixMs ?? 0,
-			liveFixes[liveFixes.length - 1]?.t ?? 0
-		) || null
+		Math.max(devRow?.lastFixMs ?? devices.get(selected ?? '')?.lastFixMs ?? 0, liveLast?.t ?? 0) ||
+			null
 	);
 
 	/** The one prop every widget gets. */

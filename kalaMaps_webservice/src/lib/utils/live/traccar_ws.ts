@@ -1,6 +1,6 @@
 // Imports
 import { LiveData, followDevice, websocket_connection_lost } from '$lib/stores/shared';
-import type { TraccarDevice, TraccarPosition, TraccarEvent } from '$lib/stores/shared';
+import type { TraccarDevice, TraccarPosition } from '$lib/stores/shared';
 import { deviceRefKey } from '$lib/deviceRef';
 import { get } from 'svelte/store';
 import { liveServerId } from '$lib/stores/deviceInfo';
@@ -10,7 +10,6 @@ interface TraccarWSData {
 	serverId?: string;
 	devices?: TraccarDevice[];
 	positions?: TraccarPosition[];
-	events?: TraccarEvent[];
 }
 
 // Variables
@@ -121,21 +120,15 @@ function processParsedData(data: TraccarWSData): void {
 		LiveData.update((currentData) => {
 			const currentDevices = currentData?.devices ?? {};
 			const currentPositions = currentData?.positions ?? {}; // Keyed by deviceId
-			const currentEvents = Array.isArray(currentData?.events) ? currentData.events : [];
 
 			const updatedDevices: Record<string, TraccarDevice> = { ...currentDevices };
 			const updatedPositions: Record<string, TraccarPosition> = { ...currentPositions }; // Keyed by deviceRefKey
-			const updatedEvents: TraccarEvent[] = [...currentEvents];
 
 			if (data.devices) {
 				data.devices.forEach((device) => {
 					const key = deviceRefKey({ serverId, deviceId: device.id });
 					updatedDevices[key] = { ...(updatedDevices[key] || {}), ...device, serverId };
 				});
-			}
-
-			if (data.events && Array.isArray(data.events)) {
-				updatedEvents.push(...data.events);
 			}
 
 			if (data.positions) {
@@ -155,8 +148,7 @@ function processParsedData(data: TraccarWSData): void {
 			const finalUpdatedState = {
 				...(currentData || {}),
 				devices: updatedDevices,
-				positions: updatedPositions,
-				events: updatedEvents
+				positions: updatedPositions
 			};
 			return finalUpdatedState;
 		});

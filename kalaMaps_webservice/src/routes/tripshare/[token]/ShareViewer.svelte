@@ -78,12 +78,12 @@
 	let map: maplibregl.Map | null = null;
 	let viewportManager: ViewportManager | null = null;
 	let coarseHold: CoarseHold | null = null;
-	let positions = $state<Pos[]>([]);
+	let positions = $state.raw<Pos[]>([]);
 	// The overview skeleton — stable across viewport/playhead patch merges (only an
 	// overview load, live append, or tail sync replaces it). Trip-level summaries
 	// derive from this, not `positions`, so a viewport refine landing every ~1.5 s
 	// during playback does not re-run O(N) haversine/scans over the whole track.
-	let basePositions = $state<Pos[]>([]);
+	let basePositions = $state.raw<Pos[]>([]);
 	// Trip distance (km) from the server's odometer delta over the whole share window —
 	// zoom-independent, unlike a haversine sum over the LOD-thinned points. null until the
 	// first /track response, or when the window carries no odometer (→ point-sum fallback).
