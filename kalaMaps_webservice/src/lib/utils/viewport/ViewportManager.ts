@@ -9,6 +9,7 @@ import { HeadingSpring } from '$lib/utils/viewport/headingSpring';
 import { CameraRecenter, isOffLeash } from '$lib/utils/viewport/cameraRecenter';
 import { FollowEngine, type FollowFix, type FollowSample } from '$lib/utils/follow/followEngine';
 import { browser } from '$app/environment';
+import { FOLLOW_BAND_PX } from '$lib/utils/cardPlacement';
 
 const TRANSITION_DURATION = {
 	NORMAL: 800
@@ -494,9 +495,8 @@ export class ViewportManager {
 	private followY(area: FreeArea, focus: number, resuming: boolean, ease: number): void {
 		const { height, under } = area;
 		const bottom = under < height ? under : 0;
-		// Covers that overlap, or leave little room, fall back to the bottom one alone.
-		const top =
-			area.above > 0 && height - bottom - area.above >= 2 * FOLLOW_MARGIN_PX ? area.above : 0;
+		// Covers that overlap, or leave too little room, fall back to the bottom one alone.
+		const top = area.above > 0 && height - bottom - area.above >= FOLLOW_BAND_PX ? area.above : 0;
 		const free = height - bottom - top;
 		const at = top > 0 ? UNDER_TOP_CARD_Y : focus;
 		if (free > 0) {

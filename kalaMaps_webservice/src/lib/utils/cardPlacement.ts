@@ -7,6 +7,9 @@ export interface Box {
 	bottom: number;
 }
 
+/** The least height of free map between floating cards that shows a marker and its name. */
+export const FOLLOW_BAND_PX = 70;
+
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 /**
@@ -47,15 +50,14 @@ export function coveredBottom(container: Box, slot: Box | null | undefined): num
 
 /**
  * How far up from the map's bottom edge the floating device card covers it: to the
- * card's top, while the card spans more than half the map's width (a phone) and its
- * middle lies in the lower half. Zero otherwise: beside a narrow or a raised card
- * the map is in view.
+ * card's top, while the card lies over the middle of the map, where the followed
+ * device stands, and in its lower half. Zero otherwise: beside a card dragged
+ * aside or raised the map is in view. `map` is the part no side panel covers.
  */
 export function cardCover(map: Box, card: Box | null | undefined): number {
 	if (!card) return 0;
-	const wide = card.right - card.left > (map.right - map.left) / 2;
 	const low = card.top + card.bottom > map.top + map.bottom;
-	return wide && low ? Math.max(0, Math.round(map.bottom - card.top)) : 0;
+	return low && spansMiddle(map, card) ? Math.max(0, Math.round(map.bottom - card.top)) : 0;
 }
 
 /**

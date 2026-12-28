@@ -120,6 +120,15 @@ describe('DeviceCard', () => {
 		expect(card.querySelector('[data-row=speed] td')?.textContent).toBe('37 km/h');
 	});
 
+	it('Stop following ends the follow and the card', async () => {
+		const { queryByTestId, getByLabelText } = render(DeviceCard, { devices, prefs });
+		pick('a1b2:7');
+		await tick();
+		await fireEvent.click(getByLabelText('Stop following'));
+		expect(queryByTestId('device-card')).toBeNull();
+		expect(get(followDevice)).toBeNull();
+	});
+
 	it('close hides the card only; the follow stays, and a new selection shows it again', async () => {
 		const { queryByTestId, getByLabelText } = render(DeviceCard, { devices, prefs });
 		pick('a1b2:7');

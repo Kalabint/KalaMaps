@@ -810,9 +810,16 @@ describe('ViewportManager and a panel over the map', () => {
 			expect(targetY()).toBeCloseTo(280, 6);
 		});
 
-		it('open on a wide map: as without it', () => {
+		it('open in the middle of a wide map: above it too', () => {
 			map.width = 1000;
 			card = cardAt(420);
+			follow();
+			expect(targetY()).toBeCloseTo(210, 6);
+		});
+
+		it('dragged aside on a wide map: as without it', () => {
+			map.width = 1000;
+			card = { left: 0, right: 360, top: 420, bottom: 590 };
 			follow();
 			expect(targetY()).toBeCloseTo(300, 6);
 		});
@@ -897,11 +904,18 @@ describe('ViewportManager and a panel over the map', () => {
 			expect(targetY()).toBeCloseTo(300, 6);
 		});
 
-		it('covers that overlap fall back to the bottom card alone', () => {
-			strip = stripTo(190);
-			card = { left: 15, right: 375, top: 300, bottom: 600 };
+		it('a band of 110 px between strip and card still takes the target', () => {
+			strip = stripTo(187);
+			card = { left: 15, right: 375, top: 295, bottom: 600 };
 			follow();
-			expect(targetY()).toBeCloseTo(150, 6);
+			expect(targetY()).toBeCloseTo(187 + (108 * 2) / 3, 6);
+		});
+
+		it('covers that leave under 70 px fall back to the bottom card alone', () => {
+			strip = stripTo(190);
+			card = { left: 15, right: 375, top: 250, bottom: 600 };
+			follow();
+			expect(targetY()).toBeCloseTo(125, 6);
 			expect(Number.isFinite(map.center.lat)).toBe(true);
 		});
 

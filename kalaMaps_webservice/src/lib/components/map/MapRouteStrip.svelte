@@ -4,6 +4,7 @@
 	import { followDevice } from '$lib/stores/shared';
 	import { isMobile } from '$lib/stores/ui';
 	import { pointRouteStats } from '$lib/stores/pointRoute';
+	import { stripNode } from '$lib/stores/cardDismissed';
 	import { deviceHref } from '$lib/utils/urlState';
 	import { createLiveFeed, sharedFlyBy } from '$lib/utils/liveFollow';
 	import { NO_TRACK, NOT_MOVING } from '$lib/utils/flybyCorridor';
@@ -57,6 +58,10 @@
 		clearInterval(clock);
 	});
 
+	let stripEl: HTMLDivElement | undefined;
+	$: stripNode.set(stripEl ?? null);
+	onDestroy(() => stripNode.set(null));
+
 	const WIDTH = 300;
 	const HEIGHT = 100;
 	const PLOT = { left: 10, right: 290, top: 32, bottom: 82 };
@@ -99,6 +104,7 @@
 
 {#if $followDevice}
 	<div
+		bind:this={stripEl}
 		class="strip"
 		class:transparent={isTransparent}
 		class:mobile={$isMobile}
