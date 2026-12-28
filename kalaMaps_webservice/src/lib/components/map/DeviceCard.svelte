@@ -44,11 +44,14 @@
 		devices = [],
 		prefs = USER_PREFS_DEFAULTS,
 		bottomInset = 0,
+		leftInset = 0,
 		card: cardEl = $bindable()
 	}: {
 		devices?: { serverId: string; deviceId?: number; id?: number; name?: string }[];
 		prefs?: UserPrefs;
 		bottomInset?: number;
+		/** Px of the map's left a side panel floats over. */
+		leftInset?: number;
 		/** The card's element while it is open. */
 		card?: HTMLDivElement | null;
 	} = $props();
@@ -59,10 +62,10 @@
 	let now = $state(Date.now());
 	let wrapEl = $state<HTMLDivElement>();
 
-	// Each change of the follow is a fresh selection: the card starts at home
-	// (cardOpen closes itself on it, a click shows it; the drag offset starts at home on every mount).
+	// The card opens at home every time: a drag lasts as long as the card is up.
 	$effect(() => {
 		void $followDevice;
+		void $cardOpen;
 		off = { x: 0, y: 0 };
 	});
 
@@ -258,7 +261,12 @@
 </script>
 
 {#if open}
-	<div class="dc-wrap" bind:this={wrapEl} style:bottom="{Math.max(bottomInset, attribH)}px">
+	<div
+		class="dc-wrap"
+		bind:this={wrapEl}
+		style:left="{leftInset}px"
+		style:bottom="{Math.max(bottomInset, attribH)}px"
+	>
 		<div
 			class="dc"
 			data-testid="device-card"
@@ -279,6 +287,15 @@
 				<button
 					type="button"
 					class="dc-close"
+					title="Stop following"
+					aria-label="Stop following"
+					onclick={() => followDevice.set(null)}
+				>
+					<span class="material-icons">location_disabled</span>
+				</button>
+				<button
+					type="button"
+					class="dc-close"
 					title="Close the card (the map keeps following)"
 					aria-label="Close the card"
 					onclick={close}
@@ -286,7 +303,7 @@
 					<span class="material-icons">close</span>
 				</button>
 			</div>
-			<div class="dc-body km-scroll">
+			<div class="dc-mid km-scroll">
 				{#if here}
 					<p class="dc-here">
 						<span class="material-icons">{PLACE_ICONS[here.icon]}</span>At {here.name}
@@ -310,44 +327,44 @@
 				{:else}
 					<p class="dc-empty">No position data for this device yet.</p>
 				{/if}
-			</div>
-			{#if target}
-				<div class="dc-share">
-					{#if last}
-						<div class="dc-shared">
-							<button
-								type="button"
-								class="dc-link"
-								title="Show the link"
-								data-share="show"
-								onclick={() => target && openShare({ ...target, name, share: last })}
-							>
-								<span class="material-icons">sensors</span>
-								<span
-									>{last.to === null
-										? 'Shared until you stop'
-										: `Shared until ${shareTime(last.to, now)}`}</span
+				{#if target}
+					<div class="dc-share">
+						{#if last}
+							<div class="dc-shared">
+								<button
+									type="button"
+									class="dc-link"
+									title="Show the link"
+									data-share="show"
+									onclick={() => target && openShare({ ...target, name, share: last })}
 								>
-							</button>
-							<button
-								type="button"
-								class="dc-stop"
-								title="Stop sharing"
-								data-share="stop"
-								onclick={() => void endAll()}>Stop</button
-							>
-						</div>
-					{/if}
-					<button
-						type="button"
-						class="dc-do"
-						data-share="new"
-						onclick={() => target && openShare({ ...target, name })}
-					>
-						<span class="material-icons">share</span>Share
-					</button>
-				</div>
-			{/if}
+									<span class="material-icons">sensors</span>
+									<span
+										>{last.to === null
+											? 'Shared until you stop'
+											: `Shared until ${shareTime(last.to, now)}`}</span
+									>
+								</button>
+								<button
+									type="button"
+									class="dc-stop"
+									title="Stop sharing"
+									data-share="stop"
+									onclick={() => void endAll()}>Stop</button
+								>
+							</div>
+						{/if}
+						<button
+							type="button"
+							class="dc-do"
+							data-share="new"
+							onclick={() => target && openShare({ ...target, name })}
+						>
+							<span class="material-icons">share</span>Share
+						</button>
+					</div>
+				{/if}
+			</div>
 			<div class="dc-foot">
 				{#each actions as a (a.label)}
 					<a href={a.href} title={a.label} aria-label={a.label} data-action={a.label}>
@@ -384,8 +401,8 @@
 {/if}
 
 <style>
-	/* The area the card may sit in: the map's, above the layout's bottom slot, and on
-	   desktop right of the sidebar column (40 px margin + 400 px + gap). */
+	/* The area the card may sit in: the map's, above the layout's bottom slot and
+	   beside the sidebar column. */
 	.dc-wrap {
 		position: absolute;
 		left: 0;
@@ -402,7 +419,6 @@
 	}
 	@media (min-width: 1024px) {
 		.dc-wrap {
-			left: 450px;
 			padding-bottom: 16px;
 		}
 	}
@@ -410,7 +426,8 @@
 		pointer-events: auto;
 		width: 100%;
 		max-width: 360px;
-		max-height: 100%;
+		/* Room for the followed device's marker and name above the card. */
+		max-height: calc(100% - 64px);
 		display: flex;
 		flex-direction: column;
 		background: var(--km-surface-sunk);
@@ -540,10 +557,10 @@
 	.dc-foot .material-icons {
 		font-size: 20px;
 	}
-	.dc-body {
+	.dc-mid {
 		overflow-y: auto;
 		min-height: 0;
-		padding: 4px 0;
+		padding-top: 4px;
 	}
 	table {
 		width: 100%;

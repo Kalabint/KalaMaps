@@ -810,9 +810,16 @@ describe('ViewportManager and a panel over the map', () => {
 			expect(targetY()).toBeCloseTo(280, 6);
 		});
 
-		it('open on a wide map: as without it', () => {
+		it('open in the middle of a wide map: above it too', () => {
 			map.width = 1000;
 			card = cardAt(420);
+			follow();
+			expect(targetY()).toBeCloseTo(210, 6);
+		});
+
+		it('dragged aside on a wide map: as without it', () => {
+			map.width = 1000;
+			card = { left: 0, right: 360, top: 420, bottom: 590 };
 			follow();
 			expect(targetY()).toBeCloseTo(300, 6);
 		});
