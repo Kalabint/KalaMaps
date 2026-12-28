@@ -202,7 +202,7 @@
 					{#if target.name}<p>{target.name}</p>{/if}
 				</div>
 				{#if many}
-					<div class="km-bar tabs" role="group" aria-label="As">
+					<div class="seg tabs" role="group" aria-label="As">
 						{#each ways as [value, label] (value)}
 							<button
 								type="button"
@@ -254,7 +254,7 @@
 						{#if live}
 							<div class="row">
 								<span class="what">For</span>
-								<div class="km-bar" role="group" aria-label="For how long">
+								<div class="seg" role="group" aria-label="For how long">
 									{#each [['hour', '1 hour'], ['time', 'Until'], ['open', 'Until I stop']] as const as [key, text] (key)}
 										<button
 											type="button"
@@ -275,7 +275,7 @@
 							{/if}
 							<div class="row">
 								<span class="what">From</span>
-								<div class="km-bar" role="group" aria-label="From when">
+								<div class="seg" role="group" aria-label="From when">
 									<button
 										type="button"
 										aria-pressed={start === 'now'}
@@ -295,7 +295,7 @@
 						{:else}
 							<div class="row">
 								<span class="what">Lasts</span>
-								<div class="km-bar" role="group" aria-label="How long the link works">
+								<div class="seg" role="group" aria-label="How long the link works">
 									{#each [['week', 'A week'], ['month', 'A month'], ['ever', 'No end']] as const as [key, text] (key)}
 										<button type="button" aria-pressed={keep === key} onclick={() => (keep = key)}
 											>{text}</button
@@ -385,13 +385,6 @@
 		flex: 1;
 		max-width: 360px;
 		margin: 0 auto;
-		border: 1px solid var(--km-divider);
-		border-radius: 8px;
-		overflow: hidden;
-	}
-	.tabs > button {
-		min-height: 44px;
-		font-size: 13px;
 	}
 	.x {
 		justify-content: center;
@@ -446,15 +439,16 @@
 		font-size: 13px;
 		color: var(--km-text-muted);
 	}
-	.row .km-bar {
+	.row .seg {
 		flex: 1;
 		min-width: 0;
 	}
-	.km-bar > button {
-		flex: auto;
+	/* Equal cells; a longer word still gets the room it needs. */
+	.seg > button {
+		flex: 1;
 		min-height: 44px;
 	}
-	.km-bar > button:disabled {
+	.seg > button:disabled {
 		opacity: 0.45;
 		cursor: default;
 	}

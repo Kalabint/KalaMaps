@@ -213,7 +213,7 @@
 				aria-label="Name"
 				autocomplete="off"
 			/>
-			<div class="km-bar" role="group" aria-label="Icon">
+			<div class="seg" role="group" aria-label="Icon">
 				{#each Object.entries(PLACE_ICONS) as [key, ligature] (key)}
 					<button
 						type="button"
@@ -279,9 +279,11 @@
 		font: inherit;
 		font-size: 16px;
 	}
-	.km-bar > button {
+	/* Every icon in one row, also on a phone: no side padding. */
+	.seg > button {
 		flex: 1;
 		min-height: 40px;
+		padding-inline: 0;
 	}
 	.radius {
 		display: flex;

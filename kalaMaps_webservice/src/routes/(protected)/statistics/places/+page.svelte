@@ -11,6 +11,7 @@
 	import PlacesOverview from '$lib/components/stats/PlacesOverview.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { deviceGroups, type MenuDevice } from '$lib/utils/deviceGroups';
 	import {
 		figuresOf,
 		findPlaces,
@@ -39,6 +40,8 @@
 	import { PLACE_ICONS, type DismissedPlace, type PlaceInput } from '$lib/utils/places';
 	import { tripHref } from '$lib/utils/urlState';
 
+	let { data }: { data: { serverNames?: Record<string, string> } } = $props();
+
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/places')!;
 	/** Requests for stays at once; each holds two statements of the pool. */
 	const AT_ONCE = 3;
@@ -64,7 +67,8 @@
 
 	// ── Stays ────────────────────────────────────────────────────────────────
 
-	let devices = $state.raw<{ key: string; name: string }[] | null>(null);
+	let devices = $state.raw<(MenuDevice & { key: string })[] | null>(null);
+	const groups = $derived(deviceGroups(devices ?? []));
 	/** '' = all devices. */
 	let device = $state('');
 	let period = $state<PlacePeriod>('1y');
@@ -74,12 +78,17 @@
 	/** Why there is no list. Without the dismissed ones "Save all" would name them. */
 	let listFailed = $state('');
 
-	async function readDevices(): Promise<{ key: string; name: string }[]> {
+	async function readDevices(): Promise<(MenuDevice & { key: string })[]> {
 		const res = await fetch('/api/devices');
 		if (!res.ok) throw new Error(String(res.status));
 		const list: { serverId: string; id: number; name: string }[] = await res.json();
 		return list
-			.map((d) => ({ key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }), name: d.name }))
+			.map((d) => ({
+				key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
+				name: d.name,
+				serverId: d.serverId,
+				serverName: data.serverNames?.[d.serverId]
+			}))
 			.sort((a, b) => a.name.localeCompare(b.name));
 	}
 
@@ -401,11 +410,15 @@
 	<div class="filters">
 		<select class="km-select" bind:value={device} disabled={!!busy} aria-label="Device">
 			<option value="">All devices</option>
-			{#each devices ?? [] as d (d.key)}
-				<option value={d.key}>{d.name}</option>
+			{#each groups as g (g.label)}
+				<optgroup label={g.label}>
+					{#each g.devices as d (d.key)}
+						<option value={d.key}>{d.name}</option>
+					{/each}
+				</optgroup>
 			{/each}
 		</select>
-		<div class="km-bar period" role="group" aria-label="Period">
+		<div class="seg period" role="group" aria-label="Period">
 			{#each PERIODS as [value, label] (value)}
 				<button
 					type="button"
@@ -593,7 +606,6 @@
 		min-width: 0;
 	}
 	.period {
-		width: 200px;
 		flex: none;
 	}
 	.map {
@@ -631,7 +643,8 @@
 		padding: 6px 6px 6px 10px;
 		text-align: left;
 	}
-	button {
+	/* Not the switch in the filters: that one is app.css .seg. */
+	:where(.list, .bar) button {
 		background: none;
 		border: none;
 		color: inherit;

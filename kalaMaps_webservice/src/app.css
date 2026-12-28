@@ -108,7 +108,7 @@
 }
 
 /* The app's segmented toggle: buttons (or, for TripLinks, links and one active span),
-   `.on` marks the active segment. Components override only what differs. */
+   `.on` or aria-pressed marks the active segment. Components override only what differs. */
 .seg {
 	display: flex;
 	gap: 2px;
@@ -130,11 +130,22 @@
 	border-radius: 6px;
 	text-decoration: none;
 	white-space: nowrap;
+	text-align: center;
 	cursor: pointer;
 }
-.seg .on {
+.seg .on,
+.seg [aria-pressed='true'] {
 	background: var(--km-accent);
 	color: var(--km-on-accent);
+}
+/* A boxed arrow: one button that steps a choice back or on. */
+.seg.step button {
+	display: flex;
+	padding: 4px 6px;
+}
+.seg.step button:disabled {
+	opacity: 0.35;
+	cursor: default;
 }
 
 /* A loading shell: the element keeps the size its content will have and shows as a
