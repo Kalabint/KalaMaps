@@ -44,6 +44,9 @@
 	// --- Internal State ---
 	let deckOverlay: MapboxOverlay | null = null;
 	let layers: Layer[] = []; // This will hold the generated Deck.GL layers
+	// luma.gl watches the canvas's pixel ratio with a media query listener that deck's
+	// finalize leaves on the window: it held every left map with its loaded tiles.
+	let canvasWatch: { destroy(): void } | null | undefined;
 
 	// deck.gl runs a per-frame GPU picking readPixels for autoHighlight / onHover —
 	// the pan-lag hotspot (a drag-pan cost ~43% of the main thread to readPixels).
@@ -347,6 +350,9 @@
 				onHover: (info, event) => {
 					dispatch('hover', { info, event });
 				},
+				onDeviceInitialized: (device) => {
+					canvasWatch = device.canvasContext;
+				},
 				// deck.gl picks a 1x1 px region by default. The trip-replay route is a 2-3 px
 				// line, so hitting it needed pixel-perfect aim — clicking the track to seek
 				// there simply did not work. Widen the pick to a small disc around the cursor.
@@ -383,6 +389,7 @@
 			map?.removeControl(deckOverlay);
 			deckOverlay.finalize();
 			deckOverlay = null;
+			canvasWatch?.destroy();
 			// console.log('DeckGLOverlay destroyed');
 		}
 	});
