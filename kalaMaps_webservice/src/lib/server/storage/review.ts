@@ -1,27 +1,17 @@
 /**
- * A month or a year of one device (/api/review). Drives are Pulse's
- * (PULSE_TRIPS_SQL), so the figures are those of the Drives list; nothing
- * aggregates them, so a period is read month by month from km_pruned and a
- * closed month is kept in memory. New ground comes from km_device_hour_cells,
- * as on Pulse's "Explored"; the track comes from a coarse tier. Stays are the
- * time between the drives of those months (shared/stays.ts).
+ * A month or a year of one device (/api/review). Drives and driving time are
+ * Pulse's (keptTrips.ts), so the figures are those of the Drives list and of
+ * Pulse. New ground comes from km_device_hour_cells, as on Pulse's "Explored";
+ * the track comes from a coarse tier. Stays are the time between the drives
+ * (shared/stays.ts). Of all this only the farthest point of a period that is over
+ * is held in memory.
  */
 import { kmQueryLong } from './kalamapsDb';
-import {
-	MOVING_KMH,
-	PULSE_JIT_ABOVE_COST,
-	PULSE_TRIPS_SQL,
-	SEQ_CTE,
-	SPEED_ACC_M,
-	TRIP_GAP_S,
-	isoDate,
-	zonedMidnight
-} from './pulse';
-import { droveOn } from '$lib/shared/trips';
-import { movingGap } from './movingGap';
-import { keep } from '../cache/closedHistory';
-import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
+import { TRIP_GAP_S, isoDate, zonedMidnight } from './pulse';
+import { dayIn, queryDrivesAndQuarters, queryTripRows, type TripRow } from './keptTrips';
 import { deviceRefKey } from '$lib/deviceRef';
+import { droveOn } from '$lib/shared/trips';
+import { FINAL_AFTER_MS, historyChecked, onHistoryChange, touches } from '../cache/historyChanges';
 import {
 	daysBetween,
 	periodBounds,
@@ -37,139 +27,49 @@ import {
 } from '$lib/shared/review';
 import { spotsOf, staysOf } from '$lib/shared/stays';
 
-/** Read this far past both ends of a month, so a drive over the edge comes whole (drives.ts). */
+/** Read this far past both ends of a window, so a drive over the edge comes whole (drives.ts). */
 const PAD_MS = 6 * 3_600_000;
-/**
- * Months one review reads at once, the period before included; each takes two
- * connections, so a review holds at most 6 of the pool's.
- */
-const PARALLEL = 3;
 export interface Trip extends ReviewDrive {
 	day: string;
 	ends: [[number, number], [number, number]];
 }
 
-export interface MonthDigest {
-	trips: Trip[];
-	/** [local day, local hour, seconds moving]; a row with 0 marks a day with data. */
-	hours: [string, number, number][];
-}
-
-/** A month's moving seconds per local day and hour. */
-export const REVIEW_HOURS_SQL = `
-	${SEQ_CTE}
-	SELECT to_char(day, 'YYYY-MM-DD') AS day,
-	       extract(hour FROM ((fixtime AT TIME ZONE 'UTC') AT TIME ZONE $1))::int AS hour,
-	       COALESCE(sum(extract(epoch FROM ${movingGap('kmh')}))
-	         FILTER (WHERE fixtime - prev_ft < make_interval(secs => $6) AND kmh >= $7), 0)::float8 AS s
-	FROM seq
-	GROUP BY 1, 2`;
-
-async function readMonth(
-	tz: string,
-	serverId: string,
-	deviceId: number,
-	first: string,
-	next: string
-): Promise<MonthDigest> {
-	const from = zonedMidnight(tz, first)!;
-	const to = zonedMidnight(tz, next)!;
-	const window = [
-		tz,
-		serverId,
-		[deviceId],
-		new Date(from.getTime() - PAD_MS).toISOString(),
-		new Date(to.getTime() + PAD_MS).toISOString(),
-		TRIP_GAP_S
-	];
-	const [trips, hours] = await Promise.all([
-		kmQueryLong<Record<string, number | string>>(
-			PULSE_TRIPS_SQL,
-			[...window, MIN_TRIP_EXTENT_M, SPEED_ACC_M],
-			{ jitAboveCost: PULSE_JIT_ABOVE_COST }
-		),
-		kmQueryLong<{ day: string; hour: number; s: number }>(
-			REVIEW_HOURS_SQL,
-			[...window, MOVING_KMH],
-			{ jitAboveCost: PULSE_JIT_ABOVE_COST }
-		)
-	]);
-	return {
-		trips: trips.rows
-			.map((r) => ({
-				day: String(r.day),
-				startedAt: Math.round(Number(r.started_at)),
-				endedAt: Math.round(Number(r.ended_at)),
-				distanceM: Math.round(Number(r.distance_m)),
-				ends: [
-					[Number(r.start_lon), Number(r.start_lat)],
-					[Number(r.end_lon), Number(r.end_lat)]
-				] as Trip['ends']
-			}))
-			.filter((t) => t.startedAt >= from.getTime() && t.startedAt < to.getTime()),
-		hours: hours.rows
-			.map((r): [string, number, number] => [String(r.day), Number(r.hour), Number(r.s)])
-			.filter(([day]) => day >= first && day < next)
-	};
-}
-
-// ── Kept months and tracks ───────────────────────────────────────────────────
-
-/** Estimated memory of what Review keeps. */
-const digestBytes = (d: MonthDigest) => d.trips.length * 500 + d.hours.length * 100;
-const reviewBytes = ({ data }: { data: ReviewData }) =>
-	data.days.length * 300 + data.stays.length * 300 + 3000;
-const trackBytes = ({ runs }: ReviewTrack) => runs.reduce((n, run) => n + run.length * 8, 0);
+/** Drive rows as Review's, each with its day in the zone. */
+const tripsOf = (day: (t: number) => string, rows: TripRow[]): Trip[] =>
+	rows.map((r) => ({
+		day: day(r.started_at),
+		startedAt: Math.round(r.started_at),
+		endedAt: Math.round(r.ended_at),
+		distanceM: Math.round(r.distance_m),
+		ends: [
+			[r.start_lon, r.start_lat],
+			[r.end_lon, r.end_lat]
+		]
+	}));
 
 /**
- * For each period, its months that lie between the first record and now, read and
- * joined. The months of all periods are one queue, PARALLEL of them at a time.
+ * From [local day, local hour] to seconds moving, and the days with data, of a
+ * device's quarter hours. A day whose one row is booked on the row before it
+ * shows by the quarter's last fix.
  */
-async function readPeriods(
-	tz: string,
-	serverId: string,
-	deviceId: number,
-	periods: ReviewPeriod[],
-	since: Date,
-	now: Date
-): Promise<MonthDigest[]> {
-	const device = deviceRefKey({ serverId, deviceId });
-	const wanted = periods.flatMap((period, of) => {
-		const months =
-			period.kind === 'month'
-				? [period]
-				: Array.from(
-						{ length: 12 },
-						(_, i): ReviewPeriod => ({ kind: 'month', year: period.year, month: i + 1 })
-					);
-		return months.flatMap((m) => {
-			const { first, next } = periodBounds(m);
-			const from = zonedMidnight(tz, first)!.getTime();
-			const to = zonedMidnight(tz, next)!.getTime();
-			return to > since.getTime() && from <= now.getTime() ? [{ of, first, next, from, to }] : [];
-		});
+function hoursOf(tz: string, day: (t: number) => string, quarters: number[]) {
+	const clock = new Intl.DateTimeFormat('en-GB', {
+		timeZone: tz,
+		hour: '2-digit',
+		hourCycle: 'h23'
 	});
-	const digests: MonthDigest[] = [];
-	let taken = 0;
-	const reader = async () => {
-		while (taken < wanted.length) {
-			const i = taken++;
-			const m = wanted[i];
-			digests[i] = await keep(
-				`m|${device}|${tz}|${m.first}`,
-				device,
-				m.from - PAD_MS,
-				m.to + PAD_MS,
-				() => readMonth(tz, serverId, deviceId, m.first, m.next),
-				{ bytes: digestBytes }
-			);
-		}
-	};
-	await Promise.all(Array.from({ length: PARALLEL }, reader));
-	return periods.map((_, of) => {
-		const own = digests.filter((_d, i) => wanted[i].of === of);
-		return { trips: own.flatMap((d) => d.trips), hours: own.flatMap((d) => d.hours) };
-	});
+	const present = new Set<string>();
+	const moving = new Map<string, { day: string; hour: number; us: number }>();
+	for (let i = 0; i < quarters.length; i += 4) {
+		const [t, , us, lastFix] = quarters.slice(i, i + 4);
+		const label = day(t);
+		const hour = Number(clock.format(t));
+		present.add(label).add(day(lastFix));
+		const h = moving.get(`${label} ${hour}`) ?? { day: label, hour, us: 0 };
+		h.us += us;
+		moving.set(`${label} ${hour}`, h);
+	}
+	return { present, moving: [...moving.values()] };
 }
 
 // ── Figures ──────────────────────────────────────────────────────────────────
@@ -190,8 +90,8 @@ const driveOf = ({ startedAt, endedAt, distanceM }: Trip): ReviewDrive => ({
 });
 
 /** The figures of the drives that started before `cut`, and their days. */
-export function summarise(digest: MonthDigest, cut: number) {
-	const trips = digest.trips.filter((t) => t.startedAt < cut);
+export function summarise(all: readonly Trip[], cut: number) {
+	const trips = all.filter((t) => t.startedAt < cut);
 	const byDay = new Map<string, { distanceM: number; drives: number; first: ReviewDrive }>();
 	let longest: ReviewDrive | null = null;
 	let distanceM = 0;
@@ -240,7 +140,7 @@ export async function firstFix(serverId: string, deviceId: number): Promise<Date
 /** 512 m: the far end of a way, at a quarter of the rows of the lines' tier. */
 const FAR_TIER = 9;
 
-async function farthest(
+async function readFarthest(
 	serverId: string,
 	deviceId: number,
 	from: Date,
@@ -257,6 +157,40 @@ async function farthest(
 	);
 	const m = r.rows[0]?.m;
 	return m === null || m === undefined ? null : Math.round(m);
+}
+
+/** A deletion or a late backlog, no job reports: read again after this. */
+const FAR_KEEP_MS = 3_600_000;
+/** By device, range and place. One read is about 1 s of a busy car's year. */
+const farKept = new Map<
+	string,
+	{ at: number; device: string; from: number; to: number; m: Promise<number | null> }
+>();
+
+onHistoryChange((changes) => {
+	for (const [key, e] of farKept)
+		if (changes.some((c) => touches(c, [e.device], e.from, e.to, e.at))) farKept.delete(key);
+});
+
+/** readFarthest, held for a range that is closed. */
+async function farthest(
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date,
+	place: [number, number] | null
+): Promise<number | null> {
+	const read = () => readFarthest(serverId, deviceId, from, to, place);
+	if (to.getTime() + FINAL_AFTER_MS > Date.now()) return read();
+	await historyChecked();
+	const device = deviceRefKey({ serverId, deviceId });
+	const key = `${device}|${+from}|${+to}|${place}`;
+	const hit = farKept.get(key);
+	if (hit && Date.now() - hit.at < FAR_KEEP_MS) return hit.m;
+	const entry = { at: Date.now(), device, from: +from, to: +to, m: read() };
+	farKept.set(key, entry);
+	entry.m.catch(() => farKept.delete(key));
+	return entry.m;
 }
 
 /**
@@ -295,61 +229,43 @@ function intoDay(tz: string, now: Date): number {
 	return now.getTime() - zonedMidnight(tz, isoDate(tz, now))!.getTime();
 }
 
-/** The whole answer of a period that is over is kept, like its months. */
-export function queryReview(
+/** The first instant of the month `step` months from that of the local day `day`. */
+const monthStart = (tz: string, day: string, step: number): Date =>
+	zonedMidnight(tz, periodBounds(shiftPeriod(parseReviewPeriod(day.slice(0, 7))!, step)).first)!;
+
+/**
+ * The nearest drive that starts before `t` (step -1) or from `t` on (1), in
+ * windows that double until the records end.
+ */
+async function driveBeyond(
+	day: (t: number) => string,
+	serverId: string,
+	deviceId: number,
+	t: number,
+	step: -1 | 1,
+	since: number,
+	now: number
+): Promise<Trip | undefined> {
+	for (let span = 31 * 86_400_000; step < 0 ? t > since : t <= now; t += step * span, span *= 2) {
+		const [a, b] = step < 0 ? [t - span, t] : [t, t + span];
+		const rows = await queryTripRows(
+			serverId,
+			deviceId,
+			new Date(a - PAD_MS),
+			new Date(b + PAD_MS)
+		);
+		const found = rows.filter((r) => r.started_at >= a && r.started_at < b);
+		if (found.length) return tripsOf(day, found).at(step < 0 ? -1 : 0);
+	}
+}
+
+export async function queryReview(
 	tz: string,
 	serverId: string,
 	deviceId: number,
 	period: ReviewPeriod,
 	now: Date = new Date()
 ): Promise<ReviewData> {
-	const device = deviceRefKey({ serverId, deviceId });
-	const from = zonedMidnight(tz, periodBounds(shiftPeriod(period, -1)).first)!.getTime();
-	const to = zonedMidnight(tz, periodBounds(period).next)!.getTime();
-	return keep(
-		`r|${device}|${tz}|${periodKey(period)}`,
-		device,
-		from,
-		to,
-		() => makeReview(tz, serverId, deviceId, period, now),
-		{ bytes: reviewBytes, drawnFrom: (r) => r.drawnFrom }
-	).then((r) => r.data);
-}
-
-const monthOf = (day: string): ReviewPeriod => parseReviewPeriod(day.slice(0, 7))!;
-
-/**
- * The first drive on record beyond `month`, going back (-1) or on (1) month by
- * month; `month` itself is read already and has `held`.
- */
-async function driveBeyond(
-	tz: string,
-	serverId: string,
-	deviceId: number,
-	month: ReviewPeriod,
-	held: Trip[],
-	step: -1 | 1,
-	since: Date,
-	now: Date
-): Promise<Trip | undefined> {
-	const [first, last] = [isoDate(tz, since), isoDate(tz, now)];
-	let trips = held;
-	while (!trips.length) {
-		month = shiftPeriod(month, step);
-		const bounds = periodBounds(month);
-		if (bounds.next <= first || bounds.first > last) return undefined;
-		[{ trips }] = await readPeriods(tz, serverId, deviceId, [month], since, now);
-	}
-	return trips.at(step === 1 ? 0 : -1);
-}
-
-async function makeReview(
-	tz: string,
-	serverId: string,
-	deviceId: number,
-	period: ReviewPeriod,
-	now: Date
-): Promise<{ data: ReviewData; drawnFrom: [number, number] | null }> {
 	const { first, next } = periodBounds(period);
 	const from = zonedMidnight(tz, first)!;
 	const end = zonedMidnight(tz, next)!;
@@ -372,55 +288,69 @@ async function makeReview(
 		? zonedMidnight(tz, prevDays[days.length - 1] ?? prev.first)!.getTime() + intoDay(tz, now)
 		: from.getTime();
 
-	// The stays at both edges need the drives on either side of the period.
-	const lead = covered ? prevPeriod : shiftPeriod(monthOf(first), -1);
-	const tail = monthOf(next);
-	const none: MonthDigest = { trips: [], hours: [] };
-	const [digest, leading, trailing] = since
-		? await readPeriods(tz, serverId, deviceId, [period, lead, tail], since, now)
-		: [none, none, none];
-	const before = since && covered ? leading : null;
-	const [drivePrior, driveAfter] =
-		since && since < end && from <= now
-			? await Promise.all([
-					driveBeyond(
-						tz,
-						serverId,
-						deviceId,
-						monthOf(periodBounds(lead).first),
-						leading.trips,
-						-1,
-						since,
-						now
-					),
-					driveBeyond(tz, serverId, deviceId, tail, trailing.trips, 1, since, now)
-				])
-			: [];
+	// The stays at both edges need the drives on either side of the period: the
+	// period before or its last month, and the month after.
+	const lead = covered ? prevFrom : monthStart(tz, first, -1);
+	const tail = monthStart(tz, next, 1);
+	const read =
+		since && tail > since && lead <= now
+			? await queryDrivesAndQuarters(
+					serverId,
+					deviceId,
+					new Date(lead.getTime() - PAD_MS),
+					new Date(tail.getTime() + PAD_MS),
+					from.getTime() - PAD_MS,
+					end.getTime() + PAD_MS
+				)
+			: { trips: [], quarters: [] };
+	const day = dayIn(tz);
+	const trips = tripsOf(day, read.trips).filter(
+		(t) => t.startedAt >= lead.getTime() && t.startedAt < tail.getTime()
+	);
+	const own = trips.filter((t) => t.startedAt >= from.getTime() && t.startedAt < end.getTime());
+	let drivePrior = trips.findLast((t) => t.startedAt < from.getTime());
+	let driveAfter = trips.find((t) => t.startedAt >= end.getTime());
+	if (since && since < end && from <= now) {
+		const beyond = (t: Date, step: -1 | 1) =>
+			driveBeyond(day, serverId, deviceId, t.getTime(), step, since.getTime(), now.getTime());
+		[drivePrior, driveAfter] = await Promise.all([
+			drivePrior ?? beyond(lead, -1),
+			driveAfter ?? beyond(tail, 1)
+		]);
+	}
 
-	const usual = usualPlace(digest.trips);
+	const usual = usualPlace(own);
 	const cut = Math.min(end.getTime(), now.getTime());
 	const [far, prevFar, cells] = await Promise.all([
 		farthest(serverId, deviceId, from, end, usual),
-		covered ? farthest(serverId, deviceId, prevFrom, new Date(prevCut), usual) : null,
+		covered
+			? // A running period's cut moves with the clock: never the same range twice.
+				(running ? readFarthest : farthest)(serverId, deviceId, prevFrom, new Date(prevCut), usual)
+			: null,
 		since && days.length
 			? newCells(serverId, deviceId, from, new Date(cut), prevFrom, new Date(prevCut))
 			: null
 	]);
 
-	const cur = summarise(digest, end.getTime());
-	const present = new Set(digest.hours.map(([day]) => day));
+	const cur = summarise(own, end.getTime());
+	const { present, moving } = hoursOf(tz, day, read.quarters);
 	const hours = {
 		weekday: { days: 0, s: new Array<number>(24).fill(0) },
 		weekend: { days: 0, s: new Array<number>(24).fill(0) }
 	};
 	const kind = (day: string) => (weekday(day) < 5 ? hours.weekday : hours.weekend);
+	const inPeriod = (day: string) => day >= first && day < next;
 	// Only days on record count: a day before the first fix is not a day without driving.
 	for (const d of days) if (sinceDay && d >= sinceDay) kind(d).days++;
-	for (const [day, hour, s] of digest.hours) kind(day).s[hour] += Math.round(s);
+	for (const { day, hour, us } of moving)
+		if (inPeriod(day)) kind(day).s[hour] += Math.round(us / 1e6);
 
 	let was: ReviewData['before'] = null;
-	if (before) {
-		const s = summarise(before, prevCut);
+	if (covered) {
+		const s = summarise(
+			trips.filter((t) => t.startedAt >= prevFrom.getTime() && t.startedAt < from.getTime()),
+			prevCut
+		);
 		was = {
 			...s.figures,
 			farthestM: prevFar,
@@ -431,12 +361,12 @@ async function makeReview(
 	}
 
 	const stays = staysOf(
-		[...(drivePrior ? [drivePrior] : []), ...digest.trips, ...(driveAfter ? [driveAfter] : [])],
+		[...(drivePrior ? [drivePrior] : []), ...own, ...(driveAfter ? [driveAfter] : [])],
 		{ from: from.getTime(), end: end.getTime(), now: now.getTime() },
 		TRIP_GAP_S * 1000
 	);
 
-	const data: ReviewData = {
+	return {
 		period: periodKey(period),
 		tz,
 		from: first,
@@ -452,17 +382,13 @@ async function makeReview(
 		},
 		before: was,
 		days: [...present]
+			.filter(inPeriod)
 			.sort()
 			.map((day) => [day, cur.byDay.get(day)?.distanceM ?? 0, cur.byDay.get(day)?.first ?? null]),
 		hours,
 		usualPlace: usual,
 		stays
 	};
-	// A later drive is what ends the last stay; without one that is still open.
-	const drawnFrom: [number, number] | null = driveAfter
-		? [(drivePrior?.endedAt ?? from.getTime()) - PAD_MS, driveAfter.startedAt + PAD_MS]
-		: null;
-	return { data, drawnFrom };
 }
 
 // ── Track ────────────────────────────────────────────────────────────────────
@@ -504,24 +430,18 @@ export async function queryReviewTrack(
 	const { first, next } = periodBounds(period);
 	const from = zonedMidnight(tz, first)!;
 	const to = zonedMidnight(tz, next)!;
-	const device = deviceRefKey({ serverId, deviceId });
-	const read = async (): Promise<ReviewTrack> => {
-		for (let tier: number = TRACK_TIER[period.kind]; ; tier++) {
-			// One row over the cap says the tier is too fine.
-			const r = await kmQueryLong<{ t: number; lon: number; lat: number }>(
-				`SELECT extract(epoch FROM fixtime)::float8 AS t, ST_X(geom) AS lon, ST_Y(geom) AS lat
-				 FROM km_pruned
-				 WHERE server_id = $1 AND deviceid = $2 AND d_log2 >= ${tier}
-				   AND fixtime >= $3 AND fixtime < $4 AND ${NOT_NULL_ISLAND}
-				 ORDER BY fixtime
-				 LIMIT ${TRACK_MAX + 1}`,
-				[serverId, deviceId, from.toISOString(), to.toISOString()]
-			);
-			if (r.rows.length <= TRACK_MAX || tier === COARSEST_TIER)
-				return { runs: encodeTrack(r.rows.slice(0, TRACK_MAX)), tier };
-		}
-	};
-	return keep(`t|${device}|${tz}|${periodKey(period)}`, device, +from, +to, read, {
-		bytes: trackBytes
-	});
+	for (let tier: number = TRACK_TIER[period.kind]; ; tier++) {
+		// One row over the cap says the tier is too fine.
+		const r = await kmQueryLong<{ t: number; lon: number; lat: number }>(
+			`SELECT extract(epoch FROM fixtime)::float8 AS t, ST_X(geom) AS lon, ST_Y(geom) AS lat
+			 FROM km_pruned
+			 WHERE server_id = $1 AND deviceid = $2 AND d_log2 >= ${tier}
+			   AND fixtime >= $3 AND fixtime < $4 AND ${NOT_NULL_ISLAND}
+			 ORDER BY fixtime
+			 LIMIT ${TRACK_MAX + 1}`,
+			[serverId, deviceId, from.toISOString(), to.toISOString()]
+		);
+		if (r.rows.length <= TRACK_MAX || tier === COARSEST_TIER)
+			return { runs: encodeTrack(r.rows.slice(0, TRACK_MAX)), tier };
+	}
 }

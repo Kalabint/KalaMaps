@@ -3,14 +3,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const { long, plain } = vi.hoisted(() => ({ long: vi.fn(), plain: vi.fn() }));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQueryLong: long, kmQuery: plain }));
 
-import { queryKeptFleet, queryKeptPulse, queryKeptTrips, queryTripRows } from '$lib/server/storage/keptTrips';
+import { queryDrivesAndQuarters, queryKeptFleet, queryKeptPulse, queryKeptTrips, queryTripRows } from '$lib/server/storage/keptTrips';
 import {
 	PULSE_FLEET_SQL,
 	PULSE_SERIES_SQL,
 	PULSE_SLOTS_SQL,
 	PULSE_TRIPS_SQL
 } from '$lib/server/storage/pulse';
-import { KEEP_BYTES, forgetKept, keep } from '$lib/server/cache/closedHistory';
 import { KEEP_SQL, KEPT_SQL } from '$lib/server/storage/keptDays';
 
 const at = (iso: string) => Date.parse(iso);
@@ -120,7 +119,6 @@ const fleetRows = (p: unknown[]) => [
 ];
 
 beforeEach(() => {
-	forgetKept();
 	vi.useFakeTimers({ toFake: ['Date'] });
 	vi.setSystemTime(new Date('2026-04-01T00:00:00Z'));
 	table.clear();
@@ -325,6 +323,17 @@ describe('the figures of Pulse', () => {
 	});
 });
 
+describe('the drives and quarter hours of a review', () => {
+	it('gives the quarters of the parts that touch their window, all drives beside them', async () => {
+		const all = await queryDrivesAndQuarters('s', 1, FROM, TO, FROM.getTime(), TO.getTime());
+		expect(all.trips.map((t) => t.started_at)).toEqual(DRIVES.map((d) => d.started_at));
+		expect(all.quarters).toHaveLength(FIXES.length * 4);
+		const last = await queryDrivesAndQuarters('s', 1, FROM, TO, ms(CUTS[1].at), TO.getTime());
+		expect(last.trips).toEqual(all.trips);
+		expect(last.quarters).toEqual(all.quarters.slice(-8));
+	});
+});
+
 describe('a long read', () => {
 	const DAY = 86_400_000;
 	const first = Date.parse('2025-01-01T00:00:00Z');
@@ -381,22 +390,5 @@ describe('a long read', () => {
 		// The piece that failed, and the open part.
 		expect(reads()).toHaveLength(2);
 		expect(before).toContainEqual(reads()[0]);
-	});
-});
-
-describe('the bound of what is kept', () => {
-	it('lets the longest unused value go', async () => {
-		let made = 0;
-		const get = (key: string) =>
-			keep(key, 's:1', 0, 1, async () => ++made, { bytes: () => KEEP_BYTES * 0.4 });
-		await get('a');
-		await get('b');
-		await get('a');
-		await get('c');
-		expect(made).toBe(3);
-		await get('a');
-		expect(made).toBe(3);
-		await get('b');
-		expect(made).toBe(4);
 	});
 });
