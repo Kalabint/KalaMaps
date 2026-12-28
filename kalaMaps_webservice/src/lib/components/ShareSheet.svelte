@@ -1,13 +1,13 @@
 <!--
   Making a share link, for the live position (device card) or one drive
-  (TripLinks): how long, what the page shows, then handing it over. A modal
-  <dialog> the phone's back button closes, mounted once in the protected layout.
+  (TripLinks): how long, what the page shows, then handing it over. Mounted
+  once in the protected layout.
   Three taps share the live position: Share, Create link, Send.
 -->
 <script lang="ts">
-	import { pushState } from '$app/navigation';
 	import { untrack } from 'svelte';
 	import { renderSVG } from 'uqr';
+	import Sheet from './Sheet.svelte';
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
 	import { laterToday, shareTime, shareHref } from '$lib/share/labels';
 	import { places } from '$lib/stores/places';
@@ -25,7 +25,7 @@
 		placeId: null as number | null
 	};
 
-	let dialog: HTMLDialogElement | undefined = $state();
+	let field: HTMLInputElement | undefined = $state();
 	let shows = $state({ ...remembered });
 	let length = $state<'hour' | 'time' | 'open'>('hour');
 	let time = $state('');
@@ -37,8 +37,6 @@
 	let copied = $state(false);
 	let busy = $state(false);
 	let err = $state('');
-	/** Whether the history holds the entry this sheet pushed. */
-	let entry = false;
 
 	const target = $derived($shareTarget);
 	const live = $derived(!!target && !target.drive);
@@ -46,11 +44,7 @@
 
 	$effect(() => {
 		const t = target;
-		if (!dialog) return;
-		if (!t) {
-			if (dialog.open) dialog.close();
-			return;
-		}
+		if (!t) return;
 		untrack(() => {
 			try {
 				shows = { ...remembered, ...JSON.parse(localStorage.getItem(STORE) ?? '{}') };
@@ -69,11 +63,6 @@
 			time = `${String(later.getHours()).padStart(2, '0')}:00`;
 			if (!t.drive && !t.share) void readDrive(t.serverId, t.deviceId);
 		});
-		if (!dialog.open) {
-			dialog.showModal();
-			untrack(() => pushState('', {}));
-			entry = true;
-		}
 	});
 
 	async function readDrive(serverId: string, deviceId: number): Promise<void> {
@@ -158,31 +147,13 @@
 			await navigator.clipboard.writeText(made.url);
 			copied = true;
 		} catch {
-			const field = dialog?.querySelector<HTMLInputElement>('input.link');
 			field?.select();
 			copied = !!field && document.execCommand('copy');
 		}
 	}
 
-	function close(): void {
-		shareTarget.set(null);
-		if (entry) {
-			entry = false;
-			history.back();
-		}
-	}
-
-	/** The back button took the entry: close without going back a second time. */
-	function onPopState(): void {
-		if (!entry) return;
-		entry = false;
-		shareTarget.set(null);
-	}
-
 	const qr = $derived(made ? renderSVG(made.url, { border: 4, ecc: 'M' }) : '');
 </script>
-
-<svelte:window onpopstate={onPopState} />
 
 {#snippet toggle(label: string, on: boolean, set: (v: boolean) => void, disabled = false)}
 	<label class="switch">
@@ -197,17 +168,11 @@
 	</label>
 {/snippet}
 
-<dialog
-	bind:this={dialog}
+<Sheet
+	open={!!target}
+	onclose={() => shareTarget.set(null)}
 	class="km-share"
-	aria-labelledby="km-share-title"
-	oncancel={(e) => {
-		e.preventDefault();
-		close();
-	}}
-	onclick={(e) => {
-		if (e.target === dialog) close();
-	}}
+	labelledby="km-share-title"
 >
 	{#if target}
 		<form onsubmit={create}>
@@ -216,7 +181,7 @@
 					<h4 id="km-share-title">{live ? 'Share position' : 'Share this drive'}</h4>
 					{#if target.name}<p>{target.name}</p>{/if}
 				</div>
-				<button type="button" class="x" aria-label="Close" onclick={close}>
+				<button type="button" class="x" aria-label="Close">
 					<span class="material-icons">close</span>
 				</button>
 			</header>
@@ -232,6 +197,7 @@
 				<!-- eslint-disable-next-line svelte/no-at-html-tags -- uqr's own SVG of our link -->
 				<div class="qr" role="img" aria-label="QR code of the link">{@html qr}</div>
 				<input
+					bind:this={field}
 					class="link"
 					type="text"
 					readonly
@@ -345,32 +311,12 @@
 			{/if}
 		</form>
 	{/if}
-</dialog>
+</Sheet>
 
 <style>
-	.km-share {
-		margin: auto auto 0;
-		width: 100%;
+	:global(dialog.km-sheet.km-share) {
 		max-width: 420px;
-		max-height: calc(100dvh - 24px);
-		box-sizing: border-box;
-		padding: 0;
-		border: 1px solid var(--km-divider-soft);
-		border-bottom: none;
-		border-radius: 12px 12px 0 0;
-		background: var(--km-surface-sunk);
-		color: var(--km-text);
-		box-shadow: 0 -6px 20px var(--km-shadow-45);
-	}
-	.km-share::backdrop {
-		background: var(--km-backdrop);
-	}
-	@media (min-width: 700px) {
-		.km-share {
-			margin: auto;
-			border-bottom: 1px solid var(--km-divider-soft);
-			border-radius: 12px;
-		}
+		--km-sheet-icon-gap: 6px;
 	}
 	form {
 		display: flex;
@@ -379,19 +325,10 @@
 		padding: 8px 14px max(12px, env(safe-area-inset-bottom));
 	}
 	header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
 		gap: 8px;
 	}
 	header > div {
 		min-width: 0;
-	}
-	h4 {
-		margin: 0;
-		font-size: 15px;
-		font-weight: 600;
-		color: var(--km-text-strong);
 	}
 	header p {
 		margin: 0;
@@ -400,14 +337,6 @@
 		white-space: nowrap;
 		font-size: 12px;
 		color: var(--km-text-muted);
-	}
-	.x {
-		display: flex;
-		padding: 6px;
-		background: none;
-		border: none;
-		color: var(--km-text-5);
-		cursor: pointer;
 	}
 	.row {
 		display: flex;
@@ -539,37 +468,5 @@
 	.qr :global(svg) {
 		width: 100%;
 		height: auto;
-	}
-	.actions {
-		display: flex;
-		gap: 8px;
-	}
-	.actions button {
-		flex: 1;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 6px;
-		min-height: 44px;
-		border: 1px solid var(--km-border-strong);
-		border-radius: 8px;
-		background: var(--km-surface-raised);
-		color: var(--km-text);
-		font: inherit;
-		font-size: 14px;
-		font-weight: 600;
-		cursor: pointer;
-	}
-	.actions .go {
-		background: var(--km-primary-strong);
-		border-color: var(--km-primary-strong);
-		color: var(--km-on-accent);
-	}
-	.actions button:disabled {
-		opacity: 0.5;
-		cursor: default;
-	}
-	.actions .material-icons {
-		font-size: 18px;
 	}
 </style>

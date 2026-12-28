@@ -4,12 +4,11 @@
   ground and switches for what it carries, then Share and Save. Pictures are drawn here
   on a canvas at output size and only scaled for the preview; the video is recorded from
   that canvas. Only "Place names" and "Map" ask another server (lib/picture/places,
-  basemap). A modal <dialog>, so Esc and focus are the browser's; the phone's back button
-  closes it through a history entry of its own. Mounted once in the protected layout.
+  basemap). Mounted once in the protected layout.
 -->
 <script lang="ts">
-	import { pushState } from '$app/navigation';
 	import { untrack } from 'svelte';
+	import Sheet from './Sheet.svelte';
 	import { fetchDriveTrack } from '$lib/utils/tripReplayApi';
 	import { tripHref } from '$lib/utils/urlState';
 	import {
@@ -57,7 +56,6 @@
 		| { review: PictureReview }
 	);
 
-	let dialog: HTMLDialogElement | undefined = $state();
 	let canvas: HTMLCanvasElement | undefined = $state();
 	let loaded = $state.raw<Loaded | null>(null);
 	let failed = $state(false);
@@ -75,8 +73,6 @@
 	let interrupted = $state(false);
 	let retries = 0;
 	let attempt = $state(0);
-	/** Whether the history holds the entry this sheet pushed. */
-	let entry = false;
 
 	const subject = $derived($pictureDrive);
 	/** Only a drive is more than a picture. */
@@ -207,19 +203,7 @@
 
 	$effect(() => {
 		const d = subject;
-		if (!dialog) return;
-		if (!d) {
-			if (dialog.open) dialog.close();
-			return;
-		}
-		if (!dialog.open) {
-			dialog.showModal();
-			// Not on the choice of kind, where a focus ring reads as the one chosen.
-			dialog.querySelector<HTMLElement>('.x')?.focus();
-			// Untracked: the router's own state must not run this again.
-			untrack(() => pushState('', {}));
-			entry = true;
-		}
+		if (!d) return;
 		const ctl = new AbortController();
 		void load(d, ctl.signal);
 		return () => {
@@ -444,37 +428,15 @@
 		choices = { ...choices, ...patch };
 		saveChoices(choices);
 	}
-
-	function close(): void {
-		pictureDrive.set(null);
-		if (entry) {
-			entry = false;
-			history.back();
-		}
-	}
-
-	/** The back button took the entry: close without going back a second time. */
-	function onPopState(): void {
-		if (!entry) return;
-		entry = false;
-		pictureDrive.set(null);
-	}
 </script>
 
-<svelte:window onpopstate={onPopState} />
 <svelte:document onvisibilitychange={onVisibility} />
 
-<dialog
-	bind:this={dialog}
+<Sheet
+	open={!!subject}
+	onclose={() => pictureDrive.set(null)}
 	class="km-picture"
-	aria-labelledby="km-picture-title"
-	oncancel={(e) => {
-		e.preventDefault();
-		close();
-	}}
-	onclick={(e) => {
-		if (e.target === dialog) close();
-	}}
+	labelledby="km-picture-title"
 >
 	{#if subject}
 		<div class="sheet">
@@ -491,7 +453,7 @@
 						{/each}
 					</div>
 				{/if}
-				<button type="button" class="x" aria-label="Close" onclick={close}>
+				<button type="button" class="x" aria-label="Close">
 					<span class="material-icons">close</span>
 				</button>
 			</header>
@@ -572,27 +534,13 @@
 			</div>
 		</div>
 	{/if}
-</dialog>
+</Sheet>
 
 <style>
-	.km-picture {
-		/* A sheet from the foot on a phone; centred where there is width. */
-		margin: auto auto 0;
-		width: 100%;
+	:global(dialog.km-sheet.km-picture) {
 		max-width: 560px;
 		height: calc(100dvh - 24px);
 		max-height: none;
-		box-sizing: border-box;
-		padding: 0;
-		border: 1px solid var(--km-divider-soft);
-		border-bottom: none;
-		border-radius: 12px 12px 0 0;
-		background: var(--km-surface-sunk);
-		color: var(--km-text);
-		box-shadow: 0 -6px 20px var(--km-shadow-45);
-	}
-	.km-picture::backdrop {
-		background: var(--km-backdrop);
 	}
 	.sheet {
 		display: grid;
@@ -601,24 +549,7 @@
 		height: 100%;
 	}
 	header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
 		padding: 8px 8px 8px 16px;
-	}
-	h4 {
-		margin: 0;
-		font-size: 15px;
-		font-weight: 600;
-		color: var(--km-text-strong);
-	}
-	.x {
-		display: flex;
-		padding: 6px;
-		background: none;
-		border: none;
-		color: var(--km-text-5);
-		cursor: pointer;
 	}
 	.preview {
 		position: relative;
@@ -709,46 +640,16 @@
 		accent-color: var(--km-primary);
 	}
 	.actions {
-		display: flex;
-		gap: 8px;
 		padding: 0 16px;
 	}
 	.actions button {
-		flex: 1;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 8px;
 		min-height: 46px;
-		border: 1px solid var(--km-border-strong);
-		border-radius: 8px;
-		background: var(--km-surface-raised);
-		color: var(--km-text);
-		font: inherit;
-		font-size: 14px;
-		font-weight: 600;
-		cursor: pointer;
-	}
-	.actions button.go {
-		background: var(--km-primary-strong);
-		border-color: var(--km-primary-strong);
-		color: var(--km-on-accent);
-	}
-	.actions button:disabled {
-		opacity: 0.5;
-		cursor: default;
-	}
-	.actions .material-icons {
-		font-size: 18px;
 	}
 	/* Preview beside the choices: a desktop, and a phone on its side. */
 	@media (min-width: 700px) {
-		.km-picture {
-			margin: auto;
+		:global(dialog.km-sheet.km-picture) {
 			max-width: min(900px, calc(100vw - 24px));
 			height: min(760px, calc(100dvh - 16px));
-			border-bottom: 1px solid var(--km-divider-soft);
-			border-radius: 12px;
 		}
 		.sheet {
 			grid-template-rows: auto minmax(0, 1fr);
