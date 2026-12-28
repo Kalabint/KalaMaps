@@ -168,7 +168,7 @@
 		box-shadow: inset 3px 0 var(--km-series-green);
 	}
 	.row.open {
-		box-shadow: inset 3px 0 var(--km-primary);
+		box-shadow: inset 3px 0 var(--km-accent);
 	}
 	.when {
 		white-space: nowrap;

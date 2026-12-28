@@ -73,7 +73,7 @@
 
 <style>
 	.rec .material-icons {
-		color: var(--km-link);
+		color: var(--km-accent);
 		font-size: 18px;
 	}
 	.rec .rl {

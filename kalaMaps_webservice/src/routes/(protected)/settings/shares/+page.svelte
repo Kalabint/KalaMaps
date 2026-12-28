@@ -1161,7 +1161,7 @@
 	.places-fld input {
 		width: 20px;
 		height: 20px;
-		accent-color: var(--km-primary);
+		accent-color: var(--km-accent);
 	}
 	.places-switch {
 		display: flex;

@@ -502,8 +502,8 @@
 		transition: left 0.12s;
 	}
 	.switch input:checked {
-		background: var(--km-primary-strong);
-		border-color: var(--km-primary-strong);
+		background: var(--km-accent);
+		border-color: var(--km-accent);
 	}
 	.switch input:checked::after {
 		left: 20px;

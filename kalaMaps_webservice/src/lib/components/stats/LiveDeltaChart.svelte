@@ -868,11 +868,11 @@
 		text-anchor: end;
 	}
 	.band {
-		fill: var(--km-wash-sky-30);
+		fill: var(--km-accent-30);
 	}
 	.mid {
 		fill: none;
-		stroke: var(--km-blue-sky);
+		stroke: var(--km-accent);
 		stroke-width: 1;
 	}
 	.own {

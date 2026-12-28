@@ -280,7 +280,11 @@
 			const color = STATUS[status?.[key]?.status ?? ''] ?? NEUTRAL;
 			if (s.color !== color) s.icon.style.color = s.color = color;
 			s.root.classList.toggle('followed', followed === key);
-			write(s.root, 'title', followed === key ? `${label}: stop following` : `${label}: follow`);
+			write(
+				s.root,
+				'title',
+				followed === key ? `${label}: stop following (Esc)` : `${label}: follow`
+			);
 		}
 		for (const id of shown.keys()) if (!seen.has(id)) shown.delete(id);
 		layout(m);
@@ -315,9 +319,8 @@
 	}
 	:global(.ldm.followed .ldm-dot) {
 		box-shadow:
-			/* theme-lint: data colour (device markers on the map) */
-			0 0 0 3px #3b82f6,
-			0 1px 3px rgba(0, 0, 0, 0.45);
+			0 0 0 3px var(--km-accent),
+			/* theme-lint: data colour (device markers on the map) */ 0 1px 3px rgba(0, 0, 0, 0.45);
 	}
 	:global(.ldm-group .ldm-dot) {
 		width: 34px;

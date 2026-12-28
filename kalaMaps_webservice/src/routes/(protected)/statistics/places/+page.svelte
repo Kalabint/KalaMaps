@@ -570,7 +570,7 @@
 	.none {
 		font-weight: 500;
 		font-style: italic;
-		color: var(--km-focus);
+		color: var(--km-accent);
 	}
 	.none {
 		color: var(--km-text-muted);
@@ -594,7 +594,7 @@
 		color: var(--km-text-muted);
 	}
 	.take {
-		color: var(--km-focus);
+		color: var(--km-accent);
 	}
 	.more {
 		display: flex;
@@ -615,11 +615,11 @@
 		white-space: nowrap;
 	}
 	.chip[aria-pressed='true'] {
-		border-color: var(--km-focus);
-		color: var(--km-focus);
+		border-color: var(--km-accent);
+		color: var(--km-accent);
 	}
 	.more a {
-		color: var(--km-focus);
+		color: var(--km-accent);
 	}
 	.retry,
 	.fold {
@@ -660,8 +660,8 @@
 		font-weight: 600;
 	}
 	.bar .go {
-		background: var(--km-primary-strong);
-		border-color: var(--km-primary-strong);
+		background: var(--km-accent);
+		border-color: var(--km-accent);
 		color: var(--km-on-accent);
 	}
 </style>

@@ -232,13 +232,13 @@
 	}
 
 	const COLORS = {
-		band: 'var(--km-primary)',
+		band: 'var(--km-accent)',
 		line: 'var(--km-series-light)',
 		good: 'var(--km-ok-up)',
 		warn: 'var(--km-series-amber)',
 		hot: 'var(--km-orange)',
 		oil: 'var(--km-series-violet)',
-		cool: 'var(--km-blue-sky)'
+		cool: 'var(--km-accent)'
 	};
 
 	const fuelChart = $derived.by((): Chart | null => {
@@ -792,7 +792,7 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.hl {
-		fill: var(--km-primary);
+		fill: var(--km-accent);
 		opacity: 0.14;
 	}
 	.mark {

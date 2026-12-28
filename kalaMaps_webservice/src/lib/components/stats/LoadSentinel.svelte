@@ -45,7 +45,7 @@
 		width: 14px;
 		height: 14px;
 		border: 2px solid var(--km-border-strong);
-		border-top-color: var(--km-primary);
+		border-top-color: var(--km-accent);
 		border-radius: 50%;
 		animation: spin 0.7s linear infinite;
 	}

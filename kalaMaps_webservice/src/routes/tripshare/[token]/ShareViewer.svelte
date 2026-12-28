@@ -11,6 +11,7 @@
      only streams from "now" on — the DB heals load-time and outage gaps). -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { escStopsFollow } from '$lib/utils/follow/escStopsFollow';
 	import maplibregl from 'maplibre-gl';
 	import { page } from '$app/state';
 	import MapShell from '$lib/components/map/MapShell.svelte';
@@ -1145,6 +1146,8 @@
 		return () => ro.disconnect();
 	});
 
+	onMount(() => escStopsFollow(() => followMode, toggleFollow));
+
 	onMount(() => {
 		// Keep a press on the transport row from bubbling to MapLibre's drag handler (the
 		// row is inside the map container). Bound here, not inline, so the div needs no
@@ -1528,7 +1531,7 @@
 							class:live={followMode}
 							aria-pressed={followMode}
 							aria-label="Camera follows"
-							title={followMode ? 'Stop following' : 'Let the camera follow'}
+							title={followMode ? 'Stop following (Esc)' : 'Let the camera follow'}
 							onclick={toggleFollow}
 						>
 							<svg viewBox="0 0 24 24" aria-hidden="true"

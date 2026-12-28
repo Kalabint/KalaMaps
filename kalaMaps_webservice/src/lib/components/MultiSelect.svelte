@@ -221,7 +221,8 @@
 		if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
 			e.preventDefault();
 			openPanel();
-		} else if (e.key === 'Escape') {
+		} else if (e.key === 'Escape' && open) {
+			e.preventDefault();
 			close();
 		}
 	}

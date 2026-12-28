@@ -294,7 +294,7 @@
 		padding: 0 0 0 30px;
 		border: none;
 		background: none;
-		color: var(--km-link);
+		color: var(--km-accent);
 		font: inherit;
 		font-size: 13px;
 		font-weight: 600;
@@ -317,7 +317,7 @@
 		display: block;
 		height: 100%;
 		border-radius: 3px;
-		background: var(--km-primary);
+		background: var(--km-accent);
 	}
 	.more {
 		display: flex;
@@ -375,7 +375,7 @@
 	}
 	.when a {
 		padding: 6px 2px;
-		color: var(--km-link);
+		color: var(--km-accent);
 	}
 	.missing {
 		color: var(--km-text-muted);

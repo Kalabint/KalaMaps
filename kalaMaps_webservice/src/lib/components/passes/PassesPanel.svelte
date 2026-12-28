@@ -112,7 +112,7 @@
 	.link {
 		background: none;
 		border: none;
-		color: var(--km-link);
+		color: var(--km-accent);
 		cursor: pointer;
 		font-weight: 400;
 	}

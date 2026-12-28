@@ -144,8 +144,8 @@
 				cursor: pointer;
 			}
 			.actions button.go {
-				background: var(--km-primary-strong);
-				border-color: var(--km-primary-strong);
+				background: var(--km-accent);
+				border-color: var(--km-accent);
 				color: var(--km-on-accent);
 			}
 			.actions button:disabled {

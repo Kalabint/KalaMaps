@@ -625,7 +625,7 @@
 												<label class="tick">
 													<input
 														type="checkbox"
-														class="form-checkbox h-5 w-5 shrink-0 text-primary-600 rounded border-[color:var(--km-text-2)] focus:ring-primary-500"
+														class="form-checkbox h-5 w-5 shrink-0 rounded border-[color:var(--km-text-2)]"
 														aria-label={`Tick ${d.name}`}
 														checked={ticked.has(keyOf(d))}
 														disabled={busy}
@@ -1032,7 +1032,7 @@
 		vertical-align: -2px;
 	}
 	.halves .loaded {
-		color: var(--km-blue-dim);
+		color: var(--km-accent);
 	}
 	.halves .pruned {
 		color: var(--km-ok-dot);

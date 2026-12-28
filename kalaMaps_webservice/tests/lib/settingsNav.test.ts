@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildSettingsNav, serviceLabel, workerLabel } from '$lib/settingsNav';
+import { buildSettingsNav, ownPages, serviceLabel, workerLabel } from '$lib/settingsNav';
 
 describe('buildSettingsNav', () => {
 	it('lists System first in the main group, for admins and others', () => {
@@ -46,5 +46,17 @@ describe('share links', () => {
 	it('leads an admin to all links and everyone else to their own', () => {
 		expect(href(true)).toBe('/settings/shares');
 		expect(href(false)).toBe('/settings/shares/mine');
+	});
+});
+
+describe('ownPages', () => {
+	it('gives the own pages, with share links by role', () => {
+		const pages = (isAdmin: boolean) => ownPages({ isAdmin }).map((i) => [i.label, i.href]);
+		const own = [
+			['Preferences', '/settings/preferences'],
+			['Access keys', '/settings/access-keys']
+		];
+		expect(pages(true)).toEqual([...own, ['Share links', '/settings/shares']]);
+		expect(pages(false)).toEqual([...own, ['Share links', '/settings/shares/mine']]);
 	});
 });

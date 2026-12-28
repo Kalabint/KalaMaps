@@ -285,7 +285,7 @@
 
 	.pr-head .material-icons {
 		font-size: 18px;
-		color: var(--km-blue-cyan);
+		color: var(--km-accent);
 	}
 
 	.pr-title.sk {

@@ -262,7 +262,7 @@
 	}
 
 	.how a {
-		color: var(--km-link);
+		color: var(--km-accent);
 	}
 
 	pre {

@@ -97,16 +97,16 @@
 				const x2 = Math.floor(((d + 1) / 7) * w) - 1;
 				ctx.fillStyle =
 					d === day
-						? colour('--km-accent-hover')
+						? colour('--km-accent')
 						: cached
-							? colour('--km-blue-fill')
+							? colour('--km-accent-55')
 							: colour('--km-track');
 				if (cached || d === day) ctx.fillRect(x1, 0, Math.max(1, x2 - x1), h);
 			}
 			return;
 		}
 		const total = loaded.length;
-		ctx.fillStyle = colour('--km-blue-fill');
+		ctx.fillStyle = colour('--km-accent-55');
 		for (let i = 0; i < total; i++) {
 			if (!loaded[i]) continue;
 			const x1 = Math.floor((i / total) * w);

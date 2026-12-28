@@ -207,14 +207,8 @@
 	}
 	.bar {
 		width: 100%;
-		background: var(--km-primary-strong);
+		background: var(--km-accent);
 		border-radius: 0;
-	}
-	.bar-col.today .bar {
-		background: var(--km-primary);
-	}
-	.bar-col.sel .bar {
-		background: var(--km-primary-hi);
 	}
 	.bar-day {
 		position: relative;

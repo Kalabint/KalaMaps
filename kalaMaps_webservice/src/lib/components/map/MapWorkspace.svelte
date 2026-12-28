@@ -190,6 +190,7 @@
 	import { anchorPrediction } from '$lib/utils/flybyCorridor';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
+	import { escStopsFollow } from '$lib/utils/follow/escStopsFollow';
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
 	import { get } from 'svelte/store';
 	import { onDestroy, onMount, untrack } from 'svelte';
@@ -982,6 +983,15 @@
 		onfeatureclick?.(e);
 	}
 
+	// Escape does what the card's "Stop following" does.
+	onMount(() => {
+		if (!g.live) return;
+		return escStopsFollow(
+			() => get(followDevice) !== null,
+			() => followDevice.set(null)
+		);
+	});
+
 	onMount(() => {
 		void loadDeviceDetails(); // the live server's id, for deviceData
 		const storedDockH = Number(localStorage.getItem(DOCK_H_KEY));
@@ -1364,7 +1374,7 @@
 		color: var(--km-text);
 	}
 	.lp-row.on .material-icons {
-		color: var(--km-primary);
+		color: var(--km-accent);
 	}
 	.lp-row.on .lp-name {
 		color: var(--km-text-strong);

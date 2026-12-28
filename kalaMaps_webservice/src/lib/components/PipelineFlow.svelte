@@ -149,7 +149,7 @@
 		--c: var(--off);
 	}
 	.st.current {
-		background: linear-gradient(180deg, var(--km-wash-blue-15), var(--km-wash-blue-03));
+		background: linear-gradient(180deg, var(--km-accent-15), var(--km-accent-03));
 		box-shadow: inset 0 2px 0 var(--km-accent);
 	}
 

@@ -13,6 +13,7 @@
 	import { isMobile } from '$lib/stores/ui';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
+	import { escStopsFollow } from '$lib/utils/follow/escStopsFollow';
 	import { CoarseHold } from '$lib/utils/follow/coarseHold';
 	import { trackPoint, trackSample } from '$lib/utils/follow/trackMotion';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
@@ -704,6 +705,8 @@
 		viewportManager?.endFollow();
 	}
 
+	onMount(() => escStopsFollow(() => followMode, disableFollow));
+
 	$: viewportManager?.lookAhead(playing);
 
 	// ── Reactive stats ────────────────────────────────────────────────────────
@@ -1077,7 +1080,7 @@
 					class="play-btn"
 					class:active={followMode}
 					on:click={() => (followMode ? disableFollow() : enableFollow())}
-					title="{followMode ? 'Disable' : 'Enable'} follow"
+					title={followMode ? 'Stop following (Esc)' : 'Enable follow'}
 				>
 					<span class="material-icons">navigation</span>
 				</button>
@@ -1309,7 +1312,7 @@
 		color: var(--km-text);
 	}
 	.panel-btn.active {
-		color: var(--km-text-strong);
+		color: var(--km-accent);
 	}
 	.panel-btn .material-icons {
 		font-size: 24px;

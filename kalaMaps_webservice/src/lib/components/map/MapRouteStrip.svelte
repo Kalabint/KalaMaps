@@ -250,7 +250,7 @@
 
 	.own {
 		fill: none;
-		stroke: var(--km-primary);
+		stroke: var(--km-accent);
 		stroke-width: 2;
 		stroke-linejoin: round;
 	}
