@@ -1,10 +1,19 @@
+<script context="module" lang="ts">
+	// A link in the popup leads to another page, whose layout may mount its own bar:
+	// that bar gives the focus back to its Account button.
+	let refocusAccount = false;
+</script>
+
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { goto } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { createEventDispatcher } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { statsMenuRequest } from '$lib/components/stats/tools';
 	import { settingsMenuRequest } from '$lib/stores/ui';
+	import { ownPages } from '$lib/settingsNav';
+	import ThemeSwitch from '$lib/components/ThemeSwitch.svelte';
+	import type { Theme } from '$lib/userPrefs';
 
 	export let anchored = false; // When true: stays in normal flow (no position:fixed/absolute)
 
@@ -23,6 +32,62 @@
 
 	// --- Account dropdown state & actions ---
 	let accountMenuOpen = false;
+	let themeError = '';
+	let menuEl: HTMLElement | undefined;
+	let barEl: HTMLElement | undefined;
+
+	$: user = $page.data.user;
+	$: userName = String(user?.name || user?.username || '');
+	$: links = user ? ownPages({ isAdmin: user.isAdmin }) : [];
+	$: if (!accountMenuOpen) themeError = '';
+
+	const accountButton = () => barEl?.querySelector<HTMLElement>('[data-account]');
+
+	function closeAccount() {
+		accountMenuOpen = false;
+		accountButton()?.focus({ preventScroll: true });
+	}
+
+	function onPointerDown(e: PointerEvent) {
+		if (!accountMenuOpen) return;
+		const t = e.target as Node;
+		// The Account button toggles by itself.
+		if (menuEl?.contains(t) || accountButton()?.contains(t)) return;
+		accountMenuOpen = false;
+		// The press may move the focus to what was pressed: only a focus that would
+		// be lost goes back to Account.
+		requestAnimationFrame(() => {
+			const f = document.activeElement;
+			if (!f || f === document.body || menuEl?.contains(f)) {
+				accountButton()?.focus({ preventScroll: true });
+			}
+		});
+	}
+
+	function onKeyDown(e: KeyboardEvent) {
+		if (accountMenuOpen && e.key === 'Escape') closeAccount();
+	}
+
+	function onLinkClick(e: MouseEvent) {
+		// A modified click opens another tab and this page stays.
+		refocusAccount = !(e.ctrlKey || e.metaKey || e.shiftKey || e.altKey);
+		closeAccount();
+	}
+
+	onMount(() => {
+		document.addEventListener('pointerdown', onPointerDown, true);
+		return () => document.removeEventListener('pointerdown', onPointerDown, true);
+	});
+
+	// After SvelteKit's own focus reset.
+	afterNavigate(() => {
+		if (!refocusAccount) return;
+		const button = accountButton();
+		button?.focus({ preventScroll: true });
+		// A bar that is hidden takes no focus: the flag stays for the visible one.
+		if (document.activeElement === button) refocusAccount = false;
+	});
+
 	async function handleLogout() {
 		try {
 			await fetch('/auth/logout', { method: 'POST' });
@@ -49,7 +114,8 @@
 	function handleAction(item: (typeof menuItems)[0]) {
 		// Special handling for account icon to toggle popup
 		if (item.id === 'account') {
-			accountMenuOpen = !accountMenuOpen;
+			if (accountMenuOpen) closeAccount();
+			else accountMenuOpen = true;
 			return;
 		}
 		// Already inside a statistics tool: navigating to /statistics would just
@@ -71,7 +137,9 @@
 	}
 </script>
 
-<div class="bottom-menu" class:anchored>
+<svelte:window on:keydown={onKeyDown} />
+
+<div class="bottom-menu" class:anchored bind:this={barEl}>
 	<div class="menu-items">
 		{#each menuItems as item (item.id)}
 			<button
@@ -79,6 +147,8 @@
 				class:active={item.path && currentPath.startsWith(item.path)}
 				on:click={() => handleAction(item)}
 				aria-label={item.label}
+				aria-expanded={item.id === 'account' ? accountMenuOpen : undefined}
+				data-account={item.id === 'account' ? '' : undefined}
 			>
 				<span class="material-icons">{item.icon}</span>
 				<span class="label">{item.label}</span>
@@ -88,24 +158,40 @@
 
 	<!-- Account Menu Dropdown -->
 	{#if accountMenuOpen}
-		<div class="account-menu" class:mobile={isMobileView} transition:fade>
-			{#if $page.data.user}
-				<div class="account-who" title="Signed in as {$page.data.user.username}">
-					<span class="account-name">{$page.data.user.name || $page.data.user.username}</span>
-					{#if $page.data.user.name && $page.data.user.name !== $page.data.user.username}
-						<span class="account-username">{$page.data.user.username}</span>
-					{/if}
+		<div class="account-menu" class:mobile={isMobileView} bind:this={menuEl} transition:fade>
+			{#if user}
+				<div class="account-who" title="Signed in as {user.username}">
+					<span class="account-initial" aria-hidden="true">
+						{Array.from(userName)[0]?.toUpperCase()}
+					</span>
+					<span class="account-names">
+						<span class="account-name">{userName}</span>
+						{#if user.name && user.name !== user.username}
+							<span class="account-username">{user.username}</span>
+						{/if}
+					</span>
+				</div>
+				<div class="account-theme">
+					<span class="material-icons" aria-hidden="true">contrast</span>
+					<ThemeSwitch
+						wide
+						value={user.prefs.theme as Theme}
+						onresult={(message) => (themeError = message)}
+					/>
+				</div>
+				{#if themeError}<div class="account-error" role="alert">{themeError}</div>{/if}
+				<div class="account-links">
+					{#each links as link (link.href)}
+						<a class="account-menu-item" href={link.href} on:click={onLinkClick}>
+							<span class="material-icons" aria-hidden="true">{link.icon}</span>
+							{link.label}
+						</a>
+					{/each}
 				</div>
 			{/if}
-			<button
-				type="button"
-				class="account-menu-item"
-				on:click|preventDefault={() => goto('/settings')}
-			>
-				<span>Settings</span>
-			</button>
-			<button type="button" class="account-menu-item logout" on:click|preventDefault={handleLogout}>
-				<span>Logout</span>
+			<button type="button" class="account-menu-item logout" on:click={handleLogout}>
+				<span class="material-icons" aria-hidden="true">logout</span>
+				Log out
 			</button>
 		</div>
 	{/if}
@@ -197,33 +283,60 @@
 		position: absolute;
 		bottom: 56px;
 		right: 16px;
-		/* The app's default menu width (app.css); a long username may still grow it. */
-		min-width: var(--km-menu-width);
+		/* A 280px rail has a border: not a pixel past its left edge. */
+		width: min(264px, calc(100% - 16px));
+		max-height: calc(100dvh - 64px);
+		overflow-y: auto;
 		background-color: var(--km-surface);
 		border-radius: 4px;
 		box-shadow: 0 2px 10px var(--km-shadow-20);
-		overflow: hidden;
 		z-index: 1000;
 	}
 
 	.account-who {
 		display: flex;
-		flex-direction: column;
-		padding: 10px 24px 8px;
+		align-items: center;
+		gap: 12px;
+		padding: 12px 16px;
 		border-bottom: 1px solid var(--km-border);
 		cursor: default;
 	}
 
+	.account-initial {
+		flex-shrink: 0;
+		width: 32px;
+		height: 32px;
+		border-radius: 50%;
+		background: var(--km-surface-raised);
+		color: var(--km-text-strong);
+		display: grid;
+		place-items: center;
+		font-weight: 600;
+	}
+
+	.account-names {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		line-height: 1.25;
+	}
+
+	.account-name,
+	.account-username {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
 	.account-name {
 		color: var(--km-text-strong);
+		font-size: 15px;
 		font-weight: 600;
-		white-space: nowrap;
 	}
 
 	.account-username {
 		color: var(--km-text-muted);
 		font-size: 12px;
-		white-space: nowrap;
 	}
 
 	.account-menu.mobile {
@@ -231,8 +344,38 @@
 		right: 16px;
 	}
 
+	.account-theme {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 10px 16px;
+		border-bottom: 1px solid var(--km-border);
+	}
+
+	.account-error {
+		padding: 8px 16px;
+		font-size: 12px;
+		color: var(--km-warn-soft);
+	}
+
+	.account-links {
+		border-bottom: 1px solid var(--km-border);
+	}
+
 	.account-menu-item {
-		padding: 12px 24px;
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		width: 100%;
+		height: 44px;
+		box-sizing: border-box;
+		padding: 0 16px;
+		background: none;
+		border: none;
+		font-family: inherit;
+		font-size: 15px;
+		text-align: left;
+		text-decoration: none;
 		color: var(--km-text-strong);
 		cursor: pointer;
 		white-space: nowrap;
@@ -243,8 +386,8 @@
 		background-color: var(--km-tint-10);
 	}
 
-	.account-menu-item.logout {
-		color: var(--km-danger);
-		border-top: 1px solid var(--km-border);
+	.account-menu .material-icons {
+		font-size: 20px;
+		color: var(--km-text-muted);
 	}
 </style>

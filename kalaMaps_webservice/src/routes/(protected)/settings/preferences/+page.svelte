@@ -2,11 +2,11 @@
 	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import MultiSelect, { type Item } from '$lib/components/MultiSelect.svelte';
+	import ThemeSwitch from '$lib/components/ThemeSwitch.svelte';
 	import {
 		DEFAULT_POSITION_ITEMS,
 		MAP_LOOKS,
 		parsePositionItems,
-		THEMES,
 		type DeviceSecondaryField,
 		type MapLook,
 		type Theme
@@ -33,15 +33,6 @@
 		} finally {
 			busy = false;
 		}
-	}
-
-	let theme = data.prefs.theme as Theme;
-
-	async function setTheme(t: Theme) {
-		const stored = theme;
-		theme = t;
-		// apiFetch refreshes the data, from which the root layout switches the page.
-		if (!(await save({ theme: t }))) theme = stored;
 	}
 
 	let mapLook = data.prefs.mapLook as MapLook;
@@ -145,20 +136,11 @@
 				<div class="desc">Auto follows the system. Data colours stay the same.</div>
 			</div>
 			<div class="set-ctl">
-				<div class="seg" role="group" aria-label="Colours">
-					{#each THEMES as t (t.value)}
-						<button
-							type="button"
-							class:on={theme === t.value}
-							aria-pressed={theme === t.value}
-							title={t.label}
-							disabled={busy}
-							on:click={() => setTheme(t.value)}
-						>
-							{t.label.split(' ')[0]}
-						</button>
-					{/each}
-				</div>
+				<ThemeSwitch
+					value={data.prefs.theme as Theme}
+					disabled={busy}
+					onresult={(message) => (errorMsg = message)}
+				/>
 			</div>
 		</div>
 
