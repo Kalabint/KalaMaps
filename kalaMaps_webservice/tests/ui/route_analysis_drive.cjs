@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Route analysis on a drive: the band's Drive view (DriveChart) for a recorded
-// trip with engine rows (the phone has none: no Drive button), pressing on it follows that point on the map until a map drag (also with every frame over 0.5 s), and the
+// trip with a value besides speed (engine, body or height), pressing on it follows that point on the map until a map drag (also with every frame over 0.5 s), and the
 // map pointer near the trip line reads that point on the band's charts. Runs for
 // a phone and a car,
 // at a desktop and a phone viewport; the map-hover checks on desktop only, as a
@@ -270,9 +270,12 @@ ui.run(async ({ page, check, base, token }) => {
 					})}`
 				);
 
-				// The Drive view needs engine rows: the phone has no button.
+				// The Drive view needs a column besides speed; ignition is not drawn.
+				const drawn = Object.keys(series).some(
+					(k) => !['t', 'kmh', 'ignition', 'others'].includes(k)
+				);
 				// The button follows the series fetch: give it a moment before reading its absence.
-				if (id !== 1)
+				if (drawn)
 					await page.waitForFunction(
 						() =>
 							[...document.querySelectorAll('.map-dock .dock-bar button')].some(
@@ -284,10 +287,10 @@ ui.run(async ({ page, check, base, token }) => {
 				const buttons = await page.$$eval('.map-dock .dock-bar button', (bs) =>
 					bs.map((b) => b.textContent.trim())
 				);
-				if (id === 1) {
+				if (!drawn) {
 					check(
 						!buttons.includes('Drive'),
-						`${tag}: no engine data, so the band has no Drive view`,
+						`${tag}: speed alone, so the band has no Drive view`,
 						buttons.join(', ')
 					);
 					await page.waitForSelector('.map-dock .flyby canvas', { timeout: 45000 });
@@ -303,7 +306,7 @@ ui.run(async ({ page, check, base, token }) => {
 				);
 				check(
 					labels[0] === 'Speed' && labels.length > 1,
-					`${tag}: the Drive view shows speed and engine rows`,
+					`${tag}: the Drive view shows speed and value rows`,
 					labels.join(', ')
 				);
 

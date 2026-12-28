@@ -298,7 +298,14 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 
 **Response:** `{stats}`, `null` below 2 fixes.
 
-### Drive as GPX
+### Drive series
+
+**Path:** `GET /api/drives/series?device=&from=&to=[&more=1]`, one drive of at most 24 h as columns, for the Drive view (`queryDriveSeries`). Auth, `from` and `to` as for Drive stats.
+
+`t` (epoch ms), `kmh`, and one column per row of `DRIVE_ROWS` (`shared/engineAttrs.ts`, the one list of names, units and attributes) that any position has a value for: `height` (m, the position's altitude; left out when 0 throughout), `heartRate`, `cadence`, `watts`, `temperature` (attribute `temp1`), the engine channels and `ignition`. `others` names the other numeric attributes (at most 64); `more=1` adds `more: {name: column}` for them.
+
+Read from `km_pruned`, so a curve has the kept points only. The pruner keeps a point for its place and time, not for its values: on a straight, steady stretch few are kept, the line runs straight between them, and a short peak in between is not drawn, though the raw positions have it until they are rolled.
+
 
 **Path:** `GET /api/drives/export?device=&from=&to=&times=&speed=&height=&name=&other=`, the window as a GPX 1.1 file, streamed (`streamDriveGpx`). Auth, `from` and `to` as for Drive stats.
 

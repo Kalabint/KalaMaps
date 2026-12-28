@@ -12,13 +12,13 @@ describe('queryDriveSeries', () => {
 		const sql = vi.mocked(kmQueryLong).mock.calls[0][0];
 		const column = (read: string, key: string) =>
 			`CASE ${read} WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE (${read})::float8 END::float8 AS "${key}"`;
-		for (const [key, io, name] of [
+		for (const [key, ...names] of [
 			['rpm', 'io36', 'rpm'],
-			['coolant', 'io32', 'coolantTemp'],
+			['coolant', 'io32', 'coolantTemp', 'coolant'],
 			['throttle', 'io41', 'throttle'],
-			['load', 'io31', 'engineLoad']
+			['load', 'io31', 'engineLoad', 'load']
 		]) {
-			expect(sql).toContain(column(`COALESCE(a."${io}", a."${name}")`, key));
+			expect(sql).toContain(column(`COALESCE(${names.map((n) => `a."${n}"`).join(', ')})`, key));
 		}
 		// the text is parsed once a row, and a row without any keeps its place
 		expect(sql).toContain('LEFT JOIN LATERAL json_to_record(attributes::json) AS a(');
@@ -27,5 +27,22 @@ describe('queryDriveSeries', () => {
 		expect(sql).toContain(column(`a."io60"`, 'fuelRate'));
 		expect(sql).toContain(column(`a."power"`, 'volts'));
 		expect(sql).toContain(column(`a."ignition"`, 'ignition'));
+		expect(sql).toContain(column(`a."temp1"`, 'temperature'));
+	});
+
+	it('keeps the columns that have a value, and no height that is 0 throughout', async () => {
+		const rows = [
+			{ t: 1, kmh: 5, height: 0, heartRate: null, others: { sat: 7 } },
+			{ t: 2, kmh: 6, height: 0, heartRate: 120, others: null }
+		];
+		vi.mocked(kmQueryLong).mockResolvedValue({ rows, rowCount: 2 } as never);
+		const got = await queryDriveSeries('s', 1, new Date(0), new Date(10), true);
+		expect(got).toEqual({
+			t: [1, 2],
+			kmh: [5, 6],
+			heartRate: [null, 120],
+			others: ['sat'],
+			more: { sat: [7, null] }
+		});
 	});
 });

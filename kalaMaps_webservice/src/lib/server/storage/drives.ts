@@ -13,7 +13,7 @@
  * comes back cut at the pad edge; `cut` marks it.
  */
 
-import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
+import { DRIVE_ROWS, type DriveSeries } from '$lib/shared/engineAttrs';
 import { kmQueryLong, queryTripStats, resolveTripExtent, type TripStats } from './kalamapsDb';
 import { TRIP_GAP_S, pulseTripOf, type PulseTrip } from './pulse';
 import { queryKeptTrips, queryTripRows } from './keptTrips';
@@ -204,52 +204,76 @@ export async function queryDriveStats(
 	};
 }
 
-/** Engine channels a drive chart can draw, in display order; ignition is a boolean attribute, served as 1/0. */
-export const SERIES_KEYS = [
-	['rpm', ...ENGINE_ATTRS.rpm],
-	['coolant', ...ENGINE_ATTRS.coolant],
-	['throttle', ...ENGINE_ATTRS.throttle],
-	['load', ...ENGINE_ATTRS.load],
-	['fuelRate', 'io60'],
-	['volts', 'power'],
-	['ignition', 'ignition']
-] as const;
-export type SeriesKey = 'kmh' | (typeof SERIES_KEYS)[number][0];
+/** The rows read from a position's attributes; ignition is a boolean one, served as 1/0. */
+const FROM_ATTRS = DRIVE_ROWS.flatMap((r) => ('attrs' in r ? [r] : []));
+const LISTED = FROM_ATTRS.flatMap((r) => [...r.attrs]);
+/** More names than this in one drive are not offered. */
+const MAX_OTHERS = 64;
+
+/** The other numbers of a position: what the device sent that no row draws. */
+const OTHERS = `json_each(attributes::json) AS e
+	 WHERE json_typeof(e.value) = 'number' AND e.key <> ALL($5::text[])`;
 
 /**
- * Every pruned row of one window as columns: t (epoch ms), kmh, and each engine
- * channel the rows carry (null where a row lacks it). All tiers, so the chart
- * keeps the drive's extremes.
+ * Every pruned row of one window as columns: t (epoch ms), kmh, and each of
+ * DRIVE_ROWS the rows carry (null where a row lacks it). All tiers, so the chart
+ * keeps the drive's extremes. `others` names the numbers no row draws; with
+ * `more` their columns come too.
  */
 export async function queryDriveSeries(
 	serverId: string,
 	deviceId: number,
 	from: Date,
-	to: Date
-): Promise<Partial<Record<'t' | SeriesKey, (number | null)[]>>> {
-	const cols = SERIES_KEYS.map(([k, ...attrs]) => {
-		const reads = attrs.map((a) => `a."${a}"`);
+	to: Date,
+	more = false
+): Promise<DriveSeries> {
+	const cols = FROM_ATTRS.map((r) => {
+		const reads = r.attrs.map((a) => `a."${a}"`);
 		const v = reads.length > 1 ? `COALESCE(${reads.join(', ')})` : reads[0];
-		return `CASE ${v} WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE (${v})::float8 END::float8 AS "${k}"`;
+		return `CASE ${v} WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE (${v})::float8 END::float8 AS "${r.key}"`;
 	}).join(', ');
-	const fields = SERIES_KEYS.flatMap(([, ...attrs]) => attrs.map((a) => `"${a}" text`)).join(', ');
-	const r = await kmQueryLong<Record<string, number | null>>(
-		// json_to_record parses a row's text once; `->>` on a cast in a subquery parses it per read
-		`SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t,
-		        round((COALESCE(speed, 0) * 1.852)::numeric, 1)::float8 AS kmh, ${cols}
-		 FROM km_pruned LEFT JOIN LATERAL json_to_record(attributes::json) AS a(${fields}) ON true
-		 WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4
-		 ORDER BY t`,
-		[serverId, deviceId, from.toISOString(), to.toISOString()]
-	);
-	const out: Partial<Record<'t' | SeriesKey, (number | null)[]>> = {
-		t: r.rows.map((row) => Number(row.t)),
-		kmh: r.rows.map((row) => row.kmh)
-	};
-	for (const [k] of SERIES_KEYS) {
-		const col = r.rows.map((row) => row[k]);
-		if (col.some((v) => v !== null)) out[k] = col;
+	const fields = LISTED.map((a) => `"${a}" text`).join(', ');
+	const window = `server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4`;
+	const at = [serverId, deviceId, from.toISOString(), to.toISOString()];
+	const [r, names] = await Promise.all([
+		kmQueryLong<Record<string, unknown>>(
+			// json_to_record parses a row's text once; `->>` on a cast in a subquery parses it per read
+			`SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t,
+			        round((COALESCE(speed, 0) * 1.852)::numeric, 1)::float8 AS kmh,
+			        altitude::float8 AS height, ${cols}
+			        ${more ? `, (SELECT json_object_agg(e.key, e.value) FROM ${OTHERS}) AS others` : ''}
+			 FROM km_pruned LEFT JOIN LATERAL json_to_record(attributes::json) AS a(${fields}) ON true
+			 WHERE ${window}
+			 ORDER BY t`,
+			more ? [...at, LISTED] : at
+		),
+		more
+			? null
+			: kmQueryLong<{ key: string }>(
+					`SELECT DISTINCT e.key FROM km_pruned CROSS JOIN LATERAL ${OTHERS} AND ${window}
+					 ORDER BY 1 LIMIT ${MAX_OTHERS}`,
+					[...at, LISTED]
+				)
+	]);
+	const column = (read: (row: Record<string, unknown>) => unknown) =>
+		r.rows.map((row) => (read(row) ?? null) as number | null);
+	const out: DriveSeries = { t: column((row) => Number(row.t)), kmh: column((row) => row.kmh) };
+	for (const row of DRIVE_ROWS) {
+		if (row.key === 'kmh') continue;
+		const col = column((x) => x[row.key]);
+		// a height of 0 on every row is a device that has none
+		if (col.some((v) => v !== null && (row.key !== 'height' || v !== 0))) out[row.key] = col;
 	}
+	const sent = (row: Record<string, unknown>) => row.others as Record<string, number> | null;
+	out.others = names
+		? names.rows.map((n) => n.key)
+		: [...new Set(r.rows.flatMap((row) => Object.keys(sent(row) ?? {})))]
+				.sort()
+				.slice(0, MAX_OTHERS);
+	if (more)
+		out.more = Object.fromEntries(
+			out.others.map((name) => [name, column((row) => sent(row)?.[name])])
+		);
 	return out;
 }
 
