@@ -23,7 +23,7 @@ Traccar server(s) ── /api/positions, paged per device
    └──► [h3 ingestor · kalamaps_fuposta] ──► km_h3_agg  (+ km_h3_stats fine head in heavy mode)
              │  cursor: system_cursors (worker 'h3'), forward in (fixtime, id)
              │  upserts the coarse rollups itself, per chunk, no cron, no matviews
-             ├──► km_h3_agg_all · km_h3_agg_by_dir
+             ├──► km_h3_agg_all · km_h3_agg_by_dir · km_h3_agg_by_hour
              ├──► /api/h3-cells ──► DeckGL H3HexagonLayer
              └──► fuposta API: /api/reachability · /api/route-eta · /api/predict-path
                                /api/route-stats · /api/query (proxied as /api/fuposta)
@@ -149,7 +149,8 @@ All directions together: a direction bin id names a direction only within its ow
 |----------|------------|--------|
 | `all` | 2/4/6/8/10 | `km_h3_agg_all` (res ≤ 6: cell-centre-in-bbox filter, robust at world zoom; res 8/10: viewport-cell PK match) |
 | `all` | 12 or non-pre-rolled | query-time parent rollup of `km_h3_agg` |
-| `day` | any | `km_h3_agg` with the hour filter (expression indexes cover res 8/10) |
+| `day` | 2/4/6 | `km_h3_agg_by_hour` (cell-centre-in-bbox filter), once its comment reads `ready`; until then `km_h3_agg` |
+| `day` | 8/10/12 | `km_h3_agg` with the hour filter (expression indexes cover res 8/10) |
 | `none` (heavy) | any | `km_h3_stats` with the `time_bin` filter |
 
 Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at `resolution − 2` (min 4) so sparse cells don't appear at full resolution. The parent-cell predicate must stay in `h3index` space; an extra `::bigint` cast is a different expression and forfeits the expression indexes (this was a tile statement-timeout).
@@ -595,6 +596,7 @@ Bin semantics (`future_position_stats/ingestor_schema.sql`, `ingestor.sql`): cel
 | `km_h3_agg` | Device/server-blind: (h3_index@res12, hour_of_day, direction_bin), always maintained, the common consumer table |
 | `km_h3_agg_all` | Rollup Σ over hour + direction, per (resolution ∈ {2,4,6,8,10}, parent cell): low-zoom tiles + reachability |
 | `km_h3_agg_by_dir` | Rollup Σ over hour, direction kept, resolution 10 only: directional speed reads |
+| `km_h3_agg_by_hour` | Rollup Σ over direction, hour kept, per (resolution ∈ {2,4,6}, hour_of_day, parent cell): the hour view at low zoom |
 | `km_h3_stats` | Heavy mode only: fine head per (server_id, h3_index, time_bin 0–167, direction_bin, device_id) |
 | `system_cursors` | Per-(worker, server, device) ingest cursor; worker `h3` holds the last processed bead's `last_fixtime` and `last_pos_id` (walked forward in time) |
 | `km_h3_todo` | Queue of res-9 cells whose statistics are remade for every hour of the day (a device left the set, a rules change, many changed hours); derived, made again from the data when missing |

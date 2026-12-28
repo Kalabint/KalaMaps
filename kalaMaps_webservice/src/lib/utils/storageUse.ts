@@ -22,6 +22,7 @@ export const CORE_TABLES: readonly string[] = [
 	'km_h3_agg',
 	'km_h3_agg_all',
 	'km_h3_agg_by_dir',
+	'km_h3_agg_by_hour',
 	'system_cursors',
 	'km_users',
 	'km_audit',
