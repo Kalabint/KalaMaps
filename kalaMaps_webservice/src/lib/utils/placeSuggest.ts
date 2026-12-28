@@ -106,20 +106,12 @@ const SPORTS = new Set([
 	'shooting',
 	'running'
 ]);
-/** One stops at these for long; a shop's neighbour does not outrank them. */
-const DESTINATIONS = new Set(['grocery', 'hospital', 'lodging', 'railway', 'town_hall']);
-/** Metres a lesser kind must be nearer by to come first. */
-const RANK_M = 25;
-
 export function iconOf(cls: string): PlaceIcon {
 	if (SHOPS.has(cls)) return 'shopping';
 	if (SCHOOLS.has(cls)) return 'school';
 	if (SPORTS.has(cls)) return 'sports';
 	return 'place';
 }
-
-const tierOf = (cls: string): number =>
-	SCHOOLS.has(cls) || SPORTS.has(cls) || DESTINATIONS.has(cls) ? 0 : SHOPS.has(cls) ? 1 : 2;
 
 const clip = (name: string): string => [...name.trim()].slice(0, NAME_MAX).join('').trim();
 
@@ -150,7 +142,7 @@ const nearest = <T>(of: readonly T[], m: (v: T) => number, within: number): T | 
 	return best;
 };
 
-/** The names the tiles give a spot, best first, the locality not among them. */
+/** The names the tiles give a spot, nearest first and the address last. */
 export function namesAt(
 	around: Around,
 	spot: { lat: number; lon: number; radiusM: number }
@@ -161,7 +153,7 @@ export function namesAt(
 		.filter((p) => !NOISE.has(p.class) && !NOISE.has(p.subclass))
 		.map((p) => ({ p, m: haversineM(lat, lon, p.lat, p.lon) }))
 		.filter(({ m }) => m <= reach)
-		.sort((a, b) => a.m + RANK_M * tierOf(a.p.class) - (b.m + RANK_M * tierOf(b.p.class)));
+		.sort((a, b) => a.m - b.m);
 	const out: Suggestion[] = pois.map(({ p }) => ({ name: clip(p.name), icon: iconOf(p.class) }));
 
 	const street = nearest(

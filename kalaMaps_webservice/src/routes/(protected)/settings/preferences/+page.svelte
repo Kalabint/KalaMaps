@@ -189,7 +189,7 @@
 		<div class="blk-head">
 			<div class="lhs">
 				<h4>Places</h4>
-				<span class="src">km_places</span>
+				<span class="src">km_user_places</span>
 			</div>
 		</div>
 		<div class="set-row">
