@@ -10,6 +10,7 @@
 	import PlaceEnds from '$lib/components/PlaceEnds.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { deviceGroups } from '$lib/utils/deviceGroups';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { linkedTrip, tripHref, urlSlice } from '$lib/utils/urlState';
 	import { summarizeDrives } from '$lib/utils/driveSummary';
@@ -210,17 +211,7 @@
 
 	const selectedRef = $derived(selected ? parseDeviceRefKey(selected) : null);
 
-	const deviceGroups = $derived.by(() => {
-		const m = new Map<string, { label: string; devices: { key: string; name: string }[] }>();
-		for (const [key, d] of devices) {
-			const label = d.serverName || d.serverId;
-			const g = m.get(label) ?? { label, devices: [] };
-			g.devices.push({ key, name: d.name });
-			m.set(label, g);
-		}
-		for (const g of m.values()) g.devices.sort((a, b) => a.name.localeCompare(b.name));
-		return [...m.values()].sort((a, b) => a.label.localeCompare(b.label));
-	});
+	const groups = $derived(deviceGroups([...devices].map(([key, d]) => ({ key, ...d }))));
 </script>
 
 <svelte:head>
@@ -245,7 +236,7 @@
 				aria-label="Device"
 			>
 				<option value="" disabled>Select a device</option>
-				{#each deviceGroups as g (g.label)}
+				{#each groups as g (g.label)}
 					<optgroup label={g.label}>
 						{#each g.devices as d (d.key)}
 							<option value={d.key}>{d.name}</option>

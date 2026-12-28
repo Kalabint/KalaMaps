@@ -449,7 +449,7 @@
 
 	<div class="controls">
 		{#if !gpx}
-			<div class="km-bar" role="group" aria-label="Format">
+			<div class="seg" role="group" aria-label="Format">
 				{#each FORMATS.filter(([f]) => !video || f !== 'sticker') as [value, label] (value)}
 					<button
 						type="button"
@@ -458,7 +458,7 @@
 					>
 				{/each}
 			</div>
-			<div class="km-bar" role="group" aria-label="Ground">
+			<div class="seg" role="group" aria-label="Ground">
 				{#each GROUNDS as [value, label] (value)}
 					<button
 						type="button"
@@ -538,9 +538,12 @@
 		gap: 8px;
 		padding-bottom: max(12px, env(safe-area-inset-bottom));
 	}
-	.km-bar > button {
+	.seg {
+		margin: 0 16px;
+	}
+	.seg > button {
+		flex: 1;
 		min-height: 44px;
-		font-size: 13px;
 	}
 	.note {
 		position: absolute;

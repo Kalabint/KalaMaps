@@ -43,6 +43,7 @@
 	import { extendSeries, liveSeries, mergeSeries, type LiveFix } from '$lib/utils/pulseLive';
 	import { fmtDistance } from '$lib/utils/route_eta.js';
 	import { ago } from '$lib/utils/settingsPage';
+	import { deviceGroups } from '$lib/utils/deviceGroups';
 	import { urlSlice } from '$lib/utils/urlState';
 	import { defaultPulseDevice, fleetFigures, fleetLoadWanted } from '$lib/utils/pulseWindow';
 	import { fmtKm } from '$lib/utils/pulseCurves';
@@ -367,23 +368,15 @@
 	}
 
 	/** Per server, the most recently active device first. */
-	const deviceGroups = $derived.by(() => {
-		const m = new Map<
-			string,
-			{ label: string; devices: { key: string; name: string; lastFixMs: number | null }[] }
-		>();
-		for (const [key, d] of devices) {
-			const label = d.serverName || d.serverId;
-			const g = m.get(label) ?? { label, devices: [] };
-			g.devices.push({ key, name: d.name, lastFixMs: d.lastFixMs });
-			m.set(label, g);
-		}
-		for (const g of m.values()) g.devices.sort((a, b) => (b.lastFixMs ?? 0) - (a.lastFixMs ?? 0));
-		return [...m.values()].sort((a, b) => a.label.localeCompare(b.label));
-	});
+	const groups = $derived(
+		deviceGroups(
+			[...devices].map(([key, d]) => ({ key, ...d })),
+			(a, b) => (b.lastFixMs ?? 0) - (a.lastFixMs ?? 0)
+		)
+	);
 
 	/** The select's options in display order, for the < > steppers. */
-	const deviceOrder = $derived(deviceGroups.flatMap((g) => g.devices.map((d) => d.key)));
+	const deviceOrder = $derived(groups.flatMap((g) => g.devices.map((d) => d.key)));
 	const selIdx = $derived(selected ? deviceOrder.indexOf(selected) : -1);
 
 	// ── Device tab ──────────────────────────────────────────────────────────
@@ -839,7 +832,7 @@
 						aria-label="Device"
 					>
 						<option value="" disabled>Select a device</option>
-						{#each deviceGroups as g (g.label)}
+						{#each groups as g (g.label)}
 							<optgroup label={g.label}>
 								{#each g.devices as d (d.key)}
 									<option value={d.key}
@@ -1178,14 +1171,6 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
-	}
-	.step button {
-		display: flex;
-		padding: 4px 6px;
-	}
-	.step button:disabled {
-		opacity: 0.35;
-		cursor: default;
 	}
 	/* The look and the default width come from .km-select (app.css). Device names
 	   run long, so this one keeps a cap on how wide the control may grow. */

@@ -12,6 +12,7 @@
 	import ReviewMap from '$lib/components/stats/ReviewMap.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { deviceGroups, type MenuDevice } from '$lib/utils/deviceGroups';
 	import { places } from '$lib/stores/places';
 	import {
 		dayAfter,
@@ -47,6 +48,7 @@
 		data: {
 			user?: { prefs?: { mainDevice?: string | null } };
 			authorizedDevices?: FrontendDevice[];
+			serverNames?: Record<string, string>;
 		};
 	} = $props();
 
@@ -71,7 +73,8 @@
 		}
 	});
 
-	let devices = $state<{ key: string; name: string }[]>([]);
+	let devices = $state<(MenuDevice & { key: string })[]>([]);
+	const groups = $derived(deviceGroups(devices));
 	let selected = $state<string | null>(null);
 	let noDevices = $state(false);
 	let period = $state(parseReviewPeriod(periodUrl.read($page.url).period) ?? thisMonth);
@@ -88,9 +91,12 @@
 		const rows = list
 			.map((d) => ({ ...d, key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }) }))
 			.filter((d) => !d.disabled || d.key === linked);
-		devices = rows
-			.map(({ key, name }) => ({ key, name }))
-			.sort((a, b) => a.name.localeCompare(b.name));
+		devices = rows.map(({ key, name, serverId }) => ({
+			key,
+			name,
+			serverId,
+			serverName: data.serverNames?.[serverId]
+		}));
 		const main = data.user?.prefs?.mainDevice ?? null;
 		const newest = [...rows].sort((a, b) =>
 			(b.lastFixtime ?? '').localeCompare(a.lastFixtime ?? '')
@@ -346,11 +352,15 @@
 		<div class="head" bind:clientHeight={headH}>
 			<div class="row">
 				<select class="km-select" bind:value={selected} aria-label="Device">
-					{#each devices as d (d.key)}
-						<option value={d.key}>{d.name}</option>
+					{#each groups as g (g.label)}
+						<optgroup label={g.label}>
+							{#each g.devices as d (d.key)}
+								<option value={d.key}>{d.name}</option>
+							{/each}
+						</optgroup>
 					{/each}
 				</select>
-				<div class="km-bar kind" role="group" aria-label="Month or year">
+				<div class="seg kind" role="group" aria-label="Month or year">
 					<button
 						type="button"
 						aria-pressed={period.kind === 'month'}
@@ -364,23 +374,27 @@
 				</div>
 			</div>
 			<div class="when">
-				<button
-					type="button"
-					aria-label="The {period.kind} before"
-					disabled={isFirst}
-					onclick={() => (period = shiftPeriod(period, -1))}
-				>
-					<span class="material-icons">chevron_left</span>
-				</button>
+				<div class="seg step">
+					<button
+						type="button"
+						aria-label="The {period.kind} before"
+						disabled={isFirst}
+						onclick={() => (period = shiftPeriod(period, -1))}
+					>
+						<span class="material-icons">chevron_left</span>
+					</button>
+				</div>
 				<h1>{title}</h1>
-				<button
-					type="button"
-					aria-label="The {period.kind} after"
-					disabled={isLast}
-					onclick={() => (period = shiftPeriod(period, 1))}
-				>
-					<span class="material-icons">chevron_right</span>
-				</button>
+				<div class="seg step">
+					<button
+						type="button"
+						aria-label="The {period.kind} after"
+						disabled={isLast}
+						onclick={() => (period = shiftPeriod(period, 1))}
+					>
+						<span class="material-icons">chevron_right</span>
+					</button>
+				</div>
 			</div>
 		</div>
 		<div class="foot" bind:clientHeight={footH}>
@@ -567,7 +581,7 @@
 		top: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 4px;
+		gap: 8px;
 		background: linear-gradient(var(--km-glass) 55%, transparent);
 		padding-bottom: 22px;
 	}
@@ -586,7 +600,6 @@
 		max-width: 55%;
 	}
 	.kind {
-		width: 140px;
 		flex: none;
 	}
 	h1 {
@@ -594,18 +607,6 @@
 		font-size: 24px;
 		font-weight: 700;
 		color: var(--km-text-strong);
-	}
-	.when button {
-		display: flex;
-		padding: 8px 14px;
-		background: none;
-		border: none;
-		color: var(--km-text);
-		cursor: pointer;
-	}
-	.when button:disabled {
-		opacity: 0.25;
-		cursor: default;
 	}
 	.foot {
 		bottom: 0;
