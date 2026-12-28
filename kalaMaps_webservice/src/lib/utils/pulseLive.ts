@@ -5,6 +5,7 @@
  * metres] series.
  */
 import { BUCKET_H } from '$lib/utils/pulseCurves';
+import { TRIP_GAP_S } from '$lib/shared/trips';
 
 export interface LiveFix {
 	t: number;
@@ -30,14 +31,15 @@ function chordM(a: LiveFix, b: LiveFix): number {
  * each segment's earlier fix, as PULSE_SERIES_SQL keys them. The first fix is
  * the last pruned row (the API's tail), so the series starts where the
  * server's ends. Segments where neither end reaches LIVE_MOVING_KMH are left
- * out: a parked device's jitter is not distance.
+ * out: a parked device's jitter is not distance. Nor is the chord across a
+ * silence, which no drive holds.
  */
 export function liveSeries(fixes: LiveFix[]): [number, number][] {
 	const out = new Map<number, number>();
 	for (let i = 1; i < fixes.length; i++) {
 		const a = fixes[i - 1];
 		const b = fixes[i];
-		if (Math.max(a.kmh, b.kmh) < LIVE_MOVING_KMH) continue;
+		if (Math.max(a.kmh, b.kmh) < LIVE_MOVING_KMH || b.t - a.t > TRIP_GAP_S * 1000) continue;
 		const bucket = Math.floor(a.t / BUCKET_MS) * BUCKET_MS;
 		out.set(bucket, (out.get(bucket) ?? 0) + chordM(a, b));
 	}

@@ -367,17 +367,17 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 
 | Field | Meaning |
 |-------|---------|
-| `distanceM` | Chord sum over **every** `km_pruned` row, all tiers (decimation-independent, same figure as trip stats). Includes the chord across a silence; `movingS` does not |
+| `distanceM` | Sum of `distanceM` of the drives that start on the day, 0 without one ([what counts as driven](design/drives.html)) |
 | `movingS` | Seconds of fix gaps shorter than 15 min that end at a fix of ≥ 3 km/h |
 | `trips` | Drives ([cut as here](design/drives.html)), counted on their **start** day. A run counts only if one of its fixes lies ≥ 200 m from its first fix that is not a dwell bead (`MIN_TRIP_EXTENT_M`, `src/lib/shared/trips.ts`); path length and speed both fail at a fixed place, where an indoor phone drifts and wakes with speed spikes |
 | `rows` | `km_pruned` rows behind the day |
 | `lastFixMs` | Epoch ms of the day's newest fix |
 
-A segment (chord between consecutive fixes) belongs to the day of its **earlier** fix, so a late-evening trip's last stretch is not pushed into the next day.
+`rows` and `movingS` belong to the day of a segment's **earlier** fix; distance and `trips` to the day the drive starts, so a drive over midnight stays whole. `series` holds the drives' segments only.
 
 **`detail`** (only with `device`, else `null`): `{trips, series, speedBands, cellDiscovery, tail}`.
 
-- `trips`: `[{day, startedAt, endedAt, durationS, distanceM, maxKmh}]`, epoch ms, earliest first, same gate as `byDay.trips`. Start and end are the first and last fix that is not a dwell bead. `distanceM` leaves out the chord from the previous run's last fix into the trip (it spans the silence that opened the run), so the trips of a day sum to less than `byDay.distanceM`. `maxKmh` ignores fixes with accuracy over 20 m.
+- `trips`: `[{day, startedAt, endedAt, durationS, distanceM, maxKmh}]`, epoch ms, earliest first, same gate as `byDay.trips`. Start and end are the first and last fix that is not a dwell bead. `distanceM` leaves out the chord from the previous run's last fix into the trip (it spans the silence that opened the run); the trips of a day sum to `byDay.distanceM`. `maxKmh` ignores fixes with accuracy over 20 m.
 - `series`: `[[bucket start epoch ms, metres]]`, 5-minute buckets keyed on the segment's first fix; empty buckets are absent.
 - `speedBands`: `[{label, seconds}]` for 0–10, 10–30, 30–60, 60–90, 90+ km/h (`SPEED_BANDS`, `src/lib/utils/speedBands.ts`, the same boundaries the tile renders). Same moving rule as `movingS`, so time below 3 km/h is in no band. `null` when not in `parts`.
 - `cellDiscovery`: `{newToday, newRange, prevRange, totalEver}`, distinct **res-9** H3 cells first logged in the period, set-diffed at read time against earlier days from `km_device_hour_cells` (written by the fuposta statistics ingest in the same transaction as the statistics: the cells of the hour's beads and the cells its moving segments cross; this route only reads it). The period follows `days`: today back to (today − (`days` − 1)), compared against the equally long window just before it. `null` when not in `parts`.

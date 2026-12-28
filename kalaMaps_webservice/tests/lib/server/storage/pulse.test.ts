@@ -186,8 +186,8 @@ describe('pulse SQL parameter numbering', () => {
 		// SPEED_ACC_M as $8.
 		['PULSE_DAYS_SQL', PULSE_DAYS_SQL, 8],
 		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 8],
-		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 7],
-		['PULSE_FLEET_SQL', PULSE_FLEET_SQL, 5]
+		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 8],
+		['PULSE_FLEET_SQL', PULSE_FLEET_SQL, 7]
 	])('%s has a contiguous parameter list with no gap', (_name, sql, expectedMax) => {
 		const used = [...new Set(params(sql))].sort((a, b) => a - b);
 		// Contiguous from 1: a missing $n is exactly the 500 above.
@@ -200,6 +200,19 @@ describe('pulse SQL parameter numbering', () => {
 		for (const sql of [PULSE_DAYS_SQL, PULSE_TRIPS_SQL, PULSE_SERIES_SQL]) {
 			expect(sql.replace(/\s+/g, ' ').trim().startsWith(SEQ_CTE.replace(/\s+/g, ' ').trim())).toBe(true);
 		}
+	});
+
+	it('takes every distance from the one definition of a drive', () => {
+		// The days, the series and the all-devices list must not count what no
+		// drive holds, such as the chord across a silence.
+		const rule = 'HAVING max(ST_DistanceSphere(g0, geom)) FILTER (WHERE t_log2 IS NULL) >=';
+		for (const sql of [PULSE_DAYS_SQL, PULSE_TRIPS_SQL, PULSE_SERIES_SQL, PULSE_FLEET_SQL]) {
+			expect(sql).toContain(rule);
+		}
+		for (const sql of [PULSE_DAYS_SQL, PULSE_FLEET_SQL]) {
+			expect(sql).toContain('coalesce(max(d.distance_m), 0)::float8 AS distance_m');
+		}
+		expect(PULSE_SERIES_SQL).toMatch(/is_start = 0 [^;]*IN \(SELECT [^)]* FROM drives\)/);
 	});
 
 	it('returns the trip\'s start and end points from the fixes that are not of a stand', () => {
@@ -352,7 +365,7 @@ describe('the all-devices read', () => {
 		for (const part of splitFleet(ids(n))) expect(part.length).toBeGreaterThanOrEqual(Math.min(n, 25));
 	});
 
-	it('passes zone, server, ids and bounds as $1-$5', async () => {
+	it('passes zone, server, ids, bounds, trip gap and trip extent as $1-$7', async () => {
 		await queryPulseFleet(ZRH, 's', [7], from, to);
 		expect(kmQueryLongMock.mock.calls[0][0]).toBe(PULSE_FLEET_SQL);
 		expect(kmQueryLongMock.mock.calls[0][1]).toEqual([
@@ -360,7 +373,9 @@ describe('the all-devices read', () => {
 			's',
 			[7],
 			from.toISOString(),
-			to.toISOString()
+			to.toISOString(),
+			900,
+			200
 		]);
 	});
 

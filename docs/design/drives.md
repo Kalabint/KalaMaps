@@ -13,6 +13,27 @@ One statement cuts for Drives, Pulse, Review and the routine tiles (`TRIP_CTE`, 
 - **Start and end** are the first and last row that is neither a dwell bead nor has the ignition off.
 - **A drive goes somewhere:** 200 m from its start (`MIN_TRIP_EXTENT_M`).
 
+## What counts as driven
+
+Distance is that of the drives, everywhere Pulse shows it (`driveCte`): a day's km is the sum of the drives that start on it, and a day moves when it has one.
+
+- **Not the chord across a silence.** Nothing tells a car carried or driven unrecorded from data that starts over elsewhere.
+- **Not a run that gets nowhere.** It never leaves 200 m, so a walk that does is a drive already. What adds up inside is mostly jitter: one run had 45 km in under 4 min.
+- **The live tail** has no drives yet: it leaves out silences and fixes under 3 km/h.
+
+Measured over 180 days, all devices, real data, 909 device-days, a day "differing" by more than 2 % and 1 km from the sum of its drives:
+
+| km of a day counted as | total km | differing days |
+|---|---|---|
+| every chord | 97,185 | 227 |
+| without silences | 77,262 | 103 |
+| the drives', by segment day | 76,852 | 28 (over midnight) |
+| the drives', by start day | 76,852 | 0 |
+
+- Of the 20,333 km that are no drive's, 19,818 are chords of 200 m or more across a silence (17,207 in 26 of over 100 km), 409 lie in runs that get nowhere (282 in runs with over 400 m of path) and the rest in shorter silences.
+- **Lost with it:** real moves under 200 m, and any real travel inside a silence.
+- **Cost.** The series and the all-devices list need the drives too: 2 to 3 times their former time (31 devices, 31 days: 1.4 to 4.2 s for the list).
+
 The point-and-trip walk (`/extent`, `gap_s`) knows silences only.
 
 ## Measured

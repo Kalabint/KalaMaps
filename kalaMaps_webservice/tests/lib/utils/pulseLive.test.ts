@@ -27,6 +27,11 @@ describe('liveSeries', () => {
 	it('leaves out segments where the device is parked', () => {
 		expect(liveSeries(run(t0, 60, 1))).toEqual([]);
 	});
+
+	it('leaves out the chord across a silence of a trip gap', () => {
+		expect(liveSeries(run(t0, 2, 36, 16 * 60))).toEqual([]);
+		expect(liveSeries(run(t0, 2, 36, 14 * 60))).toHaveLength(1);
+	});
 });
 
 describe('mergeSeries', () => {
