@@ -7,7 +7,9 @@
 	import { onMount } from 'svelte';
 	import { get } from 'svelte/store';
 	import 'maplibre-gl/dist/maplibre-gl.css';
-	import type maplibregl from 'maplibre-gl';
+	// Static on purpose: preloaded beside the page's code. An import() on mount lands
+	// while the figures are read and drawn, and holds them up.
+	import maplibregl from 'maplibre-gl';
 	import { MAP_CREDIT, quietMapStyle } from '$lib/picture/basemap';
 	import { WEB_TOKENS } from '$lib/picture/draw';
 	import { LEVELS, cellFor, countWays, type Bounds, type Way } from '$lib/picture/reviewTrack';
@@ -65,12 +67,9 @@
 		let unsubscribe: (() => void) | undefined;
 		void (async () => {
 			try {
-				const [{ default: gl }, style] = await Promise.all([
-					import('maplibre-gl'),
-					quietMapStyle(ground(), true, ctl.signal)
-				]);
+				const style = await quietMapStyle(ground(), true, ctl.signal);
 				if (ctl.signal.aborted) return;
-				made = new gl.Map({
+				made = new maplibregl.Map({
 					container: el!,
 					style,
 					center: [8.2, 46.8],
