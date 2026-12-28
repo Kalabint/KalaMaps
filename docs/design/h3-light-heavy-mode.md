@@ -42,6 +42,25 @@ rows in `km_device_hour_cells` (Pulse's res-9 cells, and a fingerprint of the
 beads taken in: count and sum of ids per hour), so both are made from one read
 under one cursor.
 
+A tick is mostly looking for work and then a handful of beads, so its cost is
+kept out of the size of the history:
+
+- **No JIT on the ingestor's connections.** The statements inside the SQL
+  functions are planned without their values and costed as if they read a whole
+  history, so a one-bead tick compiled for 1 s to run for 10 ms. Chunks and
+  remakes spend their time inside PostGIS and h3, where JIT gains nothing.
+- **The cursor range is an index condition**: `(fixtime, id) >
+  (coalesce(lo, '-infinity'), coalesce(lo_id, 0))`. Written as `lo IS NULL OR
+  ...`, a plan made without the value reads the device's whole history and
+  filters it.
+- **The chunk's temporary table stays with the connection** and is emptied at
+  commit, instead of a catalogue change on every tick.
+- **Geometry is worked out once**: a piece of a move in a cell (`OFFSET 0`
+  keeps the planner from repeating the intersection for every place that names
+  it), a segment's geodesic length (`MATERIALIZED`), and a cell's direction
+  bins, which `km_h3_agg_chunk` also maps to the res-10 parent's bins
+  (`parent10_bin`) for the chunk's roll-up.
+
 ```
 km_pruned      per (server,device), id order · speed knots · naive UTC
     │
@@ -135,7 +154,9 @@ ingest has drawn them (`km_h3_agg_chunk`'s area mode: every device's beads
 within 2.1 km, each with its true next bead), then the rollups above them,
 each level from the next finer one. A move's time is shared by its pieces'
 share of its length, so cells outside the set are left out before the
-expensive cutting.
+expensive cutting. Direction bins for `km_h3_agg_by_dir` are worked out only
+for the res-12 cells that hold rows: few of a res-9 cell's 343 children do, and
+for all of them the roll-up was about half of a remake.
 
 Everything to remake goes through one queue, `km_h3_todo`, keyed (hour of
 the day or `-1` for all, res-9 cell): a cell is remade once however many days

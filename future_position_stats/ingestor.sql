@@ -130,7 +130,7 @@ WITH src AS (
   UNION ALL
   SELECT id, fixtime, geom, speed*1.852 FROM km_pruned
    WHERE p_area IS NULL AND server_id=p_server AND deviceid=p_device
-     AND (p_lo_t IS NULL OR (fixtime, id) > (p_lo_t, p_lo_i))
+     AND (fixtime, id) > (coalesce(p_lo_t, '-infinity'), coalesce(p_lo_i, 0))
      AND (fixtime, id) <= (p_hi_t, p_hi_i)
 ),
 seg AS (SELECT p_server sid, p_device did, fixtime, geom, v, lead(fixtime) OVER w n_ft, lead(geom) OVER w n_geom,
@@ -300,14 +300,17 @@ BEGIN
     SELECT fixtime, id, count(*) OVER () n FROM (
       SELECT fixtime, id FROM km_pruned
        WHERE server_id=p_server AND deviceid=p_device
-         AND (v_lo_t IS NULL OR (fixtime, id) > (v_lo_t, v_lo_i))
+         AND (fixtime, id) > (coalesce(v_lo_t, '-infinity'), coalesce(v_lo_i, 0))
        ORDER BY fixtime, id LIMIT p_chunk) a
     ORDER BY fixtime DESC, id DESC LIMIT 1) q;
   IF v_hi_t IS NULL THEN RETURN QUERY SELECT 0::bigint, v_lo_i, 0::bigint; RETURN; END IF;
 
   -- Compute the expensive line-hex aggregation ONCE at time_bin grain; both upserts read it.
-  DROP TABLE IF EXISTS _h3_chunk;
-  CREATE TEMP TABLE _h3_chunk AS
+  -- kept for the connection and emptied at commit: made and dropped on every tick, it is a
+  -- catalogue change each time
+  CREATE TEMP TABLE IF NOT EXISTS _h3_chunk ON COMMIT DELETE ROWS AS
+    SELECT * FROM km_h3_agg_chunk(p_server, p_device, v_lo_t, v_lo_i, v_hi_t, v_hi_i) WITH NO DATA;
+  INSERT INTO _h3_chunk
     SELECT * FROM km_h3_agg_chunk(p_server, p_device, v_lo_t, v_lo_i, v_hi_t, v_hi_i);
   PERFORM km_h3_lock_regions(ARRAY(SELECT DISTINCT h3_index FROM _h3_chunk), false);
 
@@ -423,7 +426,7 @@ BEGIN
     t = km_h3_agg_by_dir.t + EXCLUDED.t,
     sum_speed = km_h3_agg_by_dir.sum_speed + EXCLUDED.sum_speed;
 
-  DROP TABLE IF EXISTS _h3_chunk;
+  DELETE FROM _h3_chunk;  -- the next chunk may run in this transaction
   PERFORM km_device_hours_add(p_server, p_device, v_lo_t, v_lo_i, v_hi_t, v_hi_i);
   INSERT INTO system_cursors (worker_name,server_id,device_id,last_pos_id,last_fixtime)
     VALUES ('h3',p_server,p_device,v_hi_i,v_hi_t)
