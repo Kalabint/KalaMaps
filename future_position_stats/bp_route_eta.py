@@ -2,6 +2,7 @@ import math
 
 import dir_bins
 import h3
+import h3.api.basic_int as h3_int
 import h3_utils
 from db import get_conn
 from flask import Blueprint, jsonify, request
@@ -14,10 +15,11 @@ bp_route_eta = Blueprint("bp_route_eta", __name__)
 # cell a device stood still in reports its dwell. A ~15 m cell costs at most 10.8 s here.
 MIN_TRAVERSAL_KMH = 5.0
 
-# Longest stretch of a route priced by one cell, metres: about the radius of a res-12 cell, so
-# that each cell a segment crosses is read. A router's vertices sit at bends and junctions, and
-# one vertex's cell often holds the standing there, not the road that follows.
-SAMPLE_M = 10.0
+# Longest stretch of a route priced by one cell, metres: a segment is cut into pieces and each
+# priced by the cell in its middle. A router's vertices sit at bends and junctions, and one
+# vertex's cell often holds the standing there, not the road that follows. Shorter pieces cost
+# time and gain nothing (design/route-eta.md).
+SAMPLE_M = 100.0
 
 # Reads the live device/server-blind km_h3_agg directly (no matviews): one primary-key probe per
 # route cell, at most 24×12=288 rows, the three tiers summed from it (this hour and these
@@ -27,11 +29,12 @@ SAMPLE_M = 10.0
 # with the parallel-variance combine (SUM(m2) + SUM(ss²/t) − SUM(ss)²/SUM(t)).
 SQL_ROUTE_ETA = """
 WITH
-  route_cells(cell, dbin_a, dbin_b, dist_m) AS (VALUES {values}),
+  route_cells(cell, dbin_a, dbin_b) AS (
+    SELECT * FROM unnest(%s::bigint[], %s::smallint[], %s::smallint[])
+  ),
   hour_now AS (SELECT EXTRACT(hour FROM NOW())::smallint AS h)
 SELECT
   rc.cell,
-  rc.dist_m,
   CASE
     WHEN a.n1 >= {n_floor} THEN a.ss1 / NULLIF(a.t1, 0)
     WHEN a.n2 >= {n_floor} THEN a.ss2 / NULLIF(a.t2, 0)
@@ -42,8 +45,8 @@ SELECT
     WHEN a.n2 >= {n_floor} THEN 2
     WHEN a.n3 >= {n_floor} THEN 3
   END AS tier,
-  CASE WHEN a.n3 >= {n_floor} THEN a.m2 END AS m2,
-  CASE WHEN a.n3 >= {n_floor} THEN a.t3 END AS t_all
+  a.m2,
+  a.t3 AS t_all
 FROM route_cells rc
 CROSS JOIN LATERAL (
   SELECT SUM(n) FILTER (WHERE mine AND now) AS n1,
@@ -65,6 +68,14 @@ CROSS JOIN LATERAL (
     WHERE  s.h3_index = rc.cell
   ) rows
 ) a
+WHERE a.n3 >= {n_floor}
+"""
+
+
+# The route's cells the statistics hold at all: only those need their direction bins.
+SQL_HELD = """
+SELECT c FROM unnest(%s::bigint[]) c
+WHERE EXISTS (SELECT 1 FROM km_h3_agg s WHERE s.h3_index = c)
 """
 
 
@@ -99,7 +110,7 @@ def route_eta():
             for k in range(n):
                 u = (k + 0.5) / n
                 lat, lon = lat1 + (lat2 - lat1) * u, lon1 + (lon2 - lon1) * u
-                cell_int = int(h3.latlng_to_cell(lat, lon, H3_RES), 16)
+                cell_int = h3_int.latlng_to_cell(lat, lon, H3_RES)
                 pieces.append((cell_int, d / n))
                 segments.append((cell_int, bearing, d / n))
         seg_pieces.append(pieces)
@@ -121,23 +132,26 @@ def route_eta():
     with get_conn() as conn:
         cur = conn.cursor()
         try:
-            # each cell's pair from its own bins: an id means a direction only in its cell
-            bins = dir_bins.fetch(cur, [h3.int_to_str(c) for c in ordered_cells])
-            cell_dbin = {
-                c: dir_bins.pair(cell_bearing[c], bins[h3.int_to_str(c)]) for c in ordered_cells
-            }
-            values_str = ",\n    ".join(
-                f"({c}::bigint, {cell_dbin[c][0]}::smallint, {cell_dbin[c][1]}::smallint, {cell_dist[c]:.3f}::float8)"
-                for c in ordered_cells
+            cur.execute(SQL_HELD, (ordered_cells,))
+            # an id means a direction only in its cell
+            names = {h3.int_to_str(row[0]): row[0] for row in cur.fetchall()}
+            found = dir_bins.pairs(cur, {n: cell_bearing[c] for n, c in names.items()})
+            cell_dbin = {names[n]: p for n, p in found.items()}
+            cur.execute(
+                SQL_ROUTE_ETA.format(n_floor=N_FLOOR),
+                (
+                    list(cell_dbin),
+                    [p[0] for p in cell_dbin.values()],
+                    [p[1] for p in cell_dbin.values()],
+                ),
             )
-            cur.execute(SQL_ROUTE_ETA.format(values=values_str, n_floor=N_FLOOR))
             db_rows = cur.fetchall()
         finally:
             cur.close()
 
     db_results: dict[int, dict] = {}
     cells_matched = 0
-    for cell_int, dist_m, speed_kmh, tier, m2, t_all in db_rows:
+    for cell_int, speed_kmh, tier, m2, t_all in db_rows:
         # Time-weighted: ss = speed_kmh · t (sum_speed). Keep both for the parallel-variance
         # combine below (n_all is no longer the weight; t is).
         ss = speed_kmh * t_all if (speed_kmh is not None and t_all) else None

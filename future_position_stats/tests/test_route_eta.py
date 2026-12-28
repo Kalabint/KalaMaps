@@ -26,7 +26,7 @@ def _cell(lat, lon):
 
 
 class _Cursor:
-    """Answers the two reads of the endpoint; cells missing from `speeds` have no history."""
+    """Answers the three reads of the endpoint; cells missing from `speeds` have no history."""
 
     def __init__(self, speeds):
         self.speeds, self.rows = speeds, []
@@ -35,14 +35,10 @@ class _Cursor:
         if "km_dir_bins" in sql:
             self.rows = [(c, b, b * 30.0, 30.0) for c in params[0] for b in range(12)]
             return
-        values = sql.split("VALUES", 1)[1].split("hour_now", 1)[0]
-        rows = [r.strip().strip("(),").split(", ") for r in values.split("),\n") if "bigint" in r]
-        self.rows = []
-        for r in rows:
-            cell = int(r[0].strip("( \n").split("::")[0])
-            dist = float(r[3].split("::")[0])
-            v = self.speeds.get(cell)
-            self.rows.append((cell, dist, v, 2 if v else None, 0.0, 100.0 if v else None))
+        if "EXISTS" in sql:
+            self.rows = [(c,) for c in params[0] if c in self.speeds]
+            return
+        self.rows = [(c, self.speeds[c], 2, 0.0, 100.0) for c in params[0] if c in self.speeds]
 
     def fetchall(self):
         return self.rows
@@ -75,7 +71,7 @@ def test_the_standing_at_a_vertex_does_not_price_the_road_after_it(post):
     speeds[_cell(LAT, LON)] = 5.0
     body = post(speeds, [[LON, LAT], END])
     assert body["eta_s"] == pytest.approx(25, abs=12)  # 360 s if the junction's cell priced it all
-    assert body["cells_total"] > 15
+    assert body["cells_total"] == 5  # one cell per 100 m, not the two ends'
 
 
 def test_the_profile_counts_down_to_the_end_over_every_piece(post):
