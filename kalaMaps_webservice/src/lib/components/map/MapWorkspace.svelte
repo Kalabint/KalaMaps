@@ -160,6 +160,7 @@
 	import { pointRoutePath, type TrackPoint } from '$lib/stores/pointRoute';
 	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { browser } from '$app/environment';
+	import { page } from '$app/state';
 	import {
 		followDevice,
 		routeLayerData,
@@ -407,7 +408,9 @@
 			[TRACKS, ...tools.map((t) => t.name)],
 			[TRACKS, ...tools.filter((t) => t.on).map((t) => t.name)]
 		);
-	let layersOn = $state(layerUrl().read());
+	// The server reads the page's URL, so that it renders the layers the browser
+	// hydrates; in the browser the address bar is ahead of page.url.
+	let layersOn = $state(layerUrl().read(browser ? undefined : page.url));
 	function toggleLayer(name: string): void {
 		const next = new Set(layersOn);
 		if (!next.delete(name)) next.add(name);
