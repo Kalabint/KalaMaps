@@ -38,7 +38,8 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
   names a light one of its own (contrast 7.4; black has 1.3).
 - **Darkening by tools** (`darkening.ts`) is chosen on the bright map; the dark one gets a share
   of the level. Fog of war takes the whole level and lifts what has been seen, as a veil alone
-  does not part it from a dark ground.
+  does not part it from a dark ground. The Pulse places card lays the same veil under the base
+  map's labels (`mountDarkening`'s `before`): the card is small and its place names orient.
 - **A tool that draws light holds the map dark** while it is on, whatever the preference: Heatmap
   and Flow ([Traffic flow](traffic-flow.html)). A washed bright map keeps black place names on dark
   grey. `groundHold` in `darkening.ts` decides it for both. Fog of war keeps the preference: its

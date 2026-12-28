@@ -1,5 +1,4 @@
 import type { Component } from 'svelte';
-import type { TripEnds } from '$lib/utils/pulseRoutine';
 
 /** A day of the all-devices list (/api/pulse without `device`). */
 export interface FleetDayCell {
@@ -51,7 +50,6 @@ export interface Routine {
 		pointsW: [number, number, string][];
 		pointsB: [number, number][] | null;
 	};
-	ends: TripEnds | null;
 	thin: boolean;
 	places: { size: number; visited: number; top: number[]; topCells: string[] } | null;
 }
