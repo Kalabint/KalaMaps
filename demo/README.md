@@ -14,9 +14,9 @@ keep the demo off the internet.
 
 | Device | Who | Tracker sends |
 |--------|-----|---------------|
-| Early shift | early shift, long day trips at weekends | rpm, throttle, load, coolant, volts |
+| Early shift | early shift, long day trips at weekends | ignition, volts, rpm, throttle, load, coolant |
 | Office | office job | ignition and volts |
-| Apprentice | short ways, school days | rpm, load, coolant, volts |
+| Apprentice | short ways, school days | ignition, volts, rpm, load, coolant |
 | Retired | shopping, visits, leisure | ignition and volts |
 
 They are simulated: nobody in them exists. `people/` holds 26 weeks of each, in local time.

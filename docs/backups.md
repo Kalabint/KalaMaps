@@ -11,11 +11,13 @@ The tooling lives in `backup_tool/`:
 - `backup_tool/backup_script.sh` runs **inside** the PostGIS container: the actual `pg_dump` / `pg_restore`.
 - `backup_tool/backup_handler.sh` is the **host** wrapper: it copies the env + script into the container, runs it, and optionally rsyncs the result off-box.
 
+Check `CONTAINER_NAME` before the first run: it is the name `docker compose ps` shows, which follows the checkout's directory or `-p`. A restore stops and starts services under the directory's default project; under `-p`, empty `RESTORE_STOP_SERVICES` and stop them yourself.
+
 ## What gets backed up
 
 `pg_dump -Fc` (custom format, `-Z0` piped through pigz/gzip) on `kalamaps_db`. Table **data** matching `EXCLUDE_PATTERN` (`km_h3%`, resolved case-insensitively against `pg_tables` at backup time) is excluded; the schemas stay in the dump so a restore boots clean.
 
-- **Excluded data (derived)**: `km_h3_agg`, `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_h3_agg_by_hour`, `km_h3_stats` and the ingestor queue tables (`km_h3_todo*`, `km_h3_prep`): rebuilt from `km_pruned` by the fuposta ingestor.
+- **Excluded data (derived)**: the `km_h3*` statistics and the ingestor's queue tables: rebuilt from `km_pruned` by the fuposta ingestor.
 - **Kept (core)**: `km_positions` (the raw archive; Traccar is NOT part of this stack, so there is no re-pull source) and `km_pruned` (the keep-everything LOD archive), the loader/pruner cursor state, and every config/auth table.
 
 Import files (`km_file_import.file`) are in the dump. They are stored gzipped and do not shrink again: each adds about 1.15 times its stored size to a backup (hex text, then gzip, measured on a GPX and a CSV export).
@@ -60,4 +62,4 @@ First argument (`$1`): omitted = backup; a filename = restore it.
 
 ## Automating
 
-Schedule `backup_tool/backup_handler.sh` from host cron. Set `REMOTE_ENABLED=true` for an off-box copy.
+Schedule `backup_tool/backup_handler.sh` from host cron.

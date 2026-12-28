@@ -48,12 +48,10 @@ nav_order: 9
   system observability
 - Settings area works on phones; notices module (session/connection banners)
 - Per-device processing consent (opt-in pipelines, opt-out purges)
-- Infrastructure cleanup, GeoServer, MobilityDB, Trackintel, Nginx removed;
-  fuposta integrated; Tailwind as a build dependency
 
 ## In Progress
 
-- Device info tooltips and map style switching
+- Device info tooltips
 - Performance optimisations (PostGIS tuning, server caching)
 - UI enhancements (device grouping)
 - Comprehensive test coverage & user documentation
