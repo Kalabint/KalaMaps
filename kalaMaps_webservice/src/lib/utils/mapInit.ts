@@ -1,5 +1,5 @@
 import maplibregl from 'maplibre-gl';
-import { MAP_STYLE_URL } from '$lib/publicConfig';
+import { MAP_STYLE_URL, DATA_CREDIT } from '$lib/publicConfig';
 import { mountMapPalette } from '$lib/utils/mapPalette';
 
 interface ViewInit {
@@ -63,8 +63,7 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 	// nav top-right, scale (distance) bottom-left, attribution bottom-right
 	// (collapsed to the (i) pill on mobile).
 	const isMobile = window.matchMedia('(max-width: 1023px)').matches;
-	const dataCredit =
-		'<a href="https://github.com/Kalabint/KalaMaps" target="_blank" rel="noopener">Data provided by KalaMaps</a>';
+	const dataCredit = `<a href="https://github.com/Kalabint/KalaMaps" target="_blank" rel="noopener">${DATA_CREDIT}</a>`;
 	map.addControl(new maplibregl.NavigationControl(), 'top-right');
 	addScaleControl(map);
 	map.addControl(

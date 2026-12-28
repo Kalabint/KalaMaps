@@ -129,7 +129,7 @@ export interface PictureModel {
 	bare: boolean;
 	/** null for a picture without a line. */
 	view: MapView | null;
-	/** Where the map's credit goes; drawn only when there is a map. */
+	/** Where the credit goes: the data's, and the map's where one is shown. */
 	credit: Spot;
 	/** A review's ways by how often they were driven, once to most (countWays). */
 	web?: Dot[][][];

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { drawPicture, fitted, type Ink } from '$lib/picture/draw';
-import { MAP_CREDIT } from '$lib/picture/basemap';
+import { FULL_CREDIT, MAP_CREDIT } from '$lib/picture/basemap';
+import { DATA_CREDIT } from '$lib/publicConfig';
 import { pictureEnds } from '$lib/picture/track';
 import {
 	buildPicture,
@@ -360,27 +361,36 @@ describe('the map behind the line', () => {
 		expect(buildPicture([], STATS, FROM, TO, choices({})).view).toBeNull();
 	});
 
-	it.each(['story', 'square'] as const)('is credited whenever it is drawn (%s)', (format) => {
-		const texts = (map: CanvasImageSource | null) => {
-			const written: string[] = [];
-			const ctx = new Proxy(
-				{},
-				{
-					get: (_, key) => {
-						if (key === 'measureText') return (s: string) => ({ width: 10 * s.length });
-						if (key === 'fillText') return (s: string) => written.push(s);
-						if (String(key).startsWith('create')) return () => ({ addColorStop: () => {} });
-						return () => {};
-					},
-					set: () => true
-				}
-			) as CanvasRenderingContext2D;
-			const m = buildPicture(north(20, 100), STATS, FROM, TO, choices({ format }));
-			drawPicture(ctx, m, {} as Ink, 'sans', null, map);
-			return written;
-		};
-		expect(texts({} as CanvasImageSource)).toContain(MAP_CREDIT);
+	const credits = (format: PictureChoices['format'], map: CanvasImageSource | null) => {
+		const written: string[] = [];
+		const ctx = new Proxy(
+			{},
+			{
+				get: (_, key) => {
+					if (key === 'measureText') return (s: string) => ({ width: 10 * s.length });
+					if (key === 'fillText') return (s: string) => written.push(s);
+					if (String(key).startsWith('create')) return () => ({ addColorStop: () => {} });
+					return () => {};
+				},
+				set: () => true
+			}
+		) as CanvasRenderingContext2D;
+		const m = buildPicture(north(20, 100), STATS, FROM, TO, choices({ format }));
+		drawPicture(ctx, m, {} as Ink, 'sans', null, map);
+		// The mark is the name alone; the credit says more.
+		return written.filter((s) => s.startsWith(DATA_CREDIT) || s.includes('©'));
+	};
+	const MAP = {} as CanvasImageSource;
+
+	it.each(['story', 'square'] as const)('credits the data, and the map when drawn (%s)', (format) => {
+		expect(credits(format, MAP)).toEqual([FULL_CREDIT]);
+		expect(FULL_CREDIT).toBe(`${DATA_CREDIT} | ${MAP_CREDIT}`);
 		expect(MAP_CREDIT).toContain('© OpenStreetMap');
-		expect(texts(null)).not.toContain(MAP_CREDIT);
+		expect(credits(format, null)).toEqual([DATA_CREDIT]);
+	});
+
+	it('credits a sticker only with a map, in full', () => {
+		expect(credits('sticker', null)).toEqual([]);
+		expect(credits('sticker', MAP)).toEqual([FULL_CREDIT]);
 	});
 });

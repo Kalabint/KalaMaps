@@ -18,6 +18,7 @@ vi.mock('$app/navigation', () => ({
 vi.mock('$lib/utils/live/traccar_ws', () => ({ openTRCWebSocket: vi.fn() }));
 vi.mock('maplibre-gl', () => ({ default: {} }));
 vi.mock('$lib/picture/basemap', () => ({
+	FULL_CREDIT: '',
 	MAP_CREDIT: '',
 	quietMapStyle: () => new Promise(() => {})
 }));
