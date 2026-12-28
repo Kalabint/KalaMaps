@@ -9,6 +9,7 @@ import { handler } from '../build/handler.js';
 import { WebSocketServer, WebSocket } from 'ws';
 import { parse } from 'url';
 import { SESSION_COOKIE } from './lib/shared/cookies.js';
+import { addressedHost } from './lib/shared/requestHost.js';
 import { shareUnlockCookieName, shareUnlockValid } from './lib/shared/shareUnlock.js';
 import {
 	sessionUser,
@@ -302,17 +303,23 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 	// Same-origin guard (CSWSH defense-in-depth on top of the SameSite=Lax cookie).
 	// Browsers always send Origin on a WS handshake, set to the page origin; a
 	// cross-site new WebSocket() therefore fails host match here. A missing Origin
-	// (non-browser client) is allowed — CSWSH is a browser-only attack. Behind a
-	// TLS-terminating proxy that rewrites Host, set X-Forwarded-Host or relax this.
+	// (non-browser client) is allowed, CSWSH is a browser-only attack. The addressed
+	// host is found as for pages, so a proxy that rewrites Host has to be listed in
+	// KM_TRUSTED_PROXIES and send X-Forwarded-Host.
 	const origin = req.headers.origin;
 	if (origin) {
 		let originHost: string | null = null;
 		try {
-			originHost = new URL(origin).host;
+			originHost = new URL(origin).host.toLowerCase();
 		} catch {
 			originHost = null;
 		}
-		if (originHost !== req.headers.host) {
+		const addressed = addressedHost(
+			clientIp ?? '',
+			req.headers['x-forwarded-host'] as string | undefined,
+			req.headers.host
+		);
+		if (originHost !== addressed) {
 			reject(socket, 403, 'Forbidden', clientIp);
 			return;
 		}

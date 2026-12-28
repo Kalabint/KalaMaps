@@ -41,7 +41,7 @@ network via the connections registered in `km_connections`.
 
 KalaMaps does not include a reverse proxy. Put your own (Traefik, nginx, Caddy) in front for HTTPS termination, pointing it at host port `27155` (container port `3000`).
 
-The proxy must pass `/ws/traccar` on as a WebSocket and leave `Host` unchanged. The socket compares the browser's `Origin` with `Host` and does not read `X-Forwarded-Host`, so a rewritten `Host` leaves the map without live positions.
+The proxy must pass `/ws/traccar` on as a WebSocket. The socket compares the browser's `Origin` with the addressed host, as pages do: either the proxy leaves `Host` unchanged, or it is listed in `KM_TRUSTED_PROXIES` and sends `X-Forwarded-Host` ([below](#request-identity-behind-a-proxy)). Otherwise the map has no live positions.
 
 ### Origin
 
