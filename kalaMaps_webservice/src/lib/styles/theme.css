@@ -56,8 +56,8 @@
 	--km-surface-strong: light-dark(#d4d8de, #444444);
 	/* Selection fill of the shared .km-bar strip and the active FoldLine row. */
 	--km-selected: light-dark(#c7ccd4, #525252);
-	--km-surface-blue: light-dark(#e8eef8, #1e2632);
-	--km-surface-hero: light-dark(#dde8fb, #1f2a3d);
+	--km-surface-blue: color-mix(in srgb, var(--km-accent) 10%, var(--km-surface-sunk));
+	--km-surface-hero: color-mix(in srgb, var(--km-accent) 16%, var(--km-surface-sunk));
 	--km-surface-marked: light-dark(#dcf0e2, #1f3a2c);
 
 	/* ── Cards on their own ground, set apart from it in bright (the settings area) ── */
@@ -112,21 +112,20 @@
 	--km-border-loud: light-dark(#949ba5, #737373);
 	--km-line-light: light-dark(#d5dae1, #eeeeee);
 
-	/* ── Accent (blue) ── */
+	/* ── Accent (blue): the one blue, and its faint lines and washes ── */
 	--km-accent: light-dark(#235fae, #4a90e2);
 	--km-accent-hover: light-dark(#1c4f94, #5a9fe8);
-	--km-primary: light-dark(#1d5fd0, #3b82f6);
-	--km-primary-strong: light-dark(#1d4ed8, #2563eb);
-	--km-link: light-dark(#1a45bd, #93c5fd);
-	--km-primary-hi: light-dark(#0f2f6e, #93c5fd);
-	--km-focus: light-dark(#1a56b8, #6ab0ff);
-	--km-blue-sky: light-dark(#1d5fd0, #60a5fa);
-	--km-blue-cyan: light-dark(#0b6e99, #4fc3f7);
-	--km-blue-dim: light-dark(#2a6096, #6b9fd4);
-	--km-blue-baby: light-dark(#1e40af, #bfdbfe);
-	--km-blue-fill: light-dark(#6c9bd2, #3a6ea8);
-	--km-blue-border: light-dark(#b3c2de, #33415a);
-	--km-blue-line: light-dark(#8a9cc0, #4a5a78);
+	--km-accent-03: color-mix(in srgb, var(--km-accent) 3%, transparent);
+	--km-accent-135: color-mix(in srgb, var(--km-accent) 13.5%, transparent);
+	--km-accent-15: color-mix(in srgb, var(--km-accent) 15%, transparent);
+	--km-accent-18: color-mix(in srgb, var(--km-accent) 18%, transparent);
+	--km-accent-20: color-mix(in srgb, var(--km-accent) 20%, transparent);
+	--km-accent-25: color-mix(in srgb, var(--km-accent) 25%, transparent);
+	--km-accent-30: color-mix(in srgb, var(--km-accent) 30%, transparent);
+	--km-accent-40: color-mix(in srgb, var(--km-accent) 40%, transparent);
+	--km-accent-50: color-mix(in srgb, var(--km-accent) 50%, transparent);
+	--km-accent-55: color-mix(in srgb, var(--km-accent) 55%, transparent);
+	--km-accent-60: color-mix(in srgb, var(--km-accent) 60%, transparent);
 
 	/* ── States ── */
 	--km-cta: light-dark(#27772c, #4caf50);
@@ -180,12 +179,10 @@
 	--km-chart-guide-35: light-dark(rgba(0, 0, 0, 0.4), rgba(255, 255, 255, 0.35));
 	--km-chart-guide-60: light-dark(rgba(0, 0, 0, 0.6), rgba(255, 255, 255, 0.6));
 	--km-chart-guide-85: light-dark(rgba(0, 0, 0, 0.75), rgba(255, 255, 255, 0.85));
-	--km-chart-section: rgba(74, 144, 226, 0.3);
+	--km-chart-section: color-mix(in srgb, var(--km-accent) 30%, transparent);
 	--km-chart-section-rest: rgba(120, 130, 145, 0.16);
-	--km-chart-section-done: rgba(74, 144, 226, 0.55);
-	--km-chart-section-line: rgba(74, 144, 226, 0.9);
+	--km-chart-section-done: color-mix(in srgb, var(--km-accent) 55%, transparent);
 	--km-chart-section-rest-line: rgba(120, 130, 145, 0.35);
-	--km-chart-section-label: light-dark(#1d4ed8, #cfe3fb);
 	--km-chart-section-rest-label: light-dark(#4a5261, #8a93a1);
 	--km-chart-split: light-dark(rgba(150, 90, 0, 0.6), rgba(240, 166, 64, 0.55));
 	--km-chart-split-label: light-dark(#855600, rgba(240, 166, 64, 0.9));
@@ -225,16 +222,6 @@
 	--km-grey-40: rgba(128, 128, 128, 0.4);
 
 	/* ── Coloured washes, the same in both modes ── */
-	--km-wash-blue-03: rgba(59, 130, 246, 0.03);
-	--km-wash-blue-15: rgba(59, 130, 246, 0.15);
-	--km-wash-blue-20: rgba(59, 130, 246, 0.2);
-	--km-wash-gblue-135: rgba(26, 115, 232, 0.135);
-	--km-wash-gblue-18: rgba(26, 115, 232, 0.18);
-	--km-wash-gblue-25: rgba(26, 115, 232, 0.25);
-	--km-wash-gblue-30: rgba(26, 115, 232, 0.3);
-	--km-wash-gblue-40: rgba(26, 115, 232, 0.4);
-	--km-wash-gblue-60: rgba(26, 115, 232, 0.6);
-	--km-wash-gblue-70: rgba(26, 115, 232, 0.7);
 	--km-wash-red-05: rgba(255, 107, 107, 0.05);
 	--km-wash-red-15: rgba(255, 107, 107, 0.15);
 	--km-wash-red-35: rgba(255, 107, 107, 0.35);
@@ -249,16 +236,12 @@
 	--km-wash-amber-07: rgba(227, 179, 65, 0.07);
 	--km-wash-amber-135: rgba(227, 179, 65, 0.135);
 	--km-wash-amber-25: rgba(227, 179, 65, 0.25);
-	--km-wash-sky-30: rgba(96, 165, 250, 0.3);
-	--km-wash-pulse-50: rgba(127, 180, 255, 0.5);
-	--km-wash-pulse-00: rgba(127, 180, 255, 0);
 	--km-wash-live-00: rgba(52, 209, 91, 0);
 	--km-wash-live-50: rgba(52, 209, 91, 0.5);
 	--km-wash-live-55: rgba(52, 209, 91, 0.55);
 	--km-wash-live-60: rgba(52, 209, 91, 0.6);
 	--km-wash-track-60: rgba(10, 132, 255, 0.6);
 	--km-wash-track-95: rgba(10, 132, 255, 0.95);
-	--km-wash-cta-90: rgba(70, 120, 220, 0.9);
 	--km-wash-bad: rgba(220, 60, 60, 0.15);
 	--km-wash-good: rgba(60, 180, 90, 0.15);
 	--km-wash-caution: rgba(220, 170, 40, 0.15);

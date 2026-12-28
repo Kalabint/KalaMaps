@@ -570,7 +570,7 @@
 		flex: none;
 		width: 18px;
 		height: 18px;
-		accent-color: var(--km-primary);
+		accent-color: var(--km-accent);
 	}
 	.actions {
 		padding: 0 16px;

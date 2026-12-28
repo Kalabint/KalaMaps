@@ -67,7 +67,7 @@
 	}
 	.lg-title .material-icons {
 		font-size: 13px;
-		color: var(--km-primary);
+		color: var(--km-accent);
 	}
 	.lg-measure {
 		min-width: 0;

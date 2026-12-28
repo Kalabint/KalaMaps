@@ -52,7 +52,7 @@
 	cursor: pointer;
 }
 .pulse .row:hover {
-	border-color: var(--km-primary);
+	border-color: var(--km-accent);
 }
 .pulse .stat {
 	display: flex;

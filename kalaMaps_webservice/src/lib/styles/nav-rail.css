@@ -94,7 +94,7 @@
 	flex-shrink: 0;
 }
 .nav-item.active .material-icons {
-	color: var(--km-primary);
+	color: var(--km-accent);
 }
 .nav-item .label {
 	flex: 1;
@@ -109,8 +109,8 @@
 	border-radius: 10px;
 }
 .nav-item .badge.run {
-	color: var(--km-focus);
-	background: var(--km-wash-blue-15);
+	color: var(--km-accent);
+	background: var(--km-accent-15);
 }
 .nav-item .badge.dead {
 	color: var(--km-danger);

@@ -16,6 +16,21 @@
 	color: var(--km-paper-ink);
 }
 
+/* The app's blue where the browser or the forms plugin would bring its own: ticks, radios,
+   sliders and focus rings. */
+:root {
+	accent-color: var(--km-accent);
+}
+:where(:focus-visible) {
+	outline-color: var(--km-accent);
+}
+.form-checkbox {
+	color: var(--km-accent);
+}
+.form-checkbox:focus {
+	--tw-ring-color: var(--km-accent);
+}
+
 /* A dark map's container: what shows while its canvas has not drawn (mapPalette.ts).
    A page that darkens the map sets its own inline background over this. */
 .maplibregl-map.km-map-dark {
@@ -60,7 +75,7 @@
 	font-size: 13px;
 }
 .km-select:focus {
-	border-color: var(--km-primary);
+	border-color: var(--km-accent);
 	outline: none;
 }
 /* The native options popup does NOT inherit the control's colours; it renders
@@ -118,7 +133,7 @@
 	cursor: pointer;
 }
 .seg .on {
-	background: var(--km-primary);
+	background: var(--km-accent);
 	color: var(--km-on-accent);
 }
 
@@ -182,7 +197,7 @@
 	background: var(--km-selected);
 }
 .km-bar > :focus-visible {
-	outline: 2px solid var(--km-focus);
+	outline: 2px solid var(--km-accent);
 	outline-offset: -2px;
 }
 
@@ -230,7 +245,7 @@
 	font-size: 18px;
 }
 .km-place :focus-visible {
-	outline: 2px solid var(--km-focus);
+	outline: 2px solid var(--km-accent);
 	outline-offset: 1px;
 }
 /* While the box is open its corner paints above the speed gauges. Stacking: the

@@ -131,9 +131,9 @@
 		--date-picker-background: var(--km-date-background, var(--km-surface-sunk));
 		--date-picker-foreground: var(--km-text-strong);
 		--date-picker-highlight-border: var(--km-accent);
-		--date-picker-highlight-shadow: var(--km-wash-gblue-40);
+		--date-picker-highlight-shadow: var(--km-accent-40);
 		--date-picker-today-border: var(--km-border-loud);
-		--date-picker-selected-background: var(--km-wash-blue-20);
+		--date-picker-selected-background: var(--km-accent-20);
 		--date-picker-selected-color: var(--km-text-strong);
 	}
 

@@ -29,7 +29,7 @@
 	import { nameSpot, places } from '$lib/stores/places';
 	import { placeAt } from '$lib/utils/places';
 	import { mountPlaceLabels, type PlaceLabels } from '$lib/utils/placeLabels';
-	import { mapDark } from '$lib/theme';
+	import { cssColour, mapDark, themeVersion } from '$lib/theme';
 	import { parseDeviceRefKey } from '$lib/deviceRef';
 	import { mountDarkening, type Darkening } from '$lib/utils/darkening';
 	import { FOG_DEFAULTS, mountFog, type Fog } from '$lib/utils/fogLayer';
@@ -154,6 +154,7 @@
 				dark.set(FOG_DEFAULTS.veil);
 				darkening = dark;
 				fog = { layer: mountFog(m, FOG_DEFAULTS, dark), tiles };
+				const blue = cssColour('--km-accent');
 				m.addSource('pm-new', { type: 'geojson', data: empty() });
 				m.addSource('pm-links', { type: 'geojson', data: empty() });
 				m.addSource('pm-places', { type: 'geojson', data: empty() });
@@ -167,16 +168,15 @@
 					id: 'pm-links',
 					type: 'line',
 					source: 'pm-links',
-					// theme-lint: data colour (places drawn on the base map)
-					paint: { 'line-color': '#3b82f6', 'line-width': ['get', 'w'] }
+					paint: { 'line-color': blue, 'line-width': ['get', 'w'] }
 				});
 				m.addLayer({
 					id: 'pm-places',
 					type: 'circle',
 					source: 'pm-places',
-					// theme-lint: data colour (places drawn on the base map)
+					// theme-lint: data colour (the ring of the selected place)
 					paint: {
-						'circle-color': ['case', ['get', 'sel'], '#93c5fd', '#2563eb'],
+						'circle-color': blue,
 						'circle-radius': ['min', 14, ['+', 3, ['*', 1.5, ['sqrt', ['get', 'ends']]]]],
 						'circle-stroke-color': '#fff',
 						'circle-stroke-width': ['case', ['get', 'sel'], 2, 0]
@@ -211,6 +211,14 @@
 	});
 
 	const empty = (): GeoJSON.FeatureCollection => ({ type: 'FeatureCollection', features: [] });
+
+	$effect(() => {
+		void $themeVersion;
+		if (!styleReady || !map) return;
+		const blue = cssColour('--km-accent');
+		map.setPaintProperty('pm-links', 'line-color', blue);
+		map.setPaintProperty('pm-places', 'circle-color', blue);
+	});
 
 	// New ground and places follow the data; the camera only moves on a new load.
 	$effect(() => {
@@ -412,7 +420,7 @@
 						y={56 - (b / peak) * 56}
 						width="8"
 						height={(b / peak) * 56}
-						fill="var(--km-primary-strong)"
+						fill="var(--km-accent)"
 						fill-opacity="0.35"><title>{h}:00, usual {b}</title></rect
 					>
 					<rect
@@ -420,7 +428,7 @@
 						y={56 - ((b + w) / peak) * 56}
 						width="8"
 						height={(w / peak) * 56}
-						fill="var(--km-primary-strong)"><title>{h}:00, range {w}</title></rect
+						fill="var(--km-accent)"><title>{h}:00, range {w}</title></rect
 					>
 				{/each}
 				<rect x="0" y="55" width="240" height="1" fill="var(--km-surface-strong)" />
@@ -473,7 +481,7 @@
 		background: none;
 		border: 0;
 		border-radius: 0;
-		color: var(--km-link);
+		color: var(--km-accent);
 		font: inherit;
 		font-size: 12px;
 		cursor: pointer;
@@ -486,7 +494,7 @@
 		background: none;
 		border: 0;
 		border-radius: 0;
-		color: var(--km-primary);
+		color: var(--km-accent);
 		font: inherit;
 		cursor: pointer;
 	}
@@ -534,7 +542,7 @@
 		display: inline-block;
 		width: 8px;
 		height: 8px;
-		background: var(--km-primary-strong);
+		background: var(--km-accent);
 	}
 	.sw.faint {
 		opacity: 0.35;

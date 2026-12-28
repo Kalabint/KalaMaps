@@ -8,6 +8,7 @@
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import type maplibregl from 'maplibre-gl';
 	import Sheet from './Sheet.svelte';
+	import { cssColour, themeVersion } from '$lib/theme';
 	import { createKalaMap } from '$lib/utils/mapInit';
 	import { placeSheet, removePlace, savePlace } from '$lib/stores/places';
 	import {
@@ -99,30 +100,29 @@
 		if (!m) return;
 		map = m;
 		m.on('load', () => {
+			const blue = cssColour('--km-accent');
 			m.addSource('ps-circle', { type: 'geojson', data: circle(at.lat, at.lon, radiusM) });
 			m.addSource('ps-centre', { type: 'geojson', data: centre() });
 			m.addLayer({
 				id: 'ps-fill',
 				type: 'fill',
 				source: 'ps-circle',
-				// theme-lint: data colour (the place drawn on the base map)
-				paint: { 'fill-color': '#2563eb', 'fill-opacity': 0.18 }
+				paint: { 'fill-color': blue, 'fill-opacity': 0.18 }
 			});
 			m.addLayer({
 				id: 'ps-line',
 				type: 'line',
 				source: 'ps-circle',
-				// theme-lint: data colour (the place drawn on the base map)
-				paint: { 'line-color': '#2563eb', 'line-width': 2 }
+				paint: { 'line-color': blue, 'line-width': 2 }
 			});
 			m.addLayer({
 				id: 'ps-dot',
 				type: 'circle',
 				source: 'ps-centre',
-				// theme-lint: data colour (the place drawn on the base map)
 				paint: {
-					'circle-color': '#2563eb',
+					'circle-color': blue,
 					'circle-radius': 5,
+					// theme-lint: data colour (white rim of the dot on the base map)
 					'circle-stroke-color': '#fff',
 					'circle-stroke-width': 2
 				}
@@ -145,6 +145,15 @@
 		if (!ready || !map) return;
 		(map.getSource('ps-circle') as maplibregl.GeoJSONSource).setData(data);
 		(map.getSource('ps-centre') as maplibregl.GeoJSONSource).setData(dot);
+	});
+
+	$effect(() => {
+		void $themeVersion;
+		if (!ready || !map) return;
+		const blue = cssColour('--km-accent');
+		map.setPaintProperty('ps-fill', 'fill-color', blue);
+		map.setPaintProperty('ps-line', 'line-color', blue);
+		map.setPaintProperty('ps-dot', 'circle-color', blue);
 	});
 
 	async function act(what: () => Promise<void>): Promise<void> {
@@ -282,7 +291,7 @@
 	}
 	.radius input {
 		flex: 1;
-		accent-color: var(--km-primary);
+		accent-color: var(--km-accent);
 	}
 	output {
 		min-width: 56px;

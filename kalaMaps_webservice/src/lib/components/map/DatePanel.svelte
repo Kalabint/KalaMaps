@@ -337,11 +337,11 @@
 	}
 
 	.split-button.left:hover {
-		background: linear-gradient(90deg, var(--km-wash-blue-20) 0%, transparent 50%);
+		background: linear-gradient(90deg, var(--km-accent-20) 0%, transparent 50%);
 	}
 
 	.split-button.right:hover {
-		background: linear-gradient(90deg, transparent 50%, var(--km-wash-blue-20) 100%);
+		background: linear-gradient(90deg, transparent 50%, var(--km-accent-20) 100%);
 	}
 
 	.split-text {

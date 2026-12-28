@@ -23,7 +23,7 @@ interface DriveRow {
 
 /** A drive chart's rows in display order, one entry each for the series query and the chart. */
 export const DRIVE_ROWS = [
-	{ key: 'kmh', label: 'Speed', unit: 'km/h', color: 'var(--km-primary)' },
+	{ key: 'kmh', label: 'Speed', unit: 'km/h', color: 'var(--km-accent)' },
 	{
 		key: 'height',
 		label: 'Height',

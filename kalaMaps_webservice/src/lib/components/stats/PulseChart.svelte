@@ -127,8 +127,8 @@
 				<rect x={ML} y={MT - 1} width={PW} height={H - MT - MB + 2} />
 			</clipPath>
 			<linearGradient id="pc-fill" x1="0" y1="0" x2="0" y2="1">
-				<stop offset="0%" stop-color="var(--km-primary)" stop-opacity="0.35" />
-				<stop offset="100%" stop-color="var(--km-primary)" stop-opacity="0" />
+				<stop offset="0%" stop-color="var(--km-accent)" stop-opacity="0.35" />
+				<stop offset="100%" stop-color="var(--km-accent)" stop-opacity="0" />
 			</linearGradient>
 		</defs>
 		{#each yTicks as v (v)}
@@ -211,7 +211,7 @@
 		color: var(--km-text-strong);
 	}
 	.cap .me {
-		color: var(--km-blue-sky);
+		color: var(--km-accent);
 	}
 	.cap .ty {
 		color: var(--km-text-cool);
@@ -236,7 +236,7 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.hl {
-		fill: var(--km-primary);
+		fill: var(--km-accent);
 		opacity: 0.12;
 	}
 	.other {
@@ -253,13 +253,13 @@
 	}
 	path.me {
 		fill: none;
-		stroke: var(--km-primary);
+		stroke: var(--km-accent);
 		stroke-width: 2.5;
 		stroke-linejoin: round;
 	}
 	.end,
 	.tick-dot {
-		fill: var(--km-primary);
+		fill: var(--km-accent);
 		stroke: var(--km-surface-sunk);
 		stroke-width: 1.5;
 	}
@@ -268,7 +268,7 @@
 	}
 	.beat {
 		fill: none;
-		stroke: var(--km-primary);
+		stroke: var(--km-accent);
 		stroke-width: 2;
 		transform-box: fill-box;
 		transform-origin: center;
@@ -292,7 +292,7 @@
 		stroke-linejoin: round;
 	}
 	.trip {
-		fill: var(--km-blue-baby);
+		fill: var(--km-accent);
 		font-size: 10px;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;

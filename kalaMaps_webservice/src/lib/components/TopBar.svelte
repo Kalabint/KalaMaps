@@ -137,6 +137,6 @@
 		padding: 0 4px;
 	}
 	.icon-button.active {
-		color: var(--km-primary);
+		color: var(--km-accent);
 	}
 </style>

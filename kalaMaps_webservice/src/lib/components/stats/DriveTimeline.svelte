@@ -240,13 +240,13 @@
 		outline: none;
 	}
 	.band {
-		fill: var(--km-wash-blue-15);
+		fill: var(--km-accent-15);
 	}
 	.bar {
 		fill: var(--km-text-faint-4);
 	}
 	.bar.on {
-		fill: var(--km-primary);
+		fill: var(--km-accent);
 	}
 	.tick {
 		stroke: var(--km-surface-raised);

@@ -367,7 +367,7 @@
 	.sel {
 		padding: 10px 14px;
 		background: var(--km-surface-blue);
-		border: 1px solid var(--km-blue-border);
+		border: 1px solid var(--km-accent-30);
 		border-radius: 10px;
 	}
 	.sel-head {
@@ -396,7 +396,7 @@
 	}
 	.sel-head button:hover {
 		color: var(--km-text);
-		border-color: var(--km-focus);
+		border-color: var(--km-accent);
 	}
 	.sel-stats {
 		margin: 6px 0 0;
@@ -426,8 +426,8 @@
 		text-underline-offset: 3px;
 	}
 	.cmp a:hover {
-		color: var(--km-focus);
-		text-decoration-color: var(--km-focus);
+		color: var(--km-accent);
+		text-decoration-color: var(--km-accent);
 	}
 	@media (max-width: 600px) {
 		.wrap {
