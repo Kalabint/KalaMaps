@@ -397,3 +397,100 @@ describe('Devices page: the import files', () => {
 		expect(box((await draw([file(1, 'checked')], false)).container)).toBeNull();
 	});
 });
+
+describe('Devices page: ticked devices', () => {
+	const car = (id: number, name: string, over: Record<string, unknown> = {}) =>
+		dev({ serverId: 'tc', id, name, uniqueId: `c${id}`, source: 'traccar', ...over });
+	const CARS = [car(1, 'Alpha'), car(2, 'Bravo'), car(3, 'Delta', { coverage: 'all' })];
+	const draw = (isAdmin = true, devices: unknown[] = CARS) =>
+		render(DevicesPage, { data: page(isAdmin, devices) });
+	type Drawn = ReturnType<typeof draw>;
+	const tickOf = (r: Drawn, name: string) =>
+		r.getByRole('checkbox', { name: `Tick ${name}` }) as HTMLInputElement;
+	const line = (r: Drawn) => r.container.querySelector('.bulk-what')?.textContent;
+	const press = (r: Drawn, label: string) =>
+		fireEvent.click(
+			[...r.container.querySelectorAll('.bulk button')].find((b) => b.textContent?.trim() === label)!
+		);
+	const search = (r: Drawn, value: string) =>
+		fireEvent.input(r.getByRole('searchbox'), { target: { value } });
+
+	it('are what the line above speaks of and acts on; none ticked is every one shown', async () => {
+		const r = draw();
+		expect(line(r)).toBe('All 3 devices');
+		expect(r.container.querySelector('.bulk-delete')).toBeNull();
+		await fireEvent.click(tickOf(r, 'Alpha'));
+		await fireEvent.click(tickOf(r, 'Delta'));
+		expect(line(r)).toBe('2 devices ticked');
+		expect(r.container.querySelector('.bulk-delete')).not.toBeNull();
+		// Delta already has everything
+		await press(r, 'Everything');
+		expect(get(openQuestion)?.title).toBe('Set History to “Everything” for 1 device?');
+		get(openQuestion)?.answer(false);
+		await press(r, 'On');
+		expect(get(openQuestion)?.title).toBe('Switch Statistics on for 2 devices?');
+		get(openQuestion)?.answer(false);
+	});
+
+	it('a tick the search hides is not acted on', async () => {
+		const r = draw();
+		await fireEvent.click(tickOf(r, 'Alpha'));
+		await fireEvent.click(tickOf(r, 'Bravo'));
+		await search(r, 'bra');
+		expect(line(r)).toBe('1 device ticked');
+		await fireEvent.click(r.container.querySelector('.bulk-delete')!);
+		expect(get(openQuestion)?.items?.map((i) => i.label)).toEqual(['Bravo']);
+		get(openQuestion)?.answer(false);
+		await search(r, '');
+		expect(line(r)).toBe('2 devices ticked');
+	});
+
+	it('the head ticks and unticks the devices shown', async () => {
+		const r = draw();
+		const head = r.getByRole('checkbox', { name: 'Tick all devices shown' }) as HTMLInputElement;
+		await fireEvent.click(tickOf(r, 'Alpha'));
+		expect(head.indeterminate).toBe(true);
+		await fireEvent.click(head);
+		expect(line(r)).toBe('3 devices ticked');
+		expect(head.checked).toBe(true);
+		await fireEvent.click(head);
+		expect(line(r)).toBe('All 3 devices');
+	});
+
+	it('Delete asks once, deletes one after the other, and what is left stays ticked', async () => {
+		const sent: string[] = [];
+		vi.mocked(fetch).mockImplementation(async (url) => {
+			if (String(url) === '/api/devices/import/files') return new Response('{"files":[]}');
+			if (String(url) === '/api/status/progress') return new Response('{"devices":[]}');
+			sent.push(String(url));
+			return String(url) === '/api/devices/2'
+				? new Response('{"message":"The database is busy"}', { status: 409 })
+				: new Response('{}');
+		});
+		const r = draw();
+		await fireEvent.click(r.getByRole('checkbox', { name: 'Tick all devices shown' }));
+		await fireEvent.click(r.container.querySelector('.bulk-delete')!);
+		const q = get(openQuestion);
+		expect(q).toMatchObject({ title: 'Delete 3 devices?', danger: true, holdSeconds: 5 });
+		expect(q?.items?.map((i) => i.label)).toEqual(['Alpha', 'Bravo', 'Delta']);
+		expect(q?.items?.[0].link?.href).toBe('/api/devices/1/export?serverId=tc');
+		expect(q?.body).toContain('cannot be undone');
+		expect(q?.body).toContain('stays out of the sync');
+		q?.answer(true);
+		await vi.waitFor(() =>
+			expect(r.container.querySelector('.notice.warn')).toHaveTextContent(
+				'Delete stopped at “Bravo” after 1 of 3: The database is busy'
+			)
+		);
+		expect(sent).toEqual(['/api/devices/1', '/api/devices/2']);
+		// the reload leaves Alpha out
+		await r.rerender({ data: page(true, CARS.slice(1)) });
+		expect(line(r)).toBe('2 devices ticked');
+		expect(r.container).toHaveTextContent('“Alpha” is deleted.');
+		answers(() => new Response(JSON.stringify({ devices: [] })));
+	});
+
+	it('are for admins only', () => {
+		expect(draw(false).queryByRole('checkbox', { name: /^Tick/ })).toBeNull();
+	});
+});
