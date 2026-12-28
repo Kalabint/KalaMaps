@@ -47,7 +47,8 @@
 	import TrackProgress from '$lib/components/stats/TrackProgress.svelte';
 	import { NO_TRACK, NOT_MOVING, OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
-	import { deviceRefKey } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { ParkedWatch } from '$lib/utils/parked';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../../layout-helpers';
@@ -244,7 +245,9 @@
 	let linkPending = false;
 	function writeUrl(): void {
 		if (!mounted) return;
-		const t = src === 'device' ? get(pointRouteStats) : null;
+		// A standing device's last drive is not the link: reopened, it is followed.
+		const t = src === 'device' && !standing ? get(pointRouteStats) : null;
+		if (standing) tripUrl.write({ device: standing.key });
 		analysisUrl.write({ src });
 		rangeUrl.write({ period: formatPeriod(t_start, t_end) });
 		// A trip window, and the device it belongs to. The device is written
@@ -284,6 +287,58 @@
 
 	const fly = sharedFlyBy();
 	const flyStatus = fly.status;
+
+	// ── A standing device has no live track: its last drive until it sets off ────
+	let watch: { key: string; parked: ParkedWatch } | null = null;
+	let standing: { key: string; name: string; from: number } | null = null;
+	$: noTrack =
+		source === 'live' && !$fly.corridor && ($fly.error === NO_TRACK || $fly.error === NOT_MOVING);
+	$: if (mounted && noTrack && $followDevice !== null && watch?.key !== $followDevice)
+		watchStanding($followDevice);
+	$: watch?.parked.see($LiveData.positions?.[watch.key], clockMs);
+	$: standingShown =
+		src === 'device' && standing && $pointRouteStats?.from === standing.from ? standing : null;
+	// Something else was picked: nothing is waiting for this device any more.
+	$: if (
+		watch &&
+		(($followDevice !== null && $followDevice !== watch.key) || (standing && !standingShown))
+	)
+		stopStanding();
+
+	function watchStanding(key: string): void {
+		stopStanding();
+		const parked = new ParkedWatch(key, (p) => {
+			if (p && noTrack && get(followDevice) === key) void showLastDrive(key, p.since);
+			else if (!p && standing) {
+				// It set off: live again.
+				stopStanding();
+				clearPointRoute();
+				followDevice.set(key);
+			}
+		});
+		watch = { key, parked };
+		parked.see(get(LiveData).positions?.[key], Date.now());
+		void parked.ask();
+	}
+
+	function stopStanding(): void {
+		watch?.parked.stop();
+		watch = null;
+		standing = null;
+	}
+
+	/** The drive that arrived where the device stands. */
+	async function showLastDrive(key: string, arrived: number): Promise<void> {
+		const ref = parseDeviceRefKey(key);
+		if (!ref) return;
+		const name = liveLabel;
+		linkedOpen = true;
+		await selectPointRoute(ref.deviceId, ref.serverId, Math.round(arrived / 1000));
+		const drive = get(pointRouteStats);
+		if (watch?.key !== key || !drive || deviceRefKey(drive) !== key) return;
+		standing = { key, name, from: drive.from };
+		writeUrl();
+	}
 	// Window is the fly-by's own: Follow pins the device mid-chart, Section frames
 	// the stretch it is on. A source with no cursor can only be Whole.
 	let windowMode: 'section' | 'follow' | 'whole' = 'follow';
@@ -685,6 +740,13 @@
 				: source === 'planned'
 					? 'Planned route'
 					: '';
+	const driveStart = (ms: number) =>
+		new Date(ms).toLocaleString('en-GB', {
+			day: 'numeric',
+			month: 'short',
+			hour: '2-digit',
+			minute: '2-digit'
+		});
 	/** dd.mm.yyyy HH:MM–HH:MM, the end date written out only when it differs. */
 	function tripWhen(from: number, to: number): string {
 		const a = new Date(from);
@@ -855,6 +917,7 @@
 	let restoreSelection = () => {};
 
 	onDestroy(() => {
+		stopStanding();
 		stopLinked();
 		restoreSelection();
 		if (clockTimer) clearInterval(clockTimer);
@@ -1335,6 +1398,11 @@
 			</div>
 		{/if}
 		<div class="dock-status">
+			{#if standingShown}
+				<div class="status-row muted">
+					{standingShown.name} stands. Its last drive, {driveStart(standingShown.from)}.
+				</div>
+			{/if}
 			{#if source === 'live'}
 				{#if $fly.error === NOT_MOVING}
 					<div class="status-row"><span class="muted">{NOT_MOVING}</span></div>

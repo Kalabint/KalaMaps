@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { linkedFollow, linkedTrip, rowAt, tripHref } from '$lib/utils/urlState';
+import {
+	deviceHref, linkedFollow, linkedTrip, rowAt, tripHref } from '$lib/utils/urlState';
 import { deviceRefKey } from '$lib/deviceRef';
 
 const DEVICES = [
@@ -100,5 +101,18 @@ describe('rowAt: the row holding a linked window midpoint', () => {
 	it('a window touching no drive returns none', () => {
 		expect(rowAt(rows, mid(h(12, 0), h(13, 0)))).toBeUndefined();
 		expect(rowAt([], mid(h(8, 20), h(9, 0)))).toBeUndefined();
+	});
+});
+
+describe('deviceHref', () => {
+	const drive = { serverId: 'srv', deviceId: 7, from: 0, to: 60_000 };
+
+	it("leads to the device's selected drive", () => {
+		expect(deviceHref('/trip-replay', 'srv:7', drive)).toBe(tripHref('/trip-replay', drive));
+	});
+	it('follows the device with no drive, or with the drive of another', () => {
+		expect(deviceHref('/trip-replay', 'srv:7', null)).toBe('/trip-replay?device=srv%3A7');
+		expect(deviceHref('/trip-replay', 'srv:8', drive)).toBe('/trip-replay?device=srv%3A8');
+		expect(deviceHref('/trip-replay', 'other:7', drive)).toBe('/trip-replay?device=other%3A7');
 	});
 });

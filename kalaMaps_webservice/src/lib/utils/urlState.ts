@@ -92,6 +92,20 @@ export function tripHref(
 }
 
 /**
+ * `path` for the device `ref`: its selected drive while one is (the pages that
+ * take a drive), else the device alone, which they follow live.
+ */
+export function deviceHref(
+	path: string,
+	ref: string,
+	drive: Parameters<typeof tripHref>[1] | null
+): string {
+	return drive && deviceRefKey(drive) === ref
+		? tripHref(path, drive)
+		: `${path}?${new URLSearchParams({ device: ref })}`;
+}
+
+/**
  * The trip slice of a URL, checked. `device` only when `devices` (the viewer's
  * authorised list) holds it: a logged-in URL is a hint, and selecting a foreign
  * id would leave a page naming a device this user cannot see. `window` only with
