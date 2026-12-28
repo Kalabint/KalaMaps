@@ -6,21 +6,18 @@
 /** The filter and jitter settings /api/heat applies; everything after the raster is client-side. */
 export interface HeatSettings {
 	/**
-	 * A step longer than stepX spacings is drawn only at the track's own cadence:
-	 * its time gap (s) at most this, or 3 x the shorter of the steps beside it.
-	 * Otherwise it is a gap (a tunnel, tracking off) and stays open.
+	 * A step longer than stepX spacings off the track's own cadence is drawn only up
+	 * to this time gap (s), and only at the pace of the steps beside it. Otherwise it
+	 * is a gap (a tunnel, tracking off) and stays open.
 	 */
 	maxGapS: number;
 	/** A step implying more than this (km/h) ends the activity. */
 	maxKmh: number;
 	/**
-	 * A step up to this many spacings (about 4 px) is drawn whatever its time gap,
-	 * so further out larger gaps close; a longer one only at the track's cadence
-	 * (maxGapS), or across a silence the motion carries straight over up to 4 times
-	 * this. The spacing is the served tier's, floored at 69 m (one raw ~1 Hz
-	 * second at 250 km/h): at the 8 m tier a 33 m motorway step is a real
-	 * fix-to-fix step. The floor is fixed, not maxKmh's: tied to it, 130 km/h cut
-	 * 200 m ferry steps.
+	 * A step up to this many spacings of the served tier (about 4 px), at least 69 m, is
+	 * drawn whatever its time gap: the thinning alone leaves such steps. A longer one
+	 * must be borne out by the steps beside it, or be a silence of up to 4 times this
+	 * that the motion carries straight over.
 	 */
 	stepX: number;
 	/** Time-averaged velocity (m/s) below which the track counts as stopped. */
