@@ -11,6 +11,7 @@ import {
 	type NamedPlace,
 	type PlaceIcon
 } from '$lib/utils/places';
+import type { Stay } from './stays';
 
 /**
  * Ends within this of a spot's middle are that spot. The ends of one spot's stays
@@ -19,20 +20,10 @@ import {
  */
 export const JOIN_M = 75;
 
-/** A stay of one device, as far as places need it. */
-export interface PlaceStay {
-	/** Device key, serverId:deviceId. */
+/** A stay of one device (serverId:deviceId), as far as places need it. */
+export type PlaceStay = Pick<Stay, 'at' | 'arrived' | 'left' | 'insideS' | 'drive'> & {
 	device: string;
-	/** [lon, lat] */
-	at: [number, number];
-	/** Epoch ms; null: unknown. */
-	arrived: number | null;
-	left: number | null;
-	/** Seconds inside the period; null unless both ends are known. */
-	insideS: number | null;
-	/** Start of the drive that ended here. */
-	drive: number | null;
-}
+};
 
 export interface FoundPlace {
 	/** Stable while the stays are: the named place's id, or the spot's position. */
