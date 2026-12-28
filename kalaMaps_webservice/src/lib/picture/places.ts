@@ -6,7 +6,7 @@
  */
 import { MVTLoader } from '@loaders.gl/mvt';
 import { MAP_STYLE_URL } from '$lib/publicConfig';
-import { metresBetween } from './track';
+import { haversineM } from '$lib/utils/pulseRoutine';
 
 export interface LatLng {
 	lat: number;
@@ -33,8 +33,7 @@ export function nearestPlace(labels: readonly PlaceLabel[], at: LatLng): string 
 	let score = MAX_REACHES;
 	for (const l of labels) {
 		if (!Object.hasOwn(REACH_M, l.kind)) continue;
-		const s =
-			metresBetween({ ...l, ts: 0, speed: 0 }, { ...at, ts: 0, speed: 0 }) / REACH_M[l.kind];
+		const s = haversineM(l.lat, l.lng, at.lat, at.lng) / REACH_M[l.kind];
 		if (s <= score) {
 			score = s;
 			best = l.name;
