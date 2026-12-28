@@ -46,7 +46,7 @@ function psqlFor(base) {
 	const nets = docker(`inspect ${web} --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'`);
 	for (const net of nets) {
 		const [db] = docker(`ps -q --filter network=${net} --filter label=com.docker.compose.service=kalamaps_postgis`);
-		if (db) return `docker exec -i ${db} psql -U kalamaps_user -d kalamaps_db -tAc`;
+		if (db) return `docker exec -i ${db} psql -U ${docker(`exec ${db} printenv POSTGRES_USER`)[0]} -d kalamaps_db -tAc`;
 	}
 	throw new Error(`no postgis container on the networks of ${web}: set KM_PSQL`);
 }

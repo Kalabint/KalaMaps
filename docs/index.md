@@ -27,6 +27,8 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 
 ## Screenshots
 
+<!-- Rendered by kalaMaps_webservice/tests/ui/doc_shots.cjs. -->
+
 **Map**: every stored point at once, coloured by speed:
 
 ![KalaMaps map: full-dataset, speed-coloured point cloud](screenshots/map.png)
