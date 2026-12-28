@@ -2,6 +2,7 @@
 -- km_h3_agg can serve every zoom (not just street). Pure rollups of km_h3_agg:
 --   agg_all   : per (resolution, parent cell), all-time/all-direction  (res 2/4/6/8/10)
 --   agg_by_dir: per (resolution=10, direction_bin, parent cell)
+--   agg_by_hour: per (resolution, hour of the day, parent cell), all directions (res 2/4/6)
 -- Additive columns sum; m2 uses the pooled-variance correction (a plain sum is wrong across
 -- groups); the speed tdigest unions. m2 is stored but the coarse read path doesn't consume it.
 -- One-shot full rebuild (TRUNCATE + INSERT); fast (a GROUP BY over km_h3_agg, no beadwork).
@@ -25,6 +26,17 @@ BEGIN
     FROM km_h3_agg
     GROUP BY h3_cell_to_parent(h3_index::h3index, r);
   END LOOP;
+
+  TRUNCATE km_h3_agg_by_hour;
+  FOREACH r IN ARRAY ARRAY[2,4,6]::smallint[] LOOP
+    INSERT INTO km_h3_agg_by_hour
+      (resolution, hour_of_day, cell, n, t, sum_speed, t_digest_state, a_digest_state)
+    SELECT r, hour_of_day, h3_cell_to_parent(h3_index::h3index, r)::bigint,
+           sum(n), sum(t), sum(sum_speed), tdigest(t_digest_state), tdigest(a_digest_state)
+    FROM km_h3_agg
+    GROUP BY hour_of_day, h3_cell_to_parent(h3_index::h3index, r);
+  END LOOP;
+  COMMENT ON TABLE km_h3_agg_by_hour IS 'ready';
 
   TRUNCATE km_h3_agg_by_dir;
   -- a bin id is local to its cell: each goes to the parent's bin that holds its centre

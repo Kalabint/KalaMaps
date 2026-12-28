@@ -15,23 +15,30 @@ function currentHourOfWeek(): number {
 	return ((d.getDay() + 6) % 7) * 24 + d.getHours();
 }
 
-// Mode resolution: light is the default; heavy is opt-in via km_settings.
+// Mode resolution: light is the default; heavy is opt-in via km_settings. With it, whether
+// the hour rollup may be read: its comment says 'ready' once the ingestor has filled it.
 // Cached briefly so a tile burst doesn't issue N settings reads.
-let cachedMode: 'heavy' | 'light' = 'light';
+let cached: { mode: 'heavy' | 'light'; byHour: boolean } = { mode: 'light', byHour: false };
 let cachedAt = 0;
-const MODE_TTL_MS = 5_000;
-async function resolveMode(): Promise<'heavy' | 'light'> {
+const STATE_TTL_MS = 5_000;
+async function resolveState(): Promise<typeof cached> {
 	const now = Date.now();
-	if (now - cachedAt < MODE_TTL_MS) return cachedMode;
-	const r = await kmQuery("SELECT value FROM km_settings WHERE key = 'fuposta.h3_mode'");
-	const v = r.rows[0]?.value;
-	cachedMode = v === 'heavy' ? 'heavy' : 'light';
+	if (now - cachedAt < STATE_TTL_MS) return cached;
+	const r = await kmQuery(
+		`SELECT (SELECT value FROM km_settings WHERE key = 'fuposta.h3_mode') AS value,
+		        obj_description(to_regclass('km_h3_agg_by_hour'), 'pg_class') AS by_hour`
+	);
+	const row = r.rows[0];
+	cached = { mode: row?.value === 'heavy' ? 'heavy' : 'light', byHour: row?.by_hour === 'ready' };
 	cachedAt = now;
-	return cachedMode;
+	return cached;
 }
 
 // Resolutions materialised in km_h3_agg_all (must match the ingestor's ALL_ROLLUP_RES).
 const ALL_ROLLUP_RES = new Set([2, 4, 6, 8, 10]);
+// Resolutions materialised in km_h3_agg_by_hour. From res 8 on the (hour, parent) indexes of
+// km_h3_agg carry the hour view, and a rollup would be large.
+const HOUR_ROLLUP_RES = new Set([2, 4, 6]);
 
 /**
  * GET /api/h3-cells/[z]/[x]/[y]
@@ -40,7 +47,7 @@ const ALL_ROLLUP_RES = new Set([2, 4, 6, 8, 10]);
  * DeckGL H3HexagonLayer computes hex geometry client-side — no PostGIS geometry work.
  *
  * Reads the live, device/server-blind km_h3_agg (h3@res12, hour-of-day, dir) and its
- * coarse rollups km_h3_agg_all. All directions together: a bin id names a direction only
+ * coarse rollups km_h3_agg_all and km_h3_agg_by_hour. All directions together: a bin id names a direction only
  * within its own cell, so there is no map-wide filter by id. The 12h matview-refresh model is gone:
  * the ingestor UPSERTs all of these per tick, so new cells appear within one tick.
  *
@@ -74,6 +81,7 @@ export async function GET(event: RequestEvent) {
 	const AGG = 'km_h3_agg';
 	const STATS = 'km_h3_stats';
 	const ALL = 'km_h3_agg_all';
+	const BY_HOUR = 'km_h3_agg_by_hour';
 	const usePreroll = true;
 
 	// Speed band (km/h): the returned `occ` (occupancy seconds) counts only time spent moving
@@ -106,7 +114,7 @@ export async function GET(event: RequestEvent) {
 
 	// Light-mode silent degrade: km_h3_stats is empty in light, so none-collapse falls back
 	// to day(24). timeBin 0-167 → hour 0-23.
-	const mode = await resolveMode();
+	const { mode, byHour } = await resolveState();
 	const hour = timeBin % 24;
 	if (collapse === 'none' && mode === 'light') collapse = 'day';
 
@@ -145,22 +153,26 @@ export async function GET(event: RequestEvent) {
     )`;
 	}
 
-	if (usePreroll && collapse === 'all' && ALL_ROLLUP_RES.has(resolution)) {
-		if (resolution <= ROLLUP_BBOX_MAX_RES) {
-			// Coarse rollup: centre-in-bbox filter, no h3_polygon_to_cells (works at world zoom).
-			// h3_cell_to_latlng returns point(lng, lat).
-			aggCte = `
+	// Coarse rollup: centre-in-bbox filter, no h3_polygon_to_cells (works at world zoom).
+	// h3_cell_to_latlng returns point(lng, lat).
+	function bboxRollupCte(table: string, filter: string): string {
+		return `
     agg AS (
       SELECT cell::h3index AS cell, n::bigint AS n, t AS t,
              sum_speed AS sum_speed, t_digest_state AS td, a_digest_state AS ad
       FROM (
         SELECT cell, n, t, sum_speed, t_digest_state, a_digest_state,
                h3_cell_to_latlng(cell::h3index) AS ll
-        FROM ${ALL} WHERE resolution = ${resolution}::smallint
+        FROM ${table} WHERE ${filter}
       ) a, bbox b
       WHERE (a.ll)[0] BETWEEN b.min_lon AND b.max_lon
         AND (a.ll)[1] BETWEEN b.min_lat AND b.max_lat
     )`;
+	}
+
+	if (usePreroll && collapse === 'all' && ALL_ROLLUP_RES.has(resolution)) {
+		if (resolution <= ROLLUP_BBOX_MAX_RES) {
+			aggCte = bboxRollupCte(ALL, `resolution = ${resolution}::smallint`);
 			usesViewport = false;
 		} else {
 			// Finer rollup (res 8/10): enumerate viewport cells + PK match (fast at higher zoom).
@@ -175,14 +187,21 @@ export async function GET(event: RequestEvent) {
 		}
 		// resolution is interpolated above (not a bind param); only z/x/y are $1-$3.
 		queryParams = [z, x, y];
+	} else if (collapse === 'day' && byHour && HOUR_ROLLUP_RES.has(resolution)) {
+		aggCte = bboxRollupCte(
+			BY_HOUR,
+			`resolution = ${resolution}::smallint AND hour_of_day = ${hour}::smallint`
+		);
+		usesViewport = false;
+		queryParams = [z, x, y];
 	} else if (collapse === 'all') {
 		// res 12 or non-pre-rolled grain: aggregate km_h3_agg at query time.
 		aggCte = aggRollupCte('');
 		queryParams = [z, x, y];
 	} else if (collapse === 'day') {
 		// Same rollup with the hour filter; idx_km_h3_agg_hour_r8/_r10 cover res 8/10
-		// directly, res 12 reads h3_index, res ≤ 6 falls back to a heap scan
-		// (acceptable for the small viewport at low zoom).
+		// directly, res 12 reads h3_index. Res ≤ 6 gets here only until km_h3_agg_by_hour
+		// is filled, and reads the hour's rows of the whole table.
 		aggCte = aggRollupCte('AND s.hour_of_day = $4::smallint');
 		queryParams = [z, x, y, hour];
 	} else {

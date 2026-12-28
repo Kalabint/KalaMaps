@@ -103,6 +103,7 @@ CHANGED_QUEUE = int(os.environ.get("INGESTOR_CHANGED_QUEUE", 500))
 TODO_BATCH = int(os.environ.get("INGESTOR_TODO_BATCH", 343))
 QUEUE_WORKERS = max(0, int(os.environ.get("INGESTOR_QUEUE_WORKERS", 2)))
 QUEUE_KEYS = [("queue", str(i)) for i in range(QUEUE_WORKERS)]  # pool slots for the queue
+FILL_KEY = ("fill", "by_hour")  # pool slot for the first fill of km_h3_agg_by_hour
 
 WORKER_NAME = "h3"  # system_cursors key — MUST match ingestor.sql's hardcoded name
 KM_WORKER_NAME = "fuposta-ingestor"  # heartbeat row in km_workers (System tab liveness)
@@ -114,8 +115,8 @@ HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
 # a device leaving the set goes through reconcile_dropped.
 REBUILD_JOB_KIND = "fuposta.rebuild"
 DERIVED_TABLES = (
-    "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir, km_device_hour_cells, km_h3_todo, "
-    "km_h3_todo_failed, km_h3_todo_episode, km_h3_prep"
+    "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir, km_h3_agg_by_hour, "
+    "km_device_hour_cells, km_h3_todo, km_h3_todo_failed, km_h3_todo_episode, km_h3_prep"
 )
 
 # The rules the stored statistics were made with (segment classes, what each books, the
@@ -401,6 +402,28 @@ _PREROLL_SUMS_SQL = """
            (SELECT coalesce(sum(n), 0) FROM km_h3_agg_all WHERE resolution = 2),
            (SELECT coalesce(sum(n), 0) FROM km_h3_agg_by_dir)
 """
+
+# The hour rollup is compared only once it is filled: its res-2 slice is a partition too.
+_BY_HOUR_SUM_SQL = """
+    SELECT obj_description('km_h3_agg_by_hour'::regclass, 'pg_class'),
+           (SELECT coalesce(sum(n), 0) FROM km_h3_agg_by_hour WHERE resolution = 2),
+           (SELECT coalesce(sum(n), 0) FROM km_h3_agg_all WHERE resolution = 2)
+"""
+
+
+def reconcile_by_hour(conn):
+    """A filled km_h3_agg_by_hour that disagrees with km_h3_agg_all, which reconcile_prerolls
+    has just held against km_h3_agg, loses its 'ready' mark: the map reads km_h3_agg again and
+    the fill makes it anew in the background. (An unfilled one needs nothing here.)"""
+    with conn.cursor() as cur:
+        cur.execute(_BY_HOUR_SUM_SQL)
+        note, by_hour, all_hours = cur.fetchone()
+        if note == "ready" and by_hour != all_hours:
+            log.warning(
+                f"hour rollup DIVERGED: {by_hour} points, km_h3_agg_all {all_hours}; filling again"
+            )
+            cur.execute("COMMENT ON TABLE km_h3_agg_by_hour IS NULL")
+    conn.commit()
 
 
 def _preroll_sums(cur) -> tuple[int, int, int]:
@@ -892,6 +915,31 @@ def queue_task(mode):
     return res
 
 
+def fill_task():
+    """One step of the first fill of km_h3_agg_by_hour + commit; regions 0 once it is filled."""
+    res = {"key": None, "ok": True, "skipped": False, "regions": 0}
+    conn = None if _stop else _worker_conn()
+    if conn is None:
+        res["skipped"] = True
+        return res
+    try:
+        t0 = time.perf_counter()
+        (res["regions"],) = _chunk_call(
+            conn, "SELECT km_h3_by_hour_fill_step()", (), "-", "-", "fill"
+        )
+        res["elapsed"] = time.perf_counter() - t0
+    except psycopg2.Error as e:
+        log.error(f"hour rollup fill DB error: {e!r}")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        if conn.closed:
+            _tl.conn = None
+        res["ok"] = False
+    return res
+
+
 # ── Main loop ─────────────────────────────────────────────────────────────────
 
 
@@ -915,6 +963,7 @@ def main():
     # rebuild them. Ingesting on top of a stale base is what makes the divergence
     # permanent, so this has to happen before the first chunk, not after.
     reconcile_prerolls(conn)
+    reconcile_by_hour(conn)
 
     # Before the first chunk: a rules change is set up to merge in (one instance), a lost
     # queue is made again.
@@ -950,7 +999,11 @@ def main():
         started.pop(fut, None)
         r = fut.result()
         did_work = False
-        if key in QUEUE_KEYS:
+        if key == FILL_KEY:
+            if not r["skipped"] and r["ok"] and r["regions"]:
+                did_work = True
+                log.info(f"fill | {r['regions']} regions | {r['elapsed'] * 1000:.0f}ms")
+        elif key in QUEUE_KEYS:
             if not r["skipped"] and r["ok"] and r["cells"]:
                 did_work = True
                 log.info(
@@ -1037,9 +1090,11 @@ def main():
 
             now = time.monotonic()
             busy = set(inflight.values())
-            for key in devices + QUEUE_KEYS:
+            for key in devices + QUEUE_KEYS + [FILL_KEY]:
                 if key not in busy and due.get(key, 0.0) <= now:
-                    if key in QUEUE_KEYS:
+                    if key == FILL_KEY:
+                        fut = pool.submit(fill_task)
+                    elif key in QUEUE_KEYS:
                         fut = pool.submit(queue_task, current_mode)
                     else:
                         fut = pool.submit(device_task, key[0], key[1], current_mode)
@@ -1052,7 +1107,10 @@ def main():
                     handle(fut)
             else:
                 # Nothing running, nothing due: sleep to the earliest due time (<=1 s steps).
-                nxt = min((due.get(k, 0.0) for k in devices + QUEUE_KEYS), default=now + SLEEP_S)
+                nxt = min(
+                    (due.get(k, 0.0) for k in devices + QUEUE_KEYS + [FILL_KEY]),
+                    default=now + SLEEP_S,
+                )
                 time.sleep(min(1.0, max(nxt - now, 0.0)))
 
         except psycopg2.Error as e:

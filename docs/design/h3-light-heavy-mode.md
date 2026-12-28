@@ -60,6 +60,7 @@ km_h3_agg      [ALWAYS]   (h3@res12, hour_of_day[24], dir)   device/server-blind
     ▼
 km_h3_agg_all     (resolution ∈ {2,4,6,8,10}, cell)         Σ hour+dir
 km_h3_agg_by_dir  (resolution = 10, direction_bin, cell)    Σ hour
+km_h3_agg_by_hour (resolution ∈ {2,4,6}, hour_of_day, cell) Σ dir
 ```
 
 The coarse rollups are **unsuffixed** tables keyed by a `resolution` column,
@@ -78,7 +79,7 @@ derived from the fine head in heavy):
 
 | consumer | reads |
 |---|---|
-| map tiles `/api/h3-cells` | low-zoom all-view: `km_h3_agg_all`; day / res-12: `km_h3_agg` |
+| map tiles `/api/h3-cells` | low-zoom all-view: `km_h3_agg_all`; hour view up to res 6: `km_h3_agg_by_hour`; else `km_h3_agg` |
 | cell inspector `/api/h3-cell-dir` | res 10: `km_h3_agg_by_dir`; res 12: `km_h3_agg` |
 | route-eta · `/api/query` | `km_h3_agg`, exact res-12 cell (+ neighbours) |
 | route-stats (speed mode) | `km_h3_agg` t-digests over the route's cells |
@@ -108,7 +109,7 @@ setting or the mark never causes a truncate.
   cursor without truncating the agg would double-count. Instant; the heatmap
   never blinks.
 - **light → heavy**: truncate ALL derived tables (`km_h3_stats`, `km_h3_agg`,
-  `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_device_hour_cells`, and the cell-queue tables) + delete the `h3`
+  `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_h3_agg_by_hour`, `km_device_hour_cells`, and the cell-queue tables) + delete the `h3`
   cursors; the live
   loop re-ingests from `km_pruned` in heavy mode. The fine head needs full
   history and everything folds from the same cursor, so the agg cannot keep
@@ -304,15 +305,36 @@ Not done, with the reason:
 
 The way into an existing database, and back: [Deployment](../deployment.html#updating).
 
+## Hour view zoomed far out (`km_h3_agg_by_hour`)
+
+Up to resolution 6 a tile of one hour covers so much that summing `km_h3_agg`
+takes longer than a tile may (on 17.5 M rows: 12 s at res 4, 38 s to over 60 s
+at res 6). From res 8 on the `(hour_of_day, parent)` indexes do it in 1.4 to
+2.8 s, and a rollup there would have many times the rows, so there is none.
+A table of its own rather than an hour column on `km_h3_agg_all`: that would
+change its key and every reader, and carry sums nothing reads by the hour.
+
+It is written where `km_h3_agg_all` is (ingest, remake, full build). A remake
+makes res 6 from `km_h3_agg` through the res-8 index under its region lock.
+
+An existing database is filled by the ingestor, a few res-6 regions (about
+200 000 points) per transaction, chunks outside them going on; res 4 and 2 are
+made from res 6 at the end. The table's comment holds the place reached and
+then `ready`; the map sums `km_h3_agg` until it reads `ready`. At start a
+filled table whose sum differs from `km_h3_agg` loses the mark and is filled
+again.
+
+Percentiles of a cell differ from the query-time sum as far as the order of a
+merge makes them differ anyway (see Digest storage); counts, dwell and mean
+speed are the same.
+
 ## Resolved build details
 
 Both items the original design left open are settled:
 
-- **Rollup set, trimmed.** Only `km_h3_agg_all` (res 2/4/6/8/10) and
-  `km_h3_agg_by_dir` (res 10) are materialised. No coarse day- or extra
-  dir-rollups exist: the day view reads `km_h3_agg` at query time (the
-  `(hour_of_day, parent)` expression indexes cover the fast zooms), and any
-  non-pre-rolled grain rolls up `km_h3_agg` at read time.
+- **Rollup set, trimmed.** `km_h3_agg_all` (res 2/4/6/8/10),
+  `km_h3_agg_by_dir` (res 10) and `km_h3_agg_by_hour` (res 2/4/6) are
+  materialised; any other grain rolls up `km_h3_agg` at read time.
 - **Coarse 168 pre-roll (heavy): not built.** The `collapse=none` path reads
   `km_h3_stats` directly, with the `n < 30` fallback re-aggregating at
   `resolution − 2`. Revisit only if the week-hour view actually gets used at
