@@ -388,8 +388,6 @@ export const PULSE_SLOTS_SQL = `
 	SELECT width_bucket(fixtime, $7::timestamp[]) AS part,
 	       (extract(epoch FROM date_bin('15 min', COALESCE(prev_ft, fixtime), '1970-01-01')) * 1000)::float8 AS t,
 	       count(*)::int AS rows,
-	       (extract(epoch FROM sum(${movingGap('kmh')})
-	          FILTER (WHERE fixtime - prev_ft < make_interval(secs => $6) AND kmh >= $1)) * 1000000)::float8 AS moving_us,
 	       ${SPEED_BANDS.map(
 						(b, i) => `(extract(epoch FROM sum(${movingGap('kmh')})
 	          FILTER (WHERE fixtime - prev_ft < make_interval(secs => $6) AND kmh >= $1

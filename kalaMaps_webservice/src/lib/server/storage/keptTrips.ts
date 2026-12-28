@@ -321,11 +321,13 @@ function slotsOf(serverId: string, deviceId: number, parts: Part[]): Promise<Slo
 			const out: Slots[] = run.map(() => ({ bands: SPEED_BANDS.map(() => 0), quarters: [] }));
 			for (const row of r.rows) {
 				const part = out[Number(row.part) - 1];
-				SPEED_BANDS.forEach((_b, i) => (part.bands[i] += Number(row[`band_${i}`] ?? 0)));
+				// The bands hold all moving time between them.
+				const us = SPEED_BANDS.map((_b, i) => Number(row[`band_${i}`] ?? 0));
+				us.forEach((v, i) => (part.bands[i] += v));
 				part.quarters.push(
 					Number(row.t),
 					Number(row.rows),
-					Number(row.moving_us ?? 0),
+					us.reduce((a, v) => a + v, 0),
 					Number(row.last_fix_ms)
 				);
 			}

@@ -1050,7 +1050,7 @@ export async function queryTripStats(
 		WITH s AS (
 			SELECT fixtime, geom,
 			       COALESCE(speed, 0)::float * 1.852 AS kmh,
-			       lag(geom) OVER (ORDER BY fixtime)    AS prev_geom,
+			       ST_DistanceSphere(geom, lag(geom) OVER (ORDER BY fixtime)) AS chord,
 			       lag(fixtime) OVER (ORDER BY fixtime) AS prev_ft
 			FROM km_pruned
 			WHERE server_id = $1 AND deviceid = $2
@@ -1058,10 +1058,10 @@ export async function queryTripStats(
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 		)
 		SELECT count(*)::int                                        AS points,
-		       sum(ST_DistanceSphere(geom, prev_geom))              AS distance_m,
+		       sum(chord)                                           AS distance_m,
 		       extract(epoch FROM max(fixtime) - min(fixtime))::float8 AS duration_s,
 		       (sum(CASE WHEN kmh >= ${MOVING_KMH}
-		                 THEN extract(epoch FROM ${movingGap('kmh')}) END))::float8 AS moving_s,
+		                 THEN extract(epoch FROM ${movingGap('kmh', 'chord')}) END))::float8 AS moving_s,
 		       max(kmh)                                             AS max_kmh
 		FROM s`,
 		[serverId, deviceId, from.toISOString(), to.toISOString()]

@@ -69,7 +69,6 @@ const slotRows = (p: unknown[]) =>
 		part: partOf(p[6], f.t),
 		t: Math.floor(f.t / QUARTER) * QUARTER,
 		rows: 1,
-		moving_us: f.us,
 		band_0: f.us,
 		last_fix_ms: f.t
 	}));
