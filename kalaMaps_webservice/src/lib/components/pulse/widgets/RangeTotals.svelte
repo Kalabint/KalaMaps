@@ -27,7 +27,7 @@
 	);
 	const rangeTotals = $derived({
 		km: closedCells.reduce((a, x) => a + (x.c?.distanceM ?? 0), 0) / 1000,
-		active: closedCells.filter((x) => (x.c?.distanceM ?? 0) > 0).length,
+		active: closedCells.filter((x) => (x.c?.trips ?? 0) > 0).length,
 		days: closedCells.length,
 		trips: closedCells.reduce((a, x) => a + (x.c?.trips ?? 0), 0),
 		movingS: closedCells.reduce((a, x) => a + (x.c?.movingS ?? 0), 0)
@@ -39,7 +39,7 @@
 	});
 	/** Tallest day of a row; a day with no row (null) draws nothing. */
 	const peak = (v: (number | null)[]) => Math.max(1, ...v.map((x) => x ?? 0));
-	const streak = $derived(movingStreak(cells.map((c) => c?.distanceM ?? 0)));
+	const streak = $derived(movingStreak(cells.map((c) => c?.trips ?? 0)));
 </script>
 
 <section class="card">
@@ -51,9 +51,9 @@
 		</div>
 		<div class="stat">
 			<span>days moving</span><b>{rangeTotals.active} / {rangeTotals.days}</b>
-			<div class="squares" role="img" aria-label="Days the device moved">
+			<div class="squares" role="img" aria-label="Days with a drive">
 				{#each closedCells as x (x.d)}
-					<i class:on={(x.c?.distanceM ?? 0) > 0} class:gap={!x.c} title={x.d}></i>
+					<i class:on={(x.c?.trips ?? 0) > 0} class:gap={!x.c} title={x.d}></i>
 				{/each}
 			</div>
 		</div>
