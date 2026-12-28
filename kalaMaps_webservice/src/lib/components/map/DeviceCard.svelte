@@ -27,6 +27,8 @@
 	import { cardNode, cardOpen } from '$lib/stores/cardDismissed';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { deviceHref } from '$lib/utils/urlState';
+	import { pointRouteStats } from '$lib/stores/pointRoute';
 	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 	import { buildCardRows } from '$lib/utils/deviceCardRows';
 	import { ParkedWatch, wayThereHref, type Parked } from '$lib/utils/parked';
@@ -153,7 +155,11 @@
 	let actions = $derived([
 		...(ref
 			? [
-					{ icon: 'play_circle', label: 'Replay', href: `/trip-replay${device}` },
+					{
+						icon: 'play_circle',
+						label: 'Replay',
+						href: deviceHref('/trip-replay', ref, $pointRouteStats)
+					},
 					{ icon: 'directions_car', label: 'Drives', href: `/statistics/drives${device}` },
 					{ icon: pulse.icon, label: pulse.name, href: `${pulse.href}${device}` },
 					...($statsAccess
@@ -161,7 +167,7 @@
 								{
 									icon: 'route',
 									label: 'Route analysis',
-									href: `/statistics/route-analysis${device}`
+									href: deviceHref('/statistics/route-analysis', ref, $pointRouteStats)
 								}
 							]
 						: [])

@@ -3,6 +3,8 @@
 	import { scaleLinear } from 'd3-scale';
 	import { followDevice } from '$lib/stores/shared';
 	import { isMobile } from '$lib/stores/ui';
+	import { pointRouteStats } from '$lib/stores/pointRoute';
+	import { deviceHref } from '$lib/utils/urlState';
 	import { createLiveFeed, sharedFlyBy } from '$lib/utils/liveFollow';
 	import { NO_TRACK, NOT_MOVING } from '$lib/utils/flybyCorridor';
 	import { cellsFrom } from '$lib/utils/liveDelta';
@@ -32,8 +34,6 @@
 	const tools = ['/statistics/route-analysis', '/statistics/live-delta'].map(
 		(href) => STATS_TOOLS.find((t) => t.href === href)!
 	);
-	// The ref holds a colon, so it goes through URLSearchParams as DeviceCard does.
-	$: device = $followDevice ? `?${new URLSearchParams({ device: $followDevice })}` : '';
 
 	let isTransparent = false;
 	// A link inside the card navigates on its own; the card's toggles skip it.
@@ -162,7 +162,12 @@
 			<a
 				class="open material-icons"
 				style:right="{4 + (tools.length - 1 - i) * 22}px"
-				href={`${tool.href}${device}`}
+				href={deviceHref(
+					tool.href,
+					$followDevice,
+					// Live delta has no drive to show: it is live only.
+					tool.href === '/statistics/route-analysis' ? $pointRouteStats : null
+				)}
 				title={tool.name}
 				aria-label={tool.name}>{tool.icon}</a
 			>
