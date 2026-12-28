@@ -170,7 +170,6 @@
 	--km-series-alt: light-dark(#945800, #ff9f0a);
 	--km-series-speed: light-dark(#0a6c8c, #35c5f0);
 	--km-series-light: light-dark(#374151, #e5e7eb);
-	--km-proto: light-dark(#6d28d9, #7c3aed);
 
 	/* ── Canvas charts (FlyByPanel, route analysis) ── */
 	--km-chart-own-halo: light-dark(#ffffff, #000000);

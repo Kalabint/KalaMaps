@@ -23,7 +23,7 @@
 </script>
 
 <script lang="ts">
-	// Prototype. A followed device on the move against all history on the road it
+	// A followed device on the move against all history on the road it
 	// is on: the stretch behind (this drive vs the usual), the stretch ahead along
 	// fuposta's predicted path (usual timing, projected arrival), the running
 	// delta, and speed and acceleration now against the usual here. The fly-by
@@ -615,7 +615,7 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Statistics · Live delta (prototype)</title>
+	<title>KalaMaps - Statistics · Live delta</title>
 </svelte:head>
 
 <MapWorkspace
@@ -645,7 +645,6 @@
 {#snippet controlPanel()}
 	<StatsPanel>
 		<div class="cp-head">
-			<span class="proto">Prototype</span>
 			<span class="fhint"
 				>Click a device to follow it. Its travel is compared with all history on the same road, in
 				the same direction.</span
@@ -818,20 +817,7 @@
 
 <style>
 	.cp-head {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
 		padding: 14px;
-	}
-	.proto {
-		align-self: flex-start;
-		font-size: 11px;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		padding: 2px 8px;
-		border-radius: 3px;
-		background: var(--km-proto);
-		color: var(--km-on-accent);
 	}
 	.fhint {
 		font-size: 12px;
