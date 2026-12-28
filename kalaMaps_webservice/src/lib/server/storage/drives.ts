@@ -110,15 +110,17 @@ export async function queryDriveSeries(
 	to: Date
 ): Promise<Partial<Record<'t' | SeriesKey, (number | null)[]>>> {
 	const cols = SERIES_KEYS.map(([k, ...attrs]) => {
-		const reads = attrs.map((a) => `a->>'${a}'`);
+		const reads = attrs.map((a) => `a."${a}"`);
 		const v = reads.length > 1 ? `COALESCE(${reads.join(', ')})` : reads[0];
 		return `CASE ${v} WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE (${v})::float8 END::float8 AS "${k}"`;
 	}).join(', ');
+	const fields = SERIES_KEYS.flatMap(([, ...attrs]) => attrs.map((a) => `"${a}" text`)).join(', ');
 	const r = await kmQueryLong<Record<string, number | null>>(
+		// json_to_record parses a row's text once; `->>` on a cast in a subquery parses it per read
 		`SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t,
 		        round((COALESCE(speed, 0) * 1.852)::numeric, 1)::float8 AS kmh, ${cols}
-		 FROM (SELECT fixtime, speed, attributes::jsonb AS a FROM km_pruned
-		       WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4) s
+		 FROM km_pruned LEFT JOIN LATERAL json_to_record(attributes::json) AS a(${fields}) ON true
+		 WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4
 		 ORDER BY t`,
 		[serverId, deviceId, from.toISOString(), to.toISOString()]
 	);
