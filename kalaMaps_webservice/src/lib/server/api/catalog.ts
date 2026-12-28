@@ -336,11 +336,11 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	{
 		method: 'GET',
 		route: '/(protected)/api/pulse/places',
-		summary: 'Known places of one device and the trips between them',
+		summary: 'Ground new to one device in the range',
 		query: [DEVICE, SERVER, TZ, DAYS],
 		answer: {
-			places: [{ lon: 'Degrees', lat: 'Degrees', ends: 'Trip starts and ends' }],
 			newCells: 'Cells first visited in the range',
+			newPrev: 'Cells first visited in the equally long window before it',
 			totalEver: 'Distinct cells ever'
 		}
 	},

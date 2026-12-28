@@ -34,7 +34,6 @@ export const BLOCKS: readonly [number, number][] = [
 	[18, 24]
 ];
 export const PLACE_RADIUS_M = 300;
-export const KNOWN_MIN_ENDS = 2;
 export const USUAL_SHARE = 0.9;
 export const LENGTH_BINS_KM: readonly number[] = [0, 1, 3, 10, 30, 100];
 export const LENGTH_LABELS = ['<1', '1–3', '3–10', '10–30', '30–100', '100+'] as const;
@@ -302,47 +301,6 @@ export function haversineM(lat1: number, lon1: number, lat2: number, lon2: numbe
 		Math.sin(((lat2 - lat1) * r) / 2) ** 2 +
 		Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(((lon2 - lon1) * r) / 2) ** 2;
 	return 12_742_000 * Math.asin(Math.sqrt(a));
-}
-
-export interface Place {
-	lon: number;
-	lat: number;
-	ends: number;
-}
-
-/** Greedy clustering in input order: a point joins the first place within radius, else founds one. */
-export function clusterPoints(points: [number, number][], radiusM = PLACE_RADIUS_M): Place[] {
-	const places: Place[] = [];
-	for (const [lon, lat] of points) {
-		const hit = places.find((p) => haversineM(p.lat, p.lon, lat, lon) < radiusM);
-		if (hit) hit.ends++;
-		else places.push({ lon, lat, ends: 1 });
-	}
-	return places;
-}
-
-/** Index of the nearest place within PLACE_RADIUS_M, or -1. */
-export function nearestPlace(places: readonly Place[], lon: number, lat: number): number {
-	let best = -1;
-	let bestD = PLACE_RADIUS_M;
-	places.forEach((p, i) => {
-		const d = haversineM(p.lat, p.lon, lat, lon);
-		if (d < bestD) {
-			best = i;
-			bestD = d;
-		}
-	});
-	return best;
-}
-
-/** Every trip's start and end, in time order. */
-export function tripPoints(trips: readonly RoutineTrip[]): [number, number][] {
-	return [...trips]
-		.sort((a, b) => a.startedAt - b.startedAt)
-		.flatMap((t): [number, number][] => [
-			[t.startLon, t.startLat],
-			[t.endLon, t.endLat]
-		]);
 }
 
 const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);

@@ -1,96 +1,133 @@
 /**
- * Pulse places map maths: where trips start and end, which hours they leave at,
- * and where they go. Pure; the queries live in server/storage/pulsePlaces.ts.
+ * Pulse places map maths: the drives from and to the places of
+ * shared/foundPlaces, and the figures of its header. Pure.
  *
- * Places are clustered over B's and W's trip starts and ends (time order), kept
- * when at least KNOWN_MIN_ENDS points fell in. A
- * trip's start and end each belong to the nearest known place within
- * PLACE_RADIUS_M, else "elsewhere". Departures and destinations count the trips
- * of W and B together; the hour strip keeps the two apart.
+ * A drive is a stay that was left: it starts at that stay's place, at that local
+ * hour, and goes to the place of the device's next stay. Halts under 5 minutes
+ * are not among the stays (placeStays.ts), so a drive cut at a traffic light
+ * counts once, to where it really went.
  */
 
 import { cellArea } from 'h3-js';
-import {
-	KNOWN_MIN_ENDS,
-	clusterPoints,
-	nearestPlace,
-	tripPoints,
-	type RoutineTrip
-} from './pulseRoutine';
+import type { FoundPlace, PlaceStay } from '$lib/shared/foundPlaces';
 
-export interface PulsePlace {
-	lon: number;
-	lat: number;
-	/** Trip starts and ends that fell in the place. */
-	ends: number;
-	/** Trips leaving here per local hour, trips starting in W. */
+/** Drives from or to an unnamed spot before it gets a circle. */
+const SPOT_MIN_ENDS = 2;
+
+/** A place with a circle on the card. */
+export interface CardPlace {
+	p: FoundPlace;
+	/** Drives leaving here per local hour, those of W. */
 	w: number[];
-	/** The same for trips starting in B. */
+	/** The same for those of B. */
 	b: number[];
-	/** Destinations of the trips leaving here: [place index, trips]. */
+	/** Drives leaving here, W and B together. */
+	from: number;
+	/** Drives from here and to here: the circle's size. */
+	ends: number;
+	/** Destinations among the listed places: [index in this list, drives]. */
 	to: [number, number][];
-	/** Trips leaving here that ended outside every known place. */
-	elsewhere: number;
+	/** Drives leaving here to anywhere else, or to a place nobody knows. */
+	other: number;
 }
 
-export interface PulsePlaces {
-	/** Known places, most ends first. */
-	places: PulsePlace[];
-	/** Cells whose first logged day for the device falls in the range; hex ids. */
+interface Drive {
+	from: FoundPlace;
+	/** Null: no record of where it went. */
+	to: FoundPlace | null;
+	inW: boolean;
+	hour: number;
+}
+
+/** The drives that left in [b[0], w[1]), from the stays of one device. */
+function drivesOf(
+	found: readonly FoundPlace[],
+	w: readonly [number, number],
+	b: readonly [number, number],
+	localHour: (t: number) => number
+): Drive[] {
+	const at = (s: PlaceStay) => s.arrived ?? s.left!;
+	const stays = found
+		.flatMap((p) => p.stays.map((s) => ({ p, s })))
+		.sort((x, y) => at(x.s) - at(y.s));
+	const out: Drive[] = [];
+	stays.forEach(({ p, s }, i) => {
+		const left = s.left;
+		if (left === null) return;
+		const inW = left >= w[0] && left < w[1];
+		if (!inW && !(left >= b[0] && left < b[1])) return;
+		const next = stays[i + 1];
+		// Without an arrival the device was moved without a record.
+		const there = next && next.s.arrived !== null && next.s.arrived >= left ? next.p : null;
+		out.push({ from: p, to: there, inW, hour: localHour(left) });
+	});
+	return out;
+}
+
+/**
+ * The places the card shows, never a dismissed one: a named one with a drive
+ * from or to it in W or B, a spot with SPOT_MIN_ENDS. Not the places page's share
+ * of time, which would drop the places often driven to for a short while. Most
+ * drives from them first. `found` is findPlaces over one device's stays.
+ */
+export function cardPlaces(
+	found: readonly FoundPlace[],
+	w: readonly [number, number],
+	b: readonly [number, number],
+	localHour: (t: number) => number
+): CardPlace[] {
+	const drives = drivesOf(found, w, b, localHour);
+	const from = new Map<FoundPlace, number>();
+	const to = new Map<FoundPlace, number>();
+	for (const d of drives) {
+		from.set(d.from, (from.get(d.from) ?? 0) + 1);
+		if (d.to) to.set(d.to, (to.get(d.to) ?? 0) + 1);
+	}
+	const endsOf = (p: FoundPlace) => (from.get(p) ?? 0) + (to.get(p) ?? 0);
+	const shown = found
+		.filter((p) => !p.dismissed && endsOf(p) >= (p.place ? 1 : SPOT_MIN_ENDS))
+		.map((p): CardPlace => {
+			const out = from.get(p) ?? 0;
+			return {
+				p,
+				w: new Array<number>(24).fill(0),
+				b: new Array<number>(24).fill(0),
+				from: out,
+				ends: endsOf(p),
+				to: [],
+				other: 0
+			};
+		})
+		.sort((x, y) => y.from - x.from || y.ends - x.ends || (x.p.key < y.p.key ? -1 : 1));
+
+	const index = new Map(shown.map((c, i) => [c.p, i]));
+	const dest = shown.map(() => new Map<number, number>());
+	for (const d of drives) {
+		const i = index.get(d.from);
+		if (i === undefined) continue;
+		shown[i][d.inW ? 'w' : 'b'][d.hour]++;
+		const j = d.to ? index.get(d.to) : undefined;
+		if (j === undefined) shown[i].other++;
+		else dest[i].set(j, (dest[i].get(j) ?? 0) + 1);
+	}
+	shown.forEach((c, i) => {
+		c.to = [...dest[i]].sort((x, y) => y[1] - x[1] || x[0] - y[0]);
+	});
+	return shown;
+}
+
+/** The answer of /api/pulse/places: the ground new to the device. */
+export interface PulseNewGround {
+	/** Cells first logged inside the range, as hex H3 indexes (h3-js reads hex). */
 	newCells: string[];
 	/** Cells first logged in the equally long window before the range. */
 	newPrev: number;
-	/** Distinct cells ever logged. */
+	/** Distinct cells ever logged, as of `today`. */
 	totalEver: number;
 }
 
 /** Mean res-9 cell area, km2 (101,088 m2 measured for one cell); only for counts with no ids. */
 export const RES9_KM2 = 0.105;
-
-export const round = (v: number, dp: number): number => {
-	const f = 10 ** dp;
-	return Math.round(v * f) / f;
-};
-
-/** `trips` cover [b[0], w[1]); W's are those starting from w[0] on. */
-export function computePlaces(
-	trips: RoutineTrip[],
-	w: [number, number],
-	b: [number, number],
-	localHour: (t: number) => number
-): PulsePlace[] {
-	const ordered = [...trips].sort((x, y) => x.startedAt - y.startedAt);
-	const known = clusterPoints(tripPoints(ordered))
-		.filter((p) => p.ends >= KNOWN_MIN_ENDS)
-		.sort((x, y) => y.ends - x.ends);
-
-	const out: PulsePlace[] = known.map((p) => ({
-		lon: round(p.lon, 5),
-		lat: round(p.lat, 5),
-		ends: p.ends,
-		w: new Array<number>(24).fill(0),
-		b: new Array<number>(24).fill(0),
-		to: [],
-		elsewhere: 0
-	}));
-	const dest = out.map(() => new Map<number, number>());
-
-	for (const t of ordered) {
-		const from = nearestPlace(known, t.startLon, t.startLat);
-		if (from < 0) continue;
-		const inW = t.startedAt >= w[0] && t.startedAt < w[1];
-		const inB = t.startedAt >= b[0] && t.startedAt < b[1];
-		if (!inW && !inB) continue;
-		out[from][inW ? 'w' : 'b'][localHour(t.startedAt)]++;
-		const to = nearestPlace(known, t.endLon, t.endLat);
-		if (to < 0) out[from].elsewhere++;
-		else dest[from].set(to, (dest[from].get(to) ?? 0) + 1);
-	}
-	out.forEach((p, i) => {
-		p.to = [...dest[i]].sort((x, y) => y[1] - x[1] || x[0] - y[0]);
-	});
-	return out;
-}
 
 /** Area of the given res-9 cells in km2, each at its own latitude. */
 export function newGroundKm2(ids: readonly string[]): number {

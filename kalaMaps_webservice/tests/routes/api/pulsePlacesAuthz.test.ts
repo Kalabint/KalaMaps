@@ -4,15 +4,15 @@ vi.mock('$lib/server/devices', () => ({
 	getUserDeviceRefs: vi.fn(),
 	getAllDeviceRefs: vi.fn()
 }));
-vi.mock('$lib/server/storage/pulsePlaces', () => ({ queryPulsePlaces: vi.fn() }));
+vi.mock('$lib/server/storage/pulse', () => ({ queryPulseNewGround: vi.fn() }));
 
 import { getUserDeviceRefs, getAllDeviceRefs } from '$lib/server/devices';
-import { queryPulsePlaces } from '$lib/server/storage/pulsePlaces';
+import { queryPulseNewGround } from '$lib/server/storage/pulse';
 import { GET } from '../../../src/routes/(protected)/api/pulse/places/+server';
 
 const userRefs = vi.mocked(getUserDeviceRefs);
 const allRefs = vi.mocked(getAllDeviceRefs);
-const query = vi.mocked(queryPulsePlaces);
+const query = vi.mocked(queryPulseNewGround);
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const call = (qs: string, user: { id: number; isAdmin: boolean }): Promise<Response> =>
@@ -40,7 +40,7 @@ describe('GET /api/pulse/places authz', () => {
 	it('answers for a granted device', async () => {
 		const res = await call('device=srv:1&tz=UTC', { id: 5, isAdmin: false });
 		expect(res.status).toBe(200);
-		expect(query).toHaveBeenCalledWith('srv', 1, 'UTC', 7);
+		expect(query).toHaveBeenCalledWith('srv', 1, 'UTC', expect.any(String), 7);
 	});
 	it('403s an ungranted device without querying', async () => {
 		expect(await status(call('device=srv:2', { id: 5, isAdmin: false }))).toBe(403);
@@ -53,7 +53,7 @@ describe('GET /api/pulse/places authz', () => {
 	});
 	it('lets an admin read any device', async () => {
 		expect(await status(call('device=srv:2', { id: 1, isAdmin: true }))).toBe(200);
-		expect(query).toHaveBeenCalledWith('srv', 2, expect.any(String), 7);
+		expect(query).toHaveBeenCalledWith('srv', 2, expect.any(String), expect.any(String), 7);
 	});
 	it('needs a device', async () => {
 		expect(await status(call('tz=UTC', { id: 1, isAdmin: true }))).toBe(400);
@@ -63,7 +63,7 @@ describe('GET /api/pulse/places authz', () => {
 describe('GET /api/pulse/places days', () => {
 	const ok = async (qs: string) => {
 		await call(qs, { id: 1, isAdmin: true });
-		return vi.mocked(query).mock.calls.at(-1)?.[3];
+		return vi.mocked(query).mock.calls.at(-1)?.[4];
 	};
 	it('defaults to the 7-day window when absent', async () => {
 		expect(await ok('device=srv:1&tz=UTC')).toBe(7);

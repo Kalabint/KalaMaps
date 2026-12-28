@@ -5,7 +5,6 @@
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
 	import { browser } from '$app/environment';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import PlacesOverview from '$lib/components/stats/PlacesOverview.svelte';
@@ -17,7 +16,6 @@
 		findPlaces,
 		homeAndWork,
 		JOIN_M,
-		sleptAt,
 		stayOfRow,
 		worthListing,
 		type FoundPlace,
@@ -36,7 +34,8 @@
 		restoreSpots,
 		savePlaces
 	} from '$lib/stores/places';
-	import { orderNames, suggestNames, type Suggestion } from '$lib/utils/placeSuggest';
+	import { placeNaming } from '$lib/utils/placeNaming';
+	import type { Suggestion } from '$lib/utils/placeSuggest';
 	import { PLACE_ICONS, type DismissedPlace, type PlaceInput } from '$lib/utils/places';
 	import { tripHref } from '$lib/utils/urlState';
 
@@ -224,25 +223,7 @@
 
 	// ── Names ────────────────────────────────────────────────────────────────
 
-	/** By place key; an empty list: the tiles gave nothing. */
-	const tileNames = new SvelteMap<string, Suggestion[]>();
-	/** The alternative tapped, by place key. */
-	const chosen = new SvelteMap<string, string>();
-	const asked = new Map<string, Promise<void>>();
-
-	function ask(p: FoundPlace): Promise<void> {
-		if (p.place) return Promise.resolve();
-		let answer = asked.get(p.key);
-		if (!answer) {
-			answer = suggestNames(p).then((names) => {
-				tileNames.set(p.key, names);
-				// No answer: a later look at the row asks again.
-				if (!names.length) asked.delete(p.key);
-			});
-			asked.set(p.key, answer);
-		}
-		return answer;
-	}
+	const { tileNames, chosen, ask, optionsOf, suggestion, sheetFor } = placeNaming(() => words);
 
 	/** Asks for a row's names once it is on screen: the fold can hold hundreds. */
 	function onScreen(node: HTMLElement, p: FoundPlace) {
@@ -252,16 +233,6 @@
 		io.observe(node);
 		return { destroy: () => io.disconnect() };
 	}
-
-	function optionsOf(p: FoundPlace): Suggestion[] {
-		const word = words.get(p.key);
-		const names = orderNames(tileNames.get(p.key) ?? [], sleptAt(p.stays));
-		return word ? [word, ...names.slice(0, 3)] : names;
-	}
-	const suggestion = (p: FoundPlace): Suggestion | undefined => {
-		const options = optionsOf(p);
-		return options.find((o) => o.name === chosen.get(p.key)) ?? options[0];
-	};
 
 	const input = (p: FoundPlace, s: Suggestion): PlaceInput => ({
 		name: s.name,
@@ -338,19 +309,6 @@
 			err = why(e);
 		}
 		busy = null;
-	}
-
-	function edit(p: FoundPlace): void {
-		if (p.place) {
-			placeSheet.set({ lat: p.lat, lon: p.lon, place: p.place });
-			return;
-		}
-		const s = suggestion(p);
-		placeSheet.set({
-			lat: p.lat,
-			lon: p.lon,
-			draft: { name: s?.name, icon: s?.icon, radiusM: p.radiusM }
-		});
 	}
 
 	// ── Picking ──────────────────────────────────────────────────────────────
@@ -521,7 +479,7 @@
 							class="act"
 							title={r.p.place ? 'Edit' : 'Name it yourself'}
 							aria-label={r.p.place ? `Edit ${r.p.place.name}` : 'Name it yourself'}
-							onclick={() => edit(r.p)}
+							onclick={() => placeSheet.set(sheetFor(r.p))}
 						>
 							<span class="material-icons">edit</span>
 						</button>

@@ -1,14 +1,13 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { logger, genReqId } from '$lib/logger';
 import { resolvePulseScope } from '$lib/server/pulseScope';
-import { queryPulsePlaces } from '$lib/server/storage/pulsePlaces';
-import { clampDays, sanitiseZone } from '$lib/utils/pulseWindow';
+import { queryPulseNewGround } from '$lib/server/storage/pulse';
+import { clampDays, isoDate, sanitiseZone } from '$lib/utils/pulseWindow';
 
 /**
- * GET /api/pulse/places?device=<server:id>&tz=<zone>&days=<n> — the places map of
- * one device: its known places, the departures per local hour from each (range
- * and the 56 days before it, apart), where those trips went, and the usual H3
- * cells. Windows, `days` parsing and the grant rule are /api/pulse/routine's.
+ * GET /api/pulse/places?device=<server:id>&tz=<zone>&days=<n>: the new ground of
+ * the Pulse places map, one device's cells first logged in the range and the
+ * count ever. `days` parsing and the grant rule are /api/pulse/routine's.
  */
 export async function GET(event: RequestEvent) {
 	const { url } = event;
@@ -23,13 +22,15 @@ export async function GET(event: RequestEvent) {
 	if (!dev) throw error(403, 'Not authorised for this device');
 	const reqId = genReqId();
 	try {
-		const places = await queryPulsePlaces(
+		const zone = sanitiseZone(url.searchParams.get('tz'));
+		const ground = await queryPulseNewGround(
 			dev.serverId,
 			dev.deviceId,
-			sanitiseZone(url.searchParams.get('tz')),
+			zone,
+			isoDate(zone, new Date()),
 			clampDays(url.searchParams.get('days'))
 		);
-		return json(places);
+		return json(ground);
 	} catch (e) {
 		logger.warn(`API /api/pulse/places [${reqId}] failed`, { error: String(e) });
 		throw error(500, 'places failed');
