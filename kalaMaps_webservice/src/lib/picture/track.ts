@@ -4,6 +4,8 @@
  * Pure functions of the fixes; no canvas, no DOM.
  */
 
+import { haversineM } from '$lib/utils/pulseRoutine';
+
 export interface PicturePoint {
 	ts: number;
 	lat: number;
@@ -28,19 +30,6 @@ const GAP_M = 200;
 /** Faster than this and not borne out by the reported speeds: a bad position, not a drive. */
 const JUMP_KMH = 400;
 
-type LatLng = { lat: number; lng: number };
-
-// Generic, so that a caller's literal may carry more than the two.
-export function metresBetween<A extends LatLng, B extends LatLng>(a: A, b: B): number {
-	const rad = Math.PI / 180;
-	const dLat = (b.lat - a.lat) * rad;
-	const dLng = (b.lng - a.lng) * rad;
-	const h =
-		Math.sin(dLat / 2) ** 2 +
-		Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
-	return 12_742_000 * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
 function medianSpacingS(points: readonly PicturePoint[]): number {
 	const dt = points.slice(1).map((p, i) => (p.ts - points[i].ts) / 1000);
 	dt.sort((a, b) => a - b);
@@ -63,7 +52,7 @@ export function splitRuns(points: readonly PicturePoint[]): WayPoint[][] {
 		const p = usable[i];
 		const q = usable[i - 1];
 		if (q) {
-			const d = metresBetween(q, p);
+			const d = haversineM(q.lat, q.lng, p.lat, p.lng);
 			const s = Math.max((p.ts - q.ts) / 1000, 0.001);
 			const borne = ((q.speed + p.speed) / 2 / 3.6) * s;
 			const jump = d > GAP_M && (d / s) * 3.6 > JUMP_KMH && d > 2 * borne + GAP_M;

@@ -7,7 +7,7 @@ import { headingOf } from '$lib/server/drivenWay';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { queryLastFix } from '$lib/server/storage/lastFix';
 import { queryPassTracks, type PassTrack } from '$lib/server/storage/passes';
-import { metresBetween } from '$lib/picture/track';
+import { haversineM } from '$lib/utils/pulseRoutine';
 import { MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';
 
 export interface Ahead {
@@ -46,19 +46,18 @@ export function onwardTo(
 ): { s: number; line: [number, number][] } | null {
 	const { fixes } = track;
 	const line: [number, number][] = [];
-	let stand = { lng: 0, lat: 0, ts: 0, t: 0 };
+	let stand = { lng: 0, lat: 0, t: 0 };
 	for (let i = 0; i < fixes.length; i += 3) {
-		const p = { lng: fixes[i], lat: fixes[i + 1], ts: 0, speed: 0 };
+		const p = { lng: fixes[i], lat: fixes[i + 1] };
 		const t = fixes[i + 2];
 		if (t <= 0) continue;
-		if (!line.length || metresBetween(p, { ...stand, speed: 0 }) >= MIN_TRIP_EXTENT_M) {
+		if (!line.length || haversineM(p.lat, p.lng, stand.lat, stand.lng) >= MIN_TRIP_EXTENT_M) {
 			// A long silence with ground covered is a hole, not the way.
 			if (line.length && t - stand.t >= STOP_S * 3) return null;
 			stand = { ...p, t };
 		} else if (t - stand.t >= STOP_S) return null;
 		line.push([p.lng, p.lat]);
-		if (metresBetween(p, { ts: 0, speed: 0, lat: to.lat, lng: to.lon }) <= to.radiusM)
-			return { s: t, line };
+		if (haversineM(p.lat, p.lng, to.lat, to.lon) <= to.radiusM) return { s: t, line };
 	}
 	return null;
 }
@@ -82,7 +81,7 @@ async function estimate(
 	if (!last || Date.now() - last.ts > FRESH_MS) return null;
 	const car = { lng: last.lon, lat: last.lat };
 	const at = { ...car, ts: last.ts };
-	if (metresBetween(car, { lat: to.lat, lng: to.lon }) <= to.radiusM)
+	if (haversineM(car.lat, car.lng, to.lat, to.lon) <= to.radiusM)
 		return { arrivesAt: null, line: [], at };
 	const trail = await kmQuery<{ lon: number; lat: number }>(
 		`SELECT lon::float8 AS lon, lat::float8 AS lat FROM km_positions
