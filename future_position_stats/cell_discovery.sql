@@ -59,7 +59,7 @@ RETURNS TABLE(at timestamp, c bigint) LANGUAGE sql STABLE AS $fn$
   -- (0,0) is a null-island placeholder, never a real fix (matches pulse.ts).
   SELECT fixtime, h3_latlng_to_cell(point(ST_X(geom), ST_Y(geom)), 9)::bigint FROM km_pruned
    WHERE server_id = p_server AND deviceid = p_device
-     AND (p_lo_t IS NULL OR (fixtime, id) > (p_lo_t, p_lo_i))
+     AND (fixtime, id) > (coalesce(p_lo_t, '-infinity'), coalesce(p_lo_i, 0))
      AND (fixtime, id) <= (p_hi_t, p_hi_i)
      AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
   UNION
@@ -85,7 +85,7 @@ BEGIN
                 count(*)::int AS n, sum(id)::bigint AS s
            FROM km_pruned
           WHERE server_id = p_server AND deviceid = p_device
-            AND (p_lo_t IS NULL OR (fixtime, id) > (p_lo_t, p_lo_i))
+            AND (fixtime, id) > (coalesce(p_lo_t, '-infinity'), coalesce(p_lo_i, 0))
             AND (fixtime, id) <= (p_hi_t, p_hi_i)
           GROUP BY 1, 2)
   SELECT p_server, p_device, day, hod, coalesce(cardinality(cl.cells), 0),

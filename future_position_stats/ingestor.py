@@ -72,7 +72,10 @@ DB_CONFIG = {
     "port": int(os.environ.get("POSTGRES_PORT", "5432")),
     # A wait for a lock ends in an error the loop recovers from, instead of a silent hang;
     # a transaction left open by mistake is ended instead of holding its locks.
-    "options": "-c lock_timeout=120s -c idle_in_transaction_session_timeout=600s",
+    # No JIT: the statements inside the SQL functions are costed as if they read the whole
+    # history, so a tick of one bead compiled for 1 s to run for 10 ms; chunks and remakes
+    # spend their time inside PostGIS and h3, where it gains nothing.
+    "options": "-c lock_timeout=120s -c idle_in_transaction_session_timeout=600s -c jit=off",
 }
 
 CHUNK_SIZE = int(os.environ.get("INGESTOR_CHUNK_SIZE", 50_000))
