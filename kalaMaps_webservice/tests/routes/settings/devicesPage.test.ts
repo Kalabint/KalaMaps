@@ -447,7 +447,7 @@ describe('Devices page: ticked devices', () => {
 
 	it('the head ticks and unticks the devices shown', async () => {
 		const r = draw();
-		const head = r.getByRole('checkbox', { name: 'Tick all devices shown' }) as HTMLInputElement;
+		const head = r.getByRole('checkbox', { name: 'Tick or untick all devices shown' }) as HTMLInputElement;
 		await fireEvent.click(tickOf(r, 'Alpha'));
 		expect(head.indeterminate).toBe(true);
 		await fireEvent.click(head);
@@ -468,7 +468,7 @@ describe('Devices page: ticked devices', () => {
 				: new Response('{}');
 		});
 		const r = draw();
-		await fireEvent.click(r.getByRole('checkbox', { name: 'Tick all devices shown' }));
+		await fireEvent.click(r.getByRole('checkbox', { name: 'Tick or untick all devices shown' }));
 		await fireEvent.click(r.container.querySelector('.bulk-delete')!);
 		const q = get(openQuestion);
 		expect(q).toMatchObject({ title: 'Delete 3 devices?', danger: true, holdSeconds: 5 });
@@ -490,7 +490,9 @@ describe('Devices page: ticked devices', () => {
 		answers(() => new Response(JSON.stringify({ devices: [] })));
 	});
 
-	it('are for admins only', () => {
-		expect(draw(false).queryByRole('checkbox', { name: /^Tick/ })).toBeNull();
+	it('are for admins only; the search stays for everyone', () => {
+		const r = draw(false);
+		expect(r.queryByRole('checkbox', { name: /^Tick/ })).toBeNull();
+		expect(r.getByRole('searchbox', { name: 'Search devices' })).toBeInTheDocument();
 	});
 });

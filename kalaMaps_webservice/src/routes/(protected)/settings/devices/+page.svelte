@@ -9,6 +9,7 @@
 	import TrackImport from './TrackImport.svelte';
 	import FileList from './FileList.svelte';
 	import { searchDevices } from '$lib/utils/deviceSearch';
+	import DeviceSearchRow from '$lib/components/DeviceSearchRow.svelte';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { urlSlice } from '$lib/utils/urlState';
 	import { askConfirm } from '$lib/confirm/store';
@@ -500,337 +501,327 @@
 				></span
 			>
 		</div>
-		{#if data.devices.length > 0}
-			<label class="dev-search">
-				<span class="material-icons">search</span>
-				<input
-					type="search"
-					placeholder="Search devices"
-					aria-label="Search devices"
-					autocomplete="off"
-					bind:value={query}
+		<div class="dev-frame">
+			{#if data.devices.length > 0}
+				<DeviceSearchRow
+					bind:query
+					checked={shown.length > 0 && tickedShown.length === shown.length}
+					indeterminate={tickedShown.length > 0 && tickedShown.length < shown.length}
+					disabled={busy || shown.length === 0}
+					ontoggle={data.isAdmin ? () => setTicked(shown, tickedShown.length < shown.length) : null}
 				/>
-			</label>
-		{/if}
-		{#if shown.length > 1 || tickedShown.length}
-			<div class="bulk">
-				<span class="bulk-what"
-					>{tickedShown.length
-						? `${plural(tickedShown.length)} ticked`
-						: query.trim()
-							? `The ${shown.length} devices found`
-							: `All ${shown.length} devices`}</span
-				>
-				{#if data.isAdmin}
-					<span class="bulk-group" role="group" aria-label="History for several devices">
-						<span class="bulk-name">History</span>
-						<button type="button" disabled={busy} on:click={() => setCoverageShown('all')}
-							>Everything</button
-						>
-						<button type="button" disabled={busy} on:click={() => setCoverageShown('window')}
-							>Last {data.windowDays} days</button
-						>
-						<button type="button" disabled={busy} on:click={() => setCoverageShown('disabled')}
-							>Off</button
-						>
-					</span>
-				{/if}
-				{#if data.isAdmin || data.optInAllowed.h3}
-					<span class="bulk-group" role="group" aria-label="Statistics for several devices">
-						<span class="bulk-name">Statistics</span>
-						<button type="button" disabled={busy} on:click={() => setStatisticsShown(true)}
-							>On</button
-						>
-						<button type="button" disabled={busy} on:click={() => setStatisticsShown(false)}
-							>Off</button
-						>
-					</span>
-				{/if}
-				{#if tickedShown.length}
-					<button type="button" class="bulk-delete" disabled={busy} on:click={removeTicked}
-						>Delete</button
+			{/if}
+			{#if shown.length > 1 || tickedShown.length}
+				<div class="bulk">
+					<span class="bulk-what"
+						>{tickedShown.length
+							? `${plural(tickedShown.length)} ticked`
+							: query.trim()
+								? `The ${shown.length} devices found`
+								: `All ${shown.length} devices`}</span
 					>
-				{/if}
-			</div>
-		{/if}
-		<div class="tscroll km-scroll">
-			<table class="dtable">
-				<thead>
-					<tr>
-						<th>
-							{#if data.isAdmin}
-								<label class="tick">
-									<input
-										type="checkbox"
-										aria-label="Tick all devices shown"
-										checked={shown.length > 0 && tickedShown.length === shown.length}
-										indeterminate={tickedShown.length > 0 && tickedShown.length < shown.length}
-										disabled={busy || shown.length === 0}
-										on:change={() => setTicked(shown, tickedShown.length < shown.length)}
-									/>
-								</label>
-							{/if}
-							Device
-						</th>
-						<th class="gate-th"
-							><span class="gname">History</span><span class="gdef">what is loaded</span></th
-						>
-						<th class="gate-th"
-							><span class="gname">Progress</span><span class="gdef halves"
-								><span
-									><span class="material-icons loaded" aria-hidden="true">download</span
-									>loaded</span
-								><span
-									><span class="material-icons pruned" aria-hidden="true">content_cut</span
-									>pruned</span
-								></span
-							></th
-						>
-						<th class="gate-th">
-							<span class="gname">Statistics</span><span class="gdef"
-								>takes part in traffic statistics</span
+					{#if data.isAdmin}
+						<span class="bulk-group" role="group" aria-label="History for several devices">
+							<span class="bulk-name">History</span>
+							<button type="button" disabled={busy} on:click={() => setCoverageShown('all')}
+								>Everything</button
 							>
-							{#if data.isAdmin}
-								<button
-									class="lockbtn"
-									class:open={data.optInAllowed.h3}
-									class:closed={!data.optInAllowed.h3}
-									title={data.optInAllowed.h3
-										? 'Users switch statistics for their own devices — click to make it admin-only'
-										: 'Admin-only — click to let users switch it for their own devices'}
-									on:click={() => toggleGlobalGate('h3')}
+							<button type="button" disabled={busy} on:click={() => setCoverageShown('window')}
+								>Last {data.windowDays} days</button
+							>
+							<button type="button" disabled={busy} on:click={() => setCoverageShown('disabled')}
+								>Off</button
+							>
+						</span>
+					{/if}
+					{#if data.isAdmin || data.optInAllowed.h3}
+						<span class="bulk-group" role="group" aria-label="Statistics for several devices">
+							<span class="bulk-name">Statistics</span>
+							<button type="button" disabled={busy} on:click={() => setStatisticsShown(true)}
+								>On</button
+							>
+							<button type="button" disabled={busy} on:click={() => setStatisticsShown(false)}
+								>Off</button
+							>
+						</span>
+					{/if}
+					{#if tickedShown.length}
+						<button type="button" class="bulk-delete" disabled={busy} on:click={removeTicked}
+							>Delete</button
+						>
+					{/if}
+				</div>
+			{/if}
+			<div class="tscroll km-scroll">
+				<table class="dtable">
+					<thead>
+						<tr>
+							<th class:ticked={data.isAdmin}><span class="gname">Device</span></th>
+							<th><span class="gname">History</span><span class="gdef">what is loaded</span></th>
+							<th>
+								<span class="gname">Progress</span><span class="gdef halves"
+									><span
+										><span class="material-icons loaded" aria-hidden="true">download</span
+										>loaded</span
+									><span
+										><span class="material-icons pruned" aria-hidden="true">content_cut</span
+										>pruned</span
+									></span
 								>
-									<span class="material-icons">{data.optInAllowed.h3 ? 'lock_open' : 'lock'}</span>
-								</button>
+							</th>
+							<th>
+								<span class="gtitle">
+									<span class="gname">Statistics</span>
+									{#if data.isAdmin}
+										<button
+											class="lockbtn"
+											class:open={data.optInAllowed.h3}
+											class:closed={!data.optInAllowed.h3}
+											title={data.optInAllowed.h3
+												? 'Users switch statistics for their own devices; click to make it admin-only'
+												: 'Admin-only; click to let users switch it for their own devices'}
+											on:click={() => toggleGlobalGate('h3')}
+										>
+											<span class="material-icons"
+												>{data.optInAllowed.h3 ? 'lock_open' : 'lock'}</span
+											>
+										</button>
+									{/if}
+								</span>
+								<span class="gdef" title="Takes part in the traffic statistics"
+									>counts for traffic</span
+								>
+							</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each groups as [serverId, devices] (serverId)}
+							{#if showSections}
+								<tr class="server-row">
+									<td colspan={4}>
+										<span class="material-icons">hub</span>
+										{#if data.serverNames[serverId]}<span class="server-name"
+												>{data.serverNames[serverId]}</span
+											>{/if}
+										<code class="server-id" class:internal={!!data.serverNames[serverId]}
+											>{serverId}</code
+										>
+										<span class="server-count">{devices.length}</span>
+									</td>
+								</tr>
 							{/if}
-						</th>
-					</tr>
-				</thead>
-				<tbody>
-					{#each groups as [serverId, devices] (serverId)}
-						{#if showSections}
-							<tr class="server-row">
-								<td colspan={4}>
-									<span class="material-icons">hub</span>
-									{#if data.serverNames[serverId]}<span class="server-name"
-											>{data.serverNames[serverId]}</span
-										>{/if}
-									<code class="server-id" class:internal={!!data.serverNames[serverId]}
-										>{serverId}</code
-									>
-									<span class="server-count">{devices.length}</span>
-								</td>
-							</tr>
-						{/if}
-						{#each devices as d (d.serverId + ':' + d.id)}
-							{@const p = progress[d.serverId + ':' + d.id]}
-							{@const pts = pointsLabel(
-								p?.points,
-								d.coverage === 'window'
-									? windowChoice(d.coverage, d.coverageDays, data.windowDays).label
-									: null
-							)}
-							<tr class:asked={keyOf(d) === asked} class:km-open={isRow(card, d)}>
-								<td>
-									<div class="dev-row">
-										{#if data.isAdmin}
-											<label class="tick">
-												<input
-													type="checkbox"
-													aria-label={`Tick ${d.name}`}
-													checked={ticked.has(keyOf(d))}
-													disabled={busy}
-													on:change={(e) => setTicked([d], e.currentTarget.checked)}
-												/>
-											</label>
-										{/if}
-										<div class="dev-cell">
-											<div class="dev-who">
-												<span class="dev-name">{d.name}</span>
-												<span class="dev-meta">
-													<span>#{d.id}</span>
-													{#if d.uniqueId}<span
-															class="dev-uid"
-															title={d.source === 'traccar'
-																? 'Identifier in Traccar'
-																: d.source === 'osmand'
-																	? 'Identifier the phone sends'
-																	: 'Identifier'}>{d.uniqueId}</span
-														>{/if}
-													<span class="dev-fix"
-														>{d.lastFixtime
-															? `${d.source === 'traccar' ? 'seen' : 'last fix'} ${ago(d.lastFixtime)}`
-															: 'no fix yet'}</span
-													>
-												</span>
-											</div>
-											<div class="dev-acts" role="group" aria-label={`Actions for ${d.name}`}>
-												{#if d.source === 'traccar'}
-													<a
-														class="act"
-														href={`/settings/services/loader?fetch=${d.id}#fetch`}
-														title="Load positions from Traccar again: a period, or the whole history to find positions added to Traccar later"
-														aria-label={`Load a period again for ${d.name}`}
-														><span class="material-icons">history</span></a
-													>
-												{:else if d.source === 'osmand' && data.isAdmin}
-													{#if d.uniqueId}
+							{#each devices as d (d.serverId + ':' + d.id)}
+								{@const p = progress[d.serverId + ':' + d.id]}
+								{@const pts = pointsLabel(
+									p?.points,
+									d.coverage === 'window'
+										? windowChoice(d.coverage, d.coverageDays, data.windowDays).label
+										: null
+								)}
+								<tr class:asked={keyOf(d) === asked} class:km-open={isRow(card, d)}>
+									<td>
+										<div class="dev-row">
+											{#if data.isAdmin}
+												<label class="tick">
+													<input
+														type="checkbox"
+														class="form-checkbox h-5 w-5 shrink-0 text-primary-600 rounded border-[color:var(--km-text-2)] focus:ring-primary-500"
+														aria-label={`Tick ${d.name}`}
+														checked={ticked.has(keyOf(d))}
+														disabled={busy}
+														on:change={(e) => setTicked([d], e.currentTarget.checked)}
+													/>
+												</label>
+											{/if}
+											<div class="dev-cell">
+												<div class="dev-who">
+													<span class="dev-name">{d.name}</span>
+													<span class="dev-meta">
+														<span>#{d.id}</span>
+														{#if d.uniqueId}<span
+																class="dev-uid"
+																title={d.source === 'traccar'
+																	? 'Identifier in Traccar'
+																	: d.source === 'osmand'
+																		? 'Identifier the phone sends'
+																		: 'Identifier'}>{d.uniqueId}</span
+															>{/if}
+														<span class="dev-fix"
+															>{d.lastFixtime
+																? `${d.source === 'traccar' ? 'seen' : 'last fix'} ${ago(d.lastFixtime)}`
+																: 'no fix yet'}</span
+														>
+													</span>
+												</div>
+												<div class="dev-acts" role="group" aria-label={`Actions for ${d.name}`}>
+													{#if d.source === 'traccar'}
+														<a
+															class="act"
+															href={`/settings/services/loader?fetch=${d.id}#fetch`}
+															title="Load positions from Traccar again: a period, or the whole history to find positions added to Traccar later"
+															aria-label={`Load a period again for ${d.name}`}
+															><span class="material-icons">history</span></a
+														>
+													{:else if d.source === 'osmand' && data.isAdmin}
+														{#if d.uniqueId}
+															<button
+																type="button"
+																class="act"
+																disabled={saving}
+																aria-expanded={card?.kind === 'setup' && isRow(card, d)}
+																title="Set up this phone: QR code and addresses"
+																aria-label={`Set up ${d.name}`}
+																on:click={() => openCard('setup', d)}
+																><span class="material-icons">qr_code_2</span></button
+															>
+														{/if}
+														<button
+															type="button"
+															class="act dev-edit"
+															disabled={saving}
+															aria-expanded={card?.kind === 'edit' && isRow(card, d)}
+															title="Edit name and identifier"
+															aria-label={`Edit ${d.name}`}
+															on:click={() => openCard('edit', d)}
+															><span class="material-icons">edit</span></button
+														>
+													{/if}
+													{#if data.isAdmin}
 														<button
 															type="button"
 															class="act"
-															disabled={saving}
-															aria-expanded={card?.kind === 'setup' && isRow(card, d)}
-															title="Set up this phone: QR code and addresses"
-															aria-label={`Set up ${d.name}`}
-															on:click={() => openCard('setup', d)}
-															><span class="material-icons">qr_code_2</span></button
+															title="Import tracks into this device"
+															aria-label={`Import tracks into ${d.name}`}
+															on:click={() => importInto(d)}
+															><span class="material-icons">upload_file</span></button
 														>
-													{/if}
-													<button
-														type="button"
-														class="act dev-edit"
-														disabled={saving}
-														aria-expanded={card?.kind === 'edit' && isRow(card, d)}
-														title="Edit name and identifier"
-														aria-label={`Edit ${d.name}`}
-														on:click={() => openCard('edit', d)}
-														><span class="material-icons">edit</span></button
-													>
-												{/if}
-												{#if data.isAdmin}
-													<button
-														type="button"
-														class="act"
-														title="Import tracks into this device"
-														aria-label={`Import tracks into ${d.name}`}
-														on:click={() => importInto(d)}
-														><span class="material-icons">upload_file</span></button
-													>
-													{#if d.dismissable}
+														{#if d.dismissable}
+															<button
+																type="button"
+																class="act dev-dismiss"
+																disabled={busy}
+																title="Dismiss: remove this pending phone; it never stored a fix"
+																aria-label={`Dismiss ${d.name}`}
+																on:click={() => dismiss(d)}
+																><span class="material-icons">phonelink_erase</span></button
+															>
+														{/if}
 														<button
 															type="button"
-															class="act dev-dismiss"
+															class="act dev-delete"
 															disabled={busy}
-															title="Dismiss: remove this pending phone; it never stored a fix"
-															aria-label={`Dismiss ${d.name}`}
-															on:click={() => dismiss(d)}
-															><span class="material-icons">phonelink_erase</span></button
+															title="Delete this device and all its positions"
+															aria-label={`Delete ${d.name}`}
+															on:click={() => removeDevice(d)}
+															><span class="material-icons">delete</span></button
 														>
 													{/if}
-													<button
-														type="button"
-														class="act dev-delete"
-														disabled={busy}
-														title="Delete this device and all its positions"
-														aria-label={`Delete ${d.name}`}
-														on:click={() => removeDevice(d)}
-														><span class="material-icons">delete</span></button
-													>
-												{/if}
+												</div>
 											</div>
 										</div>
-									</div>
-								</td>
-								<td class="cov-cell" data-l="History">
-									<div class="seg" role="group" aria-label="History">
-										<button
-											type="button"
-											class="seg-btn"
-											class:active={d.coverage === 'all'}
-											disabled={busy || !data.isAdmin}
-											title="Load the whole history"
-											on:click={() => shouldSetCoverage(d.coverage, 'all') && setCoverage(d, 'all')}
-											>Everything</button
-										><button
-											type="button"
-											class="seg-btn"
-											class:active={d.coverage === 'window'}
-											disabled={busy || !data.isAdmin}
-											title={windowChoice(d.coverage, d.coverageDays, data.windowDays).title}
-											on:click={() =>
-												shouldSetCoverage(d.coverage, 'window') && setCoverage(d, 'window')}
-											>{windowChoice(d.coverage, d.coverageDays, data.windowDays).label}</button
-										><button
-											type="button"
-											class="seg-btn off"
-											class:active={d.coverage === 'disabled'}
-											disabled={busy || !data.isAdmin}
-											title="Stop loading this device"
-											on:click={() =>
-												shouldSetCoverage(d.coverage, 'disabled') && setCoverage(d, 'disabled')}
-											>Off</button
-										>
-									</div>
-								</td>
-								<td class="bf-cell" data-l="Progress">
-									<BackfillBar {...p ?? { hasData: false }} counts={pts} />
-								</td>
-								<td class="pol-cell" data-l="Statistics">
-									{#if pendingOptOut[gateKey(d, 'h3')]}
-										<button class="undo-optout" on:click={() => cancelOptOut(d, 'h3')}>
-											Off in {pendingOptOut[gateKey(d, 'h3')].secs}s · Undo
-										</button>
-									{:else}
-										<label
-											class="toggle sm"
-											class:behind={(p?.h3 ?? 'off') === 'behind'}
-											class:fresh={(p?.h3 ?? 'off') === 'fresh'}
-											class:dis={!data.optInAllowed.h3 && !data.isAdmin}
-											title={!data.optInAllowed.h3 && !data.isAdmin
-												? 'Admin-locked — ask an admin to change it'
-												: `Statistics: ${{ fresh: 'on, up to date', behind: 'on, catching up', off: 'off' }[p?.h3 ?? 'off'] ?? p?.h3}`}
-										>
-											<input
-												type="checkbox"
-												checked={d.h3}
-												disabled={busy || (!data.optInAllowed.h3 && !data.isAdmin)}
-												on:change={() => toggleGate(d, 'h3', d.h3)}
-											/>
-											<span class="track"></span><span class="thumb"></span>
-										</label>
-									{/if}
-								</td>
-							</tr>
-							{#if card && isRow(card, d)}
-								<CardRow colspan={4}>
-									<PhoneCard
-										{card}
-										origin={window.location.origin}
-										{qrParams}
-										onchange={(from, to) => {
-											if (card === from) card = to;
-										}}
-										onsaved={() => invalidateAll()}
-										onbusy={(b) => (saving = b)}
-										onqrsaved={(p) => (qrParams = p)}
-									/>
-								</CardRow>
-							{/if}
+									</td>
+									<td class="cov-cell" data-l="History">
+										<div class="seg" role="group" aria-label="History">
+											<button
+												type="button"
+												class="seg-btn"
+												class:active={d.coverage === 'all'}
+												disabled={busy || !data.isAdmin}
+												title="Load the whole history"
+												on:click={() =>
+													shouldSetCoverage(d.coverage, 'all') && setCoverage(d, 'all')}
+												>Everything</button
+											><button
+												type="button"
+												class="seg-btn"
+												class:active={d.coverage === 'window'}
+												disabled={busy || !data.isAdmin}
+												title={windowChoice(d.coverage, d.coverageDays, data.windowDays).title}
+												on:click={() =>
+													shouldSetCoverage(d.coverage, 'window') && setCoverage(d, 'window')}
+												>{windowChoice(d.coverage, d.coverageDays, data.windowDays).label}</button
+											><button
+												type="button"
+												class="seg-btn off"
+												class:active={d.coverage === 'disabled'}
+												disabled={busy || !data.isAdmin}
+												title="Stop loading this device"
+												on:click={() =>
+													shouldSetCoverage(d.coverage, 'disabled') && setCoverage(d, 'disabled')}
+												>Off</button
+											>
+										</div>
+									</td>
+									<td class="bf-cell" data-l="Progress">
+										<BackfillBar {...p ?? { hasData: false }} counts={pts} />
+									</td>
+									<td class="pol-cell" data-l="Statistics">
+										{#if pendingOptOut[gateKey(d, 'h3')]}
+											<button class="undo-optout" on:click={() => cancelOptOut(d, 'h3')}>
+												Off in {pendingOptOut[gateKey(d, 'h3')].secs}s · Undo
+											</button>
+										{:else}
+											<label
+												class="toggle sm"
+												class:behind={(p?.h3 ?? 'off') === 'behind'}
+												class:fresh={(p?.h3 ?? 'off') === 'fresh'}
+												class:dis={!data.optInAllowed.h3 && !data.isAdmin}
+												title={!data.optInAllowed.h3 && !data.isAdmin
+													? 'Admin-locked — ask an admin to change it'
+													: `Statistics: ${{ fresh: 'on, up to date', behind: 'on, catching up', off: 'off' }[p?.h3 ?? 'off'] ?? p?.h3}`}
+											>
+												<input
+													type="checkbox"
+													checked={d.h3}
+													disabled={busy || (!data.optInAllowed.h3 && !data.isAdmin)}
+													on:change={() => toggleGate(d, 'h3', d.h3)}
+												/>
+												<span class="track"></span><span class="thumb"></span>
+											</label>
+										{/if}
+									</td>
+								</tr>
+								{#if card && isRow(card, d)}
+									<CardRow colspan={4}>
+										<PhoneCard
+											{card}
+											origin={window.location.origin}
+											{qrParams}
+											onchange={(from, to) => {
+												if (card === from) card = to;
+											}}
+											onsaved={() => invalidateAll()}
+											onbusy={(b) => (saving = b)}
+											onqrsaved={(p) => (qrParams = p)}
+										/>
+									</CardRow>
+								{/if}
+							{/each}
 						{/each}
-					{/each}
-					{#if data.devices.length > 0 && shown.length === 0}
-						<tr
-							><td colspan={4} style="color:var(--km-text-muted)"
-								>No device matches “{query.trim()}”.</td
-							></tr
-						>
-					{/if}
-					{#if data.devices.length === 0}
-						<tr
-							><td colspan={4} style="color:var(--km-text-muted)"
-								>No devices yet.
-								{#if data.isAdmin}
-									<a href="/settings/connections?guide=1">Connect Traccar</a>, run Sync under
-									<a href="/settings/connections">Connections</a>, or
-									<a href="/settings/connections?guide=phone">add a phone</a>.
-								{:else}
-									An administrator has to connect Traccar or add a phone.
-								{/if}</td
-							></tr
-						>
-					{/if}
-				</tbody>
-			</table>
+						{#if data.devices.length > 0 && shown.length === 0}
+							<tr
+								><td colspan={4} style="color:var(--km-text-muted)"
+									>No device matches “{query.trim()}”.</td
+								></tr
+							>
+						{/if}
+						{#if data.devices.length === 0}
+							<tr
+								><td colspan={4} style="color:var(--km-text-muted)"
+									>No devices yet.
+									{#if data.isAdmin}
+										<a href="/settings/connections?guide=1">Connect Traccar</a>, run Sync under
+										<a href="/settings/connections">Connections</a>, or
+										<a href="/settings/connections?guide=phone">add a phone</a>.
+									{:else}
+										An administrator has to connect Traccar or add a phone.
+									{/if}</td
+								></tr
+							>
+						{/if}
+					</tbody>
+				</table>
+			</div>
 		</div>
 		<div class="legend">
 			<span class="legend-item"
@@ -902,33 +893,23 @@
 	.import-open {
 		margin-bottom: 1rem;
 	}
-	/* The map's device search, in this page's colours. */
-	.dev-search {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		margin-bottom: 0.75rem;
-		padding: 0 0.625rem;
+	/* One frame: the map's search row, the line that acts on several, the table. */
+	.dev-frame {
 		border: 1px solid var(--km-border);
-		border-radius: 0.25rem;
-		background: var(--km-surface-sunk);
+		border-radius: var(--km-r-sm);
+		overflow: hidden;
 	}
-	.dev-search:focus-within {
-		border-color: var(--km-accent);
+	.dev-frame .dtable {
+		border: 0;
+		border-radius: 0;
 	}
-	.dev-search .material-icons {
-		font-size: 18px;
-		color: var(--km-text-muted);
+	/* high enough for a finger; its 12 px side padding is the rows' as well */
+	.dev-frame :global(.search-row) {
+		height: 44px;
+		gap: 12px;
 	}
-	.dev-search input {
-		flex: 1;
-		min-width: 0;
-		padding: 0.5rem 0;
-		border: none;
-		outline: none;
-		background: transparent;
-		font-size: 0.875rem;
-		color: var(--km-text-strong);
+	.dev-frame :global(.search-row input[type='search']) {
+		align-self: stretch;
 	}
 	/* What applies to every device shown: one line between the search and the table. */
 	.bulk {
@@ -936,7 +917,9 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.5rem 1.25rem;
-		margin-bottom: 0.75rem;
+		padding: 0.625rem 12px;
+		background: var(--km-surface-sunk);
+		border-bottom: 1px solid var(--km-line-faint);
 		font-size: 0.8125rem;
 		color: var(--km-text-muted);
 	}
@@ -975,40 +958,70 @@
 		border-color: var(--km-danger);
 		background: var(--km-danger-wash);
 	}
-	/* A tick: the label is the target, the box sits in its middle. */
-	.tick {
-		display: inline-flex;
+	/* A tick: the label around the box is the target and takes no room of its own. */
+	.tick,
+	.dev-frame :global(.search-tick) {
+		display: flex;
 		flex: none;
-		align-items: center;
-		justify-content: center;
-		width: 30px;
-		height: 30px;
-		vertical-align: middle;
+		margin: -5px;
+		padding: 5px;
 		cursor: pointer;
-	}
-	.tick input {
-		width: 16px;
-		height: 16px;
-		margin: 0;
-		accent-color: var(--km-cta);
-		cursor: pointer;
-	}
-	th .tick {
-		height: 18px;
-		margin: -2px 4px 0 -8px;
 	}
 	.dev-row {
 		display: flex;
 		align-items: center;
-		gap: 0.25rem;
-		margin-left: -8px;
+		gap: 12px;
 	}
 	.dev-row .dev-cell {
 		flex: 1;
 		min-width: 0;
 	}
-	/* The Progress head's legend, on the halves of the rows' line (BackfillBar). */
-	.gate-th .gdef.halves {
+	@media (min-width: 1024px) {
+		.dev-frame .dtable :is(th, td) {
+			padding-inline: 12px;
+		}
+		.dev-frame .dtable thead th.ticked {
+			padding-left: calc(12px + 20px + 12px);
+		}
+	}
+	/* The heads: one style, names on one line and small lines on one line. */
+	.dtable thead th {
+		padding-block: 10px;
+		vertical-align: top;
+		white-space: nowrap;
+	}
+	/* "Device" starts where the names do: past the cell's padding, a tick and its gap */
+	.dtable thead th.ticked {
+		padding-left: calc(12px + 20px + 12px);
+	}
+	.dtable thead .gname {
+		display: block;
+		font-size: 11px;
+		line-height: 14px;
+		color: var(--km-text-strong);
+	}
+	.dtable thead .gdef {
+		display: block;
+		margin-top: 2px;
+		font-size: 9.5px;
+		font-weight: 400;
+		line-height: 13px;
+		text-transform: none;
+		letter-spacing: 0;
+	}
+	.gtitle {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		height: 14px;
+	}
+	/* 24 px to click, without making the name's line taller or its column wider */
+	.dtable thead .lockbtn {
+		margin: -5px;
+		padding: 0;
+	}
+	/* the Progress legend, on the halves of the rows' line (BackfillBar) */
+	.dtable thead .gdef.halves {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		column-gap: 12px;
@@ -1024,6 +1037,10 @@
 	.halves .pruned {
 		color: var(--km-ok-dot);
 	}
+	/* the small switch is scaled down: from its left, so it starts where its head does */
+	.pol-cell :global(.toggle.sm) {
+		transform-origin: left center;
+	}
 	/* The row a link asked for (?device=). */
 	.dtable tbody tr.asked {
 		background: var(--km-surface-raised);
@@ -1038,7 +1055,8 @@
 	}
 	.dev-who {
 		flex: 1;
-		min-width: 8rem;
+		/* fits a 15 digit identifier */
+		min-width: 7rem;
 		overflow-wrap: anywhere;
 	}
 	.dev-meta {
@@ -1172,9 +1190,6 @@
 		font-size: 11.5px;
 		color: var(--km-danger);
 	}
-	.dev-search input::placeholder {
-		color: var(--km-text-muted);
-	}
 	/* Coverage: a 3-state segmented control (All / Window / Off) — one click each,
 	   no native <select> popup (which rendered white-on-white). */
 	:global(.settings-shell) .seg {
@@ -1270,19 +1285,17 @@
 			min-width: 44px;
 			padding: 0 0.8rem;
 		}
-		.tick,
-		th .tick {
-			width: 44px;
-			height: 44px;
-			margin: 0;
+		.dev-frame :global(.search-row) {
+			height: 48px;
 		}
-		/* beside the name, which the tick's middle is level with */
+		.tick,
+		.dev-frame :global(.search-tick) {
+			margin: -12px;
+			padding: 12px;
+		}
+		/* the box beside the name */
 		.dev-row {
 			align-items: flex-start;
-			margin-left: -14px;
-		}
-		.dev-row .tick {
-			margin-top: -5px;
 		}
 		.dev-cell {
 			flex-direction: column;
@@ -1314,33 +1327,30 @@
 			display: flex;
 			background: var(--km-surface-sunk);
 		}
-		.dtable thead th:not(:first-child, :last-child),
+		.dtable thead th:not(:last-child),
 		.dtable thead .gdef {
 			display: none;
 		}
-		/* The two heads left, the tick's and the lock's, share the row, so its line runs across. */
+		/* The one head left spans the row, so its line runs across. */
 		.dtable thead th {
 			flex: 1;
 			display: flex;
-			align-items: center;
-			gap: 0.4rem;
-		}
-		.dtable thead th:first-child {
-			padding-block: 0;
-			gap: 0;
-		}
-		.dtable thead th:last-child {
 			justify-content: flex-end;
+			align-items: center;
+			padding-block: 9px;
+		}
+		.gtitle {
+			height: auto;
 		}
 		.dtable thead .lockbtn {
-			margin-top: 0;
+			margin: 0;
 		}
 		.dtable tbody tr {
 			display: grid;
 			grid-template-columns: minmax(0, 1fr) auto;
 			grid-template-areas: 'dev dev' 'cov cov' 'bf pol';
 			gap: 0.6rem 1rem;
-			padding: 0.75rem 0.875rem;
+			padding: 0.75rem;
 			border-bottom: 1px solid var(--km-divider-soft);
 		}
 		.dtable tbody tr:last-child {

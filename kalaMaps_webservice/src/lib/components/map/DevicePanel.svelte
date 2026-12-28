@@ -36,6 +36,7 @@
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import { searchDevices } from '$lib/utils/deviceSearch';
+	import DeviceSearchRow from '$lib/components/DeviceSearchRow.svelte';
 	import TrackRange from '$lib/components/stats/TrackRange.svelte';
 	import FoldLine from '$lib/components/stats/FoldLine.svelte';
 	import { deviceCss } from '$lib/utils/deviceColor';
@@ -259,27 +260,13 @@
 		<div
 			class="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-transparent via-[color:var(--km-divider)] to-transparent"
 		></div>
-		<div
-			class="device-controls search-row bg-[color:var(--km-surface-sunk)] border-b border-[color:var(--km-line-faint)]"
-		>
-			<input
-				type="checkbox"
-				class="form-checkbox h-5 w-5 shrink-0 rounded"
-				checked={allShown}
-				indeterminate={someShown && !allShown}
-				disabled={tickable.length === 0}
-				title={allShown ? 'Untick the devices shown' : 'Tick the devices shown'}
-				aria-label="Tick or untick all devices shown"
-				on:change={toggleShown}
-			/>
-			<input
-				type="search"
-				placeholder="Search devices"
-				bind:value={query}
-				aria-label="Search devices"
-			/>
-			<span class="material-icons">search</span>
-		</div>
+		<DeviceSearchRow
+			bind:query
+			checked={allShown}
+			indeterminate={someShown && !allShown}
+			disabled={tickable.length === 0}
+			ontoggle={toggleShown}
+		/>
 	</div>
 	<div
 		bind:this={listEl}
@@ -488,27 +475,6 @@
 		font-size: 12px;
 		color: var(--km-text-faint);
 	}
-	.search-row {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 0 12px;
-		height: 37px;
-	}
-	.search-row > .material-icons {
-		font-size: 18px;
-		color: var(--km-text-faint);
-	}
-	.search-row input[type='search'] {
-		flex: 1 1 auto;
-		min-width: 0;
-		padding: 4px 6px;
-		background: transparent;
-		border: none;
-		color: var(--km-text-strong);
-		font-size: 13px;
-		outline: none;
-	}
 	.color-dot {
 		display: inline-block;
 		width: 10px;
@@ -705,11 +671,5 @@
 
 	.device-item.selected .device-meta {
 		color: var(--km-text-cool); /* neutral-300 */
-	}
-
-	.device-controls {
-		position: relative;
-		background-color: var(--km-surface-sunk);
-		border-bottom: 1px solid var(--km-line-faint);
 	}
 </style>
