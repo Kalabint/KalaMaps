@@ -24,26 +24,25 @@ const est = (n: number): PointCount => ({ n, kind: 'estimate' });
 const exact = (n: number): PointCount => ({ n, kind: 'exact' });
 
 describe('pointsLabel', () => {
-	it('marks an estimate, an exact count and the bound', () => {
-		expect(pointsLabel({ raw: est(21_000), kept: est(900) })!.text).toBe('≈ 21 k points');
-		expect(pointsLabel({ raw: exact(42), kept: exact(7) })!.text).toBe('42 points');
-		expect(
-			pointsLabel({ raw: { n: 200_000, kind: 'atLeast' }, kept: exact(0) })!.text
-		).toBe('≥ 200 k points');
-		expect(pointsLabel({ raw: exact(1), kept: exact(1) })!.text).toBe('1 point');
+	it('gives both counts bare, and marks estimate and bound in the tooltip', () => {
+		const label = pointsLabel({ raw: { n: 200_000, kind: 'atLeast' }, kept: est(2_800_000) })!;
+		expect(label.raw).toBe('200 k');
+		expect(label.kept).toBe('2.8 M');
+		expect(label.title).toBe('Input cache: ≥ 200 k\nThinned positions: ≈ 2.8 M');
 	});
 
-	it('gives both counts in the tooltip, and the window of a windowed device', () => {
-		const points = { raw: est(21_000), kept: exact(7) };
-		expect(pointsLabel(points)!.title).toBe(
-			'Raw positions in the input cache: ≈ 21 k\nPositions kept after pruning: 7'
+	it('names the window of a windowed device', () => {
+		expect(pointsLabel({ raw: est(21_000), kept: exact(7) }, 'Last 30 days')!.title).toContain(
+			'Input cache: ≈ 21 k (covers only last 30 days)'
 		);
-		expect(pointsLabel(points, 'Last 30 days')!.title).toContain('(covers only last 30 days)');
 	});
 
-	it('shows the kept count once the cache is empty, and nothing without any', () => {
-		expect(pointsLabel({ raw: exact(0), kept: est(1200) })!.text).toBe('≈ 1.2 k points');
-		expect(pointsLabel({ raw: exact(0), kept: exact(0) })).toBeNull();
+	it('keeps a count of 0, and is null only while unknown', () => {
+		expect(pointsLabel({ raw: exact(0), kept: est(1200) })).toMatchObject({
+			raw: '0',
+			kept: '1.2 k'
+		});
+		expect(pointsLabel({ raw: exact(0), kept: exact(0) })).toMatchObject({ raw: '0', kept: '0' });
 		expect(pointsLabel(undefined)).toBeNull();
 	});
 });

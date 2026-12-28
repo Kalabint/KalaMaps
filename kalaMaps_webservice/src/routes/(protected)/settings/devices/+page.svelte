@@ -48,8 +48,6 @@
 	let progress: Record<string, DeviceProgress> = {};
 	// Fresh volume: worker tables not created yet (pruner/fuposta still bootstrapping).
 	let bootstrapping = false;
-	// False until the first answer: the points line keeps its space until then.
-	let progressLoaded = false;
 	const POLL_MS = 5000;
 	const pkey = (serverId: string, deviceId: number) => `${serverId}:${deviceId}`;
 
@@ -61,7 +59,6 @@
 			const next: Record<string, DeviceProgress> = {};
 			for (const d of r.devices as DeviceProgress[]) next[pkey(d.serverId, d.deviceId)] = d;
 			progress = next;
-			progressLoaded = true;
 		} catch {
 			// transient — keep last good values
 		}
@@ -579,7 +576,15 @@
 							><span class="gname">History</span><span class="gdef">what is loaded</span></th
 						>
 						<th class="gate-th"
-							><span class="gname">Progress</span><span class="gdef">loaded / pruned</span></th
+							><span class="gname">Progress</span><span class="gdef halves"
+								><span
+									><span class="material-icons loaded" aria-hidden="true">download</span
+									>loaded</span
+								><span
+									><span class="material-icons pruned" aria-hidden="true">content_cut</span
+									>pruned</span
+								></span
+							></th
 						>
 						<th class="gate-th">
 							<span class="gname">Statistics</span><span class="gdef"
@@ -758,14 +763,7 @@
 									</div>
 								</td>
 								<td class="bf-cell" data-l="Progress">
-									<div class="bf-stack" class:lined={pts || !progressLoaded}>
-										<BackfillBar {...p ?? { hasData: false }} />
-										{#if pts || !progressLoaded}
-											<div class="pt-count">
-												{#if pts}<span title={pts.title}>{pts.text}</span>{/if}
-											</div>
-										{/if}
-									</div>
+									<BackfillBar {...p ?? { hasData: false }} counts={pts} />
 								</td>
 								<td class="pol-cell" data-l="Statistics">
 									{#if pendingOptOut[gateKey(d, 'h3')]}
@@ -1009,6 +1007,23 @@
 		flex: 1;
 		min-width: 0;
 	}
+	/* The Progress head's legend, on the halves of the rows' line (BackfillBar). */
+	.gate-th .gdef.halves {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		column-gap: 12px;
+	}
+	.halves .material-icons {
+		margin-right: 3px;
+		font-size: 13px;
+		vertical-align: -2px;
+	}
+	.halves .loaded {
+		color: var(--km-blue-dim);
+	}
+	.halves .pruned {
+		color: var(--km-ok-dot);
+	}
 	/* The row a link asked for (?device=). */
 	.dtable tbody tr.asked {
 		background: var(--km-surface-raised);
@@ -1042,20 +1057,6 @@
 	}
 	.dev-acts {
 		display: flex;
-	}
-	/* Stored positions, under the progress bar. The negative margins give back the line's
-	   height, so bar and line sit centred in a row as tall as one without it. */
-	.bf-stack.lined {
-		margin: -5px 0;
-	}
-	.pt-count {
-		height: 12px;
-		margin-top: -2px;
-		font-size: 11px;
-		line-height: 12px;
-		white-space: nowrap;
-		color: var(--km-text-muted);
-		font-variant-numeric: tabular-nums;
 	}
 	.act {
 		display: inline-flex;
@@ -1368,10 +1369,6 @@
 		}
 		.bf-cell {
 			grid-area: bf;
-		}
-		/* under its small "Progress" label the pair takes its own height */
-		.bf-stack.lined {
-			margin: 0;
 		}
 		.pol-cell {
 			grid-area: pol;
