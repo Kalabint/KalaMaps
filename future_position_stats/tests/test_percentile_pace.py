@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import flow_field as F  # noqa: E402
 import path_integrator as P  # noqa: E402
+from h3_utils import child_range  # noqa: E402
 from test_flow_field_tiles import BERN, db  # noqa: E402,F401
 
 LAD = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0]
@@ -255,7 +256,7 @@ def test_default_pace_is_the_module_constant():
 def test_ladder_from_db_is_nine_non_decreasing_values(db):  # noqa: F811
     cur = db.cursor()
     cur.execute("SELECT 1 FROM km_h3_agg LIMIT 1")
-    lo, hi = F._child_range(BERN)
+    lo, hi = child_range(BERN, F.CELL_RES)
     cur.execute(
         "SELECT h3_index, direction_bin, hour_of_day, n FROM km_h3_agg "
         "WHERE h3_index BETWEEN %s AND %s ORDER BY n DESC LIMIT 1",

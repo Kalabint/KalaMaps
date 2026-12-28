@@ -12,6 +12,9 @@ export const TRIP_GAP_S = 15 * 60;
  * belong together, however far apart (a tunnel). Wild fixes are the despiker's
  * to remove: a bound on the speed over the chord also cuts a tracker that holds
  * its position in a tunnel and jumps at the far end.
+ *
+ * The statistics keep the passes through such holes by the same rule, in SQL:
+ * km_h3_jumps_set (future_position_stats/ingestor.sql). Change both.
  */
 export const droveOn = (seconds: number) => seconds <= TRIP_GAP_S;
 

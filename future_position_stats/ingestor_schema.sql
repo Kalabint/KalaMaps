@@ -161,3 +161,19 @@ CREATE TABLE IF NOT EXISTS system_cursors (
     last_fixtime    TIMESTAMP,                        -- the cursor's time half, see ingestor.sql
     PRIMARY KEY (worker_name, server_id, device_id)
 );
+
+-- The stretches of a kilometre and more that a car drove on without positions (a tunnel): one
+-- row per pass, entry and exit as res-12 cells, the time and the distance between them. The
+-- cells book nothing for such a stretch; speed_lookup.py reads its time here. Written and
+-- removed per device by km_h3_jumps_set (ingestor.sql).
+CREATE TABLE IF NOT EXISTS km_h3_jumps (
+    server_id text             NOT NULL,
+    device_id bigint           NOT NULL,
+    t         timestamp        NOT NULL,  -- the entry fix
+    cell      bigint           NOT NULL,  -- the exit fix
+    from_cell bigint           NOT NULL,
+    seconds   double precision NOT NULL,
+    metres    double precision NOT NULL,
+    PRIMARY KEY (server_id, device_id, t)
+);
+CREATE INDEX IF NOT EXISTS km_h3_jumps_cell ON km_h3_jumps (cell);

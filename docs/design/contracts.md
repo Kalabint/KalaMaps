@@ -232,7 +232,7 @@ Job kinds (as built: `src/lib/server/jobs.ts:KNOWN_KINDS`):
 | `pruner.run`            | `{}`: incremental passes until nothing is behind                                                                                                             | pruner   |
 | `pruner.backfill`       | `{"from_fixtime"?: ts, "device_ids"?: [..]}`: prunes the range from `km_positions` (as loaded), newest first, devices in parallel; absent `from_fixtime` = from the oldest row; each device only up to the incremental path's ceiling (checked for jumps), one with nothing checked is left alone | pruner   |
 | `pruner.rebuild`        | `{"from_fixtime"?: ts, "device_ids"?: [..]}`: wipe `km_pruned` + cursor (always total per device), re-prune from `from_fixtime` (absent = full history); the device re-enable path and the mixed-era rebuild after a tier change | pruner   |
-| `fuposta.rebuild`       | `{}`: wipe ALL derived h3 state (agg tables, `km_device_hour_cells` + h3 cursors, one tx); the ingestor's live loop then re-ingests from `km_pruned`. Manual only: a device leaving the h3 set and a change of the rules (`RULES_VERSION`) are merged in cell by cell instead (`km_h3_remake` through the cell queue `km_h3_todo`), the statistics serving meanwhile. Writes `succeeded` as its terminal | fuposta  |
+| `fuposta.rebuild`       | `{}`: wipe ALL derived h3 state (agg tables, `km_device_hour_cells`, `km_h3_jumps` + h3 cursors, one tx); the ingestor's live loop then re-ingests from `km_pruned`. Manual only: a device leaving the h3 set and a change of the rules (`RULES_VERSION`) are merged in cell by cell instead (`km_h3_remake` through the cell queue `km_h3_todo`), the statistics serving meanwhile. Writes `succeeded` as its terminal | fuposta  |
 
 Internal kinds, not in `KNOWN_KINDS` and not creatable from the API: `pruner.reprune` (queued by the loader; completes at once, `verify_archive` does the repair; with `import` in its params it re-prunes the span itself, see [track import](track-import.md)).
 
@@ -656,6 +656,22 @@ ticks do NOT create `km_jobs` rows (a row per tick is noise); tick stats land
 in the heartbeat `detail`. Data freshness = loader tick + decision horizon
 (300 s) + pruner tick, a faster tick cannot beat the horizon, which is why
 there is no "realtime" knob.
+
+---
+
+### km_h3_jumps: the passes through tunnels
+
+| column                   | type         | holds                                      |
+| ------------------------ | ------------ | ------------------------------------------ |
+| `server_id`, `device_id` | text, bigint | the device; part of the key                |
+| `t`                      | timestamp    | the entry fix (naive UTC); part of the key |
+| `cell`                   | bigint       | res-12 cell of the exit fix; the one index |
+| `from_cell`              | bigint       | res-12 cell of the entry fix               |
+| `seconds`, `metres`      | float8       | from entry to exit                         |
+
+Writer: fuposta, `km_h3_jumps_set` alone, with each ingest chunk, a recomputed
+hour and a rules merge; `km_h3_drop` and `fuposta.rebuild` remove the rows.
+Readers: [Jumps](../dataflow.html#jumps-through-tunnels).
 
 ---
 

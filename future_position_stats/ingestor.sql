@@ -168,6 +168,62 @@ SELECT sid, did, fixtime, geom, v, n_v, dt, chord, ST_MakeLine(geom,n_geom),
 FROM s2
 $fn$;
 
+-- km_h3_jumps_set(server, device, from, to): the device's rows of km_h3_jumps with their entry
+-- in [from, to), 15 min wider on both sides (a pass takes that long at most), made again from
+-- the archive as it is now, up to the cursor. A pass is a 'gap' of a kilometre and more that the
+-- car drove on: 15 min at most from entry to exit, the rule of droveOn in the webservice's
+-- src/lib/shared/trips.ts (the other place that has it; change both), and positions at most
+-- 30 s apart before the entry, as a tracker that only reports now and then jumps everywhere.
+-- Many trackers hold their last position in a tunnel and jump at the far end, faster than a car
+-- drives: the pass then starts at the first fix at the held position.
+CREATE OR REPLACE FUNCTION km_h3_jumps_set(p_server text, p_device bigint,
+    p_from timestamp, p_to timestamp)
+RETURNS void LANGUAGE plpgsql AS $js$
+DECLARE v_from timestamp := p_from - interval '15 minutes';
+        v_to timestamp := p_to + interval '15 minutes';
+        v_ct timestamp; v_ci bigint; v_hi_t timestamp; v_hi_i bigint;
+BEGIN
+  DELETE FROM km_h3_jumps
+   WHERE server_id = p_server AND device_id = p_device AND t >= v_from AND t < v_to;
+  SELECT last_fixtime, last_pos_id INTO v_ct, v_ci FROM system_cursors
+   WHERE worker_name = 'h3' AND server_id = p_server AND device_id = p_device;
+  IF v_ct IS NULL THEN RETURN; END IF;
+  SELECT fixtime, id INTO v_hi_t, v_hi_i FROM km_pruned
+   WHERE server_id = p_server AND deviceid = p_device AND fixtime >= v_to + interval '15 minutes'
+   ORDER BY fixtime, id LIMIT 1;
+  IF v_hi_t IS NULL OR (v_hi_t, v_hi_i) > (v_ct, v_ci) THEN
+    v_hi_t := v_ct; v_hi_i := v_ci;
+  END IF;
+  INSERT INTO km_h3_jumps (server_id, device_id, t, cell, from_cell, seconds, metres)
+  SELECT p_server, p_device, e.fixtime,
+         h3_latlng_to_cell(point(ST_X(g.z), ST_Y(g.z)), 12)::bigint,
+         h3_latlng_to_cell(point(ST_X(e.geom), ST_Y(e.geom)), 12)::bigint,
+         EXTRACT(EPOCH FROM g.zt - e.fixtime), ST_Distance(e.geom::geography, g.z::geography)
+    FROM (SELECT s.oft, s.geom, ST_EndPoint(s.line) AS z, s.oft + make_interval(secs => s.dt) AS zt,
+                 s.chord / s.dt * 3.6 > 250 AS held
+            FROM km_h3_segments(p_server, p_device, v_from, 0, v_hi_t, v_hi_i) s
+           WHERE s.klass = 'gap' AND s.chord >= 1000 AND s.dt <= 900) g
+    LEFT JOIN LATERAL (
+      SELECT m.fixtime FROM km_pruned m
+       WHERE g.held AND m.server_id = p_server AND m.deviceid = p_device
+         AND m.fixtime < g.oft AND m.fixtime >= g.oft - interval '15 minutes'
+         AND ST_Distance(m.geom::geography, g.geom::geography) > 5
+       ORDER BY m.fixtime DESC LIMIT 1) moved ON true
+   CROSS JOIN LATERAL (
+      SELECT h.fixtime, h.geom FROM km_pruned h
+       WHERE h.server_id = p_server AND h.deviceid = p_device AND h.fixtime <= g.oft
+         AND h.fixtime > CASE WHEN g.held
+                              THEN coalesce(moved.fixtime, g.oft - interval '15 minutes')
+                              ELSE g.oft - interval '1 microsecond' END
+       ORDER BY h.fixtime, h.id LIMIT 1) e
+   WHERE e.fixtime >= v_from AND e.fixtime < v_to
+     AND EXTRACT(EPOCH FROM g.zt - e.fixtime) <= 900
+     AND EXISTS (SELECT 1 FROM km_pruned d
+                  WHERE d.server_id = p_server AND d.deviceid = p_device
+                    AND d.fixtime < e.fixtime AND d.fixtime >= e.fixtime - interval '30 seconds')
+  ON CONFLICT DO NOTHING;
+END $js$;
+
 -- km_h3_agg_chunk(server, device, lo, hi): the statistics of those segments, per device,
 -- res-12 cell, week-hour and direction. A move spreads its time over the cells it crosses,
 -- by length (its piece's share of the segment's length), at the speed interpolated to the
@@ -432,6 +488,7 @@ BEGIN
     VALUES ('h3',p_server,p_device,v_hi_i,v_hi_t)
     ON CONFLICT (worker_name,server_id,device_id)
     DO UPDATE SET last_pos_id=EXCLUDED.last_pos_id, last_fixtime=EXCLUDED.last_fixtime;
+  PERFORM km_h3_jumps_set(p_server, p_device, coalesce(v_lo_t, '-infinity'), v_hi_t);
   RETURN QUERY SELECT v_cnt, v_hi_i, v_n;
 END $ing$;
 
@@ -778,6 +835,7 @@ BEGIN
      WHERE server_id = p_server AND deviceid = p_device
        AND day + make_interval(hours => hod) = ANY(v_hours);
     PERFORM km_device_hours_set(p_server, p_device, x, x + interval '1 hour') FROM unnest(v_hours) x;
+    PERFORM km_h3_jumps_set(p_server, p_device, x, x + interval '1 hour') FROM unnest(v_hours) x;
     WITH src AS (
       SELECT DISTINCT k::bigint cell9,
              CASE WHEN p_all_hours THEN -1::smallint ELSE h::smallint END hod
@@ -957,6 +1015,8 @@ RETURNS bigint LANGUAGE plpgsql AS $dr$
 DECLARE v_cnt bigint; v_w bigint;
 BEGIN
   DELETE FROM system_cursors WHERE worker_name = 'h3' AND server_id = p_server AND device_id = p_device;
+  -- its passes are rows of its own: nothing to remake
+  DELETE FROM km_h3_jumps WHERE server_id = p_server AND device_id = p_device;
   WITH ins AS (
     INSERT INTO km_h3_todo (cell9, hod, w)
     SELECT DISTINCT k::bigint, -1::smallint, km_h3_cell_weight(k::bigint, -1)
@@ -1014,6 +1074,7 @@ DECLARE v_cnt bigint; v_w bigint; v_seed bigint;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('h3:'||p_server||':'||p_device::text, 0));
   PERFORM km_device_hours_set(p_server, p_device, '-infinity'::timestamp, 'infinity'::timestamp);
+  PERFORM km_h3_jumps_set(p_server, p_device, '-infinity'::timestamp, 'infinity'::timestamp);
   v_seed := coalesce((SELECT seed FROM km_h3_todo_episode WHERE id = 1), 0);
   WITH ins AS (
     INSERT INTO km_h3_todo (cell9, hod, w, ord)
