@@ -468,16 +468,6 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 `GET /api/places/stays?device=serverId:deviceId&period=30d|1y|all` (session or key, default `1y`) answers `{stays: [[lon, lat, arrived, left, insideS, drive], …]}`: one device's stays between its drives that touch the period. A stay under 5 minutes is left out. Times are epoch ms, `null` where no drive on record says; `insideS` is the part inside the period, `drive` the start of the drive that ended there. Drives of up to 31 days before the period are read, so that a stay over its start has an arrival. The places page asks once per device and finds the places in the browser ([design](design/places.md)).
 
-### Messages
-
-Session only (an access key is refused). [Design](design/messages.md).
-
-- `GET /api/messages/rules`: `{rules, targets}`: the caller's own rules (with `lastSentAt`, `problem`, `active`, `learning`) and the targets as `{id, name}`.
-- `POST /api/messages/rules` `{serverId, deviceId, kind: arrives|leaves|silent|battery, targetId, placeId?, hours? (1-168, default 6), percent? (5-95, default 20), tz}`: `{id}`, 201. The device must be granted, the place the caller's own. The same device, kind and place again switches that rule on with the values given.
-- `PATCH /api/messages/rules/[id]` `{enabled?, withPlace?, withLink?, withCoords?, targetId?, hours?, percent?}` and `DELETE`: 204, 404 for another user's.
-- `GET|POST /api/messages/targets`, `PUT|DELETE /api/messages/targets/[id]`: admin. `{name, kind, url, token?, clearToken?}`; a blank token keeps the stored one unless the address changes host. Deleting a target deletes its rules.
-- `POST /api/messages/targets/[id]/test`: admin; sends a message marked `test`, answers `{ok, status, text}` with the first 500 characters the target sent back.
-
 ### Track import
 
 Admin only. The webservice stores files; the loader parses them and writes `km_positions` ([Track import](design/track-import.md)).
@@ -582,7 +572,6 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 | `km_connections` | Traccar data sources and/or OIDC IdPs; the loader reads enabled data-source rows for creds |
 | `km_devices` | Device registry (server-manager synced); `h3_enabled` opts a device into H3 ingestion. `coverage_window` is the per-device coverage **demand** (NULL = full history, interval = rolling window): the loader reconciles actual raw depth toward it, it is not a passive cap |
 | `km_user_places` | Places a user has named, deleted with the user ([Places](#places)) |
-| `km_msg_targets`, `km_msg_rules`, `km_msg_devices`, `km_msg_events` | Message targets, rules, per-device cursor and what was sent ([contract](design/contracts.md#message-tables)) |
 | `km_tiers` | The LOD ladder (log2_m, distance_m, time_min, min_zoom): read by pruner and MVT/trip-replay zoom resolution |
 | `km_settings` | Runtime overrides (`fuposta.h3_mode`, `loader.*`, `pruner.*`); defaults live in consumer code |
 | `km_jobs` | Job queue (`pruner.rebuild`, `fuposta.rebuild`, `loader.fetch`, …), claimed with `FOR UPDATE SKIP LOCKED` |

@@ -42,15 +42,8 @@ export async function updatePlace(
 	id: number,
 	p: PlaceInput
 ): Promise<NamedPlace | null> {
-	// A moved or resized place starts its message rules over: where a device was said
-	// to be means nothing for the new circle.
 	const r = await kmQuery<NamedPlace>(
-		`WITH rearmed AS (
-			UPDATE km_msg_rules SET state = NULL, armed_at = now()
-			 WHERE place_id = $2 AND EXISTS (SELECT 1 FROM km_user_places WHERE id = $2 AND user_id = $1
-			       AND (lat, lon, radius_m) IS DISTINCT FROM ($5::float8, $6::float8, $7::int))
-		)
-		UPDATE km_user_places SET name = $3, icon = $4, lat = $5, lon = $6, radius_m = $7
+		`UPDATE km_user_places SET name = $3, icon = $4, lat = $5, lon = $6, radius_m = $7
 		  WHERE user_id = $1 AND id = $2 RETURNING ${COLS}`,
 		[userId, id, p.name, p.icon, p.lat, p.lon, p.radiusM]
 	);

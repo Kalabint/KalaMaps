@@ -7,7 +7,6 @@
 	import type { PageData, ActionData } from './$types';
 	import TraccarGuide from './TraccarGuide.svelte';
 	import PhoneGuide from './PhoneGuide.svelte';
-	import MessageTargets from './MessageTargets.svelte';
 	import TokenTestResult from './TokenTestResult.svelte';
 	import { TOKEN_WARN_DAYS, day, daysLeft } from './tokenExpiry';
 	import { ago } from './ago';
@@ -560,8 +559,6 @@
 		onadded={() => invalidateAll()}
 		onedited={() => invalidateAll()}
 	/>
-
-	<MessageTargets />
 </div>
 
 <style>

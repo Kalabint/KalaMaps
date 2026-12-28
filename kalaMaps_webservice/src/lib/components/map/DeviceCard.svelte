@@ -35,7 +35,6 @@
 	import { nameSpot, places } from '$lib/stores/places';
 	import { PLACE_ICONS, placeAt } from '$lib/utils/places';
 	import { STATS_TOOLS } from '$lib/components/stats/tools';
-	import DeviceTell from '$lib/components/DeviceTell.svelte';
 	import { endShare, loadOwnShares, openShare, ownShares, shareTarget } from '$lib/share/open';
 	import { shareTime } from '$lib/share/labels';
 
@@ -171,11 +170,6 @@
 		{ icon: 'settings', label: 'Device settings', href: `/settings/devices${device}` }
 	]);
 
-	/** The device the card's message rules are open for; another one starts closed. */
-	let tellFor = $state<string | null>(null);
-	let telling = $derived(tellFor !== null && tellFor === ref);
-	let tellRef = $derived(ref ? parseDeviceRefKey(ref) : null);
-
 	$effect(() => {
 		cardNode.set(cardEl ?? null);
 		return () => cardNode.set(null);
@@ -251,7 +245,7 @@
 	}
 	function dbl(e: MouseEvent) {
 		e.stopPropagation();
-		if ((e.target as HTMLElement).closest('a, button, select, fieldset')) return;
+		if ((e.target as HTMLElement).closest('a, button')) return;
 		drag = null;
 		close();
 	}
@@ -287,9 +281,6 @@
 				</button>
 			</div>
 			<div class="dc-body km-scroll">
-				{#if telling && tellRef}
-					<DeviceTell serverId={tellRef.serverId} deviceId={tellRef.deviceId} />
-				{/if}
 				{#if here}
 					<p class="dc-here">
 						<span class="material-icons">{PLACE_ICONS[here.icon]}</span>At {here.name}
@@ -357,16 +348,6 @@
 						<span class="material-icons">{a.icon}</span>
 					</a>
 				{/each}
-				<button
-					type="button"
-					class="dc-tell"
-					title="Messages about this device"
-					aria-label="Messages about this device"
-					aria-expanded={telling}
-					onclick={() => (tellFor = telling ? null : ref)}
-				>
-					<span class="material-icons">{telling ? 'notifications_active' : 'notifications'}</span>
-				</button>
 				{#if parked}
 					<button
 						type="button"
@@ -540,11 +521,8 @@
 		text-decoration: none;
 	}
 	/* Apart from the pages of this app, at the foot's other end. */
-	.dc-foot .dc-tell {
+	.dc-foot .dc-place {
 		margin-left: auto;
-	}
-	.dc-foot .dc-tell[aria-expanded='true'] {
-		background: var(--km-selected);
 	}
 	.dc-close:hover,
 	.dc-foot button:hover,

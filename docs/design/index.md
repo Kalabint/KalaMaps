@@ -28,7 +28,6 @@ says what comes next; these say how and why.
 - [Path prediction](path-prediction.html): `/predict-path` as a walk over the `km_h3_agg` flow field: fixed-distance steps, mode scoring, the dwell-speed gate, tile cache
 - [Drives](drives.html): where one drive ends and the next begins, and the measured error against ignition
 - [Places](places.html): the user's named places: whose they are, the one rule for which place a point is in, what sharing shows
-- [Messages](messages.html): arrives, leaves, silent, battery: where the rules are evaluated and why, when they fire, what is sent
 - [Sharing a position](sharing.html): who may make a share link, who is answered what, what the switches leave out
 - [Drive picture](drive-picture.html): the shareable picture of one drive: drawn in the browser, what it carries, where the line breaks
 - [Review](review.html): a month or a year of one device: which figures, what the period before must cover, month-wise reads, counted ways, what its picture hides
