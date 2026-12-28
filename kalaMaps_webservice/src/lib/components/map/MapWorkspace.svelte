@@ -1252,6 +1252,25 @@
 	.dock-resize.dragging::after {
 		background: var(--km-accent);
 	}
+	/* A finger needs more than the strip: a pad in its middle, mostly over the
+	   map, clear of the scale, the attribution and most of the panel's first row. */
+	@media (pointer: coarse) {
+		.dock-resize::before {
+			content: '';
+			position: absolute;
+			left: 50%;
+			top: -26px;
+			width: 160px;
+			height: 44px;
+			margin-left: -80px;
+		}
+		.dock-resize::after {
+			top: 1.5px;
+			width: 56px;
+			height: 5px;
+			margin-left: -28px;
+		}
+	}
 	.map-dock {
 		position: absolute;
 		left: 0;
