@@ -157,7 +157,9 @@
 	}
 
 	function onKeydown(e: KeyboardEvent): void {
-		if (e.key === 'Escape' && marks.length) resetMarks();
+		if (e.key !== 'Escape' || !marks.length) return;
+		e.preventDefault();
+		resetMarks();
 	}
 
 	/** Opens `d` (null: closes the open row), fetching its series and earlier passes once. */

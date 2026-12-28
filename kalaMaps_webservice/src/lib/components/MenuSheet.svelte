@@ -99,7 +99,9 @@
 
 <svelte:window
 	onkeydown={(e) => {
-		if (e.key === 'Escape') onclose();
+		if (e.key !== 'Escape') return;
+		e.preventDefault();
+		onclose();
 	}}
 />
 
