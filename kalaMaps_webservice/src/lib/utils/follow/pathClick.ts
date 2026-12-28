@@ -15,7 +15,7 @@
 // concern. This module is map-framework-pure: no deck.gl, no map — just the
 // feature shape and the endpoint geometry, so it is unit-testable in isolation.
 
-import type { TrackPoint } from './trackLod';
+import type { Rect, TrackPoint } from './trackLod';
 
 /** One clickable track segment: the two-point polyline deck.gl draws, plus
  *  `idx` — the back-reference to its start fix that nearestEndpointIndex
@@ -98,6 +98,27 @@ export function nearestEndpointIndex(
 	const dA = (a.lng - coordinate[0]) ** 2 + (a.lat - coordinate[1]) ** 2;
 	const dB = (b.lng - coordinate[0]) ** 2 + (b.lat - coordinate[1]) ** 2;
 	return dB < dA ? segIdx + 1 : segIdx;
+}
+
+/** The time of the fix a click on one of the line `layers` stands for (DeckGLOverlay's
+ *  featureClick detail); null for a click on anything else. */
+export function clickedFixTs(
+	positions: TrackPoint[],
+	detail: { feature?: { idx?: number }; coordinate?: number[]; layer?: { id?: string } },
+	layers: string[]
+): number | null {
+	const { feature, coordinate, layer } = detail;
+	if (!layers.includes(layer?.id ?? '') || feature?.idx === undefined || !coordinate) return null;
+	const i = nearestEndpointIndex(positions, feature.idx, coordinate);
+	return i === null ? null : positions[i].ts;
+}
+
+/** The chord gate (see buildTrackSegments) for what the map shows: twice the view's
+ *  diagonal. `gate` stays unless that differs by more than 15 % (a zoom, not a pan):
+ *  a changed gate rebuilds and re-tessellates the whole line. */
+export function viewChordGate(gate: number, view: Rect): number {
+	const diag = 2 * Math.hypot(view.east - view.west, view.north - view.south);
+	return !Number.isFinite(gate) || Math.abs(diag - gate) > gate * 0.15 ? diag : gate;
 }
 
 /** Index of the fix in `list` (ascending by ts) nearest in time to `ts`, the

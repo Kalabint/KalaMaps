@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
 	buildTrackSegments,
 	nearestEndpointIndex,
-	nearestTsIndex
+	nearestTsIndex,
+	clickedFixTs,
+	viewChordGate
 } from '$lib/utils/follow/pathClick';
 import { type TrackPoint } from '$lib/utils/follow/trackLod';
 
@@ -138,5 +140,30 @@ describe('nearestTsIndex', () => {
 
 	it('takes the earlier fix on a tie', () => {
 		expect(nearestTsIndex(list, 300)).toBe(1);
+	});
+});
+
+describe('clickedFixTs', () => {
+	const fixes = [0, 1].map((i) => ({ ts: 100 + i, lat: 0, lng: i, speed: 0, course: 0, alt: 0 }));
+	const click = { feature: { idx: 0 }, coordinate: [0.9, 0], layer: { id: 'track' } };
+
+	it('gives the time of the nearer end of the clicked segment', () => {
+		expect(clickedFixTs(fixes, click, ['trail', 'track'])).toBe(101);
+	});
+
+	it('ignores other layers and a segment the track no longer has', () => {
+		expect(clickedFixTs(fixes, click, ['trail'])).toBeNull();
+		expect(clickedFixTs(fixes, { ...click, feature: { idx: 7 } }, ['track'])).toBeNull();
+		expect(clickedFixTs(fixes, { layer: { id: 'track' } }, ['track'])).toBeNull();
+	});
+});
+
+describe('viewChordGate', () => {
+	const view = { west: 0, south: 0, east: 3, north: 4 };
+
+	it('is twice the diagonal, and holds through a pan', () => {
+		expect(viewChordGate(Infinity, view)).toBe(10);
+		expect(viewChordGate(9, view)).toBe(9);
+		expect(viewChordGate(20, view)).toBe(10);
 	});
 });

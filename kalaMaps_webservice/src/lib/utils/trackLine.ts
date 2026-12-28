@@ -100,6 +100,25 @@ export function onDarkMap(config: any): any[] {
 	];
 }
 
+/** A drive's line as Replay and the shared page draw it: per segment, `width` in metres
+ *  held between `minPx` and `maxPx`. */
+export function segmentProps(
+	getColor: (d: TrackSegment) => number[],
+	width: number,
+	minPx: number,
+	maxPx: number
+) {
+	return {
+		getPath: (d: TrackSegment) => d.path,
+		getColor,
+		getWidth: width,
+		widthMinPixels: minPx,
+		widthMaxPixels: maxPx,
+		capRounded: true,
+		jointRounded: true
+	};
+}
+
 /** No history is not slow: a column with n = 0 carries no distribution. */
 export const NO_DATA_COLOR: [number, number, number, number] = [130, 130, 130, 200];
 
