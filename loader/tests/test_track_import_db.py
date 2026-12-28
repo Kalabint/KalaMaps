@@ -477,3 +477,50 @@ def test_files_taken_out_before_the_re_prune_ran(km):
     assert [i for i, _ in beads(km) if i < 0] == []
     assert set(beads(km)) >= {own[0], own[-1]}
     assert not wrong_gaps(km)
+
+
+def test_a_load_that_died_halfway_starts_clean(km, monkeypatch):
+    def added():
+        return rows(
+            km,
+            "SELECT id, fixtime, speed, is_spike, attributes FROM km_positions "
+            "WHERE id < 0 ORDER BY id",
+        )
+
+    def counts(content):
+        return [content[k] for k in ("added", "present", "jumps")]
+
+    monkeypatch.setattr(track_import, "BATCH", 100)
+    file_id = store(km, gpx(file_fixes()), status="go")
+    first, whole = work(km, "loaded"), added()
+    pruner_jobs(km)
+    archived = beads(km)
+    say(km, file_id, "remove")
+    work(km, "removed")
+    pruner_jobs(km)
+
+    insert = track_import._insert
+
+    def dies(*args):
+        insert(*args)
+        raise KeyboardInterrupt  # not caught: the process ends with a batch written
+
+    say(km, file_id, "go")
+    monkeypatch.setattr(track_import, "_insert", dies)
+    with pytest.raises(KeyboardInterrupt):
+        track_import.process(km, track_import.claim(km))
+    monkeypatch.setattr(track_import, "_insert", insert)
+    assert 0 < len(added()) < len(whole)
+
+    # the loader gave up and the user asks for a new check: the same figures, nothing touched
+    part = added()
+    say(km, file_id, "stored")
+    assert counts(work(km, "checked")) == counts(first)
+    assert added() == part
+
+    say(km, file_id, "go")
+    assert counts(work(km, "loaded")) == counts(first)
+    assert added() == whole
+    pruner_jobs(km)
+    assert beads(km) == archived
+    assert not wrong_gaps(km)

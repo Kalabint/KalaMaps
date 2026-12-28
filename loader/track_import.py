@@ -219,7 +219,8 @@ def archived_before(km, server_id, device, file_id):
 
 def _neighbours(km, server_id, device, file_id, times):
     """For each time the device's fix at or before it and the first one after it, as
-    (ms, lat, lon) or None. Not this file's own rows: a repeated run sees the same."""
+    (ms, lat, lon) or None. Not this file's own rows: a check after an unfinished load sees
+    what the first one saw."""
     side = """LEFT JOIN LATERAL (SELECT extract(epoch FROM fixtime) * 1000 AS ms, lat, lon
                 FROM km_positions WHERE server_id = %(s)s AND deviceid = %(d)s
                  AND fixtime {cmp} v.t AND is_spike IS NOT TRUE
@@ -246,13 +247,15 @@ def _neighbours(km, server_id, device, file_id, times):
     return [(near(*r[:3]), near(*r[3:])) for r in rows]
 
 
-def compare(km, server_id, device, file_id, track, write=None):
+def compare(km, server_id, device, file_id, track, counted=True):
     """Sorts the track into fixes the device has, fixes of a time only its archive covers and
     new ones, and measures the seams: a new fix against the device's fix right before or
-    after it, with no other new fix in between. `write` gets each batch of new fixes."""
+    after it, with no other new fix in between. Returns the figures and a byte per fix, 1
+    for a new one. The progress stays 0 unless `counted`: a load shows the points written."""
     out = {"added": 0, "present": 0, "archived": 0, "farthest": None, "fastest": None, "jumps": 0}
     floor = archived_before(km, server_id, device, file_id)
     prev = None  # the last new fix, whose seam to a later device fix waits for the next one
+    new = bytearray(len(track))
 
     def seam(fix, n):
         meters = track_parse.metres(fix[1], fix[2], n[1], n[2])
@@ -267,27 +270,23 @@ def compare(km, server_id, device, file_id, track, write=None):
     for start in range(0, len(track), BATCH):
         fixes = track.fixes(start, start + BATCH)
         near = _neighbours(km, server_id, device, file_id, [f[0] for f in fixes])
-        fresh = []
-        for fix, (before, after) in zip(fixes, near):
+        for i, (fix, (before, after)) in enumerate(zip(fixes, near), start):
             if any(n and abs(n[0] - fix[0]) <= SAME_FIX_MS for n in (before, after)):
                 out["present"] += 1
             elif floor is not None and fix[0] < floor:
                 out["archived"] += 1
             else:
-                fresh.append(fix)
+                new[i] = 1
                 out["added"] += 1
                 if prev and prev[1] and prev[1][0] < fix[0]:
                     seam(prev[0], prev[1])
                 if before and (prev is None or before[0] > prev[0][0]):
                     seam(fix, before)
                 prev = (fix, after)
-        if write:
-            write(fresh, start + len(fixes))
-        else:
-            _beat(km, file_id, start + len(fixes))
+        _beat(km, file_id, start + len(fixes) if counted else 0)
     if prev and prev[1]:
         seam(prev[0], prev[1])
-    return out
+    return out, new
 
 
 # ── load and take out ───────────────────────────────────────────────────────
@@ -347,27 +346,32 @@ def queue_reprune(cur, server_id, device, file_id, lo, hi):
 def _load(km, server_id, device, file_id, source, track):
     import loader  # the despike and frontier the loader's own late rows go through
 
-    span = []
     # the span is known before the first row goes in: a load that dies midway can be taken out
     if len(track):
+        first, last = _naive(track.fixes(0, 1)[0][0]), _naive(track.summary()["last"])
         with km.cursor() as cur:
             cur.execute(
                 "UPDATE km_file_import SET first_fix=%s, last_fix=%s WHERE id=%s",
-                (_naive(track.fixes(0, 1)[0][0]), _naive(track.summary()["last"]), file_id),
+                (first, last, file_id),
             )
+            # what an unfinished load left: this one compares and writes as the first did
+            _delete(cur, server_id, device, file_id, first, last)
         km.commit()
 
-    def write(fresh, done):
+    # all compared before the first write: a lookup never walks back over this file's rows
+    out, new = compare(km, server_id, device, file_id, track, counted=False)
+    written = 0
+    for start in range(0, len(track), BATCH):
+        fixes = track.fixes(start, start + BATCH)
+        fresh = [fix for fix, is_new in zip(fixes, new[start : start + BATCH]) if is_new]
         if fresh:
             _insert(km, server_id, device, file_id, fresh)
-            span[1:] = [fresh[-1][0]]
-            if len(span) == 1:
-                span.insert(0, fresh[0][0])
-        _beat(km, file_id, done)
+            written += len(fresh)
+        _beat(km, file_id, written)
 
-    out = compare(km, server_id, device, file_id, track, write)
     if out["added"]:
-        lo, hi = _naive(span[0]), _naive(span[-1])
+        span = [track.fixes(i, i + 1)[0][0] for i in (new.find(1), new.rfind(1))]
+        lo, hi = _naive(span[0]), _naive(span[1])
         loader._despike_pending_blocks(
             km,
             server_id,
@@ -380,9 +384,18 @@ def _load(km, server_id, device, file_id, source, track):
         if source != "traccar":
             loader.touch_last_fixtime(km, server_id, device)
         with km.cursor() as cur:
-            queue_reprune(cur, server_id, device, file_id, span[0] / 1000, span[-1] / 1000)
+            queue_reprune(cur, server_id, device, file_id, span[0] / 1000, span[1] / 1000)
         km.commit()
     return out
+
+
+def _delete(cur, server_id, device, file_id, first, last):
+    cur.execute(
+        "DELETE FROM km_positions WHERE server_id=%s AND deviceid=%s "
+        "AND fixtime >= %s AND fixtime <= %s AND attributes LIKE %s",
+        (server_id, device, first, last, mark(file_id)),
+    )
+    return cur.rowcount
 
 
 def _remove(km, server_id, device, file_id, first, last):
@@ -418,12 +431,7 @@ def _remove(km, server_id, device, file_id, first, last):
                     "Only the archive holds the positions of this time now, "
                     "so the file cannot be taken out."
                 )
-        cur.execute(
-            "DELETE FROM km_positions WHERE server_id=%s AND deviceid=%s "
-            "AND fixtime >= %s AND fixtime <= %s AND attributes LIKE %s",
-            (server_id, device, first, last, mark(file_id)),
-        )
-        removed = cur.rowcount
+        removed = _delete(cur, server_id, device, file_id, first, last)
         queue_reprune(cur, server_id, device, file_id, _epoch(first), _epoch(last))
     return removed  # committed with the status
 
@@ -454,7 +462,7 @@ def process(km, file_id, now_ms=None):
         stream = io.BufferedReader(gzip.GzipFile(fileobj=io.BytesIO(blob)))
         track = track_parse.parse(stream, now_ms or time.time() * 1000)
         if status == "checking":
-            found = compare(km, server_id, device, file_id, track)
+            found, _ = compare(km, server_id, device, file_id, track)
             _finish(km, file_id, "checked", {**track.summary(), **found})
         elif status == "loading":
             found = _load(km, server_id, device, file_id, source, track)
