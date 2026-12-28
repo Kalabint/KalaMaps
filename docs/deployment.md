@@ -121,6 +121,12 @@ ALTER TABLE km_h3_agg
 -- the same for km_h3_agg_all, and for km_h3_stats in heavy mode
 ```
 
+Merges are finer since the same version ([why](design/h3-light-heavy-mode.md#merging-digests)). Tiles and forecasts have that at once; what was stored merged keeps its coarse digests until it is made again. For the heatmap over all hours one statement does it, with fuposta stopped:
+
+```sql
+SELECT km_h3_build_prerolls();
+```
+
 An image from before that version cannot read packed rows. It does not misread them: every query on the digests stops with `could not access file "tdigest_packed"`, fuposta stops at start, and all other tables work. Put the newer image back; nothing is lost. To stay on the older one, dump the database with the newer image and restore it into the older: a dump carries digests as text, in the plain format.
 
 The webservice adds its own columns at start. `km_share_tokens.server_id` (the connection a share link belongs to) arrives this way; existing links get the connection filled in while exactly one connection is enabled. Otherwise they stay without one, are served only while a single connection is enabled, and Settings → Share links marks them; create such a link again to bind it to its device's server.

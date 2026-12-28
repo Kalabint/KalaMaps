@@ -283,10 +283,6 @@ into it. Measured on the demo's 1.09 M rows, both tables freshly written:
 | speed + acceleration digest, bytes a row | 212 + 202 | 30 + 27 |
 | heap, bytes a row | 558 | 199 |
 
-A tile that merges thousands of rows into one cell can still differ between two
-runs, packed or not: percentiles of a large merge depend on the order of the rows,
-and the planner may sort where it hashed. With the same plan the answers are equal.
-
 Not done, with the reason:
 
 - **An array column and SQL functions instead of the patch**: 346 bytes a row, and
@@ -303,6 +299,45 @@ Not done, with the reason:
   rewrites all hours of a cell and an hour filter without an index.
 
 The way into an existing database, and back: [Deployment](../deployment.html#updating).
+
+## Merging digests
+
+A cell of a tile, a row of the rollups and a route's cell are merges of many
+digests. At compression 100 tdigest keeps 35 to 55 entries of a merge, and the one
+at the median holds 10 % of the time, in some cells 18 %. Where a cell has a slow
+and a fast road, that entry averages both sides of the gap between them, and the
+median is a speed nobody drove. Which rows it averages depends on their order, so
+the answer also changes with the query plan and with parallel workers.
+
+The patched aggregate `tdigest(digest)` therefore returns compression 500 whatever
+its inputs have (`MERGE_COMPRESSION`), and collects up to 20 000 entries before it
+merges any (`MERGE_STATE_COMPRESSION`). The SQL stays as it is. Up to that size the
+result is the same bit for bit in any order and with any number of workers.
+Quantiles are read from a digest as it stands, without the second compaction the
+extension did on every call.
+
+Error of the percentiles in km/h, mean and (worst), over the 410 cells of
+resolution 8 that merge 60 rows or more at 16:00 on the demo, in ten random orders;
+exact is the weighted percentile over all entries of the merged rows:
+
+| merge | p10 | p50 | p90 | median, spread of the orders |
+|---|---|---|---|---|
+| compression 100 | 0.25 (15.7) | 0.64 (23.8) | 0.23 (8.6) | 0.51 (14.0) |
+| compression 500 | 0.11 (7.4) | 0.14 (8.5) | 0.05 (0.9) | 0 |
+
+What is stored merged gets 500 too, by the same aggregate:
+
+- `km_h3_agg` does not grow (56 bytes of digests a row either way): rows of few
+  passes keep single entries, which pack better than merged ones. From ten passes
+  on, the stored median is off by 0.08 to 0.12 km/h on average instead of 0.25 to 0.45.
+- `km_h3_agg_all` grows from 505 to 890 bytes a row, and the median of its res-8 and
+  res-10 rows, which is what the map shows for all hours, is off by 0.10 to 0.14
+  km/h instead of 0.38 to 0.68.
+- The compression 100 of the single passes in `km_h3_agg_chunk` stays: with 500
+  there the stored rows are as large and as exact.
+
+200 and 300 cost the same time, with a mean error of the median of 0.23 and 0.17
+where 500 has 0.11. 1000 gives 0.07 for larger digests (150 cells).
 
 ## Resolved build details
 
