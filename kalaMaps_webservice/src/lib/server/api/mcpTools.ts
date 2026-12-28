@@ -102,6 +102,17 @@ async function namedPlaces(api: ApiCall): Promise<NamedPlace[]> {
 	return (await ask(api, '/api/places')).places;
 }
 
+/** The review of the period asked for (/api/review), for the device and zone asked. */
+async function reviewOf(api: ApiCall, args: Args) {
+	const tz = zone(args);
+	if (typeof args.period !== 'string' || !parseReviewPeriod(args.period)) {
+		throw new ToolError('period must be YYYY-MM or YYYY.');
+	}
+	const d = await device(api, args);
+	const r = await ask(api, `/api/review?${query({ device: d.ref, period: args.period, tz })}`);
+	return { tz, d, r };
+}
+
 // ── Answers ──────────────────────────────────────────────────────────────────
 
 /** ISO 8601 in the zone, with its offset, to the second. */
@@ -123,9 +134,8 @@ export function isoIn(timeZone: string, t: number | string): string {
 	);
 	const wall = `${part.year}-${part.month}-${part.day}T${part.hour}:${part.minute}:${part.second}`;
 	const offMin = Math.round((Date.parse(`${wall}Z`) - Math.floor(ms / 1000) * 1000) / 60_000);
-	const pad = (n: number) => String(n).padStart(2, '0');
 	const abs = Math.abs(offMin);
-	return `${wall}${offMin < 0 ? '-' : '+'}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+	return `${wall}${offMin < 0 ? '-' : '+'}${two(Math.floor(abs / 60))}:${two(abs % 60)}`;
 }
 
 const dp = (v: number, places: number) => Number(v.toFixed(places));
@@ -191,6 +201,7 @@ interface Tool {
 	run: (api: ApiCall, args: Args) => Promise<Out>;
 }
 
+const PERIOD_ARG = { type: 'string', description: '"YYYY-MM" or "YYYY"' };
 const DEVICE_ARG = { type: 'string', description: '"serverId:deviceId" from list_devices' };
 const ZONE_ARG = {
 	type: 'string',
@@ -333,17 +344,12 @@ const DEFINITIONS: Tool[] = [
 			'The totals of one device in a month ("2026-12") or a year ("2026"): distance, drives, time at the wheel, days driven, longest drive, furthest from the usual place, new ground and busiest day, with the period before where it is recorded whole. A running period is compared over the same number of days. Answers "how much did I drive in December".',
 		properties: {
 			device: DEVICE_ARG,
-			period: { type: 'string', description: '"YYYY-MM" or "YYYY"' },
+			period: PERIOD_ARG,
 			time_zone: ZONE_ARG
 		},
 		required: ['device', 'period'],
 		run: async (api, args) => {
-			const tz = zone(args);
-			if (typeof args.period !== 'string' || !parseReviewPeriod(args.period)) {
-				throw new ToolError('period must be YYYY-MM or YYYY.');
-			}
-			const d = await device(api, args);
-			const r = await ask(api, `/api/review?${query({ device: d.ref, period: args.period, tz })}`);
+			const { tz, d, r } = await reviewOf(api, args);
 			const figures = (f: any) => ({
 				distance_km: km(f.distanceM),
 				drives: f.drives,
@@ -384,17 +390,12 @@ const DEFINITIONS: Tool[] = [
 			'How long and how often one device stood in each place in a month ("2026-12") or a year ("2026"), most time first: seconds, stays, days, the average stay and the usual times of arriving and leaving on weekdays and weekends. Places carry the names the key owner gave them; other spots have their position, rare ones are summed as other stops. A stay is the time between two drives, so stops under 15 minutes are none. Answers "how many days was I at work in December, from when to when" and "how long does the car stand at home".',
 		properties: {
 			device: DEVICE_ARG,
-			period: { type: 'string', description: '"YYYY-MM" or "YYYY"' },
+			period: PERIOD_ARG,
 			time_zone: ZONE_ARG
 		},
 		required: ['device', 'period'],
 		run: async (api, args) => {
-			const tz = zone(args);
-			if (typeof args.period !== 'string' || !parseReviewPeriod(args.period)) {
-				throw new ToolError('period must be YYYY-MM or YYYY.');
-			}
-			const d = await device(api, args);
-			const r = await ask(api, `/api/review?${query({ device: d.ref, period: args.period, tz })}`);
+			const { tz, d, r } = await reviewOf(api, args);
 			const period = { from: r.from, to: r.to, tz };
 			const clock = (m: number | null) =>
 				m === null ? null : `${two(Math.floor(m / 60))}:${two(m % 60)}`;
