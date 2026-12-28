@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ParkedWatch, wayThereHref, type Parked } from '$lib/utils/parked';
+import { ParkedWatch, type Parked } from '$lib/utils/parked';
 
 const HOME = { latitude: 46.5, longitude: 7.5 };
 const AWAY = { latitude: 46.51, longitude: 7.5 };
@@ -64,19 +64,5 @@ describe('ParkedWatch', () => {
 		w.stop();
 		await late;
 		expect(shown).toEqual([]);
-	});
-});
-
-describe('wayThereHref', () => {
-	it('opens the map app of the phone, openstreetmap.org elsewhere', () => {
-		expect(wayThereHref('Mozilla/5.0 (Linux; Android 16)', 46.5, 7.5)).toBe(
-			'geo:46.500000,7.500000?q=46.500000,7.500000'
-		);
-		expect(wayThereHref('Mozilla/5.0 (iPhone; CPU iPhone OS 19_0)', 46.5, 7.5)).toContain(
-			'https://maps.apple.com/?daddr=46.500000,7.500000'
-		);
-		expect(wayThereHref('Mozilla/5.0 (X11; Linux x86_64)', 46.5, 7.5)).toContain(
-			'https://www.openstreetmap.org/directions?'
-		);
 	});
 });

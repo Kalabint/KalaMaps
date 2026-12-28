@@ -1,7 +1,4 @@
-/**
- * The browser side of "Parked since": when to ask /api/devices/[id]/parked, and
- * the link that leads to the place.
- */
+/** The browser side of "Parked since": when to ask /api/devices/[id]/parked. */
 import { parseDeviceRefKey } from '$lib/deviceRef';
 import { MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';
 import { haversineM } from '$lib/utils/flybyCorridor';
@@ -88,16 +85,4 @@ export class ParkedWatch {
 	stop(): void {
 		this.abort.abort();
 	}
-}
-
-/**
- * The walking way to a place in the phone's own map app: geo: on Android, Apple
- * Maps on Apple devices, openstreetmap.org directions elsewhere.
- */
-export function wayThereHref(userAgent: string, lat: number, lon: number): string {
-	const to = `${lat.toFixed(6)},${lon.toFixed(6)}`;
-	if (/Android/i.test(userAgent)) return `geo:${to}?q=${to}`;
-	if (/iPhone|iPad|iPod|Macintosh/i.test(userAgent))
-		return `https://maps.apple.com/?daddr=${to}&dirflg=w`;
-	return `https://www.openstreetmap.org/directions?engine=fossgis_osrm_foot&route=${encodeURIComponent(`;${to}`)}`;
 }
