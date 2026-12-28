@@ -642,8 +642,12 @@ export class ViewportManager {
 		bounds: [[number, number], [number, number]],
 		opts: { padding?: number; maxZoom?: number; pitch?: number } = {}
 	): void {
-		const pad = opts.padding ?? 60;
 		const room = this.freeArea();
+		// A short or narrow map takes less: cameraForBounds answers nothing when the
+		// paddings leave no room, and the camera would stay where it was.
+		const side = Math.min(room.height, room.width - room.covered);
+		const wanted = opts.padding ?? 60;
+		const pad = side > 0 ? Math.min(wanted, Math.round(side / 5)) : wanted;
 		if (room.above + 2 * pad >= room.height) room.above = 0;
 		const cam = this.map.cameraForBounds(bounds, {
 			padding: { top: pad + room.above, bottom: pad, right: pad, left: pad + room.covered },
