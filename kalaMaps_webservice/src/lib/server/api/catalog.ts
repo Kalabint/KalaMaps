@@ -375,7 +375,8 @@ export const ENDPOINTS: readonly Endpoint[] = [
 		query: [
 			SERVER,
 			req('at', 'string', 'Instant, ISO 8601 with offset'),
-			p('gap_s', 'integer', 'Silence that ends a trip, seconds, default 900')
+			p('gap_s', 'integer', 'Silence that ends a trip, seconds, default 900'),
+			p('quality', 'integer', '0 leaves quality out')
 		],
 		answer: {
 			extent: { from: 'ISO 8601', to: 'ISO 8601', truncated: 'true: the run goes on' },

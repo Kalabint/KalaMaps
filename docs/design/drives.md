@@ -52,7 +52,14 @@ Measured over 180 days, all devices, real data, 909 device-days, a day "differin
 - **Four simulated devices** leave four connections nothing to even out: their list takes 133 / 198 ms for 7 days.
 - **Trips are partitioned by device alone:** a statement is bound to one server, and the server in the key cost a second sort.
 
-The point-and-trip walk (`/extent`, `gap_s`) knows silences only.
+## Opening a drive
+
+- **The same drive everywhere.** A tap on a track, a drive link and a spot's passes give the list's drive around the instant (`queryDriveAt`): the run between two silences is found first, and its drives are read as the list reads them. The run is opened only where the list has no drive (between two of them, or a drive of a single fix), or where `/extent` is asked for another `gap_s`. Before, over 180 days, all devices, real data, a tap at the middle of 2,595 listed drives gave another window (by over 1 min) for 1,483, and one that held three drives or more for 448.
+- **Distance, time and top speed are the list's,** not a sum over `[from, to]`: the list counts the chords of its stands' rows and leaves out speeds of poor accuracy. Of 646 drives, a plain sum was off by over 1 % and 100 m for 32, and its top speed by over 1 km/h for 45. Moving time and points are those of the window.
+- **The quality is an extra** (`/quality`): the card and track do not wait for it. When it comes after them, the card counts the warnings in its header, so nothing moves.
+- **Its corridor is read from 150 points at most** around each sampled fix. Against all points, 320 real drives, 19 devices: the same gap and jitter warnings, 28 corridor warnings for 27; the median offset moves by 2 cm in the median and 36 cm at p90.
+- **Scatter is measured on the plane** at the fix's latitude: p90 moves by 5 cm at most, no warning changes.
+- **`med` stays materialised** in the gaps statement: inlined it ran over 20 s on a 4 h drive of 14,000 fixes, 70 ms so.
 
 ## Measured
 
