@@ -1,12 +1,13 @@
 """The start-up step for km_pruned's indexes: an older database ends with the indexes a new one
-gets, also while a reader holds the table past the schema's lock timeout.
+gets; the old ones go without holding anybody up, however long a reader holds the table.
 
 Runs only against a throwaway database (KM_TEST_THROWAWAY_DB=1 and KM_DB=kmi_...), which it
 creates and drops."""
 
 import os
+import subprocess
 import sys
-import threading
+import time
 
 import psycopg2
 import pytest
@@ -88,6 +89,23 @@ def table(km):
     )[0]
 
 
+def start(km):
+    """A pruner start, waited for until its drop of old indexes is over."""
+    drop = pruner.bootstrap(km)
+    if drop:
+        drop.join(30)
+        assert not drop.is_alive()
+    return drop
+
+
+def held():
+    """A reader with a transaction left open on km_pruned."""
+    reader = pruner.connect()
+    with reader.cursor() as cur:
+        cur.execute("SELECT count(*) FROM km_pruned")
+    return reader
+
+
 def older(km):
     run(km, f"ALTER TABLE km_pruned RESET ({SETTING})")
     run(km, f"DROP INDEX km_pruned_d7_i, {', '.join(TILE)}")
@@ -101,12 +119,12 @@ def test_older_database_ends_like_a_new_one(km):
     assert table(km) == ([f"{SETTING}=0.02"], False)
     older(km)
     run(km, "CREATE INDEX owners_own ON km_pruned (deviceid)")
-    pruner.bootstrap(km)
+    start(km)
     assert indexes(km) == {**new, "owners_own": indexes(km)["owners_own"]}
     assert table(km) == ([f"{SETTING}=0.02"], True)
     # Set once: an owner's own value outlasts the next start.
     run(km, f"ALTER TABLE km_pruned SET ({SETTING} = 0.1)")
-    pruner.bootstrap(km)
+    assert start(km) is None
     assert table(km)[0] == [f"{SETTING}=0.1"]
 
 
@@ -116,28 +134,81 @@ def test_the_btree_without_geom_gives_way(km, both):
     if not both:
         run(km, "DROP INDEX km_pruned_d7_i")
     run(km, f"CREATE INDEX km_pruned_d7_idx ON km_pruned {D7_IDX}")
-    for _ in range(2):
-        pruner.bootstrap(km)
-        assert indexes(km) == new
+    assert start(km)
+    assert indexes(km) == new
+    assert start(km) is None
 
 
-def test_a_long_reader_is_waited_out(km, monkeypatch):
+def test_a_long_reader_holds_nobody_up(km):
     new = indexes(km)
     older(km)
-    monkeypatch.setattr(pruner, "SCHEMA_LOCK_TIMEOUT", "1s")
-    reader = pruner.connect()
-    with reader.cursor() as cur:
-        cur.execute("SELECT count(*) FROM km_pruned")  # the transaction keeps its lock
-    release = threading.Timer(4, reader.rollback)
-    release.start()
-    # A start that fails as a whole would build km_pruned_d7_i again on every try.
-    retries = []
-    monkeypatch.setattr(pruner.log, "warning", lambda msg, *a: retries.append(msg))
-    pruner.bootstrap(km)
-    release.join()
-    reader.close()
+    reader = held()
+    drop = pruner.bootstrap(km)
+    drop.join(2)
+    assert drop.is_alive()
+    other = pruner.connect()
+    run(other, "SET lock_timeout = '1s'")
+    run(other, "SELECT count(*) FROM km_pruned")
+    run(
+        other,
+        "INSERT INTO km_pruned (id, deviceid, fixtime, geom, d_log2) "
+        "VALUES (1, 1, '2001-01-01', ST_SetSRID(ST_MakePoint(0, 0), 4326), 9)",
+    )
+    # The steps while the old ones still stand: a build, even IF NOT EXISTS, would wait for
+    # the drop's lock.
+    second = pruner.connect()
+    run(second, "SET statement_timeout = '5s'")
+    with open(pruner.MIGRATIONS_FILE) as f:
+        run(second, f.read())
+    reader.rollback()
+    drop.join(30)
     assert indexes(km) == new
-    assert retries == []
+    for c in (reader, other, second):
+        c.close()
+
+
+def test_an_interrupted_drop_is_finished_at_the_next_start(km):
+    new = indexes(km)
+    run(km, f"CREATE INDEX km_pruned_d7_idx ON km_pruned {D7_IDX}")
+    reader = held()
+    drop = pruner.bootstrap(km)
+    drop.join(2)
+    run(
+        km,
+        "SELECT pg_cancel_backend(pid) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND query LIKE 'DROP INDEX CONCURRENTLY%'",
+    )
+    drop.join(30)
+    invalid = "SELECT indexrelid::regclass::text FROM pg_index WHERE NOT indisvalid"
+    assert run(km, invalid) == [("km_pruned_d7_idx",)]
+    reader.rollback()
+    reader.close()
+    assert start(km)
+    assert indexes(km) == new
+
+
+def test_a_killed_pruner_leaves_no_drop_waiting(km):
+    run(km, f"CREATE INDEX km_pruned_d7_idx ON km_pruned {D7_IDX}")
+    reader = held()
+    code = "import pruner; pruner.bootstrap(pruner.connect()).join()"
+    child = subprocess.Popen([sys.executable, "-c", code], cwd=os.path.join(ROOT, "pruner"))
+    dropping = (
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND query LIKE 'DROP INDEX CONCURRENTLY%'"
+    )
+
+    def wait_for(count):
+        end = time.monotonic() + 30
+        while run(km, dropping) != [(count,)]:
+            assert time.monotonic() < end
+            time.sleep(0.2)
+
+    wait_for(1)
+    child.kill()
+    child.wait()
+    wait_for(0)
+    reader.rollback()
+    reader.close()
 
 
 def test_a_tile_reads_no_table_page(km):

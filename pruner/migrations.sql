@@ -10,6 +10,11 @@
 -- Every step is a no-op when its table or function does not exist (a new database: schema.sql
 -- creates the table in its current shape right after) or the change is already made.
 --
+-- No step drops an index of km_pruned: DROP INDEX in this transaction would hold every
+-- reader up. A step builds the replacement, and pruner.py drops the names in
+-- REPLACED_INDEXES after the commit, so old and new stand side by side for a while (or, a
+-- drop failing, until a later start). A step's names leave that list with the step.
+--
 -- Left in schema.sql on purpose: km_pruner_state.backfill_at, a column no longer written
 -- (prune_gaps replaced the chain that wrote it), kept so a database that has it and a backup
 -- that has it both fit. It is a leftover, not a step: nothing converts to or from it.
@@ -69,47 +74,30 @@ BEGIN
   END LOOP;
 END $$;
 
--- step 4 | since 2026-12-28 | km_pruned with d_idx, t_idx or geom_d7/d8/d10/d12/d13 -> d7_i
+-- step 4 | since 2026-12-28 | km_pruned with d_idx, t_idx, d7_idx or geom_d7/d8/d10/d12/d13 -> d7_i
 -- Indexes no read needs, each a write per bead and, together, much of the archive's disk.
 -- The new one is built first, so no page is slow in between: the build takes a SHARE lock
--- (reads go on, writes to km_pruned wait until the start-up transaction commits). The drop
--- needs ACCESS EXCLUSIVE, held from then to the commit that follows. A long reader makes it
--- time out; retried here, because the whole transaction starting over would build again.
+-- (reads go on, writes to km_pruned wait until the start-up transaction commits).
 DO $$
 BEGIN
   IF to_regclass('km_pruned') IS NULL THEN RETURN; END IF;
   IF to_regclass('km_pruned_d7_i') IS NULL THEN
     CREATE INDEX km_pruned_d7_i ON km_pruned (server_id, deviceid, d_log2, fixtime) INCLUDE (geom) WHERE d_log2 >= 7;
   END IF;
-  IF coalesce(to_regclass('km_pruned_d_idx'), to_regclass('km_pruned_t_idx'),
-              to_regclass('km_pruned_geom_d7'), to_regclass('km_pruned_geom_d8'),
-              to_regclass('km_pruned_geom_d10'), to_regclass('km_pruned_geom_d12'),
-              to_regclass('km_pruned_geom_d13')) IS NULL THEN RETURN; END IF;
-  LOOP
-    BEGIN
-      DROP INDEX IF EXISTS km_pruned_d_idx, km_pruned_t_idx, km_pruned_geom_d7,
-        km_pruned_geom_d8, km_pruned_geom_d10, km_pruned_geom_d12, km_pruned_geom_d13;
-      EXIT;
-    EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
-      RAISE LOG 'km_pruned: a reader holds the table, dropping the old indexes again in 5 s';
-      PERFORM pg_sleep(5);
-    END;
-  END LOOP;
 END $$;
 
 -- step 5 | since 2026-12-28 | km_pruned with geom_d6/d9/d11/d14/d15 or geom_*_c -> geom_d*_i
 -- The coarse tiers' indexes carry what a tile reads (schema.sql). Built before the old ones
--- go, as in step 4: writes to km_pruned wait meanwhile, and the disk holds both sets.
+-- go, as in step 4: writes to km_pruned wait meanwhile, and the disk holds both sets. Done
+-- once all five stand, whether or not the old ones are gone yet.
 -- An index-only scan needs all-visible pages: the table gets the vacuum setting of schema.sql
 -- here, once, and pruner.py vacuums it after the commit.
 DO $$
 BEGIN
   IF to_regclass('km_pruned') IS NULL THEN RETURN; END IF;
-  IF coalesce(to_regclass('km_pruned_geom_d6'), to_regclass('km_pruned_geom_d6_c'),
-              to_regclass('km_pruned_geom_d7_c'), to_regclass('km_pruned_geom_d8_c'),
-              to_regclass('km_pruned_geom_d9'), to_regclass('km_pruned_geom_d10_c'),
-              to_regclass('km_pruned_geom_d11'), to_regclass('km_pruned_geom_d12_c'),
-              to_regclass('km_pruned_geom_d14'), to_regclass('km_pruned_geom_d15')) IS NULL THEN RETURN; END IF;
+  IF to_regclass('km_pruned_geom_d6_i') IS NOT NULL AND to_regclass('km_pruned_geom_d7_i') IS NOT NULL
+     AND to_regclass('km_pruned_geom_d8_i') IS NOT NULL AND to_regclass('km_pruned_geom_d10_i') IS NOT NULL
+     AND to_regclass('km_pruned_geom_d12_i') IS NOT NULL THEN RETURN; END IF;
   CREATE EXTENSION IF NOT EXISTS btree_gist;
   ALTER TABLE km_pruned SET (autovacuum_vacuum_insert_scale_factor = 0.02);
   CREATE INDEX IF NOT EXISTS km_pruned_geom_d12_i ON km_pruned USING GIST (geom, deviceid, fixtime)
@@ -122,37 +110,6 @@ BEGIN
     INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 7;
   CREATE INDEX IF NOT EXISTS km_pruned_geom_d6_i ON km_pruned USING GIST (geom, deviceid, fixtime)
     INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 6;
-  LOOP
-    BEGIN
-      DROP INDEX IF EXISTS km_pruned_geom_d6, km_pruned_geom_d6_c, km_pruned_geom_d7_c,
-        km_pruned_geom_d8_c, km_pruned_geom_d9, km_pruned_geom_d10_c,
-        km_pruned_geom_d11, km_pruned_geom_d12_c, km_pruned_geom_d14,
-        km_pruned_geom_d15;
-      EXIT;
-    EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
-      RAISE LOG 'km_pruned: a reader holds the table, dropping the old indexes again in 5 s';
-      PERFORM pg_sleep(5);
-    END;
-  END LOOP;
-END $$;
-
--- step 6 | since 2026-12-28 | km_pruned with d7_idx -> d7_i
--- The same keys with geom in the leaf (schema.sql): one of the two is enough. Built before
--- the old one goes, and the drop retried, as in step 4.
-DO $$
-BEGIN
-  IF to_regclass('km_pruned_d7_idx') IS NULL THEN RETURN; END IF;
-  CREATE INDEX IF NOT EXISTS km_pruned_d7_i ON km_pruned (server_id, deviceid, d_log2, fixtime)
-    INCLUDE (geom) WHERE d_log2 >= 7;
-  LOOP
-    BEGIN
-      DROP INDEX IF EXISTS km_pruned_d7_idx;
-      EXIT;
-    EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
-      RAISE LOG 'km_pruned: a reader holds the table, dropping the old indexes again in 5 s';
-      PERFORM pg_sleep(5);
-    END;
-  END LOOP;
 END $$;
 
 -- ============================================================================================
