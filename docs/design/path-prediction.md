@@ -211,6 +211,11 @@ costs one load, not one per question. Measured end-to-end: ~640 ms on the first 
 
 Empty tiles are cached too; without that, a probe off the road network re-queries on every step.
 
+Every gunicorn worker holds its own tile and decile caches, and a tile holds from none to thousands
+of rows. Both are therefore bounded by rows, not entries (`TILE_ROWS`, `CELL_ROWS` in
+`flow_field.py`, above one 20 min drive's need), and a load drops expired entries and then the oldest.
+Recycling workers after N requests is not used: it hides an unbounded cache and empties a useful one.
+
 ## Not chosen
 
 **OSRM forward-projection.** Snapping tracks to the road graph was already tested and rejected,
