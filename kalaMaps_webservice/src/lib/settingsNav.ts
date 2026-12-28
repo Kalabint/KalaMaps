@@ -19,6 +19,8 @@ export interface SettingsNavItem {
 	worker?: string;
 	/** A dynamic count badge the layout attaches (decoration only). */
 	badge?: 'disabledUsers' | 'deadWorkers';
+	/** The viewer's own page: the account popup lists it too. */
+	own?: boolean;
 }
 
 export interface SettingsNavGroup {
@@ -60,15 +62,14 @@ export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGrou
 		{ href: '/settings/system', label: 'System', icon: 'dvr', badge: 'deadWorkers' },
 		{ href: '/settings/devices', label: 'Devices', icon: 'dns' },
 		...(isAdmin ? [{ href: '/settings/connections', label: 'Connections', icon: 'hub' }] : []),
-		{ href: '/settings/preferences', label: 'Preferences', icon: 'tune' },
-		{ href: '/settings/access-keys', label: 'Access keys', icon: 'vpn_key' }
+		{ href: '/settings/preferences', label: 'Preferences', icon: 'tune', own: true },
+		{ href: '/settings/access-keys', label: 'Access keys', icon: 'vpn_key', own: true }
 	];
 	if (isAdmin) {
 		main.push({ href: '/settings/users', label: 'Users', icon: 'group', badge: 'disabledUsers' });
-		main.push({ href: '/settings/shares', label: 'Share links', icon: 'share' });
-	} else {
-		main.push({ href: '/settings/shares/mine', label: 'Share links', icon: 'share' });
 	}
+	const shares = isAdmin ? '/settings/shares' : '/settings/shares/mine';
+	main.push({ href: shares, label: 'Share links', icon: 'share', own: true });
 
 	const groups: SettingsNavGroup[] = [{ items: main }];
 	if (!isAdmin) return groups;
@@ -83,4 +84,9 @@ export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGrou
 		}))
 	});
 	return groups;
+}
+
+/** The viewer's own pages, as the account popup lists them. */
+export function ownPages(input: SettingsNavInput): SettingsNavItem[] {
+	return buildSettingsNav(input)[0].items.filter((i) => i.own);
 }
