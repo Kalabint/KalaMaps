@@ -6,12 +6,10 @@ nav_order: 7
 
 # H3 stats: heavy / light mode
 
-Status: **BUILT**, in `future_position_stats/ingestor.py` +
-`ingestor.sql` (tables: `ingestor_schema.sql`; cold-start rollup build:
-`ingestor_prerolls.sql`). This replaced the previous model of 7 materialised
-views refreshed every 12 h; the rollups are now upserted incrementally inside
-each ingest chunk, so a new cell is visible within one chunk and there is no
-refresh CPU. Endpoint read paths and the table catalogue live in
+Code: `future_position_stats/ingestor.py` + `ingestor.sql` (tables:
+`ingestor_schema.sql`; rollup build: `ingestor_prerolls.sql`). The rollups are
+upserted inside each ingest chunk, so a new cell is visible within one chunk and
+there is no refresh job. Endpoint read paths and the table catalogue live in
 [Data Flow](../dataflow.html); this doc owns the mode semantics, the switch
 algorithm, and the n/t weighting model.
 
@@ -50,8 +48,8 @@ kept out of the size of the history:
   history, so a one-bead tick compiled for 1 s to run for 10 ms. Chunks and
   remakes spend their time inside PostGIS and h3, where JIT gains nothing.
 - **The cursor range is an index condition**: `(fixtime, id) >
-  (coalesce(lo, '-infinity'), coalesce(lo_id, 0))`. Written as `lo IS NULL OR
-  ...`, a plan made without the value reads the device's whole history and
+(coalesce(lo, '-infinity'), coalesce(lo_id, 0))`. Written as `lo IS NULL OR
+...`, a plan made without the value reads the device's whole history and
   filters it.
 - **The chunk's temporary table stays with the connection** and is emptied at
   commit, instead of a catalogue change on every tick.
@@ -62,7 +60,7 @@ kept out of the size of the history:
   (`parent10_bin`) for the chunk's roll-up.
 
 ```
-km_pruned      per (server,device), id order · speed knots · naive UTC
+km_pruned      per (server,device), time order · speed knots · naive UTC
     │
     │  line-hex aggregation, computed once per chunk at time_bin[168] grain:
     │  move segments clipped through every res-12 cell they cross,
@@ -96,14 +94,14 @@ starts and by the ingestor's start-up reconcile when the rollup sums no longer e
 Mode-agnostic consumers read `km_h3_agg` + the rollups (fed directly in light,
 derived from the fine head in heavy):
 
-| consumer | reads |
-|---|---|
-| map tiles `/api/h3-cells` | low-zoom all-view: `km_h3_agg_all`; hour view up to res 6: `km_h3_agg_by_hour`; else `km_h3_agg` |
-| cell inspector `/api/h3-cell-dir` | res 10: `km_h3_agg_by_dir`; res 12: `km_h3_agg` |
-| route-eta · `/api/query` | `km_h3_agg`, exact res-12 cell (+ neighbours) |
-| route-stats (speed mode) | `km_h3_agg` t-digests over the route's cells |
-| speed-lookup (reachability flood) | `km_h3_agg_all` res 10/8 · `km_h3_agg_by_dir` res 10 |
-| status freshness | the h3 cursors in `system_cursors` (`last_fixtime`) |
+| consumer                          | reads                                                                                            |
+| --------------------------------- | ------------------------------------------------------------------------------------------------ |
+| map tiles `/api/h3-cells`         | low-zoom all-view: `km_h3_agg_all`; hour view up to res 6: `km_h3_agg_by_hour`; else `km_h3_agg` |
+| cell inspector `/api/h3-cell-dir` | res 10: `km_h3_agg_by_dir`; res 12: `km_h3_agg`                                                  |
+| route-eta · `/api/query`          | `km_h3_agg`, exact res-12 cell (+ neighbours)                                                    |
+| route-stats (speed mode)          | `km_h3_agg` t-digests over the route's cells                                                     |
+| speed-lookup (reachability flood) | `km_h3_agg_all` res 10/8 · `km_h3_agg_by_dir` res 10                                             |
+| status freshness                  | the h3 cursors in `system_cursors` (`last_fixtime`)                                              |
 
 Heavy-only (read `km_h3_stats`; degrade in light): the week-hour map view
 (`collapse=none`) and `/api/query`'s exact week-hour tiers. The full
@@ -128,7 +126,7 @@ setting or the mark never causes a truncate.
   cursor without truncating the agg would double-count. Instant; the heatmap
   never blinks.
 - **light → heavy**: truncate ALL derived tables (`km_h3_stats`, `km_h3_agg`,
-  `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_h3_agg_by_hour`, `km_device_hour_cells`, and the cell-queue tables) + delete the `h3`
+  `km_h3_agg_all`, `km_h3_agg_by_dir`, `km_h3_agg_by_hour`, `km_device_hour_cells`, `km_h3_jumps` and the cell-queue tables) + delete the `h3`
   cursors; the live
   loop re-ingests from `km_pruned` in heavy mode. The fine head needs full
   history and everything folds from the same cursor, so the agg cannot keep
@@ -141,7 +139,7 @@ the live scheduler re-ingests chunk by chunk. TRUNCATE waits out any
 in-flight chunk (ACCESS EXCLUSIVE), and chunks serialize per device via an
 advisory lock, so a rebuild and the live worker can overlap safely. The
 statistics are empty until the re-ingest has caught up, so nothing queues
-this job by itself any more: a device leaving the set and a change of the
+this job by itself: a device leaving the set and a change of the
 rules are merged in cell by cell instead (below).
 
 ## Remaking cells (`km_h3_remake`, the cell queue `km_h3_todo`)
@@ -212,12 +210,12 @@ blocking call.
 
 Several workers and several ingestor instances may run against one database:
 
-| lock | taken by | protects |
-| --- | --- | --- |
-| device `h3:<server>:<device>` | a chunk (try-lock: a busy device is skipped), a changed-hours queueing | the device's cursor and hour rows |
-| region `h3r:<res-6 cell>` | a chunk SHARED for every region its rows land in; a remake EXCLUSIVE for its regions | the statistics and the res-10/8/6 rollups in the region |
-| coarse `h3coarse` | a chunk SHARED for its rollup upsert; a remake EXCLUSIVE for its last step | the res-4 and res-2 rollups, which span regions |
-| `h3rules` (session) | the start-up check of the rules | one instance sets a rules change up; the others wait |
+| lock                          | taken by                                                                             | protects                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| device `h3:<server>:<device>` | a chunk (try-lock: a busy device is skipped), a changed-hours queueing               | the device's cursor and hour rows                       |
+| region `h3r:<res-6 cell>`     | a chunk SHARED for every region its rows land in; a remake EXCLUSIVE for its regions | the statistics and the res-10/8/6 rollups in the region |
+| coarse `h3coarse`             | a chunk SHARED for its rollup upsert; a remake EXCLUSIVE for its last step           | the res-4 and res-2 rollups, which span regions         |
+| `h3rules` (session)           | the start-up check of the rules                                                      | one instance sets a rules change up; the others wait    |
 
 Chunks run side by side; a remake waits for the chunks in its regions and
 they wait for it, so a chunk's rows are either in what the remake reads
@@ -273,8 +271,7 @@ Both modes store two weights per group:
 
 `sum_speed / m2 / sum_cos / sum_sin` are **Δt-weighted** (Σ speed·Δt, …), so
 **mean speed = `sum_speed / t`**, time-averaged and fix-rate-independent: a
-1 Hz device no longer outweighs a 0.1 Hz one. Gates still read `n`; the only
-consumer-visible change was the mean's denominator moving `n → t`.
+1 Hz device does not outweigh a 0.1 Hz one. Gates read `n`.
 
 This is deliberately orthogonal to heavy/light, applied in both modes, never
 per-mode, or `n`/`t` would mean different things inside the shared `km_h3_agg`.
@@ -300,10 +297,10 @@ them, bit for bit. Every reader and the ingest use it unchanged, and a table may
 hold rows of both formats: an old row is packed when something is next counted
 into it. Measured on the demo's 1.09 M rows, both tables freshly written:
 
-| | plain | packed |
-|---|---|---|
+|                                          | plain     | packed  |
+| ---------------------------------------- | --------- | ------- |
 | speed + acceleration digest, bytes a row | 212 + 202 | 30 + 27 |
-| heap, bytes a row | 558 | 199 |
+| heap, bytes a row                        | 558       | 199     |
 
 Not done, with the reason:
 
@@ -349,12 +346,12 @@ cells under any cell share its leading digits, so they are one range of
 `h3_index` (a pentagon's too), and an index on `(hour_of_day, h3_index)` answers
 for res 8 and 10 alike. On 7.45 M real rows with packed digests:
 
-| | two parent indexes | one on (hour, cell) |
-|---|---|---|
-| both, freshly built | 450 MB | 187 MB |
-| table with all its indexes | 2,240 MB | 1,977 MB |
-| tiles, median | 22 to 647 ms | 22 to 675 ms |
-| ingest, remake | | the same within 6 % |
+|                            | two parent indexes | one on (hour, cell) |
+| -------------------------- | ------------------ | ------------------- |
+| both, freshly built        | 450 MB             | 187 MB              |
+| table with all its indexes | 2,240 MB           | 1,977 MB            |
+| tiles, median              | 22 to 647 ms       | 22 to 675 ms        |
+| ingest, remake             |                    | the same within 6 % |
 
 It saves an eighth of the disk and no time. In return the tiles need a second way
 to ask for as long as a database lacks the index, JIT off (a join on ranges is
@@ -383,10 +380,10 @@ Error of the percentiles in km/h, mean and (worst), over the 410 cells of
 resolution 8 that merge 60 rows or more at 16:00 on the demo, in ten random orders;
 exact is the weighted percentile over all entries of the merged rows:
 
-| merge | p10 | p50 | p90 | median, spread of the orders |
-|---|---|---|---|---|
-| compression 100 | 0.25 (15.7) | 0.64 (23.8) | 0.23 (8.6) | 0.51 (14.0) |
-| compression 500 | 0.11 (7.4) | 0.14 (8.5) | 0.05 (0.9) | 0 |
+| merge           | p10         | p50         | p90        | median, spread of the orders |
+| --------------- | ----------- | ----------- | ---------- | ---------------------------- |
+| compression 100 | 0.25 (15.7) | 0.64 (23.8) | 0.23 (8.6) | 0.51 (14.0)                  |
+| compression 500 | 0.11 (7.4)  | 0.14 (8.5)  | 0.05 (0.9) | 0                            |
 
 What is stored merged gets 500 too, by the same aggregate:
 
@@ -402,11 +399,9 @@ What is stored merged gets 500 too, by the same aggregate:
 200 and 300 cost the same time, with a mean error of the median of 0.23 and 0.17
 where 500 has 0.11. 1000 gives 0.07 for larger digests (150 cells).
 
-## Resolved build details
+## Rollup set
 
-Both items the original design left open are settled:
-
-- **Rollup set, trimmed.** `km_h3_agg_all` (res 2/4/6/8/10),
+- **Trimmed.** `km_h3_agg_all` (res 2/4/6/8/10),
   `km_h3_agg_by_dir` (res 10) and `km_h3_agg_by_hour` (res 2/4/6) are
   materialised; any other grain rolls up `km_h3_agg` at read time.
 - **Coarse 168 pre-roll (heavy): not built.** The `collapse=none` path reads
