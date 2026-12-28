@@ -1,5 +1,5 @@
 /**
- * km_places. Every statement is bound to one user id: a place belongs to the
+ * km_user_places. Every statement is bound to one user id: a place belongs to the
  * person who named it.
  */
 import { MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';
@@ -11,7 +11,7 @@ const COLS = `id::int AS id, name, icon, lat, lon, radius_m AS "radiusM"`;
 
 export async function listPlaces(userId: number): Promise<NamedPlace[]> {
 	const r = await kmQuery<NamedPlace>(
-		`SELECT ${COLS} FROM km_places WHERE user_id = $1 ORDER BY name, id`,
+		`SELECT ${COLS} FROM km_user_places WHERE user_id = $1 ORDER BY name, id`,
 		[userId]
 	);
 	return r.rows;
@@ -22,12 +22,13 @@ export async function createPlace(userId: number, p: PlaceInput): Promise<NamedP
 	return kmTransaction(async (client) => {
 		// The account row is the lock, so that parallel requests cannot pass the count together.
 		await client.query('SELECT 1 FROM km_users WHERE id = $1 FOR UPDATE', [userId]);
-		const n = await client.query('SELECT count(*)::int AS n FROM km_places WHERE user_id = $1', [
-			userId
-		]);
+		const n = await client.query(
+			'SELECT count(*)::int AS n FROM km_user_places WHERE user_id = $1',
+			[userId]
+		);
 		if (n.rows[0].n >= PLACES_MAX) return null;
 		const r = await client.query<NamedPlace>(
-			`INSERT INTO km_places (user_id, name, icon, lat, lon, radius_m)
+			`INSERT INTO km_user_places (user_id, name, icon, lat, lon, radius_m)
 			 VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLS}`,
 			[userId, p.name, p.icon, p.lat, p.lon, p.radiusM]
 		);
@@ -46,10 +47,10 @@ export async function updatePlace(
 	const r = await kmQuery<NamedPlace>(
 		`WITH rearmed AS (
 			UPDATE km_msg_rules SET state = NULL, armed_at = now()
-			 WHERE place_id = $2 AND EXISTS (SELECT 1 FROM km_places WHERE id = $2 AND user_id = $1
+			 WHERE place_id = $2 AND EXISTS (SELECT 1 FROM km_user_places WHERE id = $2 AND user_id = $1
 			       AND (lat, lon, radius_m) IS DISTINCT FROM ($5::float8, $6::float8, $7::int))
 		)
-		UPDATE km_places SET name = $3, icon = $4, lat = $5, lon = $6, radius_m = $7
+		UPDATE km_user_places SET name = $3, icon = $4, lat = $5, lon = $6, radius_m = $7
 		  WHERE user_id = $1 AND id = $2 RETURNING ${COLS}`,
 		[userId, id, p.name, p.icon, p.lat, p.lon, p.radiusM]
 	);
@@ -57,7 +58,10 @@ export async function updatePlace(
 }
 
 export async function deletePlace(userId: number, id: number): Promise<boolean> {
-	const r = await kmQuery('DELETE FROM km_places WHERE user_id = $1 AND id = $2', [userId, id]);
+	const r = await kmQuery('DELETE FROM km_user_places WHERE user_id = $1 AND id = $2', [
+		userId,
+		id
+	]);
 	return !!r.rowCount;
 }
 
@@ -99,10 +103,12 @@ export const SHARED_PLACES_SQL = `
 		   OR (next_ft - fixtime >= make_interval(secs => $6)
 		       AND ST_DistanceSphere(geom, next_geom) <= $7)
 	)
-	SELECT ${COLS} FROM km_places p
+	SELECT ${COLS} FROM km_user_places p
 	WHERE p.user_id = $1 AND EXISTS (
 		SELECT 1 FROM rest
-		WHERE ST_DistanceSphere(rest.geom, ST_SetSRID(ST_MakePoint(p.lon, p.lat), 4326)) <= p.radius_m
+		-- The latitude first: a long list against many rests would else measure them all.
+		WHERE abs(ST_Y(rest.geom) - p.lat) * 111000 <= p.radius_m
+		  AND ST_DistanceSphere(rest.geom, ST_SetSRID(ST_MakePoint(p.lon, p.lat), 4326)) <= p.radius_m
 	)`;
 
 export async function sharedPlaces(

@@ -8,6 +8,7 @@
 		pointRouteLoading,
 		pointRouteError,
 		pointRoutePath,
+		pointRouteLateQuality,
 		clearPointRoute
 	} from '$lib/stores/pointRoute';
 	import { qualityWarnings } from '$lib/utils/tripQuality';
@@ -85,7 +86,19 @@
 				?.name ?? `Device ${stats.deviceId}`)
 		: '';
 	$: stoppedS = view ? Math.max(0, view.durationS - view.movingS) : 0;
-	$: warnings = qualityWarnings(stats?.quality);
+	// Warnings that come after the card are counted in its header, where nothing
+	// moves for them; the tap there lists them.
+	$: late = qualityWarnings($pointRouteLateQuality);
+	let lateOpen = false;
+	$: if (stats) lateOpen = false;
+	$: warnings = lateOpen ? late : qualityWarnings(stats?.quality);
+	$: lateCount = shell || lateOpen ? 0 : late.length;
+
+	function openLate(): void {
+		lateOpen = true;
+		folded = false;
+		detail = true;
+	}
 	$: first = $pointRoutePath[0];
 	$: last = $pointRoutePath[$pointRoutePath.length - 1];
 </script>
@@ -110,6 +123,16 @@
 				</button>
 			{:else}
 				<span class="pr-title">{deviceName}</span>
+			{/if}
+			{#if stats && lateCount}
+				<button
+					class="pr-act pr-late"
+					title={late.join('\n')}
+					aria-label="{lateCount} data-quality warning{lateCount === 1 ? '' : 's'}"
+					on:click={openLate}
+				>
+					<span class="material-icons">warning_amber</span>{lateCount}
+				</button>
 			{/if}
 			{#if stats}
 				<button
@@ -292,6 +315,16 @@
 	}
 	.pr-act:hover {
 		color: var(--km-accent);
+	}
+	.pr-late,
+	.pr-late:hover {
+		align-items: center;
+		gap: 2px;
+		color: var(--km-warn-text);
+		font-size: 12px;
+	}
+	.pr-head .pr-late .material-icons {
+		color: inherit;
 	}
 
 	.pr-close:hover {

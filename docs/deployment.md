@@ -156,21 +156,22 @@ A full wipe is the last resort; the reset command lives in [Troubleshooting](tro
 
 ## Rebuilding swollen indexes
 
-The btree indexes of `km_positions` and `km_pruned` can hold far more pages than their rows need. On an installation with 134 million raw positions the two large ones took 93 and 90 bytes a row, against 50 and 49 built afresh. Measure yours first (bytes and estimated rows). `-f` names the checkout whose database is meant:
+The btree indexes of `km_positions`, `km_pruned` and `km_h3_agg` can hold far more pages than their rows need. On an installation with 134 million raw positions the two large ones took 93 and 90 bytes a row, against 50 and 49 built afresh; the three of `km_h3_agg` 72 to 82, against 32. Measure yours first (bytes and estimated rows). `-f` names the checkout whose database is meant:
 
 ```bash
 docker compose -f /path/to/kalamaps/docker-compose.yml exec kalamaps_postgis \
   psql -U kalamaps_user -d kalamaps_db -c "
   SELECT i.indexrelid::regclass AS index, pg_relation_size(i.indexrelid) AS bytes, t.reltuples::bigint AS rows
   FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid
-  WHERE t.relname IN ('km_positions', 'km_pruned') ORDER BY 2 DESC"
+  WHERE t.relname IN ('km_positions', 'km_pruned', 'km_h3_agg') ORDER BY 2 DESC"
 ```
 
 Rebuild them one by one. Reads and writes go on (`CONCURRENTLY`); do not restart or update the stack meanwhile, because a starting service waits for the table lock.
 
 ```bash
 for i in km_positions_pending_idx km_positions_pkey km_positions_fix_idx \
-         km_pruned_pkey km_pruned_fix_idx km_pruned_d_idx km_pruned_t_idx; do
+         km_pruned_pkey km_pruned_fix_idx km_pruned_d7_idx \
+         km_h3_agg_pkey idx_km_h3_agg_hour_r8 idx_km_h3_agg_hour_r10; do
   docker compose -f /path/to/kalamaps/docker-compose.yml exec kalamaps_postgis \
     psql -U kalamaps_user -d kalamaps_db -c "REINDEX INDEX CONCURRENTLY $i"
 done

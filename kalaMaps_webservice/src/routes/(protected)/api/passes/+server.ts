@@ -8,10 +8,9 @@ import {
 	MAX_RADIUS_M,
 	type Pass
 } from '$lib/server/storage/passes';
-import { resolveTripExtent, queryTripStats, type TripStats } from '$lib/server/storage/kalamapsDb';
-import { TRIP_GAP_S } from '$lib/server/storage/pulse';
+import type { TripStats } from '$lib/server/storage/kalamapsDb';
 import { sanitiseZone } from '$lib/utils/pulseWindow';
-import type { Drive } from '$lib/server/storage/drives';
+import { queryDriveAt, queryDriveStats, type Drive } from '$lib/server/storage/drives';
 
 /**
  * Passes resolved at once. Each takes a pool connection for the extent, then
@@ -20,8 +19,8 @@ import type { Drive } from '$lib/server/storage/drives';
 const RESOLVE_CONCURRENCY = 6;
 
 /**
- * The drive a pass belongs to, in the drive list's shape: the extent of the run
- * through the middle of the pass, and its totals. null when either is missing.
+ * The drive a pass belongs to, in the drive list's shape: the drive around the
+ * middle of the pass and its totals (queryDriveAt). null when either is missing.
  */
 async function driveOf(
 	p: Pass,
@@ -29,21 +28,27 @@ async function driveOf(
 	seen: Map<string, Promise<TripStats | null>>
 ): Promise<Omit<Drive, 'startLat' | 'startLon' | 'endLat' | 'endLon'> | null> {
 	const mid = new Date((Date.parse(p.first) + Date.parse(p.last)) / 2);
-	const extent = await resolveTripExtent(p.serverId, p.deviceId, mid, TRIP_GAP_S);
+	const extent = await queryDriveAt(p.serverId, p.deviceId, mid);
 	if (!extent) return null;
+	const day = new Intl.DateTimeFormat('en-CA', { timeZone }).format(extent.from);
+	const window = { startedAt: extent.from.getTime(), endedAt: extent.to.getTime() };
+	// A drive of the list brings its own figures.
+	if (extent.drive) {
+		const { durationS, distanceM, maxKmh } = extent.drive;
+		return { day, ...window, durationS, distanceM, maxKmh, cut: extent.truncated };
+	}
 	// Passes of one run resolve to the same extent: its totals are read once.
 	const key = `${p.serverId}:${p.deviceId}:${extent.from.getTime()}`;
 	let totals = seen.get(key);
 	if (!totals) {
-		totals = queryTripStats(p.serverId, p.deviceId, extent.from, extent.to);
+		totals = queryDriveStats(p.serverId, p.deviceId, extent);
 		seen.set(key, totals);
 	}
 	const stats = await totals;
 	if (!stats) return null;
 	return {
-		day: new Intl.DateTimeFormat('en-CA', { timeZone }).format(extent.from),
-		startedAt: extent.from.getTime(),
-		endedAt: extent.to.getTime(),
+		day,
+		...window,
 		durationS: stats.durationS,
 		distanceM: stats.distanceKm * 1000,
 		maxKmh: Math.round(stats.maxKmh),

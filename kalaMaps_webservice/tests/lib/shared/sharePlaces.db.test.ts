@@ -40,7 +40,7 @@ run('a share link in the database', () => {
 		);
 	const place = async (name: string, p: { lat: number; lng: number }) =>
 		kmQuery(
-			`INSERT INTO km_places (user_id, name, icon, lat, lon, radius_m)
+			`INSERT INTO km_user_places (user_id, name, icon, lat, lon, radius_m)
 			 VALUES ($1, $2, 'home', $3, $4, 100)`,
 			[user, name, p.lat, p.lng]
 		);
@@ -50,7 +50,7 @@ run('a share link in the database', () => {
 	}, 60_000);
 
 	beforeEach(async () => {
-		await kmQuery('TRUNCATE km_pruned, km_positions, km_places, km_users CASCADE');
+		await kmQuery('TRUNCATE km_pruned, km_positions, km_user_places, km_users CASCADE');
 		user = Number(
 			(await kmQuery<{ id: string }>(`INSERT INTO km_users (username) VALUES ('a') RETURNING id`))
 				.rows[0].id

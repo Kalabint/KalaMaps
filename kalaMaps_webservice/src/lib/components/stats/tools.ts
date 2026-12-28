@@ -33,6 +33,12 @@ export const STATS_TOOLS: StatsTool[] = [
 		desc: 'A month or a year on the road'
 	},
 	{
+		href: '/statistics/places',
+		icon: 'place',
+		name: 'Places',
+		desc: 'Where you stay, and its name'
+	},
+	{
 		href: '/statistics/route-analysis',
 		icon: 'route',
 		name: 'Route analysis',

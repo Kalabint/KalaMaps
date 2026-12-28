@@ -111,16 +111,63 @@ def test_drift_that_turns_back_is_no_move():
     assert _reasons(track.stay(900, 122)) == {"drift"}
 
 
-def test_slow_excursion_with_a_jump_in_it_is_drift():
+def test_slow_way_home_with_a_jump_in_it_is_drift():
     """Long enough and fast enough for a drive, but the place jumped on the way."""
 
     def out(jump):
         track = Track().stay(900).go(0, 300, 30)
-        track.go(300 + jump, 500 + jump, 30).stay(700, 500 + jump)
+        track.go(300 + jump, 500 + jump, 30).stay(400, 500 + jump)
         return track.go(500 + jump, 0, 30).stay(600)
 
     assert _dropped(out(0)) == []
-    assert _reasons(out(1500)) == {"drift"}
+    assert _reasons(out(1000)) == {"drift"}
+
+
+def test_jump_in_a_walk_out_does_not_cost_the_walk():
+    """The place froze while the phone was carried on, then it caught up at once. As the walk
+    ends at the far place for good, only its own speed can tell."""
+
+    def out(walked):
+        track = Track().stay(900).go(0, walked, 4.5)
+        for _ in range(100):
+            track.fix(10, walked + 500)
+        return track
+
+    assert _dropped(out(300)) == []
+    # all it walked is within drift's reach, the jump did the rest
+    assert _reasons(out(100)) == {"drift"}
+
+
+def test_jump_first_and_a_walk_after_it_is_kept():
+    track = Track().stay(900).fix(1, 750, kmh=4.5).go(750, 1000, 4.5).stay(1500, 1000)
+    assert _dropped(track) == []
+
+
+def test_walk_that_has_turned_back_after_a_quarter_of_an_hour_is_kept():
+    """Watched for 900 s it is still out, but nearer than it was."""
+    track = Track().stay(900).go(0, 280, 4.5).stay(520, 280).go(280, 90, 4.5)
+    assert _dropped(track.stay(900, 90)) == []
+
+
+def test_silence_after_a_drive_does_not_cost_the_drive():
+    """A short drive, then nothing for hours: the phone reports again a flight further on, or
+    a slow bus ride."""
+    for far in (600_000, 20_000):
+        track = Track().stay(900).go(0, 300, 25).stay(600, 300)
+        assert _dropped(track.fix(5400, far).stay(900, far)) == []
+
+
+def test_place_after_a_silence_is_no_teleport():
+    """The way was not seen: a phone that reports from 600 km further on after hours is there."""
+
+    def away(silence):
+        track = Track().stay(900).fix(silence, 600_000)
+        for i in range(1, 100):
+            track.fix(10, 600_000 + 5 * i)
+        return track.stay(900, 600_500)
+
+    assert _dropped(away(7200)) == []
+    assert _reasons(away(10)) == {"drift"}
 
 
 # ── the device's own speed against a poor accuracy ────────────────────────────

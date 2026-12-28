@@ -37,9 +37,11 @@ a step that outruns the faster of its two ends by more than jump_kmh.
             snap  — the way back is missing: path about as long as the reach,
                     with an unseen stretch in it
         - MOVE, still out after real_move_sec: kept, the machine settles
-          wherever the device ends up. A slow one is a move if it ended further
-          out than drift gets (a short drive and the parking after it) and not
-          by a teleport; back near the dwell it is judged as drift.
+          wherever the device ends up. A slow one is a move if its own speed
+          took it out of drift's reach (a short drive and the parking after it),
+          else if it ended far out and not by a teleport. A jump and a step
+          across a silence of real_move_sec say nothing of the fixes around
+          them: they count as far as the own speed bears them out.
         - END OF DATA: kept, reported as `unresolved`. The commit cursor must
           not advance past an open excursion (DespikeResult.unresolved_t0).
 
@@ -319,17 +321,30 @@ def despike(points, cfg: DespikeConfig | None = None) -> DespikeResult:
 
         speeds = sorted(q.speed for q in exc)
         if median(speeds) < cfg.jitter_gate_kmh:
-            own = sum(min(d, max(a.speed, b.speed) / 3.6 * (b.t - a.t)) for d, a, b in steps)
-            carried = own >= cfg.carried_share * sum(d for d, _, _ in steps)
+            apart = {(a, b) for _, a, b in steps if b.t - a.t > cfg.real_move_sec}.union(hops)
+            own = path = 0.0
+            for d, a, b in steps:
+                borne = min(d, max(a.speed, b.speed) / 3.6 * (b.t - a.t))
+                own += borne
+                path += borne if (a, b) in apart else d
+            carried = own >= cfg.carried_share * path
             travelled = carried and not hops
             ridden = travelled and speeds[int(0.9 * (len(speeds) - 1))] >= cfg.ride_kmh
             if back:
                 real = ridden or travelled and ret.t - left.t >= cfg.trip_sec
             else:
                 end, reach = reach_of([ret]), reach_of(exc)
-                drift = 2 * cfg.bar_k * cfg.scatter_floor_m if carried else cfg.drift_reach_m
-                teleport = any(2 * d > end and _excess(d, a, b) > cfg.edge_kmh for d, a, b in steps)
-                real = ridden or reach > drift and 2 * end >= reach and not teleport
+                gone = min(own, reach) if apart else reach
+                teleport = any(
+                    2 * d > end and _excess(d, a, b) > cfg.edge_kmh
+                    for d, a, b in steps
+                    if b.t - a.t <= cfg.real_move_sec
+                )
+                real = (
+                    ridden
+                    or (carried and gone > 2 * cfg.bar_k * cfg.scatter_floor_m)
+                    or (reach > cfg.drift_reach_m and 2 * end >= reach and not teleport)
+                )
             if not real:
                 return "drift"
         if not back:

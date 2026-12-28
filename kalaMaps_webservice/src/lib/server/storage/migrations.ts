@@ -162,6 +162,23 @@ BEGIN
 	         WHERE c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
 	           AND COALESCE(c.internal_base, c.api_url) IS NOT NULL) = 1;
 END $$;`
+	},
+	{
+		id: 'user-places-rename',
+		since: '2026-12-28',
+		what: 'km_places (the named places, told apart by its user_id column) → km_user_places; a km_places of another shape is not ours and stays',
+		removeWhen: REMOVE_WHEN,
+		runs: 'before-schema',
+		sql: `DO $$
+BEGIN
+	IF to_regclass('km_user_places') IS NOT NULL OR NOT EXISTS (
+		SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('km_places')
+		   AND attname = 'user_id' AND NOT attisdropped) THEN RETURN; END IF;
+	ALTER TABLE km_places RENAME TO km_user_places;
+	ALTER INDEX IF EXISTS km_places_pkey RENAME TO km_user_places_pkey;
+	ALTER INDEX IF EXISTS km_places_user_idx RENAME TO km_user_places_user_idx;
+	ALTER SEQUENCE IF EXISTS km_places_id_seq RENAME TO km_user_places_id_seq;
+END $$;`
 	}
 ];
 

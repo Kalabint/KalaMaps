@@ -7,12 +7,12 @@ import { queryLastFix } from '$lib/server/storage/lastFix';
 import {
 	queryLodTrack,
 	queryLiveTail,
-	queryTripStats,
 	kmQuery,
 	projectTraccarTail,
 	prefillDevice,
 	reachesLiveEdge
 } from '$lib/server/storage/kalamapsDb';
+import { queryWindowStats } from '$lib/server/storage/drives';
 import { FIT_ZOOM } from '$lib/utils/tripReplayApi';
 import { logger } from '$lib/logger';
 import { clientGone } from '$lib/server/clientGone';
@@ -228,7 +228,7 @@ export async function GET(event: RequestEvent) {
 			try {
 				// The maker's place as it is now; deleted = no way ahead.
 				const place = await kmQuery<{ lat: number; lon: number; radiusM: number }>(
-					`SELECT lat, lon, radius_m AS "radiusM" FROM km_places WHERE id = $1 AND user_id = $2`,
+					`SELECT lat, lon, radius_m AS "radiusM" FROM km_user_places WHERE id = $1 AND user_id = $2`,
 					[scope.shows.to, scope.createdBy]
 				);
 				const to = place.rows[0];
@@ -262,7 +262,7 @@ export async function GET(event: RequestEvent) {
 		let maxKmh: number | null = null;
 		if (overview) {
 			try {
-				const totals = await queryTripStats(
+				const totals = await queryWindowStats(
 					serverId,
 					scope.deviceId,
 					new Date(windowFrom),

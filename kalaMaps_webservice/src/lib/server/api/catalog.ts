@@ -173,6 +173,16 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	},
 	{
 		method: 'GET',
+		route: '/(protected)/api/places/stays',
+		summary: 'The stays of one device between its drives, for finding its places',
+		query: [DEVICE, p('period', 'string', '30d, 1y (default) or all')],
+		answer: {
+			stays:
+				'Rows [lon, lat, arrived, left, insideS, drive]: epoch ms or null where no drive says; insideS is seconds inside the period; drive is the start of the drive that ended there'
+		}
+	},
+	{
+		method: 'GET',
 		route: '/(protected)/api/drives',
 		summary: 'Drives of one device that start in [from, to), at most 31 days, newest first',
 		query: [DEVICE, FROM, TO, TZ],
@@ -375,7 +385,8 @@ export const ENDPOINTS: readonly Endpoint[] = [
 		query: [
 			SERVER,
 			req('at', 'string', 'Instant, ISO 8601 with offset'),
-			p('gap_s', 'integer', 'Silence that ends a trip, seconds, default 900')
+			p('gap_s', 'integer', 'Silence that ends a trip, seconds, default 900'),
+			p('quality', 'integer', '0 leaves quality out')
 		],
 		answer: {
 			extent: { from: 'ISO 8601', to: 'ISO 8601', truncated: 'true: the run goes on' },

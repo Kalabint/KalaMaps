@@ -14,9 +14,9 @@
  */
 
 import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
-import { kmQueryLong } from './kalamapsDb';
-import { TRIP_GAP_S, type PulseTrip } from './pulse';
-import { queryKeptTrips } from './keptTrips';
+import { kmQueryLong, queryTripStats, resolveTripExtent, type TripStats } from './kalamapsDb';
+import { TRIP_GAP_S, pulseTripOf, type PulseTrip } from './pulse';
+import { queryKeptTrips, queryTripRows } from './keptTrips';
 
 /** Padding around a list window, seconds. */
 const EDGE_PAD_S = 6 * 3600;
@@ -32,7 +32,7 @@ const TIMELINE_TIER = 7;
 export type Drive = PulseTrip & { cut: boolean };
 
 /**
- * Index-only scan of km_pruned_d_idx (server_id, deviceid, d_log2, fixtime). A
+ * Index-only scan of km_pruned_d7_idx (server_id, deviceid, d_log2, fixtime). A
  * device's whole life is hundreds of thousands of rows, so they are counted per
  * quarter hour first and only those turned into local days: every zone offset
  * since 1972 is a whole number of quarter hours, and converting and sorting
@@ -85,6 +85,123 @@ export async function queryDrives(
 		.map((t) => ({ ...t, cut: t.endedAt > edge }))
 		.reverse();
 	return drives;
+}
+
+/**
+ * Read to each side of a run for queryDriveAt: the beads that begin or end it,
+ * which resolveTripExtent trims off and the trip rule counts.
+ */
+const RUN_PAD_MS = 3600_000;
+
+/** What an instant belongs to: a drive as the list cuts it, else the run of fixes around it. */
+export interface DriveAt {
+	from: Date;
+	to: Date;
+	truncated: boolean;
+	/** null: the list has no drive there. */
+	drive: PulseTrip | null;
+}
+
+/** A tile carries whole seconds, so a tap on a drive's first fix can lie just before it. */
+const TAP_SLACK_MS = 1000;
+
+/**
+ * The drive of the list around `at`; the run between two silences of `gapS`
+ * where the list has none, or where another silence than the list's is asked
+ * for. A drive never crosses a silence of TRIP_GAP_S, so the run's drives are
+ * the list's.
+ */
+export async function queryDriveAt(
+	serverId: string,
+	deviceId: number,
+	at: Date,
+	gapS: number = TRIP_GAP_S
+): Promise<DriveAt | null> {
+	const run = await resolveTripExtent(serverId, deviceId, at, gapS);
+	if (!run) return null;
+	if (gapS !== TRIP_GAP_S) return { ...run, drive: null };
+	const rows = await queryTripRows(
+		serverId,
+		deviceId,
+		new Date(run.from.getTime() - RUN_PAD_MS),
+		new Date(run.to.getTime() + RUN_PAD_MS)
+	);
+	const ms = at.getTime();
+	const hit = rows.find(
+		(r) => ms >= r.started_at - TAP_SLACK_MS && ms <= r.ended_at + TAP_SLACK_MS
+	);
+	// A drive of one fix (its distance lies in stand rows) has no window to open.
+	if (!hit || hit.ended_at - hit.started_at < 1000) return { ...run, drive: null };
+	const drive = pulseTripOf({ ...hit, day: '' });
+	return {
+		from: new Date(drive.startedAt),
+		to: new Date(drive.endedAt),
+		truncated: run.truncated,
+		drive
+	};
+}
+
+/**
+ * The list's drive that is exactly [from, to], null for any other window. A
+ * window's own chords are not a drive's: the list also counts what lies on its
+ * first fix's way in and in its stands' rows, so a page that shows one drive
+ * takes its figures from here.
+ */
+export async function queryWindowDrive(
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<DriveAt | null> {
+	const at = await queryDriveAt(serverId, deviceId, from);
+	const drive = at?.drive;
+	const same =
+		drive &&
+		Math.abs(drive.startedAt - from.getTime()) <= TAP_SLACK_MS &&
+		Math.abs(drive.endedAt - to.getTime()) <= TAP_SLACK_MS;
+	return same ? at : null;
+}
+
+/** queryTripStats of a window, with the list's figures where the window is a drive of it. */
+export async function queryWindowStats(
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<TripStats | null> {
+	const drive = await queryWindowDrive(serverId, deviceId, from, to);
+	return queryDriveStats(serverId, deviceId, drive ?? { from, to, truncated: false, drive: null });
+}
+
+/**
+ * The totals of queryDriveAt's window. A drive's distance, time and top speed are
+ * the list's: it counts the chords of its stands' rows and leaves out speeds of
+ * poor accuracy, which a sum over [from, to] does not.
+ */
+export async function queryDriveStats(
+	serverId: string,
+	deviceId: number,
+	{ from, to, drive }: DriveAt
+): Promise<TripStats | null> {
+	if (!drive) return queryTripStats(serverId, deviceId, from, to);
+	// from and to are rounded to the millisecond; the fixes are finer.
+	const s = await queryTripStats(
+		serverId,
+		deviceId,
+		new Date(from.getTime() - 1),
+		new Date(to.getTime() + 1)
+	);
+	if (!s) return null;
+	const distanceKm = drive.distanceM / 1000;
+	const per = (seconds: number) => (seconds > 0 ? (distanceKm / seconds) * 3600 : 0);
+	return {
+		...s,
+		distanceKm,
+		durationS: drive.durationS,
+		maxKmh: drive.maxKmh,
+		avgKmh: per(drive.durationS),
+		avgMovingKmh: per(s.movingS)
+	};
 }
 
 /** Engine channels a drive chart can draw, in display order; ignition is a boolean attribute, served as 1/0. */
@@ -180,22 +297,48 @@ const CORRIDOR_DRIVE_SQL = `
 	WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4
 	ORDER BY fixtime`;
 
+/** Cells of one parent are probed together, over one box. */
+const PROBE_RES = 8;
+/** Statements the history is read in: a much driven route has some 200,000 rows. */
+const HISTORY_PARTS = 4;
+
 /**
- * The device's history inside the drive's cells: one index probe per cell box
- * (km_pruned_geom_d5; d_log2 >= 5 is a literal so the partial index matches).
- * The box is how fuposta builds cell geometry too (ingestor.sql).
+ * The device's history inside the drive's cells: one index probe per parent of
+ * them (km_pruned_geom_d5; d_log2 >= 5 is a literal so the partial index
+ * matches), so that neighbouring cells read a row once. $4 and $5: which of the
+ * parts this is. A cell's box is how fuposta builds cell geometry too
+ * (ingestor.sql).
  */
 const CORRIDOR_HISTORY_SQL = `
-	SELECT (extract(epoch FROM h.fixtime) * 1000)::float8 AS t, u.cb::text AS c,
+	WITH parent AS (
+		SELECT array_agg(c::h3index) AS cells,
+		       ST_SetSRID(ST_Extent(h3_cell_to_boundary(c::h3index)::geometry), 4326) AS box,
+		       row_number() OVER (ORDER BY h3_cell_to_parent(c::h3index, ${PROBE_RES})) AS n
+		FROM unnest($3::bigint[]) AS c
+		GROUP BY h3_cell_to_parent(c::h3index, ${PROBE_RES})
+	)
+	SELECT (extract(epoch FROM h.fixtime) * 1000)::float8 AS t, h.cell::bigint::text AS c,
 	       COALESCE(h.speed, 0)::float8 * 1.852 AS kmh, ST_X(h.geom) AS lon, ST_Y(h.geom) AS lat
-	FROM unnest($3::bigint[]) AS u(cb)
+	FROM parent
 	CROSS JOIN LATERAL (
-		SELECT p.fixtime, p.speed, p.geom FROM km_pruned p
-		WHERE p.server_id = $1 AND p.deviceid = $2 AND p.d_log2 >= 5
-		  AND p.geom && ST_SetSRID(h3_cell_to_boundary(u.cb::h3index)::geometry, 4326)
-		  AND h3_latlng_to_cell(p.geom::point, ${CMP_RES}) = u.cb::h3index
+		SELECT p.fixtime, p.speed, p.geom,
+		       h3_latlng_to_cell(p.geom::point, ${CMP_RES}) AS cell
+		FROM km_pruned p
+		WHERE p.server_id = $1 AND p.deviceid = $2 AND p.d_log2 >= 5 AND p.geom && parent.box
+		-- Keeps the cell worked out once per row.
+		OFFSET 0
 	) h
-	ORDER BY h.fixtime`;
+	WHERE parent.n % $4::int = $5::int AND h.cell = ANY(parent.cells)`;
+
+/** CORRIDOR_HISTORY_SQL in its parts, earliest first. */
+async function corridorHistory(serverId: string, deviceId: number, cells: string[]) {
+	const parts = await Promise.all(
+		Array.from({ length: HISTORY_PARTS }, (_, i) =>
+			kmQueryLong(CORRIDOR_HISTORY_SQL, [serverId, deviceId, cells, HISTORY_PARTS, i])
+		)
+	);
+	return parts.flatMap((r) => r.rows);
+}
 
 export async function queryDriveCompare(
 	serverId: string,
@@ -227,9 +370,9 @@ export async function queryDriveCompare(
 	if (pace === null) return null;
 	const driveFirst = firstArrivals(drive, cidx);
 
-	const history = (await kmQueryLong(CORRIDOR_HISTORY_SQL, [serverId, deviceId, seq])).rows.map(
-		toFix
-	);
+	const history = (await corridorHistory(serverId, deviceId, seq))
+		.map(toFix)
+		.sort((a, b) => a.t - b.t);
 	const passes: number[] = []; // this drive's time / the pass's time, over shared cells
 	for (const run of splitRuns(history)) {
 		if (run.length < 8 || run[run.length - 1].t - run[0].t < 60_000) continue;

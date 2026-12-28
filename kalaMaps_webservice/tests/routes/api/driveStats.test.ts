@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { queryTripStats, requireDeviceParam } = vi.hoisted(() => ({
-	queryTripStats: vi.fn(),
+const { queryWindowStats, requireDeviceParam } = vi.hoisted(() => ({
+	queryWindowStats: vi.fn(),
 	requireDeviceParam: vi.fn()
 }));
-vi.mock('$lib/server/storage/kalamapsDb', () => ({ queryTripStats }));
+vi.mock('$lib/server/storage/drives', () => ({ queryWindowStats }));
 vi.mock('$lib/server/security/permissions', () => ({ requireDeviceParam }));
 
 import { GET } from '../../../src/routes/(protected)/api/drives/stats/+server';
@@ -19,10 +19,10 @@ beforeEach(() => {
 
 describe('GET /api/drives/stats', () => {
 	it('answers the totals of exactly the window, for the authorised device', async () => {
-		queryTripStats.mockResolvedValue({ distanceKm: 4 });
+		queryWindowStats.mockResolvedValue({ distanceKm: 4 });
 		const res = await get('2026-11-14T07:00:00Z', '2026-11-14T08:00:00Z');
 		expect(await res.json()).toEqual({ stats: { distanceKm: 4 } });
-		expect(queryTripStats).toHaveBeenCalledWith(
+		expect(queryWindowStats).toHaveBeenCalledWith(
 			'a1b2',
 			30,
 			new Date('2026-11-14T07:00:00Z'),
@@ -35,7 +35,7 @@ describe('GET /api/drives/stats', () => {
 		await expect(get('2026-11-14T07:00:00Z', '2026-11-14T08:00:00Z')).rejects.toMatchObject({
 			status: 403
 		});
-		expect(queryTripStats).not.toHaveBeenCalled();
+		expect(queryWindowStats).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -44,6 +44,6 @@ describe('GET /api/drives/stats', () => {
 		['2026-11-01T00:00:00Z', '2026-11-14T00:00:00Z']
 	])('400 for the window %s to %s', async (from, to) => {
 		await expect(get(from, to)).rejects.toMatchObject({ status: 400 });
-		expect(queryTripStats).not.toHaveBeenCalled();
+		expect(queryWindowStats).not.toHaveBeenCalled();
 	});
 });

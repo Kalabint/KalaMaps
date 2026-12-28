@@ -31,7 +31,7 @@ export const RULE_MAY_RUN = `r.enabled AND EXISTS (
 	        AND NOT EXISTS (SELECT 1 FROM km_device_access b WHERE b.user_id = u.id AND b.kind = 'block'
 	                AND b.server_id = r.server_id AND b.device_id = r.device_id))))
 	AND (r.place_id IS NULL OR EXISTS (
-	     SELECT 1 FROM km_places p WHERE p.id = r.place_id AND p.user_id = r.user_id))`;
+	     SELECT 1 FROM km_user_places p WHERE p.id = r.place_id AND p.user_id = r.user_id))`;
 
 /** Days of positions a silence rule needs before it knows the device's rhythm. */
 export const RHYTHM_MIN_DAYS = 7;
@@ -56,7 +56,7 @@ export async function listRules(userId: number): Promise<RuleView[]> {
 		   FROM km_msg_rules r
 		   JOIN km_devices d ON d.server_id = r.server_id AND d.device_id = r.device_id
 		   JOIN km_msg_targets t ON t.id = r.target_id
-		   LEFT JOIN km_places p ON p.id = r.place_id
+		   LEFT JOIN km_user_places p ON p.id = r.place_id
 		   LEFT JOIN km_msg_devices s ON s.server_id = r.server_id AND s.device_id = r.device_id
 		  WHERE r.user_id = $1
 		  ORDER BY d.name, array_position(ARRAY['arrives', 'leaves', 'silent', 'battery'], r.kind),
@@ -76,7 +76,7 @@ export async function saveRule(
 	origin: string
 ): Promise<number | 'place' | 'target' | 'full'> {
 	if (v.placeId !== null) {
-		const p = await kmQuery('SELECT 1 FROM km_places WHERE id = $1 AND user_id = $2', [
+		const p = await kmQuery('SELECT 1 FROM km_user_places WHERE id = $1 AND user_id = $2', [
 			v.placeId,
 			userId
 		]);

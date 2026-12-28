@@ -165,9 +165,15 @@
 		setOpen(d);
 		if (!d || series.has(d.startedAt) || !selectedRef) return;
 		const t = { ...selectedRef, from: d.startedAt, to: d.endedAt };
-		const [s, cmp] = await Promise.all([driveSeries(t), fetch(tripHref('/api/drives/compare', t))]);
-		if (s) series = new Map(series).set(d.startedAt, s);
-		if (cmp.ok) compare = new Map(compare).set(d.startedAt, await cmp.json());
+		// Each as it arrives: the chart does not wait for the earlier passes.
+		await Promise.all([
+			driveSeries(t).then((s) => {
+				if (s) series = new Map(series).set(d.startedAt, s);
+			}),
+			fetch(tripHref('/api/drives/compare', t)).then(async (cmp) => {
+				if (cmp.ok) compare = new Map(compare).set(d.startedAt, await cmp.json());
+			})
+		]);
 	}
 
 	/** A row's tap, as on Replay: see tapMarks. Clicking the open row again closes it. */

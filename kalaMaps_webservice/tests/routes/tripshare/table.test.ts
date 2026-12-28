@@ -22,7 +22,7 @@ const kmQuery = vi.fn(async (text: string) => {
 	if (/SELECT 1 FROM km_share_tokens/.test(text)) return one(known ? {} : null);
 	if (/FROM km_share_tokens t/.test(text)) return one(row);
 	if (/FROM km_devices/.test(text)) return one({ name: 'Blue van' });
-	if (/FROM km_places/.test(text)) return one({ lat: 10.5, lon: 20, radiusM: 100 });
+	if (/FROM km_user_places/.test(text)) return one({ lat: 10.5, lon: 20, radiusM: 100 });
 	return { rowCount: 1, rows: [] };
 });
 vi.mock('$lib/server/storage/kalamapsDb', () => ({

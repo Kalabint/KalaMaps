@@ -6,6 +6,7 @@ import { hashPassword } from '$lib/server/security/password';
 import { migrationsSql } from '$lib/server/storage/migrations';
 import { fetchTraccarWindow, type RelayTarget, type TraccarPosition } from '$lib/shared/relayDb';
 import { addWayPoints } from '$lib/server/storage/wayPoints';
+import { movingGap } from '$lib/server/storage/movingGap';
 
 /**
  * kalamaps_db — the KalaMaps-owned database, mixed contents
@@ -120,7 +121,7 @@ CREATE TABLE IF NOT EXISTS km_share_tokens (
 CREATE INDEX IF NOT EXISTS km_share_tokens_expires_idx ON km_share_tokens (expires_at);
 
 -- Places a user has named (storage/places.ts). Each is its namer's alone.
-CREATE TABLE IF NOT EXISTS km_places (
+CREATE TABLE IF NOT EXISTS km_user_places (
 	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
 	name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 40),
@@ -130,7 +131,7 @@ CREATE TABLE IF NOT EXISTS km_places (
 	radius_m integer NOT NULL DEFAULT 300 CHECK (radius_m BETWEEN 50 AND 1000),
 	created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS km_places_user_idx ON km_places (user_id);
+CREATE INDEX IF NOT EXISTS km_user_places_user_idx ON km_user_places (user_id);
 
 -- Device registry, keyed (server_id, device_id). server_id is the km_connections
 -- slug — the multi-server key.
@@ -326,7 +327,7 @@ CREATE TABLE IF NOT EXISTS km_msg_rules (
 	server_id text NOT NULL,
 	device_id bigint NOT NULL,
 	kind text NOT NULL CHECK (kind IN ('arrives', 'leaves', 'silent', 'battery')),
-	place_id bigint REFERENCES km_places(id) ON DELETE CASCADE,
+	place_id bigint REFERENCES km_user_places(id) ON DELETE CASCADE,
 	hours integer,
 	percent integer,
 	target_id bigint NOT NULL REFERENCES km_msg_targets(id) ON DELETE CASCADE,
@@ -738,7 +739,7 @@ const WAY_ROWS_MAX = 50_000;
  * behind both trip-replay and the public tripshare track. A row shows at this
  * zoom when its distance axis qualifies (d_log2 >= level) — same predicate as
  * the map MVT. level is a validated integer, inlined to match the per-tier
- * partial indexes; the (deviceid, d_log2, fixtime) btree serves the range scan.
+ * partial indexes; the (server_id, deviceid, fixtime) btree serves the range scan.
  *
  * TWO modes on one query:
  *  - No bbox (overview / playhead loads): the range's true first/last fix are
@@ -1028,8 +1029,7 @@ export interface TripStats {
  * a 22.5 km trip reported avg 96 km/h against max 78. Totals answered here change
  * only when the trip changes, never when the camera moves.
  *
- * `movingS` sums the gap ENDING at each fix above MOVING_KMH, matching what the
- * client computed before, so the panel's Moving/Stopped split is unchanged.
+ * `movingS` sums the gap ENDING at each fix above MOVING_KMH (movingGap).
  */
 const MOVING_KMH = 3;
 
@@ -1050,7 +1050,7 @@ export async function queryTripStats(
 		WITH s AS (
 			SELECT fixtime, geom,
 			       COALESCE(speed, 0)::float * 1.852 AS kmh,
-			       lag(geom) OVER (ORDER BY fixtime)    AS prev_geom,
+			       ST_DistanceSphere(geom, lag(geom) OVER (ORDER BY fixtime)) AS chord,
 			       lag(fixtime) OVER (ORDER BY fixtime) AS prev_ft
 			FROM km_pruned
 			WHERE server_id = $1 AND deviceid = $2
@@ -1058,10 +1058,10 @@ export async function queryTripStats(
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 		)
 		SELECT count(*)::int                                        AS points,
-		       sum(ST_DistanceSphere(geom, prev_geom))              AS distance_m,
+		       sum(chord)                                           AS distance_m,
 		       extract(epoch FROM max(fixtime) - min(fixtime))::float8 AS duration_s,
 		       (sum(CASE WHEN kmh >= ${MOVING_KMH}
-		                 THEN extract(epoch FROM fixtime - prev_ft) END))::float8 AS moving_s,
+		                 THEN extract(epoch FROM ${movingGap('kmh', 'chord')}) END))::float8 AS moving_s,
 		       max(kmh)                                             AS max_kmh
 		FROM s`,
 		[serverId, deviceId, from.toISOString(), to.toISOString()]

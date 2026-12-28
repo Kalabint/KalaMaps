@@ -17,6 +17,7 @@ import {
 	isoDate,
 	zonedMidnight
 } from './pulse';
+import { movingGap } from './movingGap';
 import { keep } from '../cache/closedHistory';
 import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 import { deviceRefKey } from '$lib/deviceRef';
@@ -58,7 +59,7 @@ export const REVIEW_HOURS_SQL = `
 	${SEQ_CTE}
 	SELECT to_char(day, 'YYYY-MM-DD') AS day,
 	       extract(hour FROM ((fixtime AT TIME ZONE 'UTC') AT TIME ZONE $1))::int AS hour,
-	       COALESCE(sum(extract(epoch FROM fixtime - prev_ft))
+	       COALESCE(sum(extract(epoch FROM ${movingGap('kmh')}))
 	         FILTER (WHERE fixtime - prev_ft < make_interval(secs => $6) AND kmh >= $7), 0)::float8 AS s
 	FROM seq
 	GROUP BY 1, 2`;
@@ -245,7 +246,7 @@ export function summarise(digest: MonthDigest, cut: number) {
 
 const NOT_NULL_ISLAND = 'NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)';
 
-async function firstFix(serverId: string, deviceId: number): Promise<Date | null> {
+export async function firstFix(serverId: string, deviceId: number): Promise<Date | null> {
 	const r = await kmQueryLong<{ t: number }>(
 		`SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t FROM km_pruned
 		 WHERE server_id = $1 AND deviceid = $2 ORDER BY fixtime LIMIT 1`,

@@ -7,9 +7,10 @@ parent: Design
 
 A user names a spot ("Home", "Work") and the app says it where it would otherwise say "place 1" or only a time.
 
-- **A place belongs to its namer.** Every read and write of `km_places` is bound to one user id; an administrator sees nobody else's. An access key reads its owner's.
+- **A place belongs to its namer.** Every read and write of `km_user_places` is bound to one user id; an administrator sees nobody else's. An access key reads its owner's.
 - **One rule for "which place"** (`utils/places.ts`, `placeAt`): the nearest place among those whose own radius holds the point. The browser applies it to its list and the drives' end points; the MCP tools apply the same function. Nothing is stored on a drive, so a renamed or moved place applies to all of history.
-- **Named where met, no page of its own:** drive detail and drive card (start, end), Pulse's places map, a long press or right click on `/map`, the card of a standing device. Preferences holds the list.
+- **Named where met, and on one page:** drive detail and drive card, Pulse's places map, a long press or right click on `/map`, the card of a standing device, and `/statistics/places`, which holds the list.
+- **Table `km_user_places`**, not `km_places`: an installation may hold a `km_places` of its own analysis, and `CREATE TABLE IF NOT EXISTS` would leave ours out without a word. The migration renames only a `km_places` that has `user_id`.
 - **Sharing is the namer's switch**, off at first: per share link (`km_share_tokens.places_user_id` = whose names) and in the drive picture (kept on the device).
 - **A share link names only where its track stops:** places holding the track's first or last point or a rest of 5 minutes. A home the track drives past, or one far from it, is not sent to the viewer. A live link's last point counts only when the car is still there (newest fix within 200 m, not at driving speed, 5 minutes on): otherwise it names every place a moving car passes. See [Sharing](sharing.html).
 - **The picture matches own names on the drive's ends.** Ends without an own place take the map's name.
@@ -17,4 +18,18 @@ A user names a spot ("Home", "Work") and the app says it where it would otherwis
 
 Arrival and departure messages for a place: [Messages](messages.html).
 
-Time and stays per place: [Review](review.html). Left out: address lookup from outside.
+Time and stays per place: [Review](review.html). Left out: address lookup from outside the map's tiles.
+
+## The places page
+
+`/statistics/places`. Code: `shared/foundPlaces.ts` (spots, figures, home and work), `utils/placeSuggest.ts` (names), `server/storage/placeStays.ts`, `components/stats/PlacesOverview.svelte` (map).
+
+- **Nothing is named without a tap.** Names go into share links and pictures. "Save all N places" first asks for the names still missing, one place after another, takes every suggestion of the list, not of the fold, and one tap removes those again.
+- **A stay is Review's** (`staysOf` over the kept drives), those of 5 minutes and more: a tracker with ignition cuts a drive at a traffic light. One request per device, so that the list fills while long histories are read and one that fails can be tried again alone. No stay table: the drives of finished days are held in memory ([Drives](drives.html), "Kept"), and a first read of a year takes seconds to tens of seconds with many devices.
+- **A spot is what lies within 75 m of its densest point**, not the 300 m of Pulse and Review: the ends of one spot's stays scatter within some 60 m and few lie between 60 and 150 m, while 300 m joins a station and the flat beside it. Review shows a user's own places by their own radius, so names taken here separate them there too; its unnamed spots and Pulse's stay at 300 m.
+- **Centre and radius** are the median of the ends and the farthest of them plus 15 m, within 50 to 300 m. A smaller radius would leave ends behind as a second spot beside the named one.
+- **Home** is the spot with most nights (a stay over 03:00, at least 3), over all devices and whatever the device filter shows: another device's home is not Home. **Work** is the spot with most hours on working days (4 h or more between 07:00 and 18:00, Monday to Friday) on at least 3 weeks, and fewer nights than half those days: who is home all day fills working hours too. Neither is offered once a place has that icon. Night shifts are not found.
+- **Names, in order:** the points of interest within 40 to 80 m (by radius), nearest first; the street and house number; the locality. A spot slept at (3 nights) gets the street first: a home is not named after the business next door. Tiles are asked only for rows that have been on screen. No tiles: no suggestion, and the row can still be named by hand.
+- **Map:** the camera frames the places holding 95 % of the time, not the farthest visit. A circle is no larger than the room the larger ones leave it, down to 3 px. The fold's places are drawn only while it is open.
+- **The list is the places holding 95 % of the time**, plus those already named; the rest is one fold ("N more places"), each row with its own tick. Time alone keeps shops and halts out, so no kinds are read from the map. Measured on the four simulated people together: 23 of 559 spots, none of the plan's 31 shops, no petrol station, every workplace and both schools; each alone 2 to 9. On a real installation's year: 68 of 1,116, and 66 of 67 short halts beside the rails stay out. Lost to the fold: a friend visited two or three times a year.
+- **1000 places at most.** `placeAt` and the share link's statement compare the latitude before they measure.

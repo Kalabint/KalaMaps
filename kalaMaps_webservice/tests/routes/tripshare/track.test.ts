@@ -16,6 +16,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock('$lib/server/storage/lastFix', () => ({ queryLastFix: m.lastFix }));
 vi.mock('$lib/server/storage/passes', () => ({ queryPassTracks: m.passes }));
+vi.mock('$lib/server/storage/drives', () => ({ queryWindowStats: m.stats }));
 
 vi.mock('$lib/server/security/shareToken', () => ({
 	validateShareToken: m.validate,
@@ -30,7 +31,6 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	kmQuery: m.query,
 	queryLodTrack: m.lod,
 	queryLiveTail: m.tail,
-	queryTripStats: m.stats,
 	projectTraccarTail: () => [],
 	prefillDevice: m.prefill,
 	reachesLiveEdge: () => false
@@ -272,7 +272,7 @@ describe('a live link with a way ahead', () => {
 		// A place of its own for each test: the way ahead is kept by car and place.
 		const place = { lat: 10.03 + ++places * 0.01, lon: 20, radiusM: 100 };
 		m.query.mockImplementation(async (sql: string) => ({
-			rows: /FROM km_places/.test(sql) ? [place] : []
+			rows: /FROM km_user_places/.test(sql) ? [place] : []
 		}));
 		// An earlier drive to the place.
 		m.passes.mockResolvedValue([
