@@ -4,7 +4,7 @@
  * (docs/design/review.md).
  */
 import { placeAt, type NamedPlace } from '$lib/utils/places';
-import { haversineM, PLACE_RADIUS_M } from '$lib/utils/pulseRoutine';
+import { haversineM, median, PLACE_RADIUS_M } from '$lib/utils/pulseRoutine';
 import { dayAfter, daysBetween, weekday } from './review';
 
 export interface StayDrive {
@@ -275,8 +275,7 @@ export function middleOfDay(minutes: readonly number[]): number {
 			start = i;
 		}
 	const line = s.map((_, i) => s[(start + i) % s.length] + (start + i >= s.length ? 1440 : 0));
-	const mid = (line.length - 1) / 2;
-	return Math.round((line[Math.floor(mid)] + line[Math.ceil(mid)]) / 2) % 1440;
+	return Math.round(median(line)!) % 1440;
 }
 
 export interface UsualTimes {
