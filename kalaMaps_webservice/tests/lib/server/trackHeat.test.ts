@@ -63,4 +63,37 @@ describe('activities: the same rule at every tier', () => {
 	it('does not draw a lone long step: two fixes 50 km apart, no cadence beside it', () => {
 		expect(acts(track([[50_000, 3600]]), 8)).toBe(0);
 	});
+
+	it('leaves a silence indoors open and closes it zoomed out', () => {
+		// at rest, 10 min without a fix, then 150 m further on
+		const t = track([...repeat(10, [1, 5]), [150, 600], ...repeat(10, [1, 5])]);
+		expect(acts(t, 8)).toBe(2);
+		expect(acts(t, 128)).toBe(1);
+	});
+
+	it('does not draw a place thrown 110 m aside and back within seconds', () => {
+		const t = track([...repeat(10, [10, 3]), [0, 3, 110], [0, 3, -110], ...repeat(10, [10, 3])]);
+		expect(acts(t, 8)).toBe(2);
+	});
+
+	it('keeps a fix every 30 s whole through a stop, a bend and the way back', () => {
+		const t = track([...repeat(5, [900, 30]), [20, 30], [0, 30, 600], [0, 30, -600], [-700, 30], [-900, 30]]);
+		expect(acts(t, 8)).toBe(1);
+	});
+
+	it('takes a minute logger whose fixes come some seconds late for one', () => {
+		expect(acts(track([[80, 61], [80, 66], [80, 62], [80, 61]]), 8)).toBe(1);
+	});
+
+	it('draws a hole of 20 s at the pace of the stretch only', () => {
+		const over = (m: number, pace: number) =>
+			acts(track([...repeat(10, [pace, 1]), [m, 20], ...repeat(10, [pace, 1])]), 8);
+		expect(over(400, 25)).toBe(1);
+		expect(over(400, 5)).toBe(2);
+		expect(over(100, 25)).toBe(2);
+	});
+
+	it('does not draw two fixes 150 m apart with nothing beside them', () => {
+		expect(acts(track([[150, 20]]), 8)).toBe(0);
+	});
 });
