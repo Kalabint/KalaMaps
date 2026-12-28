@@ -7,6 +7,7 @@
 	import PhoneCard, { type CardState } from '../PhoneCard.svelte';
 	import CardRow from '../CardRow.svelte';
 	import TrackImport from './TrackImport.svelte';
+	import FileList from './FileList.svelte';
 	import { searchDevices } from '$lib/utils/deviceSearch';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { urlSlice } from '$lib/utils/urlState';
@@ -25,6 +26,7 @@
 	let busy = false;
 	// null: closed; a device key: opened on that device; '': opened for any.
 	let importing: string | null = null;
+	let fileList: ReturnType<typeof FileList> | undefined;
 
 	// Live backfill progress, polled (not server-rendered) from the same JSON API
 	// the System page uses — so the page paints instantly and the bars fill in.
@@ -418,6 +420,7 @@
 					devices={data.devices}
 					serverNames={data.serverNames}
 					preset={importing || null}
+					onsent={() => fileList?.refresh()}
 					onchange={() => invalidateAll()}
 					onclose={() => (importing = null)}
 				/>
@@ -427,6 +430,12 @@
 				<span class="material-icons">upload_file</span>Import tracks
 			</button>
 		{/if}
+		<FileList
+			bind:this={fileList}
+			only={importing || null}
+			serverNames={data.serverNames}
+			onchange={() => invalidateAll()}
+		/>
 	{/if}
 
 	<!-- Roster + policy matrix -->
