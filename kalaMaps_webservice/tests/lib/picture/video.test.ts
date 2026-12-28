@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { countUp, GROW_S, reachedAt, timelineOf, VIDEO_S } from '$lib/picture/timeline';
-import { containerOf, videoType } from '$lib/picture/record';
+import { containerOf, recordVideo, videoType } from '$lib/picture/record';
 import { splitRuns, type PicturePoint } from '$lib/picture/track';
 import { north } from './fixes';
 
@@ -101,5 +101,45 @@ describe('videoType', () => {
 		// MP4 with some other codec is what messengers do not take.
 		expect(videoType(only('video/mp4;codecs=vp9'))).toBeNull();
 		expect(videoType(() => false)).toBeNull();
+	});
+});
+
+describe('recordVideo', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('holds still through a stall and finishes, the drive not jumping ahead', async () => {
+		let tick: (time: number) => void = () => {};
+		vi.stubGlobal('requestAnimationFrame', (f: typeof tick) => ((tick = f), 1));
+		vi.stubGlobal('cancelAnimationFrame', () => {});
+		vi.stubGlobal(
+			'MediaRecorder',
+			class {
+				state = 'recording';
+				ondataavailable = (_: { data: Blob }) => {};
+				onstop = () => {};
+				start() {}
+				stop() {
+					this.state = 'inactive';
+					this.ondataavailable({ data: new Blob(['frames']) });
+					this.onstop();
+				}
+			}
+		);
+		const canvas = { captureStream: () => ({ getTracks: () => [] }) };
+		const seen: number[] = [];
+		const done = recordVideo(
+			canvas as unknown as HTMLCanvasElement,
+			(s) => seen.push(s),
+			'video/webm',
+			new AbortController().signal,
+			() => {}
+		);
+		let time = 1000;
+		tick(time);
+		tick((time += 50));
+		tick((time += 5000));
+		expect(seen).toEqual([0, 0.05, 0.15]);
+		for (let i = 0; i < 150; i++) tick((time += 100));
+		expect((await done)?.size).toBeGreaterThan(0);
 	});
 });

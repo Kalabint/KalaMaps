@@ -17,8 +17,8 @@ const TYPES = [
 const FPS = 30;
 /** 12 s at this rate stay under 10 MB. */
 const BITS_PER_S = 5_000_000;
-/** A longer wait between two frames is a hole in the video. */
-const STALL_MS = 1000;
+/** The most the video's clock runs on from one frame to the next. */
+const MAX_STEP_MS = 100;
 
 export function videoType(isSupported: (type: string) => boolean): string | null {
 	return TYPES.find((t) => isSupported(t)) ?? null;
@@ -39,9 +39,9 @@ export function recordableType(): string | null {
 }
 
 /**
- * Records `paint` on `canvas` for the video's length. null when the frames could
- * not be kept up (a stall, the page gone to the background) or on abort: a video
- * with a hole is no video.
+ * Records `paint` on `canvas` for the video's length. After a stall the drive goes
+ * on where it stood: the file holds a short still and is that much longer. null
+ * when the page goes to the background or on abort.
  */
 export function recordVideo(
 	canvas: HTMLCanvasElement,
@@ -85,21 +85,20 @@ export function recordVideo(
 		signal.addEventListener('abort', stop);
 		document.addEventListener('visibilitychange', onVisibility);
 
-		let start = 0;
-		let previous = 0;
+		let previous: number | undefined;
+		let played = 0;
 		let painted = 0;
 		const tick = (time: number) => {
-			if (!start) start = previous = painted = time;
-			if (time - previous > STALL_MS) return stop();
+			played += Math.min(time - (previous ?? time), MAX_STEP_MS);
 			previous = time;
-			const seconds = (time - start) / 1000;
+			const seconds = played / 1000;
 			if (seconds >= VIDEO_S) {
 				whole = true;
 				return stop();
 			}
 			// A little under a frame's time, or a 60 Hz screen's jitter drops to 20 a second.
-			if (time - painted >= 1000 / FPS - 4) {
-				painted = time;
+			if (played - painted >= 1000 / FPS - 4) {
+				painted = played;
 				// Painted also while the picture stands: an untouched canvas gives no frames.
 				paint(seconds);
 				onProgress(seconds / VIDEO_S);

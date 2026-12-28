@@ -80,8 +80,6 @@
 	/** Recording needs a visible page; going away is remembered until a video is done. */
 	let visible = $state(document.visibilityState !== 'hidden');
 	let interrupted = $state(false);
-	let retries = 0;
-	let attempt = $state(0);
 
 	/** Only a drive is more than a picture. */
 	const drive = $derived('review' in subject ? null : subject);
@@ -219,7 +217,6 @@
 			empty = false;
 			interrupted = false;
 			videoFailed = false;
-			retries = 0;
 		};
 	});
 
@@ -353,7 +350,6 @@
 		const wait = looking || mapping;
 		const period = review?.data.period;
 		const shown = visible;
-		void attempt;
 		if (!l || !m || !canvas) return;
 		const ctx = canvas.getContext('2d');
 		if (!ctx) return;
@@ -396,12 +392,7 @@
 					if (blob?.size) {
 						file = new File([blob], nameOf(extension), { type });
 						interrupted = false;
-						retries = 0;
-					} else if (document.visibilityState !== 'hidden') {
-						// A stall while in sight: a few more goes, not for ever.
-						if (retries++ < 2) attempt++;
-						else videoFailed = true;
-					}
+					} else if (document.visibilityState !== 'hidden') videoFailed = true;
 				},
 				() => {
 					if (!ctl.signal.aborted) videoFailed = true;
@@ -427,7 +418,6 @@
 		// Switching the places on again asks again after no answer.
 		if (patch.placeNames && !found?.names) found = null;
 		if (patch.map && !base?.image) base = null;
-		retries = 0;
 		choose(patch);
 	}
 </script>
