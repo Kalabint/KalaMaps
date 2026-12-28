@@ -15,9 +15,9 @@
 		figuresOf,
 		findPlaces,
 		homeAndWork,
-		mostTime,
 		sleptAt,
 		stayOfRow,
+		worthListing,
 		type FoundPlace,
 		type PlaceFigures,
 		type PlacePeriod,
@@ -27,7 +27,7 @@
 	import { fmtStay } from '$lib/shared/stays';
 	import { placeSheet, places, removePlaces, savePlaces } from '$lib/stores/places';
 	import { orderNames, suggestNames, type Suggestion } from '$lib/utils/placeSuggest';
-	import { PLACE_ICONS, PLACE_WORDS, type PlaceInput } from '$lib/utils/places';
+	import { PLACE_ICONS, type PlaceInput } from '$lib/utils/places';
 	import { tripHref } from '$lib/utils/urlState';
 
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/places')!;
@@ -134,8 +134,10 @@
 			$places
 		)
 	);
-	// Over all devices: another device's second home is not Home.
-	const words = $derived(homeAndWork(found, Date.now()));
+	// Asked of all devices, so that a word stays the same under the device filter.
+	const words = $derived(
+		homeAndWork(found, Date.now(), new Map((devices ?? []).map((d) => [d.key, d.name])))
+	);
 
 	interface Row extends PlaceFigures {
 		p: FoundPlace;
@@ -151,8 +153,8 @@
 			.filter((r) => r.p.place || r.visits)
 			.sort((a, b) => (b.totalS ?? -1) - (a.totalS ?? -1) || b.visits - a.visits)
 	);
-	/** The places that together hold most of the time; the list adds the named ones. */
-	const top = $derived(new Set(mostTime(rows)));
+	/** Where the time is spent; the list adds the named ones. */
+	const top = $derived(worthListing(rows));
 	const inList = (r: Row) => !!r.p.place || top.has(r);
 	const listed = $derived(rows.filter(inList));
 	const folded = $derived(rows.filter((r) => !inList(r)));
@@ -191,9 +193,9 @@
 	}
 
 	function optionsOf(p: FoundPlace): Suggestion[] {
-		const icon = words.get(p.key);
+		const word = words.get(p.key);
 		const names = orderNames(tileNames.get(p.key) ?? [], sleptAt(p.stays, Date.now()));
-		return icon ? [{ name: PLACE_WORDS[icon], icon }, ...names.slice(0, 3)] : names;
+		return word ? [word, ...names.slice(0, 3)] : names;
 	}
 	const suggestion = (p: FoundPlace): Suggestion | undefined => {
 		const options = optionsOf(p);
@@ -349,6 +351,7 @@
 				lat: r.p.lat,
 				lon: r.p.lon,
 				named: !!r.p.place,
+				main: top.has(r),
 				totalS: r.totalS
 			}))}
 			{picked}

@@ -33,6 +33,10 @@ export const RADIUS_MAX_M = 1000;
 export const RADIUS_DEFAULT_M = PLACE_RADIUS_M;
 export const PLACES_MAX = 1000;
 
+/** A name cut to NAME_MAX, in code points as the database counts them. */
+export const clipName = (name: string): string =>
+	[...name.trim()].slice(0, NAME_MAX).join('').trim();
+
 export interface PlaceInput {
 	name: string;
 	icon: PlaceIcon;

@@ -5,7 +5,9 @@
  */
 import { haversineM, median } from '$lib/utils/pulseRoutine';
 import {
+	clipName,
 	placeAt,
+	PLACE_WORDS,
 	RADIUS_DEFAULT_M,
 	RADIUS_MIN_M,
 	type NamedPlace,
@@ -209,8 +211,7 @@ function habitsOf(stays: readonly PlaceStay[], now: number) {
 	const weeks = new Set<number>();
 	for (const [day, h] of hours) {
 		if (h < WORK_DAY_H) continue;
-		// Two devices at one desk are one working day.
-		workH += Math.min(h, WORK_TO_H - WORK_FROM_H);
+		workH += h;
 		workDays++;
 		const monday = new Date(day);
 		monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
@@ -223,52 +224,133 @@ function habitsOf(stays: readonly PlaceStay[], now: number) {
 export const sleptAt = (stays: readonly PlaceStay[], now: number): boolean =>
 	habitsOf(stays, now).nights >= HOME_MIN_NIGHTS;
 
-/**
- * Which place to offer as Home and which as Work, by key: home has the most
- * nights, work the most working hours among the rest, on several weeks. Where
- * the nights are half as many as the working days or more, somebody lives there
- * (one who is home all day fills working hours too). Nothing
- * is offered for a word the user has given already, nor for a named place.
- */
-export function homeAndWork(places: readonly FoundPlace[], now: number): Map<string, PlaceIcon> {
+/** What one device's stays offer: at most one spot as Home and one as Work. */
+function habitualOf(places: readonly FoundPlace[], now: number) {
 	const seen = places.map((p) => ({ p, ...habitsOf(p.stays, now) }));
-	const out = new Map<string, PlaceIcon>();
-	const has = (icon: PlaceIcon) => places.some((p) => p.place?.icon === icon);
+	const has = (icon: PlaceIcon, at: (s: (typeof seen)[number]) => boolean) =>
+		seen.some((s) => s.p.place?.icon === icon && at(s));
+	const slept = (s: (typeof seen)[number]) => s.nights >= HOME_MIN_NIGHTS;
+	const worked = (s: (typeof seen)[number]) => s.weeks >= WORK_MIN_WEEKS;
 	const home = [...seen].sort((a, b) => b.nights - a.nights)[0];
-	const atHome = home && home.nights >= HOME_MIN_NIGHTS ? home.p : null;
-	if (atHome && !atHome.place && !has('home')) out.set(atHome.key, 'home');
+	const atHome = home && slept(home) ? home : null;
+	const listed = worthListing(places);
 	const work = seen
 		.filter(
 			(s) =>
-				s.p !== atHome &&
+				listed.has(s.p) &&
+				s.p !== atHome?.p &&
 				s.p.place?.icon !== 'home' &&
-				s.weeks >= WORK_MIN_WEEKS &&
+				worked(s) &&
 				s.nights * 2 < s.workDays
 		)
 		.sort((a, b) => b.workH - a.workH)[0];
-	if (work && !work.p.place && !has('work')) out.set(work.p.key, 'work');
-	return out;
+	return {
+		home:
+			atHome && listed.has(atHome.p) && !atHome.p.place && !has('home', slept)
+				? { key: atHome.p.key, weight: atHome.nights }
+				: null,
+		work:
+			work && !work.p.place && !has('work', worked) ? { key: work.p.key, weight: work.workH } : null
+	};
 }
 
-// ── The map ──────────────────────────────────────────────────────────────────
+export interface OfferedWord {
+	name: string;
+	icon: 'home' | 'work';
+}
 
-/** The places that together hold this share of the time, most time first. */
-export function mostTime<P extends { totalS: number | null }>(
-	places: readonly P[],
-	share = 0.95
-): P[] {
-	const sorted = [...places].sort((a, b) => (b.totalS ?? 0) - (a.totalS ?? 0));
-	const all = sorted.reduce((n, p) => n + (p.totalS ?? 0), 0);
-	if (!all) return sorted;
-	let sum = 0;
-	const out: P[] = [];
-	for (const p of sorted) {
-		if (sum >= share * all) break;
-		out.push(p);
-		sum += p.totalS ?? 0;
+/**
+ * Which places to offer as Home and Work, by key, asked for each device with its
+ * own stays: home has the most nights, work the most working hours among the
+ * rest, on several weeks. Where the nights are half as many as the working days
+ * or more, somebody lives there (one who is home all day fills working hours
+ * too). A word goes only to a spot the list's rule takes for that device
+ * (worthListing). Nothing is offered for a named place, nor to a device that already
+ * sleeps (works) at a place of that icon. A spot that is home to one device and
+ * work to another is Home.
+ *
+ * With more than one home (or work) among all devices the word carries the name
+ * of the device with most nights (working hours) there.
+ */
+export function homeAndWork(
+	places: readonly FoundPlace[],
+	now: number,
+	deviceNames: ReadonlyMap<string, string>
+): Map<string, OfferedWord> {
+	const own = new Map<string, Map<string, PlaceStay[]>>();
+	for (const p of places)
+		for (const s of p.stays) {
+			let spots = own.get(s.device);
+			if (!spots) own.set(s.device, (spots = new Map()));
+			const stays = spots.get(p.key);
+			if (stays) stays.push(s);
+			else spots.set(p.key, [s]);
+		}
+	/** Per word, by spot: the device with the most there. */
+	const offered = {
+		home: new Map<string, { device: string; weight: number }>(),
+		work: new Map<string, { device: string; weight: number }>()
+	};
+	// In the order of the keys, so that a tie does not depend on which read came first.
+	for (const device of [...own.keys()].sort()) {
+		const spots = own.get(device)!;
+		const mine = places.flatMap((p) => {
+			const stays = spots.get(p.key);
+			return stays ? [{ ...p, stays }] : [];
+		});
+		const got = habitualOf(mine, now);
+		for (const icon of ['home', 'work'] as const) {
+			const spot = got[icon];
+			if (spot && spot.weight > (offered[icon].get(spot.key)?.weight ?? 0))
+				offered[icon].set(spot.key, { device, weight: spot.weight });
+		}
+	}
+	// The user's own count too: beside their Home a second one needs a name.
+	const count = (icon: 'home' | 'work') =>
+		new Set([
+			...offered[icon].keys(),
+			...places.filter((p) => p.place?.icon === icon).map((p) => p.key)
+		]).size;
+	const homes = count('home');
+	const out = new Map<string, OfferedWord>();
+	for (const icon of ['work', 'home'] as const) {
+		const several = homes > 1 || count(icon) > 1;
+		for (const [key, { device }] of offered[icon]) {
+			const who = several ? deviceNames.get(device) : undefined;
+			const word = PLACE_WORDS[icon];
+			out.set(key, { name: who ? clipName(`${word} · ${who}`) : word, icon });
+		}
 	}
 	return out;
 }
+
+// ── The list ─────────────────────────────────────────────────────────────────
+
+/** A place is listed that holds this share of the time of one device's stays. */
+export const LIST_SHARE = 0.01;
+
+/** The places where some device spends LIST_SHARE of its own time at stays. */
+export function worthListing<P extends { stays: readonly PlaceStay[] }>(
+	places: readonly P[]
+): Set<P> {
+	const total = new Map<string, number>();
+	const each = places.map((p) => {
+		const here = new Map<string, number>();
+		for (const s of p.stays) {
+			if (s.insideS === null) continue;
+			here.set(s.device, (here.get(s.device) ?? 0) + s.insideS);
+			total.set(s.device, (total.get(s.device) ?? 0) + s.insideS);
+		}
+		return here;
+	});
+	return new Set(
+		places.filter((_, i) =>
+			[...each[i]].some(([device, s]) => s > 0 && s >= LIST_SHARE * total.get(device)!)
+		)
+	);
+}
+
+// ── The map ──────────────────────────────────────────────────────────────────
 
 /** A circle that has no room still shows, px. */
 export const DOT_MIN_PX = 3;
