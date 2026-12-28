@@ -158,7 +158,7 @@ describe('SharePicture', () => {
 			placeNames: true,
 			coordinates: false,
 			map: true,
-			tab: 'link',
+			tab: 'picture',
 			times: true,
 			speed: true,
 			height: true,
@@ -285,7 +285,7 @@ describe('SharePicture', () => {
 
 	it.each([
 		['gpx', 'gpx'],
-		['kml', 'link']
+		['kml', 'picture']
 	])('reads the kept tab %s as %s', (kept, tab) => {
 		keep({ tab: kept });
 		expect(loadChoices().tab).toBe(tab);

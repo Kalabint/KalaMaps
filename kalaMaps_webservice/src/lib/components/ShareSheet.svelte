@@ -42,7 +42,11 @@
 				? TABS.filter(([t]) => t !== 'video' || recordableType())
 				: TABS.filter(([t]) => t === (live ? 'link' : 'picture'))
 	);
-	const tab = $derived(ways.find(([t]) => t === choices.tab)?.[0] ?? ways[0]?.[0]);
+	/** A tab was tapped since the sheet opened. */
+	let tapped = $state(false);
+	// A link that exists is what the sheet was opened for, whatever tab is kept.
+	const wanted = $derived(target?.share && !tapped ? 'link' : choices.tab);
+	const tab = $derived(ways.find(([t]) => t === wanted)?.[0] ?? ways[0]?.[0]);
 	const drawable = $derived(ways.some(([t]) => t === 'picture'));
 	const subject = $derived(
 		!target
@@ -64,6 +68,7 @@
 		if (!t) return;
 		untrack(() => {
 			choices = loadChoices();
+			tapped = false;
 			length = 'hour';
 			start = 'now';
 			keep = 'week';
@@ -207,7 +212,10 @@
 							<button
 								type="button"
 								aria-pressed={tab === value}
-								onclick={() => choose({ tab: value })}>{label}</button
+								onclick={() => {
+									tapped = true;
+									choose({ tab: value });
+								}}>{label}</button
 							>
 						{/each}
 					</div>

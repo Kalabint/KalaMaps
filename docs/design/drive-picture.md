@@ -6,7 +6,7 @@ nav_order: 15
 
 # Drive picture
 
-The Share button beside a drive's links (`TripLinks`) opens one sheet (`ShareSheet.svelte`) with the tabs Link ([Sharing](sharing.html)), Picture, Video and GPX: an image or a short video of that drive to send, or its GPX file. The live position has only the link, a review only the picture. Code: `src/lib/picture/` (`track.ts` breaks, thinning; `model.ts` layout; `draw.ts` canvas; `basemap.ts` the map; `timeline.ts`, `film.ts`, `record.ts` the video) and `SharePicture.svelte`, loaded with the first of those three tabs.
+The Share button beside a drive's links (`TripLinks`) opens one sheet (`ShareSheet.svelte`) with the tabs Link ([Sharing](sharing.html)), Picture, Video and GPX, opening on Picture until another is picked: an image or a short video of that drive to send, or its GPX file. The live position has only the link, a review only the picture. Code: `src/lib/picture/` (`track.ts` breaks, thinning; `model.ts` layout; `draw.ts` canvas; `basemap.ts` the map; `timeline.ts`, `film.ts`, `record.ts` the video) and `SharePicture.svelte`, loaded with the first of those three tabs.
 
 ## Decisions
 
