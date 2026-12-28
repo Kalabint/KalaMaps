@@ -580,10 +580,14 @@ BEGIN
   FROM km_h3_agg WHERE h3_index IN (SELECT h3_index FROM _rm_kids)
   GROUP BY h3_cell_to_parent(h3_index::h3index, 10);
   DELETE FROM km_h3_agg_by_dir WHERE resolution = 10 AND cell = ANY(v_par);
+  -- bins only of the cells that hold rows: few of the res-12 children do, and each cell's bins
+  -- are worked out from its geometry
   INSERT INTO km_h3_agg_by_dir (resolution, direction_bin, cell, n, t, sum_speed)
+  WITH a AS MATERIALIZED (SELECT h3_index, direction_bin, n, t, sum_speed FROM km_h3_agg
+                           WHERE h3_index IN (SELECT h3_index FROM _rm_kids))
   SELECT 10, m.parent_bin, m.parent, sum(a.n)::int, sum(a.t), sum(a.sum_speed)
-  FROM km_h3_agg a
-  JOIN km_dir_parent_bins(ARRAY(SELECT DISTINCT h3_index FROM _rm_kids), 10) m
+  FROM a
+  JOIN km_dir_parent_bins(ARRAY(SELECT DISTINCT h3_index FROM a), 10) m
     ON m.h3_index = a.h3_index AND m.bin = a.direction_bin
   GROUP BY m.parent_bin, m.parent;
   -- the hour rollup: res 6 under the regions held, its coarser levels after the loop below
