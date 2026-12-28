@@ -31,9 +31,11 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
 - **The forecast's casing takes the same grey**, each vertex keeping its alpha. A light one shows
   through the translucent core and turns its colours pale.
 - **The point cloud gets no edge:** it is drawn as on the bright map.
-- **The points of all tiles have one order** (`pointOrder.ts`), on both maps: brighter in front,
-  by depth from the point's colour. Drawn tile after tile, one tile's pile lay over the next
-  one's and showed the border as a straight edge. The discs are opaque, as a see-through one
+- **The points of all tiles have one order** (`pointOrder.ts`), on both maps: a depth per point,
+  scattered from its time, so it is the same in every tile and at every zoom. Drawn tile after
+  tile, one tile's pile lay over the next one's and showed the border as a straight edge. The
+  order must say nothing about speed: by the colour's brightness, 100 km/h lay in front of
+  everything and a motorway zoomed out read as that. The discs are opaque, as a see-through one
   with depth hides what is behind it; a cap on their size does not remove the edge. Off while
   extruded columns are on the map, which the points' depth would cut into.
 - **The place dots** of villages, towns and cities are a black image in the style; the dark map
