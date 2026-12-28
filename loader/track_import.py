@@ -10,7 +10,8 @@ a large or broken file cannot stall or end live loading. Statuses:
 
 An imported row has the id -fix time in ms. Traccar's ids are positive and the loader's
 despike frontier is the highest positive one, so no import moves it and no id of either side
-meets one of the other. Its attributes name the file: {"import": "f<file id>"}.
+meets one of the other. Its attributes name the file, {"import": "f<file id>"}, beside what
+else the file says of the point.
 """
 
 import gzip
@@ -306,11 +307,15 @@ def _insert(km, server_id, device, file_id, fixes):
             altitude,
             accuracy,
             json.dumps(
-                {"import": f"f{file_id}", **({"speedDerived": True} if derived else {})},
+                {
+                    "import": f"f{file_id}",
+                    **extras,
+                    **({"speedDerived": True} if derived else {}),
+                },
                 separators=(",", ":"),
             ),
         )
-        for ms, lat, lon, speed, course, altitude, accuracy, derived in fixes
+        for ms, lat, lon, speed, course, altitude, accuracy, derived, extras in fixes
     ]
     with km.cursor() as cur:
         psycopg2.extras.execute_values(

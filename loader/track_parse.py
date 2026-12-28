@@ -3,7 +3,8 @@
 GPX 1.0 / 1.1, GeoJSON and Google's Records / Timeline. Everything is read as a stream. The
 files are untrusted: a DOCTYPE is refused (nothing can be expanded), a value without an end
 is cut off. Speeds leave in knots (as KalaMaps stores them), None
-where the file has none; a time without a zone is UTC.
+where the file has none; a time without a zone is UTC. What a point says beyond that (heart
+rate, temperature, ...) is kept by name, as the attributes of its position.
 """
 
 import array
@@ -28,6 +29,9 @@ MAX_FIXES = 5_000_000
 DERIVE_GAP_MS = 3_600_000
 _CHUNK = 1 << 16
 _MAX_VALUE = 200_000_000  # characters of one JSON value
+# What one file may hold beyond its fixes: names, and cells (name x point) in memory.
+MAX_NAMES = 128
+MAX_CELLS = 40_000_000
 
 CUT_OFF = "The file is cut off or damaged."
 UNKNOWN = "Not a GPX, GeoJSON or Google Timeline file."
@@ -53,6 +57,47 @@ def _num(v):
 
 def _at_least_zero(v):
     return v if v >= 0 else NAN
+
+
+# Other software's names -> the attribute. Traccar's own name where it has one (heartRate,
+# temp1). Not "power": that is its supply voltage, and a sports file means watts.
+_GPX_NAMES = {
+    "hr": "heartRate",
+    "heartrate": "heartRate",
+    "cad": "cadence",
+    "atemp": "temp1",
+    "temp": "temp1",
+    "wtemp": "waterTemp",
+    "power": "watts",
+    "PowerInWatts": "watts",
+}
+# The per-point arrays of a GeoJSON line: toGeoJSON's names, and Strava's.
+_GEOJSON_NAMES = {
+    **_GPX_NAMES,
+    "heart": "heartRate",
+    "heartRates": "heartRate",
+    "heartrates": "heartRate",
+    "cads": "cadence",
+    "cadences": "cadence",
+    "watts": "watts",
+    "powers": "watts",
+    "temps": "temp1",
+    "atemps": "temp1",
+}
+_STRAVA = ("heartrates", "cads", "watts", "temps")
+
+
+def _keep(values, name, v):
+    """One more value of a point, when it is a finite number or a boolean."""
+    if name == "import" or len(name) > 64:  # "import" marks the rows of a file
+        return
+    if isinstance(v, bool) or v in ("true", "false"):
+        values[name] = v is True or v == "true"
+        return
+    n = _num(v)
+    # beyond 2^53 a double would change the digits
+    if abs(n) < 2**53:
+        values[name] = n
 
 
 _TIME = re.compile(
@@ -90,6 +135,7 @@ def time_ms(v):
 def _parse_gpx(stream, sink):
     p = expat.ParserCreate()
     state = {"root": None, "version": "", "point": None, "tag": None, "unit": "", "text": []}
+    state.update(extensions=False, names=_GPX_NAMES)
     seen = Counter()
 
     def refuse(*_):
@@ -101,10 +147,16 @@ def _parse_gpx(stream, sink):
             state["root"], state["version"] = name, attrs.get("version", "")
             if name != "gpx":
                 raise TrackFileError(UNKNOWN)
+            # KalaMaps writes attributes under their stored names: they come back as they are
+            if attrs.get("creator") == "KalaMaps":
+                state["names"] = {}
         if name == "trk":
             seen["trk"] += 1
         if name in ("trkpt", "rtept"):
             state["point"] = dict(lat=_num(attrs.get("lat")), lon=_num(attrs.get("lon")), ms=NAN)
+            state["extensions"] = False
+        elif name == "extensions":
+            state["extensions"] = True
         state["tag"], state["unit"], state["text"] = name, attrs.get("unit", ""), []
 
     def text(t):
@@ -130,7 +182,11 @@ def _parse_gpx(stream, sink):
                 point["course"] = _num(v)
             elif name == "accuracy":
                 point["accuracy"] = _at_least_zero(_num(v))
+            elif state["extensions"] and v:
+                _keep(point.setdefault("extras", {}), state["names"].get(name, name), v)
             state["tag"] = None
+        if name == "extensions":
+            state["extensions"] = False
         if name == "trkpt":
             seen["track"] += 1
             sink(**point)
@@ -278,9 +334,9 @@ def _feature(f, sink):
     props = _dict(f.get("properties"))
     coords = _list(geometry.get("coordinates"))
 
-    def at(c, ms):
+    def at(c, ms, extras=None):
         p = _list(c) + [None] * 3
-        sink(ms, _num(p[1]), _num(p[0]), altitude=_num(p[2]))
+        sink(ms, _num(p[1]), _num(p[0]), altitude=_num(p[2]), extras=extras)
 
     kind = geometry.get("type")
     if kind == "Point":
@@ -290,8 +346,18 @@ def _feature(f, sink):
         return 0
     nested = kind == "MultiLineString"
     lines = [_list(x) for x in (coords if nested else [coords])]
-    given = _list(props.get("coordTimes", _dict(props.get("coordinateProperties")).get("times")))
-    times = [_list(x) for x in (given if nested else [given])]
+    per_point = _dict(props.get("coordinateProperties"))
+
+    def split(v):
+        return [_list(x) for x in (v if nested else [v])]
+
+    times = split(_list(props.get("coordTimes", per_point.get("times"))))
+    given = {**{k: props[k] for k in _STRAVA if k in props}, **per_point}
+    others = [
+        (_GEOJSON_NAMES.get(k, k), split(v))
+        for k, v in given.items()
+        if k != "times" and isinstance(v, list)
+    ]
     untimed = 0
     for i, line in enumerate(lines):
         stamps = times[i] if i < len(times) else []
@@ -299,7 +365,11 @@ def _feature(f, sink):
             untimed += len(line)
             continue
         for k, c in enumerate(line):
-            at(c, time_ms(stamps[k] if k < len(stamps) else None))
+            extras = {}
+            for name, per_line in others:
+                if i < len(per_line) and k < len(per_line[i]):
+                    _keep(extras, name, per_line[i][k])
+            at(c, time_ms(stamps[k] if k < len(stamps) else None), extras)
     return untimed
 
 
@@ -388,9 +458,23 @@ _COLS = 7  # ms, lat, lon, speed, course, altitude, accuracy
 class Track:
     """The usable fixes of a file in time order, one per millisecond."""
 
-    def __init__(self, fmt, data, order, skipped, tracks):
+    def __init__(self, fmt, data, order, skipped, tracks, extras, numbers):
         self.format, self._data, self._order, self.skipped = fmt, data, order, skipped
         self.tracks = tracks
+        # name -> a column by row, NaN = none, as long as the last row that has one.
+        # A name in none of `numbers` holds booleans, stored as 1 and 0.
+        self._extras, self._numbers = extras, numbers
+
+    def _named(self, i):
+        row, out = self._order[i], {}
+        for name, col in self._extras.items():
+            if row >= len(col) or math.isnan(v := col[row]):
+                continue
+            if name not in self._numbers:
+                out[name] = v == 1
+            else:
+                out[name] = int(v) if v.is_integer() else v
+        return out
 
     def __len__(self):
         return len(self._order)
@@ -400,7 +484,8 @@ class Track:
         return self._data[at : at + _COLS]
 
     def fixes(self, start, stop):
-        """[(ms, lat, lon, speed, course, altitude, accuracy, derived)], None = not known.
+        """[(ms, lat, lon, speed, course, altitude, accuracy, derived, extras)], None = not
+        known, extras = {name: value} of what else the point says.
         A missing speed is worked out from the straight line between the fixes on both sides
         (one side at an end or a long gap), so that a single jump out and back reads as
         standing and is still recognised as a jump."""
@@ -425,7 +510,8 @@ class Track:
             if not 0 <= course <= 360:
                 course = NAN
             values = [None if math.isnan(v) else v for v in (speed, course, altitude, accuracy)]
-            out.append((int(ms), lat, lon, *values, derived))
+            named = self._named(i) if self._extras else {}
+            out.append((int(ms), lat, lon, *values, derived, named))
         return out
 
     def summary(self):
@@ -464,8 +550,27 @@ def parse(stream, now_ms):
     stream = stream if isinstance(stream, io.BufferedReader) else io.BufferedReader(stream)
     data = array.array("d")
     skipped = Counter()
+    columns, numbers, cells = {}, set(), 0
 
-    def sink(ms, lat, lon, speed=NAN, course=NAN, altitude=NAN, accuracy=NAN):
+    def keep(row, extras):
+        nonlocal cells
+        for name, value in extras.items():
+            col = columns.get(name)
+            if col is None:
+                if len(columns) >= MAX_NAMES:
+                    continue
+                col = columns[name] = array.array("d")
+            gap = row - len(col)
+            cells += gap + 1
+            if cells > MAX_CELLS:
+                raise TrackFileError("The file holds too many values per point.")
+            if gap:
+                col.extend(array.array("d", [NAN]) * gap)
+            col.append(value)
+            if type(value) is not bool:
+                numbers.add(name)
+
+    def sink(ms, lat, lon, speed=NAN, course=NAN, altitude=NAN, accuracy=NAN, extras=None):
         if math.isnan(ms):
             skipped["noTime"] += 1
         elif ms < MIN_MS or ms > now_ms + FUTURE_MS:
@@ -477,6 +582,8 @@ def parse(stream, now_ms):
         elif len(data) >= MAX_FIXES * _COLS:
             raise TrackFileError(f"The file holds more than {MAX_FIXES} points.")
         else:
+            if extras:
+                keep(len(data) // _COLS, extras)
             data.extend((ms, lat, lon, speed, course, altitude, accuracy))
 
     try:
@@ -508,4 +615,4 @@ def parse(stream, now_ms):
             skipped["duplicate" if same else "sameTime"] += 1
             continue
         kept.append(i)
-    return Track(fmt, data, kept, skipped, tracks)
+    return Track(fmt, data, kept, skipped, tracks, columns, numbers)

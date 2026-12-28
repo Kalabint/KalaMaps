@@ -524,3 +524,25 @@ def test_a_load_that_died_halfway_starts_clean(km, monkeypatch):
     pruner_jobs(km)
     assert beads(km) == archived
     assert not wrong_gaps(km)
+
+
+def test_a_file_imported_before_brings_its_values_the_second_time(km):
+    ext = "<extensions><hr>140</hr></extensions>"
+    data = gpx(drive(9, range(0, 120))).replace(b"</time>", b"</time>" + ext.encode())
+    file_id = store(km, data, status="go")
+    work(km, "loaded")
+    pruner_jobs(km)
+    mine = "SELECT attributes::json->>'heartRate' FROM {} WHERE deviceid=%s AND id < 0"
+    # as an import that dropped them left the rows
+    for table in ("km_positions", "km_pruned"):
+        assert set(rows(km, mine.format(table), DEV)) == {("140",)}
+        rows(km, f"""UPDATE {table} SET attributes = '{{"import":"f{file_id}"}}' WHERE id < 0""")
+    say(km, file_id, "remove")
+    work(km, "removed")
+    pruner_jobs(km)
+    say(km, file_id, "go")
+    work(km, "loaded")
+    pruner_jobs(km)
+    for table in ("km_positions", "km_pruned"):
+        assert set(rows(km, mine.format(table), DEV)) == {("140",)}
+    assert not wrong_gaps(km)

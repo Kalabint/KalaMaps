@@ -30,6 +30,16 @@ The content decides the format, not the file name. Unpack a `.zip` first. FIT, T
 
 A file that is cut off or damaged is left out as a whole. An XML file with a DOCTYPE or entities of its own is refused, and so is a GPX that holds only a route without times.
 
+## What else is kept
+
+The other values of a point are stored with its position, and Route analysis draws them in its Drive view: heart rate, cadence, power, temperature.
+
+- **GPX:** every number (and true or false) in the point's `<extensions>`, Garmin's and KalaMaps' own among them.
+- **GeoJSON:** the per-point lists of a line, `coordinateProperties.*`, or `heartrates`, `cads`, `watts`, `temps`. Other properties are not read.
+- Google's files: place, time, speed, course, height and accuracy only.
+
+A file imported without them gets them when taken out and imported again.
+
 ## What is left out
 
 Counted per file:
