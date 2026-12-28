@@ -44,7 +44,7 @@ Stored as `km_share_tokens.shows`. NULL, on every link made otherwise, is: no na
 
 - **Device name**: in the page only, never in the link preview, which says nothing about who.
 - **Speed**: hides the figures, the colours and the gauge. A track with times still lets a reader work out how fast it went; only the figures are left out.
-- **Place names**: the maker's own places where the track starts, ends or rests (`km_share_tokens.places_user_id`, see [Places](places.html)).
+- **Place names** (on at first): the maker's own places where the track starts, ends or rests (`km_share_tokens.places_user_id`, see [Places](places.html)).
 - **Nothing hides places in a share:** automatic hiding and a circle per user were both built and dropped, since the first can be worked out from two shares and the second goes stale with a move.
 - **Way ahead and arrival** (live only, off at first): the maker picks one of their places. The estimate is read from the device's own earlier drives that came past here in this direction and reached that place; the middle one gives the time and the line. No such drive, no estimate. Nothing is asked of an outside router. It shows where the place is. The estimate is kept per car and place, so it says when and where the car was that it was computed for, and a link gets it only if it may show that position.
 

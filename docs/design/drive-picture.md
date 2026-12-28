@@ -11,7 +11,7 @@ The Picture button beside a drive's links (`TripLinks`) makes an image or a shor
 ## Decisions
 
 - **Drawn in the browser.** The picture goes nowhere until its maker sends it.
-- **What it carries is its maker's choice:** three switches, each off until turned on and remembered on the device. "Device name" puts the name from `/api/devices` with the date; "Place names" the names at start and end; "Coordinates" both ends to five decimals. Device and place names also go into the file name. Off, none of it is in the pixels, the file name or metadata.
+- **What it carries is its maker's choice:** three switches, remembered on the device; "Place names" is on at first, the other two off. "Device name" puts the name from `/api/devices` with the date; "Place names" the names at start and end; "Coordinates" both ends to five decimals. Device and place names also go into the file name. Switched off, none of it is in the pixels, the file name or metadata.
 - **Place and coordinates are those of the drawn line's ends** (`pictureEnds`).
 - **The user's own names come first** ([Places](places.html)); what follows is for an end without one.
 - **Place names come from the map's vector tiles** (`places.ts`: source `openmaptiles` of the style, layer `place`), no further service. Only with the switch on does the tile provider see which tiles around the two ends are asked for. Zoom 12 is the first with suburbs.
