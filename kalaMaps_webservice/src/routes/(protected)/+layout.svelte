@@ -10,9 +10,17 @@
 	import { LOST_SUBMIT_NOTICE } from '$lib/utils/forms';
 	import Banner from '$lib/notices/Banner.svelte';
 	import ConfirmDialog from '$lib/confirm/ConfirmDialog.svelte';
-	import DrivePictureSheet from '$lib/components/DrivePictureSheet.svelte';
-	import PlaceSheet from '$lib/components/PlaceSheet.svelte';
-	import ShareSheet from '$lib/components/ShareSheet.svelte';
+	import { lazySheet } from '$lib/utils/lazySheet';
+	import { pictureDrive } from '$lib/picture/open';
+	import { shareTarget } from '$lib/share/open';
+	import { placeSheet } from '$lib/stores/places';
+
+	const DrivePictureSheet = lazySheet(
+		pictureDrive,
+		() => import('$lib/components/DrivePictureSheet.svelte')
+	);
+	const PlaceSheet = lazySheet(placeSheet, () => import('$lib/components/PlaceSheet.svelte'));
+	const ShareSheet = lazySheet(shareTarget, () => import('$lib/components/ShareSheet.svelte'));
 
 	// SvelteKit passes `data` to every layout; this one renders chrome only, so
 	// the prop is intentionally not declared.
@@ -44,9 +52,9 @@
 <div class="app-layout" class:panel-is-open={$isMobileSidebarOpen}>
 	<Banner />
 	<ConfirmDialog />
-	<DrivePictureSheet />
-	<PlaceSheet />
-	<ShareSheet />
+	<svelte:component this={$DrivePictureSheet} />
+	<svelte:component this={$PlaceSheet} />
+	<svelte:component this={$ShareSheet} />
 	<slot />
 </div>
 
