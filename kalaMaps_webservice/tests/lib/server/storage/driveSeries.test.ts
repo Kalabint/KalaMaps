@@ -18,11 +18,14 @@ describe('queryDriveSeries', () => {
 			['throttle', 'io41', 'throttle'],
 			['load', 'io31', 'engineLoad']
 		]) {
-			expect(sql).toContain(column(`COALESCE(a->>'${io}', a->>'${name}')`, key));
+			expect(sql).toContain(column(`COALESCE(a."${io}", a."${name}")`, key));
 		}
+		// the text is parsed once a row, and a row without any keeps its place
+		expect(sql).toContain('LEFT JOIN LATERAL json_to_record(attributes::json) AS a(');
+		expect(sql).not.toContain('->>');
 		// one name each for the rest
-		expect(sql).toContain(column(`a->>'io60'`, 'fuelRate'));
-		expect(sql).toContain(column(`a->>'power'`, 'volts'));
-		expect(sql).toContain(column(`a->>'ignition'`, 'ignition'));
+		expect(sql).toContain(column(`a."io60"`, 'fuelRate'));
+		expect(sql).toContain(column(`a."power"`, 'volts'));
+		expect(sql).toContain(column(`a."ignition"`, 'ignition'));
 	});
 });

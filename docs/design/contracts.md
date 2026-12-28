@@ -561,6 +561,26 @@ of values and no extra full rows.
   dropping and remaking the `km_pruned` table (`pruner.rebuild` only deletes rows, it does
   not remake the table), then restarting the pruner and rebuilding.
 
+### Size of the stored positions
+
+`attributes` stays plain `text`, verbatim. It is most of a car tracker's row, yet nothing that
+leaves readers as they are stores it in much less:
+
+- PostgreSQL compresses a value only when its row passes about 2 kB. These rows do not, so
+  `toast_tuple_target`, `STORAGE MAIN` and `lz4` change nothing.
+- Compressing each value by itself (needs a function of our own) takes about 4 % off the two
+  tables: a few hundred bytes of JSON repeat little. It slows the reads that cut into the text.
+- Keys once per shape, values in the row, takes about 18 % off, but every reader goes through a
+  view that rebuilds the text (the drive list's read 7 times slower) and every writer changes.
+- A compressed type with a shared dictionary would take most of the text (about three quarters in
+  a trial outside the database). Not built: a type of our own on the archive.
+
+The space to win without touching data or readers is in the btree indexes
+([deployment](../deployment.html#rebuilding-swollen-indexes)). `km_positions` needs both large
+ones: `(server_id, deviceid, id)` for the dedup insert and the verdict updates,
+`(server_id, deviceid, fixtime)` for windows and cursors; ids do not follow time. Reordering the
+columns would gain nothing on `km_positions` and 2 bytes a row on `km_pruned`.
+
 ### Run loop (behavioral contract)
 
 Every tick (`pruner.tick_seconds`, default 60):

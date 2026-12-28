@@ -154,6 +154,30 @@ A data volume created by a pre-2026-07 image may still have the `timescaledb` ex
 
 A full wipe is the last resort; the reset command lives in [Troubleshooting](troubleshooting.md#postgis-init-errors--missing-tables). Take a backup first (see [Backups](backups.md)): it keeps `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched.
 
+## Rebuilding swollen indexes
+
+The btree indexes of `km_positions` and `km_pruned` can hold far more pages than their rows need. On an installation with 134 million raw positions the two large ones took 93 and 90 bytes a row, against 50 and 49 built afresh. Measure yours first (bytes and estimated rows). `-f` names the checkout whose database is meant:
+
+```bash
+docker compose -f /path/to/kalamaps/docker-compose.yml exec kalamaps_postgis \
+  psql -U kalamaps_user -d kalamaps_db -c "
+  SELECT i.indexrelid::regclass AS index, pg_relation_size(i.indexrelid) AS bytes, t.reltuples::bigint AS rows
+  FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid
+  WHERE t.relname IN ('km_positions', 'km_pruned') ORDER BY 2 DESC"
+```
+
+Rebuild them one by one. Reads and writes go on (`CONCURRENTLY`); do not restart or update the stack meanwhile, because a starting service waits for the table lock.
+
+```bash
+for i in km_positions_pending_idx km_positions_pkey km_positions_fix_idx \
+         km_pruned_pkey km_pruned_fix_idx km_pruned_d_idx km_pruned_t_idx; do
+  docker compose -f /path/to/kalamaps/docker-compose.yml exec kalamaps_postgis \
+    psql -U kalamaps_user -d kalamaps_db -c "REINDEX INDEX CONCURRENTLY $i"
+done
+```
+
+Free disk needed while one builds: about three times its new size (the new copy, sort files, WAL), so some 20 GB for a `km_positions` index at 134 million rows. An interrupted rebuild leaves an invalid index ending in `_ccnew`: drop it and run the line again. Measured on a 927 000 row copy with 2 CPUs and everything cached: about 800 000 rows/s; a table larger than memory reads slower.
+
 ## Service Health
 
 ```bash
