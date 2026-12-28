@@ -104,17 +104,16 @@ surface.
 ### A5: Admin-lockout guard: leave as-is · DECIDED (Tier 0)
 
 **What exists.** `users/+page.server.ts:64` is an identity check, "you cannot
-demote or disable yourself." It guards the acting admin's own click, nothing
-more. Independent of A4 (which is about OIDC-only graduation, not running out
+demote or disable yourself." Delete refuses one's own account too. Both guard
+the acting admin's own click, nothing more. Independent of A4 (which is about OIDC-only graduation, not running out
 of usable admin accounts).
 
 **Reachable lockouts it misses.** (1) **Self-expiry**: the check inspects
 `is_admin`/`disabled` but not `expires_at`; a sole admin can set their own
-expiry to the past. (2) **Delete-sole-admin**: the guard is on update; delete
-is a separate action. (3) **Mutual cross-edit**: A disables B (allowed, B≠A)
-→ A sole admin; combined with (1) or (2), reaches zero.
+expiry to the past. (2) **Mutual cross-edit**: A disables B (allowed, B≠A)
+→ A sole admin; combined with (1), reaches zero.
 
-**Reasoning for the call.** All three holes are recoverable by a single SQL
+**Reasoning for the call.** Both holes are recoverable by a single SQL
 `UPDATE`, and operating this system already requires DB knowledge, so a guard
 adds code to prevent a state the operator can trivially undo and is equipped to
 undo. The invariant (Tier 2) was the alternative; it is not worth the surface
@@ -182,7 +181,7 @@ a row):
 
 ```
 km_connections            -- external systems; each row plays one or both roles
-  server_id     PK         -- text slug, stable by policy (the data-plane key if multi lands)
+  server_id     PK         -- text slug, stable by policy (the data-plane key)
   name
   -- data-source role (Traccar REST), NULL if the row is not a data source:
   api_url
@@ -205,8 +204,8 @@ km_connections            -- external systems; each row plays one or both roles
 - Per-subsystem filters: loader uses
   `WHERE api_url IS NOT NULL AND service_token IS NOT NULL AND enabled`; OIDC
   login uses `WHERE oidc_enabled AND oidc_issuer IS NOT NULL AND oidc_client_id IS NOT NULL`. `km_users.oidc_issuer` →
-  the IdP key; `km_positions.server_id` (only if multi lands) → the data-source
-  key (`server_id`).
+  the IdP key; `km_positions.server_id` → the data-source key
+  (`server_id`).
 
 **What this changes vs the C1–C5 text:**
 
@@ -220,8 +219,7 @@ km_connections            -- external systems; each row plays one or both roles
   cache-bust on write.
 - **Loader (DONE 2026-07):** reads `api_url` + `service_token` from
   `km_connections`, not `LOADER_TRACCAR_*` env, and idles until an `enabled`
-  data-source row exists, the enabled row *is* the gate (`loader.enabled`
-  retired). (Webservice OIDC-from-env fallback is the last env-config remnant,
+  data-source row exists, the enabled row *is* the gate. (Webservice OIDC-from-env fallback is the last env-config remnant,
   isolation step 9.)
 
 **Bootstrap order** (works because local admin is the floor, A1): start → empty

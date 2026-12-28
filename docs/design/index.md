@@ -24,17 +24,11 @@ says what comes next; these say how and why.
 - [Pulse widgets](pulse-widgets.html): the Pulse Device tab as per-user widgets: one file and definition per widget, the registry, the column layout (list order kept, a computed split that stays put), drag and drop and widths, the `pulseWidgets` layout pref and its resolution, `needs` and query gating
 - [LOD tier ladder](lod-tier-ladder.html): `km_tiers` keyed by `log2(distance_m)`, one tier per zoom, what inserting a tier costs, why a tier row must hold rows
 - [Route ETA](route-eta.html): which cells price a route, and the measured error on drives already driven
-- [Path prediction](path-prediction.html): `/predict-path` reads the way ahead off earlier drives through the spot, with a share for each way, and walks the `km_h3_agg` flow field only where nobody drove: the measured comparison, matching, shares, limits of the read; the walk's fixed-distance steps, mode scoring, dwell-speed gate, tile cache
-- [Path prediction](path-prediction.html): `/predict-path` as a walk over the `km_h3_agg` flow field: fixed-distance steps, mode scoring, the dwell-speed gate, tile cache
-- [Drives](drives.html): where one drive ends and the next begins, and the measured error against ignition
+- [Path prediction](path-prediction.html): `/predict-path` reads the way ahead off earlier drives through the spot, with a share for each way, and walks the `km_h3_agg` flow field only where nobody drove: the measured comparison, matching, shares, limits of the read; the walk's fixed-distance steps, mode scoring, dwell-speed gate, tile cache- [Drives](drives.html): where one drive ends and the next begins, and the measured error against ignition
 - [Places](places.html): the user's named places: whose they are, the one rule for which place a point is in, what sharing shows
 - [Sharing a position](sharing.html): who may make a share link, who is answered what, what the switches leave out
 - [Drive picture](drive-picture.html): the shareable picture of one drive: drawn in the browser, what it carries, where the line breaks
-- [Review](review.html): a month or a year of one device: which figures, what the period before must cover, month-wise reads, counted ways, what its picture hides
+- [Review](review.html): a month or a year of one device: which figures, what the period before must cover, time at places, the reads, counted ways, its picture
 - [Traffic flow](traffic-flow.html): the Traffic map's moving streams: what counts as traffic, the walk over the direction modes, particles drawn without per-frame work
 - [Track direction](track-direction.html): the chevrons and end marks of a drawn drive: spacing, stability under pans and patches, where there are none
 - [Map look](map-look.html): the dark base map made from the one style, what follows the mode, the casings and the tools' darkening on it
-
-Retired designs (dev sim, trip-replay worker, pipeline-coordination drafts,
-data-and-viz) live in git history; their surviving decisions were folded into
-the docs above.
