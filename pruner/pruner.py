@@ -1591,13 +1591,18 @@ chain AS (
 )
 SELECT c.sf, c.si, c.ef, c.ei, c.claim, coalesce(n.n, 0), c.idsum, coalesce(n.s, 0)::bigint
   FROM chain c LEFT JOIN cnt n ON n.ef = c.ef AND n.ei = c.ei
- WHERE c.inside ORDER BY c.ef, c.ei
+ WHERE c.inside
+   -- bad_only: just the gaps _check_window acts on, so a sound window hands back no row
+   AND (NOT %(bad_only)s OR coalesce(n.n, 0) > c.claim
+        OR (n.n > 0 AND (n.n < c.claim OR c.idsum <> n.s)))
+ ORDER BY c.ef, c.ei
 """
 
 
-def archive_gaps(km, server_id, device, frm, to):
+def archive_gaps(km, server_id, device, frm, to, bad_only=False):
     """[(start key or None, end key, claim, rows, claim idsum or None, rows idsum)] for the
-    beads whose fixtime is in [frm, to) (naive UTC datetimes); see _GAPS_SQL."""
+    beads whose fixtime is in [frm, to) (naive UTC datetimes); see _GAPS_SQL. bad_only: only
+    those whose rows do not bear out the claim."""
     lo = _last_bead_before(km, server_id, device, (frm, -1))
     with km.cursor() as cur:
         cur.execute(
@@ -1625,6 +1630,7 @@ def archive_gaps(km, server_id, device, frm, to):
                 "hi_i": hi[1],
                 "lo_t": lo[0] if lo else None,
                 "lo_i": lo[1] if lo else None,
+                "bad_only": bad_only,
             },
         )
         rows = cur.fetchall()
@@ -1637,12 +1643,14 @@ def archive_gaps(km, server_id, device, frm, to):
 
 def _check_window(km, server_id, device, tiers, at, window, deadline):
     """Check and repair the gaps whose closing bead lies in [at, at + window). Returns
-    (kept, finished, newest bead epoch)."""
+    (kept, finished, newest bead epoch, clean): clean = there was nothing to repair."""
     # start one bead early, so the window's first gap has the gap before it at hand
     prev = _last_bead_before(km, server_id, device, at)
     frm = prev[0] if prev is not None else datetime.fromtimestamp(at, tz=timezone.utc)
     to = datetime.fromtimestamp(at + window, tz=timezone.utc).replace(tzinfo=None)
-    gaps = [list(g) for g in archive_gaps(km, server_id, device, frm.replace(tzinfo=None), to)]
+    frm = frm.replace(tzinfo=None)
+    gaps = [list(g) for g in archive_gaps(km, server_id, device, frm, to, bad_only=True)]
+    clean = not gaps
     with km.cursor() as cur:
         cur.execute(
             "SELECT EXTRACT(EPOCH FROM max(fixtime)) FROM km_pruned "
@@ -1680,8 +1688,63 @@ def _check_window(km, server_id, device, tiers, at, window, deadline):
         n, finished = repair_gap(km, server_id, device, tiers, start, end, deadline)
         kept += n
         if not finished:
-            return kept, False, newest
-    return kept, True, None if newest is None else float(newest)
+            return kept, False, newest, clean
+    return kept, True, None if newest is None else float(newest), clean
+
+
+# What the recent window's gaps are made of, per day: how many beads and clean rows, and the
+# sum of a hash over each one's (id, xmin). xmin is the transaction that wrote the row version:
+# an insert or update changes the sum, a delete the count, and no writer has to stamp anything.
+_MARKS_SQL = """
+SELECT day::text, kind, count(*), sum(hashint8extended(id, tx))
+  FROM (SELECT fixtime::date AS day, 0 AS kind, id, xmin::text::bigint AS tx FROM km_pruned
+         WHERE server_id = %(s)s AND deviceid = %(d)s AND fixtime >= %(lo)s::timestamp
+        UNION ALL
+        SELECT fixtime::date, 1, id, xmin::text::bigint FROM {src}
+         WHERE server_id = %(s)s AND deviceid = %(d)s AND is_spike = false
+           AND fixtime >= %(lo)s::timestamp
+           AND fixtime <= (SELECT max(fixtime) FROM km_pruned
+                            WHERE server_id = %(s)s AND deviceid = %(d)s)) x
+ GROUP BY day, kind ORDER BY day, kind
+"""
+
+
+def _window_marks(km, server_id, device, at):
+    """({day: mark}, first day) of what a check of the window from epoch `at` reads, up to the
+    newest bead. Its first gap starts two beads before `at` (see _check_window), and whole days
+    are marked, so a day's mark stays the same while the window's start moves through it."""
+    prev = _last_bead_before(km, server_id, device, at)
+    start = prev and _last_bead_before(km, server_id, device, prev)
+    day = start[0].date().isoformat() if start else "-infinity"
+    marks = {}
+    with km.cursor() as cur:
+        cur.execute(_MARKS_SQL.format(src=SRC_TABLE), {"s": server_id, "d": device, "lo": day})
+        for d, kind, n, h in cur.fetchall():
+            marks[d] = f"{marks.get(d, '')}{kind}:{n}:{h};"
+    km.commit()
+    return marks, day
+
+
+def _check_recent(km, server_id, device, tiers, state, newest, deadline):
+    """Check the newest window, from the first day that differs from what the last check found
+    sound (state verify_seen); nothing differs, nothing is read gap by gap. A gap ends at its
+    bead, so one that closes before that day holds the same rows as then. The marks are taken
+    before the check: whatever lands while it runs differs next time. Returns (kept,
+    finished)."""
+    window = VERIFY_WINDOW_DAYS * 86400
+    marks, floor = _window_marks(km, server_id, device, newest - window)
+    seen = state.get("verify_seen") or {}
+    days = marks.keys() | {d for d in seen if floor == "-infinity" or d >= floor}
+    first = min((d for d in days if marks.get(d) != seen.get(d)), default=None)
+    if first is None:
+        return 0, True
+    at = max(newest - window, _epoch(datetime.fromisoformat(first)))
+    kept, finished, _, clean = _check_window(
+        km, server_id, device, tiers, at, newest - at + 1, deadline
+    )
+    if clean:
+        _save_verify(km, server_id, device, {"verify_seen": marks})
+    return kept, finished
 
 
 def _repair_tail(km, server_id, device, tiers, state, now_ts, deadline):
@@ -1755,7 +1818,7 @@ def _verified(km, server_id, device, newest, started):
 def verify_archive(km, server_id, device, tiers, now_ts):
     """Check the archive against the input cache, gap by gap (archive_gaps), and repair
     what it finds. The newest window, where late uploads land, is checked every
-    VERIFY_RECENT_S. A full pass walks the device's beads oldest first in
+    VERIFY_RECENT_S, gap by gap from the first day that changed (_check_recent). A full pass walks the device's beads oldest first in
     VERIFY_WINDOW_DAYS steps, resuming where the last slice stopped, and the next pass starts
     VERIFY_EVERY_S after one ended. Every decision comes from the data: rows = claim (count
     and id sum) is archived, rows > claim is re-pruned (a hole, a late upload, history
@@ -1787,9 +1850,7 @@ def verify_archive(km, server_id, device, tiers, now_ts):
         km.commit()
         if newest is None:
             return 0, False  # no archive yet: the incremental run and history load start it
-        n, finished, _ = _check_window(
-            km, server_id, device, tiers, float(newest) - window, window + 1, deadline
-        )
+        n, finished = _check_recent(km, server_id, device, tiers, state, float(newest), deadline)
         kept += n
         if not finished:
             return kept, True
@@ -1818,7 +1879,7 @@ def verify_archive(km, server_id, device, tiers, now_ts):
         _save_verify(km, server_id, device, {"verify_at": at, "verify_started_at": now_ts})
     at = float(at)
     while not _stop and time.monotonic() < deadline:
-        n, finished, newest = _check_window(km, server_id, device, tiers, at, window, deadline)
+        n, finished, newest, _ = _check_window(km, server_id, device, tiers, at, window, deadline)
         kept += n
         if not finished:
             _save_verify(km, server_id, device, {"verify_at": at})

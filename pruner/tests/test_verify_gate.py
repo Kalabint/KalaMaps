@@ -60,12 +60,13 @@ def _verify(monkeypatch, device_row, state=None):
     monkeypatch.setattr(pruner, "load_state", lambda km, s, d: (0, dict(state)))
     monkeypatch.setattr(pruner, "_last_bead_before", lambda km, s, d, before: None)
 
-    def gaps(km, s, d, frm, to):
+    def gaps(km, s, d, frm, to, bad_only):
         calls["archive_gaps"] += 1
         # a gap holding more clean rows than its bead claims: re-pruned when checked
         return [(None, (datetime(2026, 1, 1), 7), 3, 5, None, 0)]
 
     monkeypatch.setattr(pruner, "archive_gaps", gaps)
+    monkeypatch.setattr(pruner, "_window_marks", lambda km, s, d, at: ({"2026-12-11": "x"}, ""))
     monkeypatch.setattr(
         pruner,
         "repair_gap",

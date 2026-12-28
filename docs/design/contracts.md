@@ -623,7 +623,20 @@ whose cached rows differ from its claim is re-pruned: consecutive such gaps as
 one span, plus a tail past the last bead that no run processed. The newest
 window, where late uploads land, is checked every 10 min
 (`KM_PRUNER_VERIFY_RECENT_S`); the whole archive, oldest first in 14-day
-windows, once a day (`KM_PRUNER_VERIFY_EVERY_S`). A gap whose rows the cache
+windows, once a day (`KM_PRUNER_VERIFY_EVERY_S`).
+
+The check of the newest window reads gap by gap only from the first day that
+changed since it last found nothing to repair. One pass counts each day's beads
+and clean rows and sums a hash of their (id, `xmin`), and compares that with
+`km_pruner_state.state.verify_seen`. A late upload leaves no other sure trace:
+its fixtimes lie behind the loader's frontier and `last_fixtime`, which only move
+forward. So the window's rows are still read every time, only not sorted and
+joined. Totals of claims against totals of rows would not do: a row too many in
+one gap and one too few in another cancel out, as does credit in the wrong gap.
+`xmin` is there on every table without a writer stamping anything, so
+`KM_PRUNER_SOURCE_TABLE` has to name a table, not a view. A restored dump has
+other `xmin` values and is checked in full once. The daily full pass compares no
+marks. A gap whose rows the cache
 has already dropped is left alone; late rows into a gap that lost some of its
 rows are caught by the id sum. While the loader is still sweeping rows in
 below the archive's newest bead (`backfill_at < last_fixtime`, a Traccar
