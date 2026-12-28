@@ -312,7 +312,7 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 
 Every `km_positions` row of the window that is not `is_spike`; a `km_pruned` row only where its raw row (same id) is gone. `(0, 0)` is left out. A null is left out, never written as 0; a stored 0 is written, although Traccar stores 0 for an altitude a tracker did not send.
 
-`<speed>` is m/s with no unit attribute, here and in the device export (`/api/devices/[id]/export`), as OsmAnd and Garmin's extension read it. The device export's CSV is km/h.
+`<speed>` is m/s with no unit attribute, here and in the device export (`/api/devices/[id]/export`), as OsmAnd and Garmin's extension read it.
 
 ---
 

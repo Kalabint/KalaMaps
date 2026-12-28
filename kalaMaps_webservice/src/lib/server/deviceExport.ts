@@ -13,8 +13,6 @@ import { kmTransaction } from '$lib/server/storage/kalamapsDb';
  * as local time, so it is cast to text in SQL and the formatter treats it as UTC.
  */
 
-export type ExportFormat = 'gpx' | 'csv';
-
 /** One pruned fix in the export shape: `fixtime` is the SQL text 'YYYY-MM-DD HH:MM:SS.fff' (naive UTC). */
 export interface ExportRow {
 	fixtime: string;
@@ -66,16 +64,6 @@ export function isoUtc(naive: string): string {
 /** knots -> m/s, the unit of a GPX speed: fine enough that the knots come back. */
 function metresPerSecond(knots: number): number {
 	return Math.round(((knots * 1852) / 3600) * 10_000) / 10_000;
-}
-
-/** knots -> km/h, the unit the rest of the app shows. */
-function kmh(knots: number): number {
-	return Math.round(knots * 1.852 * 100) / 100;
-}
-
-/** A number for output, or '' when null (CSV keeps the field, GPX drops the element). */
-function n(v: number | null): string {
-	return v === null ? '' : String(v);
 }
 
 function xmlEscape(s: string): string {
@@ -170,13 +158,13 @@ export function gpxOpen(name: string | null): string {
 export function gpxPoint(r: ExportRow, parts: GpxParts = DEFAULT_PARTS): string {
 	const motion = parts.speed
 		? (r.speed !== null ? `<speed>${metresPerSecond(r.speed)}</speed>` : '') +
-			(r.course !== null ? `<course>${n(r.course)}</course>` : '') +
-			(r.accuracy !== null ? `<accuracy unit="m">${n(r.accuracy)}</accuracy>` : '')
+			(r.course !== null ? `<course>${r.course}</course>` : '') +
+			(r.accuracy !== null ? `<accuracy unit="m">${r.accuracy}</accuracy>` : '')
 		: '';
 	const ext = motion + (parts.other ? otherValues(r.attributes) : '');
 	return (
 		`<trkpt lat="${r.lat}" lon="${r.lon}">` +
-		(parts.height && r.altitude !== null ? `<ele>${n(r.altitude)}</ele>` : '') +
+		(parts.height && r.altitude !== null ? `<ele>${r.altitude}</ele>` : '') +
 		(parts.times ? `<time>${isoUtc(r.fixtime)}</time>` : '') +
 		(ext ? `<extensions>${ext}</extensions>` : '') +
 		`</trkpt>\n`
@@ -187,24 +175,6 @@ export function gpxClose(): string {
 	return '</trkseg></trk></gpx>\n';
 }
 
-// ── CSV ───────────────────────────────────────────────────────────────────────
-
-export function csvHead(): string {
-	return 'fixtime,lat,lon,speed_kmh,course,altitude_m,accuracy_m\n';
-}
-
-export function csvLine(r: ExportRow): string {
-	return [
-		isoUtc(r.fixtime),
-		String(r.lat),
-		String(r.lon),
-		r.speed !== null ? String(kmh(r.speed)) : '',
-		n(r.course),
-		n(r.altitude),
-		n(r.accuracy)
-	].join(',');
-}
-
 /**
  * Stream the device's km_pruned rows (oldest first) through `write`, in batches.
  * The whole read is one transaction: the cursor lives for its duration, and every
@@ -213,7 +183,7 @@ export function csvLine(r: ExportRow): string {
 export async function streamPrunedExport(
 	serverId: string,
 	deviceId: number,
-	format: ExportFormat,
+	name: string,
 	write: (chunk: string) => void | Promise<void>
 ): Promise<void> {
 	await kmTransaction(async (db) => {
@@ -231,13 +201,9 @@ export async function streamPrunedExport(
 			 ORDER BY fixtime`,
 			[serverId, deviceId]
 		);
-		await write(format === 'gpx' ? gpxOpen(`${serverId}:${deviceId}`) : csvHead());
-		await writeCursor(
-			db,
-			format === 'gpx' ? (row) => gpxPoint(row) : (row) => `${csvLine(row)}\n`,
-			write
-		);
-		if (format === 'gpx') await write(gpxClose());
+		await write(gpxOpen(name));
+		await writeCursor(db, (row) => gpxPoint(row), write);
+		await write(gpxClose());
 	});
 }
 

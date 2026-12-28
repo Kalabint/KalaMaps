@@ -101,7 +101,7 @@ describe('Devices page: delete (admin only)', () => {
 		expect(container.querySelector('.deleted-blk')).toBeNull();
 	});
 
-	it('Delete opens a held danger question with the export downloads before it', async () => {
+	it('Delete opens a held danger question with the export before it', async () => {
 		const { container } = render(DevicesPage, { data: page(true, [TRACCAR]) });
 		await fireEvent.click(container.querySelector('button.dev-delete')!);
 		const q = get(openQuestion);
@@ -112,9 +112,7 @@ describe('Devices page: delete (admin only)', () => {
 		expect(q?.body).toContain('thinned positions');
 		expect(q?.body).toContain('cannot be undone');
 		// the owner's order: export first, then the destructive delete
-		expect(q?.links?.map((l) => l.label)).toEqual(['Download GPX', 'Download CSV']);
-		expect(q?.links?.[0]?.href).toBe('/api/devices/1/export?serverId=tc&format=gpx');
-		expect(q?.links?.[1]?.href).toBe('/api/devices/1/export?serverId=tc&format=csv');
+		expect(q?.links).toEqual([{ label: 'Export', href: '/api/devices/1/export?serverId=tc' }]);
 		q?.answer(false);
 	});
 
