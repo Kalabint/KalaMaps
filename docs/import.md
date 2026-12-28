@@ -26,7 +26,7 @@ A device that is off or keeps only a limited history takes no file, and one stil
 | Google Timeline | Android: Settings app > Location > Location services > Timeline > Export Timeline data. iPhone: Google Maps > your picture > Settings > Location & Privacy > Export Timeline data |
 | Google `Records.json` | An older [Google Takeout](https://takeout.google.com) of the Location History |
 
-The content decides the format, not the file name. Unpack a `.zip` first. FIT, TCX and KML are not read.
+The content decides the format, not the file name. Unpack a `.zip` first. FIT, TCX and KML are not read. A file holds at most 5 million points and 1 GB (200 MB gzipped).
 
 A file that is cut off or damaged is left out as a whole. An XML file with a DOCTYPE or entities of its own is refused, and so is a GPX that holds only a route without times.
 

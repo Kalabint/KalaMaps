@@ -12,7 +12,7 @@ Programs and AI assistants read KalaMaps with an **access key**: Settings → Ac
 - A key reads what its owner may see, checked on every request. It cannot write.
 - Send it as `Authorization: Bearer kmk_...`. It is not read from the URL, and works under `/api/` only; with it the session cookie is ignored.
 - Shown once, when made. A lost key is deleted and replaced.
-- Ends when deleted or expired, when the account is disabled or expired, or when an administrator resets the password or disables the account (both delete the keys). Changing your own password keeps them: delete a key you no longer trust.
+- Stops working when deleted or expired, and while its account is disabled or expired. An administrator who resets the password or disables the account deletes its keys. Changing your own password keeps them: delete a key you no longer trust.
 - At most 20 per account.
 - A phone's identifier (`uniqueId`) is left out of the device list for keys: it is what the phone posts positions with.
 
