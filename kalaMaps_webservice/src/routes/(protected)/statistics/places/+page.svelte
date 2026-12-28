@@ -15,6 +15,7 @@
 		figuresOf,
 		findPlaces,
 		homeAndWork,
+		mostTime,
 		sleptAt,
 		stayOfRow,
 		type FoundPlace,
@@ -26,7 +27,7 @@
 	import { fmtStay } from '$lib/shared/stays';
 	import { placeSheet, places, removePlaces, savePlaces } from '$lib/stores/places';
 	import { orderNames, suggestNames, type Suggestion } from '$lib/utils/placeSuggest';
-	import { PLACE_ICONS, PLACES_MAX, PLACE_WORDS, type PlaceInput } from '$lib/utils/places';
+	import { PLACE_ICONS, PLACE_WORDS, type PlaceInput } from '$lib/utils/places';
 	import { tripHref } from '$lib/utils/urlState';
 
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/places')!;
@@ -150,9 +151,11 @@
 			.filter((r) => r.p.place || r.visits)
 			.sort((a, b) => (b.totalS ?? -1) - (a.totalS ?? -1) || b.visits - a.visits)
 	);
-	const once = (r: Row) => !r.p.place && r.visits < 2 && !words.has(r.p.key);
-	const listed = $derived(rows.filter((r) => !once(r)));
-	const folded = $derived(rows.filter(once));
+	/** The places that together hold most of the time; the list adds the named ones. */
+	const top = $derived(new Set(mostTime(rows)));
+	const inList = (r: Row) => !!r.p.place || top.has(r);
+	const listed = $derived(rows.filter(inList));
+	const folded = $derived(rows.filter((r) => !inList(r)));
 	let unfolded = $state(false);
 	const shown = $derived(unfolded ? [...listed, ...folded] : listed);
 
@@ -163,8 +166,6 @@
 	/** The alternative tapped, by place key. */
 	const chosen = new SvelteMap<string, string>();
 	const asked = new Map<string, Promise<void>>();
-	/** Places named at once by "Save all": a few tiles at a time. */
-	const NAMING = 3;
 
 	function ask(p: FoundPlace): Promise<void> {
 		if (p.place) return Promise.resolve();
@@ -180,23 +181,13 @@
 		return answer;
 	}
 
-	/** Asks for a row's names once it is on screen. */
+	/** Asks for a row's names once it is on screen: the fold can hold hundreds. */
 	function onScreen(node: HTMLElement, p: FoundPlace) {
-		let place = p;
-		let seen = false;
 		const io = new IntersectionObserver((entries) => {
-			seen = entries.some((e) => e.isIntersecting);
-			if (seen) void ask(place);
+			if (entries.some((e) => e.isIntersecting)) void ask(p);
 		});
 		io.observe(node);
-		return {
-			update(next: FoundPlace) {
-				const moved = next.key !== place.key;
-				place = next;
-				if (moved && seen) void ask(place);
-			},
-			destroy: () => io.disconnect()
-		};
+		return { destroy: () => io.disconnect() };
 	}
 
 	function optionsOf(p: FoundPlace): Suggestion[] {
@@ -216,11 +207,9 @@
 		lon: p.lon,
 		radiusM: p.radiusM
 	});
-	/** The rows "Save all" names: unnamed, and not known to have no name. */
+	/** The rows "Save all" names: of the list, unnamed, and not known to have no name. */
 	const open = $derived(
-		shown
-			.filter((r) => !r.p.place && (words.has(r.p.key) || tileNames.get(r.p.key)?.length !== 0))
-			.slice(0, Math.max(0, PLACES_MAX - $places.length))
+		listed.filter((r) => !r.p.place && (words.has(r.p.key) || tileNames.get(r.p.key)?.length !== 0))
 	);
 	const suggesting = $derived(shown.some((r) => !r.p.place && suggestion(r.p)));
 
@@ -229,41 +218,27 @@
 	/** The places the last tap made, to take back. */
 	let saved = $state.raw<number[]>([]);
 
-	/** What "Save all" is at, in the button. */
-	let progress = $state('');
-
 	async function save(inputs: PlaceInput[]): Promise<void> {
 		busy = true;
 		err = '';
-		const r = await savePlaces(inputs, (n) => {
-			if (inputs.length > 1) progress = `Saving ${n} of ${inputs.length}…`;
-		});
+		const r = await savePlaces(inputs);
 		saved = r.ids;
 		err = r.error ?? '';
-		progress = '';
 		busy = false;
 	}
 
 	/** Names every row of the list, also those never on screen, then saves what got one. */
 	async function saveAll(): Promise<void> {
 		busy = true;
-		// Neighbours one after the other share their tiles.
-		const all = open.map((r) => r.p).sort((a, b) => a.lon - b.lon || a.lat - b.lat);
-		const queue = [...all];
-		let named = 0;
-		const next = async (): Promise<void> => {
-			for (let p = queue.shift(); p; p = queue.shift()) {
-				if (!tileNames.get(p.key)?.length) await ask(p);
-				progress = `Naming ${++named} of ${all.length}…`;
-			}
-		};
-		progress = `Naming 0 of ${all.length}…`;
-		await Promise.all(Array.from({ length: NAMING }, next));
-		const inputs = all.flatMap((p) => {
-			const s = suggestion(p);
-			return s ? [input(p, s)] : [];
-		});
-		await save(inputs);
+		const all = open.map((r) => r.p);
+		// One after the other: a tile request's time limit starts when it is made.
+		for (const p of all) await ask(p);
+		await save(
+			all.flatMap((p) => {
+				const s = suggestion(p);
+				return s ? [input(p, s)] : [];
+			})
+		);
 	}
 
 	async function undo(): Promise<void> {
@@ -303,7 +278,6 @@
 	function pickOnMap(key: string): void {
 		const r = rows.find((row) => row.p.key === key);
 		if (!r) return;
-		if (once(r)) unfolded = true;
 		picked = { key, lat: r.p.lat, lon: r.p.lon };
 		requestAnimationFrame(() =>
 			list?.querySelector(`[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest' })
@@ -471,21 +445,21 @@
 		{#if folded.length}
 			<button type="button" class="fold" onclick={() => (unfolded = !unfolded)}>
 				<span class="material-icons">{unfolded ? 'expand_less' : 'expand_more'}</span>
-				{folded.length} seen once
+				{folded.length} more {folded.length === 1 ? 'place' : 'places'}
 			</button>
 		{/if}
 	</div>
 
-	{#if (done && open.length) || progress || saved.length || err}
+	{#if (done && open.length) || busy || saved.length || err}
 		<div class="bar">
 			{#if err}<p role="alert">{err}</p>{/if}
 			{#if saved.length}
 				<span>Saved {saved.length === 1 ? '1 place' : `${saved.length} places`}</span>
 				<button type="button" disabled={busy} onclick={() => void undo()}>Undo</button>
 			{/if}
-			{#if progress || (done && open.length)}
+			{#if busy || (done && open.length)}
 				<button type="button" class="go" disabled={busy} onclick={() => void saveAll()}>
-					{progress || (open.length === 1 ? 'Save 1 place' : `Save all ${open.length} places`)}
+					{busy ? 'Saving…' : open.length === 1 ? 'Save 1 place' : `Save all ${open.length} places`}
 				</button>
 			{/if}
 		</div>

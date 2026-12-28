@@ -31,20 +31,20 @@ const around = (pois: Poi[], street = true): Around => ({
 });
 
 describe('namesAt', () => {
-	it('puts what one stays for before a nearer neighbour, then the address', () => {
+	it('puts the nearest first and the address last, or first where one sleeps', () => {
 		const names = namesAt(
-			around([poi('Cuts', 'hairdresser', 10), poi('Hill School', 'school', 40)]),
+			around([poi('Hill School', 'school', 40), poi('Cuts', 'hairdresser', 10)]),
 			spot
 		);
 		expect(names).toEqual([
-			{ name: 'Hill School', icon: 'school' },
 			{ name: 'Cuts', icon: 'place' },
+			{ name: 'Hill School', icon: 'school' },
 			{ name: 'Long Road 12', icon: 'place', address: true }
 		]);
 		expect(orderNames(names, true).map((n) => n.name)).toEqual([
 			'Long Road 12',
-			'Hill School',
-			'Cuts'
+			'Cuts',
+			'Hill School'
 		]);
 		expect(orderNames(names, false)).toEqual(names);
 	});

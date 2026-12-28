@@ -55,8 +55,7 @@ export const removePlace = (id: number) => send('DELETE', `/api/places/${id}`);
  * `ids` are those made, so that they can be taken back, also after a failure.
  */
 export async function savePlaces(
-	inputs: readonly PlaceInput[],
-	progress: (saved: number) => void = () => {}
+	inputs: readonly PlaceInput[]
 ): Promise<{ ids: number[]; error: string | null }> {
 	const ids: number[] = [];
 	let error: string | null = null;
@@ -64,7 +63,6 @@ export async function savePlaces(
 		for (const input of inputs) {
 			const res = await request('POST', '/api/places', input);
 			ids.push(((await res.json()) as { place: NamedPlace }).place.id);
-			progress(ids.length);
 		}
 	} catch (e) {
 		error = e instanceof Error ? e.message : String(e);
