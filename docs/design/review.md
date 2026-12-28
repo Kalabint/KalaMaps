@@ -22,7 +22,7 @@ nav_order: 18
 - **Both ends must be one spot** (300 m). Where the next drive starts elsewhere the device was moved without a record: an arrival with no end and a departure with no arrival, both listed and in no total or average. The first drive on record has no arrival either. A silence with the device still at the spot counts as standing.
 - **A stay crosses months.** The month after the period is read with it, and further months both ways until one holds a drive. The answer of a period that is over is kept only once a later drive has ended its last stay.
 - **A total is the part inside the period**, a single stay shows its real times. The last one counts to now, and only from a trip gap after the drive on: sooner it may still be going on.
-- **Rows:** the user's own place decides first (`placeAt` on where the device stood), then spots of 300 m. A spot without a name has a row from 3 stays or a day in all, the rest are "Other stops". Names are applied to the stays when they are shown, so a new name needs no reload.
+- **Rows:** the user's own place decides first (`placeAt` on where the device stood); places of one name with a centre inside the other's circle are one row, since two "Home" cannot be told apart in a list. Then spots of 300 m. A spot without a name has a row from 3 stays or a day in all, the rest are "Other stops". Names are applied to the stays when they are shown, so a new name needs no reload.
 - **Usual times** are the middle value of at least 3 arrivals or departures, weekdays and weekends apart, on a day cut at its widest empty stretch (23:50 and 00:10 make midnight).
 
 ## Reads

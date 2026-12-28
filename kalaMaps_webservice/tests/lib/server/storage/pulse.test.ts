@@ -23,6 +23,7 @@ import {
 	queryPulseSpeedBands,
 	queryPulseFleet,
 	splitFleet,
+	FLEET_PARTS,
 	PULSE_FLEET_SQL,
 	PULSE_JIT_ABOVE_COST,
 	SEQ_CTE,
@@ -186,8 +187,8 @@ describe('pulse SQL parameter numbering', () => {
 		// SPEED_ACC_M as $8.
 		['PULSE_DAYS_SQL', PULSE_DAYS_SQL, 8],
 		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 8],
-		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 7],
-		['PULSE_FLEET_SQL', PULSE_FLEET_SQL, 5]
+		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 8],
+		['PULSE_FLEET_SQL', PULSE_FLEET_SQL, 7]
 	])('%s has a contiguous parameter list with no gap', (_name, sql, expectedMax) => {
 		const used = [...new Set(params(sql))].sort((a, b) => a - b);
 		// Contiguous from 1: a missing $n is exactly the 500 above.
@@ -200,6 +201,19 @@ describe('pulse SQL parameter numbering', () => {
 		for (const sql of [PULSE_DAYS_SQL, PULSE_TRIPS_SQL, PULSE_SERIES_SQL]) {
 			expect(sql.replace(/\s+/g, ' ').trim().startsWith(SEQ_CTE.replace(/\s+/g, ' ').trim())).toBe(true);
 		}
+	});
+
+	it('takes every distance from the one definition of a drive', () => {
+		// The days, the series and the all-devices list must not count what no
+		// drive holds, such as the chord across a silence.
+		const rule = /HAVING max\(extent_m\) >= \$\d/;
+		for (const sql of [PULSE_DAYS_SQL, PULSE_TRIPS_SQL, PULSE_SERIES_SQL, PULSE_FLEET_SQL]) {
+			expect(sql).toMatch(rule);
+		}
+		for (const sql of [PULSE_DAYS_SQL, PULSE_FLEET_SQL]) {
+			expect(sql).toContain('coalesce(d.distance_m, 0)::float8 AS distance_m');
+		}
+		expect(PULSE_SERIES_SQL).toMatch(/IN \(SELECT [^)]* FROM drives\)/);
 	});
 
 	it('returns the trip\'s start and end points from the fixes that are not of a stand', () => {
@@ -337,22 +351,32 @@ describe('the all-devices read', () => {
 	it.each([
 		[0, 0],
 		[1, 1],
-		[25, 1],
-		[26, 1],
-		[49, 1],
-		[50, 2],
-		[100, 4],
-		[189, 4],
-		[400, 4]
+		[4, 4],
+		[31, 31],
+		[32, 32],
+		[189, 32]
 	])('%i devices run %i statements, every id exactly once', async (n, statements) => {
 		await queryPulseFleet('UTC', 's', ids(n), from, to);
 		expect(kmQueryLongMock).toHaveBeenCalledTimes(statements);
 		const sent = kmQueryLongMock.mock.calls.flatMap((c) => c[1]![2] as number[]);
 		expect(sent.sort((a, b) => a - b)).toEqual(ids(n));
-		for (const part of splitFleet(ids(n))) expect(part.length).toBeGreaterThanOrEqual(Math.min(n, 25));
+		expect(splitFleet(ids(n))).toHaveLength(statements);
 	});
 
-	it('passes zone, server, ids and bounds as $1-$5', async () => {
+	it('runs at most FLEET_PARTS statements at once', async () => {
+		let running = 0;
+		let most = 0;
+		kmQueryLongMock.mockImplementation((async () => {
+			most = Math.max(most, ++running);
+			await Promise.resolve();
+			running--;
+			return { rows: [] };
+		}) as never);
+		await queryPulseFleet('UTC', 's', ids(100), from, to);
+		expect(most).toBe(FLEET_PARTS);
+	});
+
+	it('passes zone, server, ids, bounds, trip gap and trip extent as $1-$7', async () => {
 		await queryPulseFleet(ZRH, 's', [7], from, to);
 		expect(kmQueryLongMock.mock.calls[0][0]).toBe(PULSE_FLEET_SQL);
 		expect(kmQueryLongMock.mock.calls[0][1]).toEqual([
@@ -360,7 +384,9 @@ describe('the all-devices read', () => {
 			's',
 			[7],
 			from.toISOString(),
-			to.toISOString()
+			to.toISOString(),
+			900,
+			200
 		]);
 	});
 
@@ -381,7 +407,7 @@ describe('the all-devices read', () => {
 				}) as never
 		);
 		const r = await queryPulseFleet('UTC', 's', ids(100), from, to);
-		expect(r.map((c) => c.deviceId)).toEqual([1000, 1001, 1002, 1003]);
+		expect(r.map((c) => c.deviceId)).toEqual(ids(32));
 		expect(r[0]).toEqual({
 			serverId: 's',
 			deviceId: 1000,

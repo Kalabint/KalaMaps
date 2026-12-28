@@ -53,8 +53,30 @@ export async function queryRoutineHours(
 		.filter((row) => row.t >= f && row.t < e);
 }
 
-/** Trips in [from, to) with their start and end points. */
-export async function queryRoutineTrips(
+/** Trip reads that are running, by device and window. */
+const reading = new Map<string, Promise<RoutineTrip[]>>();
+
+/**
+ * Trips in [from, to) with their start and end points. The routine tiles and the
+ * places map ask for the same window as the page opens: who asks while it is
+ * read shares the read, nothing is kept after it.
+ */
+export function queryRoutineTrips(
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<RoutineTrip[]> {
+	const key = `${serverId}|${deviceId}|${from.getTime()}|${to.getTime()}`;
+	let trips = reading.get(key);
+	if (!trips) {
+		trips = readTrips(serverId, deviceId, from, to).finally(() => reading.delete(key));
+		reading.set(key, trips);
+	}
+	return trips;
+}
+
+async function readTrips(
 	serverId: string,
 	deviceId: number,
 	from: Date,

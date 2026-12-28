@@ -4,6 +4,9 @@
  * live drive state (liveDelta.ts).
  */
 
+/** A silence this long ends a trip. Matches pointRoute.ts's TRIP_GAP_S. */
+export const TRIP_GAP_S = 15 * 60;
+
 /**
  * A run only counts as a trip if one of its fixes lies this far from where it
  * started (its first fix that is not a dwell bead). Path length and speed both

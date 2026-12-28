@@ -183,6 +183,19 @@ describe('groupStays', () => {
 		expect(rows[0].stays[0].arrived).toBe(at('2026-12-03T08:00:00Z'));
 	});
 
+	it('lists places of one name with overlapping circles once', () => {
+		// 220 m apart: each night is nearest to one of the two.
+		const other = { ...home, id: 2, lat: 47.00198 };
+		const north = stay([8, 47.0019], '2026-12-08T18:00:00Z', '2026-12-09T07:00:00Z');
+		const rows = groupStays([night(1), night(2), north], [other, home], UTC);
+		expect(rows.map((r) => [r.key, r.count])).toEqual([['place:1', 3]]);
+		const work = { ...other, name: 'Work' };
+		expect(groupStays([night(1), north], [work, home], UTC)).toHaveLength(2);
+		const far = { ...other, lat: 47.01 };
+		const there = stay([8, 47.01], '2026-12-10T18:00:00Z', '2026-12-11T07:00:00Z');
+		expect(groupStays([night(1), there], [far, home], UTC)).toHaveLength(2);
+	});
+
 	it('gives a long stay at a spot a row of its own, and no time where none is known', () => {
 		const holiday = stay(HUT, '2026-12-10T10:00:00Z', '2026-12-20T10:00:00Z');
 		const lost = stay(HOME, '2026-12-02T10:00:00Z', null);

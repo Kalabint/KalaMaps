@@ -173,7 +173,8 @@ function summarise(
 
 /**
  * One row per place the device stood in, most time first. The user's own place
- * decides first (placeAt); the rest are spots of PLACE_RADIUS_M, and the rare
+ * decides first (placeAt); places of one name with a centre inside the other's
+ * circle are one row. The rest are spots of PLACE_RADIUS_M, and the rare
  * ones among them one last row.
  */
 export function groupStays(
@@ -202,7 +203,19 @@ export function groupStays(
 		}
 	}
 
-	const rows = [...named].map(([place, list]) =>
+	// The place with the most stays stands for its namesakes.
+	const merged: [NamedPlace, Stay[]][] = [];
+	for (const [place, list] of [...named].sort((a, b) => b[1].length - a[1].length)) {
+		const same = merged.find(
+			([p]) =>
+				p.name === place.name &&
+				haversineM(p.lat, p.lon, place.lat, place.lon) <= Math.max(p.radiusM, place.radiusM)
+		);
+		if (same) same[1].push(...list);
+		else merged.push([place, list]);
+	}
+
+	const rows = merged.map(([place, list]) =>
 		summarise(
 			{ key: `place:${place.id}`, kind: 'place', place, at: [place.lon, place.lat] },
 			list,
