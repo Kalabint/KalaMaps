@@ -12,7 +12,8 @@ function tile(z: number, parent: Tile | null = null, loaded = true): Tile {
 		isVisible: false,
 		isLoaded: loaded,
 		parent,
-		children: []
+		children: [],
+		setNeedsReload: () => (t.isLoaded = false)
 	};
 	parent?.children.push(t);
 	return t;
@@ -78,6 +79,17 @@ describe('sameSizeRefinement', () => {
 		const coarse = tile(12);
 		const wanted = tile(13, coarse, false);
 		expect(frame(rule, [coarse, wanted], [wanted])).toEqual([12]);
+	});
+
+	it('marks a failed tile to be asked again only once the view has left it', () => {
+		const rule = sameSizeRefinement();
+		const failed = tile(13);
+		failed.content = null;
+		const elsewhere = tile(13);
+		frame(rule, [failed, elsewhere], [failed]);
+		expect(failed.isLoaded).toBe(true);
+		frame(rule, [failed, elsewhere], [elsewhere]);
+		expect(failed.isLoaded).toBe(false);
 	});
 
 	it('keeps its memory per map', () => {

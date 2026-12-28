@@ -14,6 +14,7 @@ export interface RefinedTile {
 	isLoaded: boolean;
 	parent: RefinedTile | null;
 	children: RefinedTile[] | null;
+	setNeedsReload(): void;
 }
 
 /** Whether it has cells to draw: a failed load has none and gets a stand-in too. */
@@ -39,7 +40,11 @@ function standIn(tile: RefinedTile, fits: (t: RefinedTile) => boolean): boolean 
 export function sameSizeRefinement(sizeOf: (z: number) => number = zoomToResolution) {
 	let complete: number | null = null;
 	return (tiles: RefinedTile[]): void => {
-		for (const t of tiles) t.isVisible = false;
+		for (const t of tiles) {
+			t.isVisible = false;
+			// A failed load: ask again when the view comes back to it, not while it stays (a loop).
+			if (!t.isSelected && t.isLoaded && t.content === null) t.setNeedsReload();
+		}
 		const selected = tiles.filter((t) => t.isSelected);
 		if (!selected.length) return;
 		const wanted = sizeOf(Math.max(...selected.map((t) => t.index.z)));

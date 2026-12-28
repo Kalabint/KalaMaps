@@ -79,8 +79,8 @@ interface Job {
 	url: string;
 	/** One per caller; undefined = a caller that never gives up. */
 	signals: (AbortSignal | undefined)[];
-	promise: Promise<unknown[]>;
-	settle: (data: unknown[]) => void;
+	promise: Promise<unknown[] | null>;
+	settle: (data: unknown[] | null) => void;
 }
 
 /** Queued or running, by URL: a second caller joins the first one's request. */
@@ -94,19 +94,19 @@ function pump(): void {
 		// Every caller has moved on (view or mode changed): never sent.
 		if (job.signals.every((s) => s?.aborted)) {
 			jobs.delete(job.url);
-			job.settle([]);
+			job.settle(null);
 			continue;
 		}
 		running++;
 		globalThis
 			.fetch(job.url, { method: 'GET', credentials: 'include' })
 			.then(async (resp) => {
-				if (!resp.ok) return [];
+				if (!resp.ok) return null;
 				const data = (await resp.json()) as unknown[];
 				tileParseCache.set(job.url, data);
 				return data;
 			})
-			.catch(() => [] as unknown[])
+			.catch(() => null)
 			.then((data) => {
 				running--;
 				jobs.delete(job.url);
@@ -117,12 +117,17 @@ function pump(): void {
 }
 
 /**
- * A tile's parsed JSON, [] when it could not be had. `signal` withdraws this
+ * A tile's parsed JSON, null when it could not be had: [] is a tile with nothing in it, and deck
+ * keeps what it is given. `signal` withdraws this
  * caller while the request still waits; one already sent runs to its end and
  * warms the cache. `first` puts it ahead of the waiting ones: the tiles on
  * screen go before the hours being warmed.
  */
-export function loadTile(url: string, signal?: AbortSignal, first = false): Promise<unknown[]> {
+export function loadTile(
+	url: string,
+	signal?: AbortSignal,
+	first = false
+): Promise<unknown[] | null> {
 	const cached = tileParseCache.get(url);
 	if (cached) return Promise.resolve(cached);
 	let job = jobs.get(url);
@@ -131,8 +136,8 @@ export function loadTile(url: string, signal?: AbortSignal, first = false): Prom
 		const at = first ? queue.indexOf(job) : -1;
 		if (at > 0) queue.unshift(...queue.splice(at, 1));
 	} else {
-		let settle!: (data: unknown[]) => void;
-		const promise = new Promise<unknown[]>((resolve) => (settle = resolve));
+		let settle!: (data: unknown[] | null) => void;
+		const promise = new Promise<unknown[] | null>((resolve) => (settle = resolve));
 		job = { url, signals: [signal], promise, settle };
 		jobs.set(url, job);
 		if (first) queue.unshift(job);
