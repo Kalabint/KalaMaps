@@ -6,6 +6,7 @@ import { hashPassword } from '$lib/server/security/password';
 import { migrationsSql } from '$lib/server/storage/migrations';
 import { fetchTraccarWindow, type RelayTarget, type TraccarPosition } from '$lib/shared/relayDb';
 import { addWayPoints } from '$lib/server/storage/wayPoints';
+import { movingGap } from '$lib/server/storage/movingGap';
 
 /**
  * kalamaps_db — the KalaMaps-owned database, mixed contents
@@ -1028,8 +1029,7 @@ export interface TripStats {
  * a 22.5 km trip reported avg 96 km/h against max 78. Totals answered here change
  * only when the trip changes, never when the camera moves.
  *
- * `movingS` sums the gap ENDING at each fix above MOVING_KMH, matching what the
- * client computed before, so the panel's Moving/Stopped split is unchanged.
+ * `movingS` sums the gap ENDING at each fix above MOVING_KMH (movingGap).
  */
 const MOVING_KMH = 3;
 
@@ -1061,7 +1061,7 @@ export async function queryTripStats(
 		       sum(ST_DistanceSphere(geom, prev_geom))              AS distance_m,
 		       extract(epoch FROM max(fixtime) - min(fixtime))::float8 AS duration_s,
 		       (sum(CASE WHEN kmh >= ${MOVING_KMH}
-		                 THEN extract(epoch FROM fixtime - prev_ft) END))::float8 AS moving_s,
+		                 THEN extract(epoch FROM ${movingGap('kmh')}) END))::float8 AS moving_s,
 		       max(kmh)                                             AS max_kmh
 		FROM s`,
 		[serverId, deviceId, from.toISOString(), to.toISOString()]

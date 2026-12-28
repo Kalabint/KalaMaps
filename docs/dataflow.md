@@ -262,7 +262,7 @@ Returns ordered positions for one device over a time window, used by the replay 
 
 With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is a viewport patch: an exact-geometry filter, no first/last anchors and no live tail. Both modes are capped (10 000 rows without `bbox`, 60 000 with); over the cap the query steps two tiers coarser until it fits, and `metadata.detail` reports the tier achieved. When `to` reaches now (within 60 s) the answer is extended past the pruned front by the live tail (`queryLiveTail`, then recent positions straight from Traccar).
 
-**Response:** JSON `{ metadata: { layer, detail, pointCount, distanceKm }, positions: [{ ts, lat, lng, speed, course, alt }] }`, ordered by `fixtime`; `ts` is epoch ms; speed is converted to km/h (`speed * 1.852`) here, unlike the MVT layer. `distanceKm` is the full-detail chord sum over the window, computed only for a no-`bbox` request at `zoom` ≤ 6, else null.
+**Response:** JSON `{ metadata: { layer, detail, pointCount, distanceKm }, positions: [{ ts, lat, lng, speed, course, alt }] }`, ordered by `fixtime`; `ts` is epoch ms; speed is converted to km/h (`speed * 1.852`) here, unlike the MVT layer. `distanceKm` is the drive list's figure where the window is a drive, else the full-detail chord sum over the window, computed only for a no-`bbox` request at `zoom` ≤ 6, else null.
 
 **Caching:** `Cache-Control: private, max-age=60`; `no-store` when the live tail applies.
 
@@ -283,7 +283,7 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 
 **Response:** `{extent: {from, to, truncated}, stats, quality}`, `from`/`to` ISO 8601. `truncated: true` = the run was still going at the edge of the widest scan, so `[from, to]` is a floor. No fixes within ±6 h of `at` → `{extent: null, stats: null}` (no `quality` key). The totals ride along with the extent because anything measured off the drawn track changes with the zoom.
 
-- `stats` = `{points, distanceKm, durationS, movingS, maxKmh, avgKmh, avgMovingKmh}` over `[from, to]` inclusive at full detail, or `null` below 2 fixes. Distance is the chord sum over every kept row; `movingS` sums the gap ending at each fix at ≥ 3 km/h (no gap cap); `avgMovingKmh` = distance / `movingS`. `(0, 0)` rows are excluded.
+- `stats` = `{points, distanceKm, durationS, movingS, maxKmh, avgKmh, avgMovingKmh}` over `[from, to]` inclusive at full detail, or `null` below 2 fixes. Distance is the chord sum over every kept row; `movingS` sums the gap ending at each fix at ≥ 3 km/h (no gap cap), bounded over 2 s by twice the chord's time at that speed (`movingGap`); `avgMovingKmh` = distance / `movingS`. `(0, 0)` rows are excluded.
 - `quality` = `{fixes, gaps, gapS, gapShare, longestGapS, scatterP90M, offsetP50M, offsetP90M}` (`storage/tripQuality.ts`), or `null` below 2 fixes. A gap is a step of at least 30 s and 10× the trip's median step that also covers at least 200 m; `gapShare` is the share of chord distance inside gaps (0–1). `scatterP90M` = p90 distance (m) of a fix from the chord of its neighbours, over steps of at most 5 s (null when none qualify). `offsetP50M`/`offsetP90M` = lateral distance (m) from the centroid of other traversals within about 25 m heading within ±30°, over a strided sample (target 200) of fixes above 20 km/h, reading at most 150 corridor points per fix and needing at least 10 (null where no corridor is known). The corridor is built from every device's `km_pruned` rows, not only the caller's grants; only the aggregate distances leave the server. Warning thresholds are client-side (`src/lib/utils/tripQuality.ts`).
 
 **Caching:** none set, unlike the track endpoint.
@@ -292,7 +292,7 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 
 ### Drive stats
 
-**Path:** `GET /api/drives/stats?device=&from=&to=`, the `stats` object of Extent for exactly this window (`queryTripStats`), for a drive whose window is already known (the picture, `design/drive-picture.md`).
+**Path:** `GET /api/drives/stats?device=&from=&to=`, the `stats` object of Extent for exactly this window (`queryWindowStats`: the list's figures where the window is a drive), for a drive whose window is already known (the picture, `design/drive-picture.md`).
 
 **Auth:** `requireDeviceParam`. `from`/`to` are ISO 8601, `from <= to`, at most 72 h apart, else 400.
 

@@ -15,7 +15,7 @@ vi.mock('$lib/server/storage/keptTrips', () => ({
 	queryTripRows: rows
 }));
 
-import { queryDriveAt, queryDriveStats } from '$lib/server/storage/drives';
+import { queryDriveAt, queryDriveStats, queryWindowStats } from '$lib/server/storage/drives';
 
 const T = Date.parse('2026-01-02T07:00:00Z');
 const min = (n: number) => T + n * 60_000;
@@ -82,5 +82,21 @@ describe('queryDriveStats', () => {
 			avgKmh: 12,
 			avgMovingKmh: 24
 		});
+	});
+});
+
+describe('queryWindowStats', () => {
+	const whole = { points: 9, distanceKm: 4.2, durationS: 1800, movingS: 1500, maxKmh: 99 };
+	beforeEach(() => stats.mockResolvedValue(whole));
+
+	it("answers a drive's window with the list's figures", async () => {
+		const s = await queryWindowStats('s', 1, new Date(min(60)), new Date(min(90)));
+		expect(s).toMatchObject({ distanceKm: 6, maxKmh: 80, movingS: 1500 });
+	});
+
+	it('answers any other window from its own fixes', async () => {
+		for (const to of [min(80), min(120)]) {
+			expect(await queryWindowStats('s', 1, new Date(min(60)), new Date(to))).toEqual(whole);
+		}
 	});
 });

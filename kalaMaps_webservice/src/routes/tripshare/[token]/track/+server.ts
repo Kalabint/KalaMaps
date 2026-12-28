@@ -7,12 +7,12 @@ import { queryLastFix } from '$lib/server/storage/lastFix';
 import {
 	queryLodTrack,
 	queryLiveTail,
-	queryTripStats,
 	kmQuery,
 	projectTraccarTail,
 	prefillDevice,
 	reachesLiveEdge
 } from '$lib/server/storage/kalamapsDb';
+import { queryWindowStats } from '$lib/server/storage/drives';
 import { FIT_ZOOM } from '$lib/utils/tripReplayApi';
 import { logger } from '$lib/logger';
 import { clientGone } from '$lib/server/clientGone';
@@ -262,7 +262,7 @@ export async function GET(event: RequestEvent) {
 		let maxKmh: number | null = null;
 		if (overview) {
 			try {
-				const totals = await queryTripStats(
+				const totals = await queryWindowStats(
 					serverId,
 					scope.deviceId,
 					new Date(windowFrom),

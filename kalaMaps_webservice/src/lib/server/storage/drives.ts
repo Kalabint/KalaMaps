@@ -142,6 +142,38 @@ export async function queryDriveAt(
 }
 
 /**
+ * The list's drive that is exactly [from, to], null for any other window. A
+ * window's own chords are not a drive's: the list also counts what lies on its
+ * first fix's way in and in its stands' rows, so a page that shows one drive
+ * takes its figures from here.
+ */
+export async function queryWindowDrive(
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<DriveAt | null> {
+	const at = await queryDriveAt(serverId, deviceId, from);
+	const drive = at?.drive;
+	const same =
+		drive &&
+		Math.abs(drive.startedAt - from.getTime()) <= TAP_SLACK_MS &&
+		Math.abs(drive.endedAt - to.getTime()) <= TAP_SLACK_MS;
+	return same ? at : null;
+}
+
+/** queryTripStats of a window, with the list's figures where the window is a drive of it. */
+export async function queryWindowStats(
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<TripStats | null> {
+	const drive = await queryWindowDrive(serverId, deviceId, from, to);
+	return queryDriveStats(serverId, deviceId, drive ?? { from, to, truncated: false, drive: null });
+}
+
+/**
  * The totals of queryDriveAt's window. A drive's distance, time and top speed are
  * the list's: it counts the chords of its stands' rows and leaves out speeds of
  * poor accuracy, which a sum over [from, to] does not.
