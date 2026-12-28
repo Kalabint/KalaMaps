@@ -556,12 +556,10 @@
 				<table class="dtable">
 					<thead>
 						<tr>
-							<th>Device</th>
-							<th class="gate-th"
-								><span class="gname">History</span><span class="gdef">what is loaded</span></th
-							>
-							<th class="gate-th"
-								><span class="gname">Progress</span><span class="gdef halves"
+							<th class:ticked={data.isAdmin}><span class="gname">Device</span></th>
+							<th><span class="gname">History</span><span class="gdef">what is loaded</span></th>
+							<th>
+								<span class="gname">Progress</span><span class="gdef halves"
 									><span
 										><span class="material-icons loaded" aria-hidden="true">download</span
 										>loaded</span
@@ -569,26 +567,30 @@
 										><span class="material-icons pruned" aria-hidden="true">content_cut</span
 										>pruned</span
 									></span
-								></th
-							>
-							<th class="gate-th">
-								<span class="gname">Statistics</span><span class="gdef"
-									>takes part in traffic statistics</span
 								>
-								{#if data.isAdmin}
-									<button
-										class="lockbtn"
-										class:open={data.optInAllowed.h3}
-										class:closed={!data.optInAllowed.h3}
-										title={data.optInAllowed.h3
-											? 'Users switch statistics for their own devices — click to make it admin-only'
-											: 'Admin-only — click to let users switch it for their own devices'}
-										on:click={() => toggleGlobalGate('h3')}
-									>
-										<span class="material-icons">{data.optInAllowed.h3 ? 'lock_open' : 'lock'}</span
+							</th>
+							<th>
+								<span class="gtitle">
+									<span class="gname">Statistics</span>
+									{#if data.isAdmin}
+										<button
+											class="lockbtn"
+											class:open={data.optInAllowed.h3}
+											class:closed={!data.optInAllowed.h3}
+											title={data.optInAllowed.h3
+												? 'Users switch statistics for their own devices; click to make it admin-only'
+												: 'Admin-only; click to let users switch it for their own devices'}
+											on:click={() => toggleGlobalGate('h3')}
 										>
-									</button>
-								{/if}
+											<span class="material-icons"
+												>{data.optInAllowed.h3 ? 'lock_open' : 'lock'}</span
+											>
+										</button>
+									{/if}
+								</span>
+								<span class="gdef" title="Takes part in the traffic statistics"
+									>counts for traffic</span
+								>
 							</th>
 						</tr>
 					</thead>
@@ -901,11 +903,10 @@
 		border: 0;
 		border-radius: 0;
 	}
-	/* on the rows' left edge, and high enough for a finger */
+	/* high enough for a finger; its 12 px side padding is the rows' as well */
 	.dev-frame :global(.search-row) {
 		height: 44px;
 		gap: 12px;
-		padding-left: 14px;
 	}
 	.dev-frame :global(.search-row input[type='search']) {
 		align-self: stretch;
@@ -916,7 +917,7 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.5rem 1.25rem;
-		padding: 0.625rem 12px 0.625rem 14px;
+		padding: 0.625rem 12px;
 		background: var(--km-surface-sunk);
 		border-bottom: 1px solid var(--km-line-faint);
 		font-size: 0.8125rem;
@@ -975,8 +976,52 @@
 		flex: 1;
 		min-width: 0;
 	}
-	/* The Progress head's legend, on the halves of the rows' line (BackfillBar). */
-	.gate-th .gdef.halves {
+	@media (min-width: 1024px) {
+		.dev-frame .dtable :is(th, td) {
+			padding-inline: 12px;
+		}
+		.dev-frame .dtable thead th.ticked {
+			padding-left: calc(12px + 20px + 12px);
+		}
+	}
+	/* The heads: one style, names on one line and small lines on one line. */
+	.dtable thead th {
+		padding-block: 10px;
+		vertical-align: top;
+		white-space: nowrap;
+	}
+	/* "Device" starts where the names do: past the cell's padding, a tick and its gap */
+	.dtable thead th.ticked {
+		padding-left: calc(12px + 20px + 12px);
+	}
+	.dtable thead .gname {
+		display: block;
+		font-size: 11px;
+		line-height: 14px;
+		color: var(--km-text-strong);
+	}
+	.dtable thead .gdef {
+		display: block;
+		margin-top: 2px;
+		font-size: 9.5px;
+		font-weight: 400;
+		line-height: 13px;
+		text-transform: none;
+		letter-spacing: 0;
+	}
+	.gtitle {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		height: 14px;
+	}
+	/* 24 px to click, without making the name's line taller or its column wider */
+	.dtable thead .lockbtn {
+		margin: -5px;
+		padding: 0;
+	}
+	/* the Progress legend, on the halves of the rows' line (BackfillBar) */
+	.dtable thead .gdef.halves {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		column-gap: 12px;
@@ -992,6 +1037,10 @@
 	.halves .pruned {
 		color: var(--km-ok-dot);
 	}
+	/* the small switch is scaled down: from its left, so it starts where its head does */
+	.pol-cell :global(.toggle.sm) {
+		transform-origin: left center;
+	}
 	/* The row a link asked for (?device=). */
 	.dtable tbody tr.asked {
 		background: var(--km-surface-raised);
@@ -1006,7 +1055,8 @@
 	}
 	.dev-who {
 		flex: 1;
-		min-width: 8rem;
+		/* fits a 15 digit identifier */
+		min-width: 7rem;
 		overflow-wrap: anywhere;
 	}
 	.dev-meta {
@@ -1287,17 +1337,20 @@
 			display: flex;
 			justify-content: flex-end;
 			align-items: center;
-			gap: 0.4rem;
+			padding-block: 9px;
+		}
+		.gtitle {
+			height: auto;
 		}
 		.dtable thead .lockbtn {
-			margin-top: 0;
+			margin: 0;
 		}
 		.dtable tbody tr {
 			display: grid;
 			grid-template-columns: minmax(0, 1fr) auto;
 			grid-template-areas: 'dev dev' 'cov cov' 'bf pol';
 			gap: 0.6rem 1rem;
-			padding: 0.75rem 0.875rem;
+			padding: 0.75rem;
 			border-bottom: 1px solid var(--km-divider-soft);
 		}
 		.dtable tbody tr:last-child {

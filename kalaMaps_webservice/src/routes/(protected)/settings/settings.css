@@ -1027,29 +1027,6 @@
 	color: var(--km-link);
 	background: var(--km-wash-blue-15);
 }
-.gate-th {
-	text-align: center;
-}
-.gate-th .gname {
-	display: block;
-	font-size: 11px;
-	color: var(--km-text-strong);
-}
-.gate-th .gdef {
-	display: block;
-	font-size: 9.5px;
-	color: var(--km-text-muted);
-	font-weight: 400;
-	text-transform: none;
-	letter-spacing: 0;
-	margin-top: 2px;
-}
-.gate-th .lockbtn {
-	margin-top: 4px;
-}
-.pol-cell {
-	text-align: center;
-}
 .lockbtn {
 	background: transparent;
 	border: none;
