@@ -66,7 +66,7 @@ ui.run(async ({ page, check, base }) => {
 		// covers the dock): pick this tool from it.
 		await page.evaluate(() =>
 			[...document.querySelectorAll('a, button')]
-				.find((e) => /Live delta/.test(e.textContent) && /Prototype/.test(e.textContent))
+				.find((e) => /Live delta/.test(e.textContent) && /against all history/.test(e.textContent))
 				?.click()
 		);
 		await page.waitForSelector('[data-testid="live-delta"]', { timeout: 30000 });

@@ -495,6 +495,19 @@ export function advanceLedger(
 }
 
 /**
+ * The drive past the last banked piece, from that piece's end to the newest
+ * fix: what the line of the drive still lacks to reach the device.
+ */
+export function openPath(led: Ledger, trail: readonly TrailFix[]): [number, number][] {
+	const { endT, pieces } = led;
+	if (endT === null) return [];
+	const fixes = trail.filter((f) => f.t > endT).map((f): [number, number] => [f.lon, f.lat]);
+	// A trail trimmed past the ledger's end does not join it: a chord is no road.
+	const from = trail.length && trail[0].t <= endT ? pieces.at(-1)?.path.at(-1) : undefined;
+	return from ? [from, ...fixes] : fixes;
+}
+
+/**
  * Running totals of a ledger, plus the open stretch from its end to the device.
  * `untilT` keeps only pieces that ended by then: a finished drive's total without
  * the minutes of standing banked before the standstill was recognised.
