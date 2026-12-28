@@ -7,6 +7,8 @@ so a reader takes the bins of the cell it reads and picks among them by bearing;
 carries an id from one cell to another. Here: fetching a cell's bins, and picking among them.
 """
 
+from bisect import bisect_left
+
 import h3
 from h3_utils import circ_diff
 
@@ -27,6 +29,59 @@ def fetch(cur, cells):
         out.setdefault(h3.int_to_str(c), []).append((int(b), float(centre), float(width)))
     for v in out.values():
         v.sort(key=lambda x: x[1])
+    return out
+
+
+# One cell's bins stand for every cell of its res-PARENT_RES parent: their centres differ by at
+# most 0.062 deg (466,020 cells), except near an edge of H3's icosahedron, where a cell turns by
+# degrees. A bearing within NEAR_DEG of where the pick changes is read from the cell itself.
+PARENT_RES = 7
+NEAR_DEG = 0.1
+
+
+def _near_face_edge(parent):
+    faces = set()
+    for cell in h3.grid_disk(parent, 1):
+        faces.update(h3.get_icosahedron_faces(cell))
+    return len(faces) > 1
+
+
+def _switches(bins):
+    """The bearings at which pair() changes, sorted: halfway between two centres (the bin) and
+    halfway between a bin's two neighbours (the other one)."""
+    centres = [c for _, c, _ in bins]
+    n = len(centres)
+    out = []
+    for i, c in enumerate(centres):
+        nxt, prev = centres[(i + 1) % n], centres[i - 1]
+        out += [(c + (nxt - c) % 360 / 2) % 360, (prev + (nxt - prev) % 360 / 2) % 360]
+    return sorted(out)
+
+
+def _clear(bearing, switches):
+    """Whether no switch lies within NEAR_DEG of the bearing, also across north."""
+    i = bisect_left(switches, bearing)
+    below, above = switches[i - 1], switches[i % len(switches)]
+    return circ_diff(bearing, below) > NEAR_DEG and circ_diff(bearing, above) > NEAR_DEG
+
+
+def pairs(cur, bearings):
+    """{cell: pair(bearing, the cell's bins)} for {cell: bearing}, without asking the database
+    for every cell's bins: km_dir_bins costs about 0.1 ms a cell, too much for a long route."""
+    parents = {c: h3.cell_to_parent(c, PARENT_RES) for c in bearings}
+    plain = {p for p in set(parents.values()) if not _near_face_edge(p)}
+    stand_in = {parents[c]: c for c in bearings if parents[c] in plain}
+    known = fetch(cur, stand_in.values())
+    switches = {c: _switches(bins) for c, bins in known.items()}
+    out, own = {}, []
+    for c, b in bearings.items():
+        cell = stand_in.get(parents[c])
+        if cell in known and _clear(b, switches[cell]):
+            out[c] = pair(b, known[cell])
+        else:
+            own.append(c)
+    exact = fetch(cur, own)
+    out.update((c, pair(bearings[c], exact[c])) for c in own)
     return out
 
 

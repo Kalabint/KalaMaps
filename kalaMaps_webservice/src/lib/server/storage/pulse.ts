@@ -36,6 +36,8 @@
  *      split-one-trip effect is accepted rather than tuned away — a longer rule
  *      would merge genuine short stops into one trip, which is the worse error
  *      for a page whose job is to say how many times you went somewhere.
+ *      A tracker with ignition also ends a trip where the car was switched off
+ *      (TRIP_CTE, docs/design/drives.md).
  *
  * COST. One window query over km_pruned's (server_id, deviceid, fixtime) index:
  * 7 days across several devices measured 336-384 ms (PULSE_DAYS_SQL). The page ships a
@@ -68,6 +70,21 @@ export const PULSE_JIT_ABOVE_COST = 30_000_000;
 
 /** A gap this long ends a trip. Matches pointRoute.ts's TRIP_GAP_S. */
 export const TRIP_GAP_S = 15 * 60;
+
+/**
+ * A tracker that reports its ignition says where a drive ends, gap or no gap:
+ * switched off at least RESTART_S before it is on again. Shorter off stretches
+ * are a restart, a stall or an ignition line flickering while driving (at 45 s,
+ * 13 more drives of 1,205 came out in two).
+ */
+const RESTART_S = 60;
+
+/**
+ * The pruner keeps few rows of a stand, often none with the ignition off. Then a
+ * silence of STAND_S between two of its rows at most STAND_M apart is the stop.
+ */
+const STAND_S = 420;
+const STAND_M = 20;
 
 /** Speed at/above which a fix counts as moving. Matches queryTripStats. */
 export const MOVING_KMH = 3;
@@ -121,7 +138,12 @@ export const SEQ_CTE = `
 		SELECT server_id, deviceid, fixtime, geom,
 		       ((fixtime AT TIME ZONE 'UTC') AT TIME ZONE $1)::date AS day,
 		       COALESCE(speed, 0)::float * 1.852 AS kmh,
-		       accuracy, t_log2
+		       accuracy, t_log2,
+		       -- Ignition as the tracker says it, null when it does not. Cut out of
+		       -- the text: every row of the window passes here, so none is parsed.
+		       CASE btrim(split_part(split_part(attributes, '"ignition":', 2), ',', 1), ' }')
+		         WHEN 'true' THEN true WHEN 'false' THEN false
+		       END AS ign
 		FROM km_pruned
 		WHERE server_id = $2
 		  AND deviceid = ANY($3::bigint[])
@@ -147,6 +169,35 @@ export const SEQ_CTE = `
 	)`;
 
 /**
+ * SEQ_CTE's rows numbered into runs (trip_no): a silence of TRIP_GAP_S starts
+ * one, and for a tracker with ignition so does a stop (RESTART_S, STAND_S).
+ * \`aside\` marks the rows of a stand, which are no drive's start or end: dwell
+ * beads and rows with the ignition off.
+ */
+const TRIP_CTE = `
+	, switched AS (
+		-- The last row with the ignition on before this one, and the latest with it
+		-- off that lies RESTART_S back: the second after the first is a stop. One
+		-- order for every window, so seq's sort serves them all.
+		SELECT s.*,
+		       max(fixtime) FILTER (WHERE ign) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS on_ft,
+		       max(fixtime) FILTER (WHERE NOT ign) OVER (w RANGE BETWEEN UNBOUNDED PRECEDING
+		                                 AND make_interval(secs => ${RESTART_S}) PRECEDING) AS off_ft
+		FROM seq s
+		WINDOW w AS (PARTITION BY server_id, deviceid ORDER BY fixtime)
+	), tripped AS (
+		SELECT c.*, t_log2 IS NOT NULL OR ign IS FALSE AS aside,
+		       sum(CASE WHEN is_start = 1
+		                  OR (ign AND off_ft > COALESCE(on_ft, '-infinity'))
+		                  OR (ign IS NOT NULL
+		                      AND fixtime - prev_ft >= make_interval(secs => ${STAND_S})
+		                      AND ST_DistanceSphere(geom, prev_geom) <= ${STAND_M})
+		                THEN 1 ELSE 0 END)
+		         OVER (PARTITION BY server_id, deviceid ORDER BY fixtime) AS trip_no
+		FROM switched c
+	)`;
+
+/**
  * The two statement bodies, exported so a test can assert the shared CTE and
  * each query's own tail agree on PARAMETER NUMBERING.
  *
@@ -159,26 +210,22 @@ export const SEQ_CTE = `
  */
 export const PULSE_DAYS_SQL = `
 	${SEQ_CTE}
-	, tripped AS (
-		-- Trip numbering, same rule PULSE_TRIPS_SQL uses (a gap starts a run).
-		-- Kept HERE too, not just there: the day rollup needs a per-day trip
-		-- COUNT, and a trip's movement gate can only be evaluated once the
-		-- whole run's distance/speed is aggregated, so this cannot be a plain
-		-- per-row filter on seq -- a trip is a run, not a row.
-		SELECT s.*, sum(is_start) OVER (PARTITION BY server_id, deviceid ORDER BY fixtime) AS trip_no
-		FROM seq s
-	), anchored AS (
-		-- Where the trip starts: its first fix that is not a dwell bead.
+	-- Runs as in PULSE_TRIPS_SQL: the day rollup counts trips, and the movement
+	-- gate needs the whole run.
+	${TRIP_CTE}
+	, anchored AS (
+		-- Where the trip starts: its first fix that is not of a stand.
 		SELECT t.*, first_value(geom) OVER (PARTITION BY server_id, deviceid, trip_no
-		                                    ORDER BY t_log2 IS NOT NULL, fixtime) AS g0
+		                                    ORDER BY aside, fixtime) AS g0
 		FROM tripped t
 	), trip_agg AS (
 		SELECT server_id, deviceid, trip_no,
 		       -- The day the trip STARTED, in the caller's zone — a trip counts
 		       -- against the day it began, matching queryPulseTrips's own
 		       -- per-day scope (today's trips = trips STARTING today).
-		       -- Its first row that is not a dwell bead, as PULSE_TRIPS_SQL's started_at.
-		       COALESCE(min(day) FILTER (WHERE t_log2 IS NULL), min(day)) AS trip_day,
+		       -- Picked as PULSE_TRIPS_SQL's started_at.
+		       COALESCE(min(day) FILTER (WHERE NOT aside),
+		                min(day) FILTER (WHERE t_log2 IS NULL), min(day)) AS trip_day,
 		       max(ST_DistanceSphere(g0, geom)) FILTER (WHERE t_log2 IS NULL) AS extent_m
 		FROM anchored
 		GROUP BY server_id, deviceid, trip_no
@@ -221,29 +268,27 @@ export const PULSE_DAYS_SQL = `
 
 export const PULSE_TRIPS_SQL = `
 	${SEQ_CTE}
-	, tripped AS (
-		SELECT s.*, sum(is_start) OVER (PARTITION BY server_id, deviceid ORDER BY fixtime) AS trip_no
-		FROM seq s
-	), anchored AS (
-		-- g0/g1: the first and last fix that is not a dwell bead, the trip's start
-		-- and end points (a run's own first/last row may be the bead of the stop).
+	${TRIP_CTE}
+	, anchored AS (
+		-- g0/g1: the first and last fix that is not of a stand, the trip's start
+		-- and end points (a run's own first/last row may be of the stop).
 		SELECT t.*, first_value(geom) OVER (PARTITION BY server_id, deviceid, trip_no
-		                                    ORDER BY t_log2 IS NOT NULL, fixtime) AS g0,
+		                                    ORDER BY aside, fixtime) AS g0,
 		       first_value(geom) OVER (PARTITION BY server_id, deviceid, trip_no
-		                               ORDER BY t_log2 IS NOT NULL, fixtime DESC) AS g1
+		                               ORDER BY aside, fixtime DESC) AS g1
 		FROM tripped t
 	), agg AS (
 		SELECT trip_no,
 		       min(ST_X(g0)) AS start_lon, min(ST_Y(g0)) AS start_lat,
 		       min(ST_X(g1)) AS end_lon, min(ST_Y(g1)) AS end_lat,
-		       -- Without the dwell beads at either end (t_log2 set): a run opens on
-		       -- the bead of the stop before it whenever the silence after that bead
-		       -- is shorter than the trip gap. Not by reported speed: phones walk
+		       -- Without the stand's rows at either end (aside): a run opens on the
+		       -- bead of the stop before it whenever the silence after that bead is
+		       -- shorter than the trip gap. Not by reported speed: phones walk
 		       -- with speed 0 or none, which shrank real walks to 0 min.
-		       COALESCE(min(fixtime) FILTER (WHERE t_log2 IS NULL), min(fixtime)) AS started_at,
-		       COALESCE(max(fixtime) FILTER (WHERE t_log2 IS NULL), max(fixtime)) AS ended_at,
-		       -- Not the first row's chord: it spans the silence that opened the
-		       -- run, back to the previous run's last fix.
+		       COALESCE(min(fixtime) FILTER (WHERE NOT aside), min(fixtime)) AS started_at,
+		       COALESCE(max(fixtime) FILTER (WHERE NOT aside), max(fixtime)) AS ended_at,
+		       -- Not the chord of the row a silence opened the run with: it reaches
+		       -- back to the previous run's last fix.
 		       sum(ST_DistanceSphere(geom, prev_geom)) FILTER (WHERE is_start = 0) AS m,
 		       max(kmh) FILTER (WHERE accuracy IS NULL OR accuracy <= $8) AS max_kmh,
 		       max(ST_DistanceSphere(g0, geom)) FILTER (WHERE t_log2 IS NULL) AS extent_m
