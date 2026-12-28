@@ -258,7 +258,8 @@
 		}
 		if (loaded.review) return null;
 		const names = { device: loaded.device, places };
-		return buildPicture(loaded.points, loaded.stats, loaded.drive.from, drawing, names);
+		const { from, to } = loaded.drive;
+		return buildPicture(loaded.points, loaded.stats, from, to, drawing, names);
 	});
 
 	// The map is drawn for one camera, ground and labelling. It waits for the place

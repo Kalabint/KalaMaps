@@ -57,6 +57,8 @@ export interface Caption extends Spot {
 	strong: boolean;
 	/** The headline: shrunk to fit its room, never cut. */
 	headline?: boolean;
+	/** Shrunk likewise: a line whose end matters, as the drive's end time does. */
+	whole?: boolean;
 }
 
 /** The server's totals (queryTripStats); the picture measures none itself. */
@@ -447,7 +449,8 @@ function head(
 	align: Spot['align'],
 	room: number,
 	size: { title: number; sub: number },
-	heavy = false
+	heavy = false,
+	subRoom = room
 ) {
 	const lines = words.named ? halves(words.title, room, size.title) : [words.title];
 	let y = top + Math.round(size.title * 0.97);
@@ -456,7 +459,7 @@ function head(
 		return { ...caption(spot(x, y, size.title, align), [line], room, true), headline: true };
 	});
 	y += Math.round(size.sub * 1.45);
-	out.push(caption(spot(x, y, size.sub, align), [words.sub], room));
+	out.push({ ...caption(spot(x, y, size.sub, align), [words.sub], subRoom), whole: true });
 	const route = routeLines(words, x, y + 4, align, align === 'center' ? room : 952, heavy);
 	return { out: [...out, ...route.out], end: y + 4 + route.used };
 }
@@ -506,7 +509,8 @@ function square(aspect: number, n: number, words: Words): Layout {
 	// The head's room ends before the mark in the other corner.
 	const size = { title: words.named ? 84 : 50, sub: 34 };
 	const top0 = words.named ? 40 : 60;
-	const { out: captions, end } = head(words, 64, top0, 'left', 690, size);
+	// The line under the title is below the mark and has the whole width.
+	const { out: captions, end } = head(words, 64, top0, 'left', 690, size, false, 952);
 	const extra = end - 164;
 	const mark = spot(1016, 108, 34, 'right');
 	if (aspect < 0.85 && n) {
@@ -595,10 +599,24 @@ function frame(
 /** Both ends, or the one when they read the same. */
 const once = ([a, b]: readonly string[]) => (a === b ? [a] : [a, b]);
 
+const clockFormat: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
+
+/** When the drive ran, in the browser's own format; an end on another day names it. */
+function span(from: number, to: number): string {
+	const a = new Date(from);
+	const b = new Date(to);
+	const times = new Intl.DateTimeFormat(undefined, clockFormat);
+	// formatRange says AM or PM once, and one time where both read the same.
+	if (a.toDateString() === b.toDateString()) return times.formatRange(a, b);
+	const day = b.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+	return `${times.format(a)} – ${day}, ${times.format(b)}`;
+}
+
 export function buildPicture(
 	points: readonly PicturePoint[],
 	stats: PictureStats | null,
 	from: number,
+	to: number,
 	choices: PictureChoices,
 	names: PictureNames = {}
 ): PictureModel {
@@ -618,7 +636,7 @@ export function buildPicture(
 		month: 'long'
 	});
 	const year = String(when.getFullYear());
-	const clock = when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+	const clock = span(from, to);
 	const device = choices.deviceName && names.device;
 	const words: Words = {
 		title: device || day,

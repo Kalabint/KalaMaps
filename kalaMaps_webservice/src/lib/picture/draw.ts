@@ -498,8 +498,13 @@ function words(
 		ctx.textAlign = c.align;
 		ctx.fillStyle = c.strong ? ink.text : ink.muted;
 		const weight = c.headline ? 800 : c.strong ? (m.format === 'sticker' ? 600 : 700) : 500;
-		ctx.font = font(family, weight, c.headline ? c.size * shrink : c.size);
-		const text = c.headline ? c.parts[0] : fitted(ctx, c.parts, c.join, c.room);
+		const size = c.headline ? c.size * shrink : c.size;
+		ctx.font = font(family, weight, size);
+		if (c.whole) {
+			const wide = ctx.measureText(c.parts[0]).width;
+			if (wide > c.room) ctx.font = font(family, weight, (size * c.room) / wide);
+		}
+		const text = c.headline || c.whole ? c.parts[0] : fitted(ctx, c.parts, c.join, c.room);
 		write(ctx, text, c.x, c.y, outline);
 	}
 	mark(ctx, m, ink, family, logo, outline);

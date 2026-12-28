@@ -12,7 +12,8 @@ import type { PicturePoint } from '$lib/picture/track';
 import { LAT_M, north } from './fixes';
 
 const STATS = { distanceKm: 12.34, movingS: 900, avgMovingKmh: 49.4, maxKmh: 93.6 };
-const FROM = Date.parse('2026-11-14T07:12:00Z');
+const FROM = new Date(2026, 10, 14, 7, 12).getTime();
+const TO = FROM + 19 * 60_000;
 const choices = (p: Partial<PictureChoices> = {}): PictureChoices => ({
 	format: 'story',
 	ground: 'night',
@@ -57,7 +58,7 @@ describe('buildPicture', () => {
 	it.each(['story', 'square', 'sticker'] as const)(
 		'draws a square on the ground as a square, inside the picture (%s)',
 		(format) => {
-			const m = buildPicture(square(), STATS, FROM, choices({ format }));
+			const m = buildPicture(square(), STATS, FROM, TO, choices({ format }));
 			const b = bounds(m);
 			expect((b.x1 - b.x0) / (b.y1 - b.y0)).toBeCloseTo(1, 1);
 			expect(b.x0).toBeGreaterThan(0);
@@ -69,7 +70,7 @@ describe('buildPicture', () => {
 
 	it('has the output sizes, and a sticker as tall as its track', () => {
 		const at = (format: PictureChoices['format'], p = square()) =>
-			buildPicture(p, STATS, FROM, choices({ format }));
+			buildPicture(p, STATS, FROM, TO, choices({ format }));
 		expect([at('story').width, at('story').height]).toEqual([1080, 1920]);
 		expect([at('square').width, at('square').height]).toEqual([1080, 1080]);
 		const wide = north(100, 100).map((p, i) => ({ ...p, lat: 47, lng: 1 + i * 0.001 }));
@@ -78,7 +79,7 @@ describe('buildPicture', () => {
 	});
 
 	it('does not blow a few metres of wander up to the whole picture', () => {
-		const m = buildPicture(north(3, 5, { speed: 4 }), STATS, FROM, choices());
+		const m = buildPicture(north(3, 5, { speed: 4 }), STATS, FROM, TO, choices());
 		const b = bounds(m);
 		expect(b.y1 - b.y0).toBeLessThan(200);
 	});
@@ -88,7 +89,7 @@ describe('buildPicture', () => {
 		const labels = (s: typeof STATS) => figuresOf(s).map((f) => f.label);
 		expect(labels(STATS)).toEqual(['Distance', 'Moving time', 'Average', 'Top speed']);
 		expect(labels({ ...STATS, movingS: 0, avgMovingKmh: 0, maxKmh: 0 })).toEqual(['Distance']);
-		const still = buildPicture(north(20, 100, { speed: 0 }), null, FROM, choices());
+		const still = buildPicture(north(20, 100, { speed: 0 }), null, FROM, TO, choices());
 		expect(still.ribbon).toBeNull();
 	});
 
@@ -98,6 +99,7 @@ describe('buildPicture', () => {
 				north(50, 100).map((p, i) => ({ ...p, alt: alt(i) })),
 				STATS,
 				FROM,
+				TO,
 				choices()
 			).ribbon!.height;
 		expect(height(() => 0)).toEqual([]);
@@ -106,8 +108,8 @@ describe('buildPicture', () => {
 	});
 
 	it('keeps a gap in line and ribbon', () => {
-		const fixes = [...north(20, 100), ...north(20, 100, { lat: 47.05, t: 900_000 })];
-		const m = buildPicture(fixes, STATS, FROM, choices());
+		const fixes = [...north(20, 100), ...north(20, 100, { lat: 47.05, t: 2_000_000 })];
+		const m = buildPicture(fixes, STATS, FROM, TO, choices());
 		expect(m.runs).toHaveLength(2);
 		expect(m.ribbon!.speed).toHaveLength(2);
 	});
@@ -131,7 +133,7 @@ describe('buildPicture', () => {
 		[3, 3],
 		[20, 0]
 	])('of %i stands marks %i, on the line and as notches in the ribbon', (stands, marked) => {
-		const m = buildPicture(withStands(stands), STATS, FROM, choices());
+		const m = buildPicture(withStands(stands), STATS, FROM, TO, choices());
 		expect(m.stops).toHaveLength(marked);
 		const foot = m.ribbon!.y + m.ribbon!.h;
 		expect(m.ribbon!.speed.flat().filter((p) => p.y === foot)).toHaveLength(marked);
@@ -139,21 +141,21 @@ describe('buildPicture', () => {
 
 	it('averages noisy speeds, so neither line nor ribbon flickers', () => {
 		const noisy = north(2000, 10, { stepS: 1 }).map((p, i) => ({ ...p, speed: i % 2 ? 60 : 20 }));
-		const m = buildPicture(noisy, STATS, FROM, choices());
+		const m = buildPicture(noisy, STATS, FROM, TO, choices());
 		for (const p of [...m.runs[0].slice(5, -5), ...m.ribbon!.speed[0]])
 			expect(Math.abs(p.kmh - 40)).toBeLessThan(3);
 	});
 
 	it('has nothing to draw for a drive without fixes', () => {
-		const m = buildPicture([], STATS, FROM, choices());
+		const m = buildPicture([], STATS, FROM, TO, choices());
 		expect([m.runs, m.start, m.end, m.ribbon]).toEqual([[], null, null, null]);
 	});
 });
 
 describe('what the switches add', () => {
 	const fixes = north(51, 100, { lat: 47.1234, lng: 1.5678 });
-	const build = (p: Partial<PictureChoices>, names = NAMES as Parameters<typeof buildPicture>[4]) =>
-		buildPicture(fixes, STATS, FROM, choices(p), names);
+	const build = (p: Partial<PictureChoices>, names = NAMES as Parameters<typeof buildPicture>[5]) =>
+		buildPicture(fixes, STATS, FROM, TO, choices(p), names);
 	const all = { deviceName: true, placeNames: true, coordinates: true };
 
 	it.each(['story', 'square', 'sticker'] as const)('is nothing until switched on (%s)', (format) => {
@@ -224,6 +226,73 @@ describe('what the switches add', () => {
 	});
 });
 
+describe('when the drive ran', () => {
+	const at = (...d: [number, number, number, number]) => new Date(2026, ...d).getTime();
+	const clock = (t: number) =>
+		new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+	const line = (from: number, to: number) =>
+		buildPicture(north(20, 100), STATS, from, to, choices()).captions[1].parts[0];
+
+	it('names start and end, AM or PM once', () => {
+		expect(line(FROM, TO)).toMatch(/0?7:12\s*–\s*0?7:31/);
+		expect(line(FROM, TO).match(/[AP]M/g)?.length ?? 0).toBeLessThan(2);
+	});
+
+	it('names the day of an end past midnight', () => {
+		const from = at(11, 28, 23, 40);
+		const to = at(11, 29, 0, 15);
+		const day = new Date(to).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+		expect(line(from, to)).toBe(`2026 · ${clock(from)} – ${day}, ${clock(to)}`);
+	});
+
+	it('says one time for a drive within a minute', () => {
+		expect(line(FROM, FROM + 40_000)).toBe(`2026 · ${clock(FROM)}`);
+	});
+
+	it.each(['story', 'square', 'sticker'] as const)(
+		'writes the longest line whole, inside the picture and clear of the mark (%s)',
+		(format) => {
+			const from = at(8, 30, 23, 40);
+			const m = buildPicture(
+				north(20, 100),
+				STATS,
+				from,
+				from + 35 * 60_000,
+				choices({ format, deviceName: true }),
+				{ device: 'Grandmother Exemplars red wagon' }
+			);
+			const written: { text: string; x: number; y: number; size: number; w: number }[] = [];
+			const state = { font: '', textAlign: 'left' };
+			const size = () => Number(/([\d.]+)px/.exec(state.font)![1]);
+			const wide = (s: string) => ({ width: 0.55 * size() * s.length });
+			const ctx = new Proxy(state as unknown as CanvasRenderingContext2D, {
+				get: (target, key: string) => {
+					if (key in target) return target[key as keyof typeof target];
+					if (key === 'measureText') return wide;
+					if (key === 'fillText')
+						return (text: string, x: number, y: number) => {
+							const w = wide(text).width;
+							const back = { left: 0, center: w / 2, right: w }[state.textAlign]!;
+							written.push({ text, x: x - back, y, size: size(), w });
+						};
+					if (key.startsWith('create')) return () => ({ addColorStop: () => {} });
+					return () => {};
+				}
+			});
+			drawPicture(ctx, m, {} as Ink, 'sans', null);
+			const when = written.find((t) => t.text.includes('·'))!;
+			expect(when.text).toContain(`${clock(from)} – `);
+			expect(when.text.endsWith(clock(from + 35 * 60_000))).toBe(true);
+			expect(when.x).toBeGreaterThanOrEqual(0);
+			expect(when.x + when.w).toBeLessThanOrEqual(m.width);
+			const mark = written.find((t) => t.text === 'KalaMaps')!;
+			// Side by side only where one is wholly above the other (the logo is 1.7 sizes).
+			if (when.x + when.w > mark.x - 2 * mark.size)
+				expect(Math.abs(when.y - mark.y)).toBeGreaterThan(mark.size);
+		}
+	);
+});
+
 describe('drawPicture', () => {
 	it.each(['story', 'square', 'sticker'] as const)(
 		'writes the date and the figures, no coordinate (%s)',
@@ -241,7 +310,7 @@ describe('drawPicture', () => {
 				set: (target, key: string, value) => ((target[key] = value), true)
 			});
 			const fixes = north(50, 100, { lat: 47.1234, lng: 1.5678 });
-			const model = buildPicture(fixes, STATS, FROM, choices({ format }));
+			const model = buildPicture(fixes, STATS, FROM, TO, choices({ format }));
 			const ink = new Proxy({}, { get: () => 'ink' }) as Ink;
 			drawPicture(ctx as unknown as CanvasRenderingContext2D, model, ink, 'sans-serif', null);
 			const text = written.join('');
@@ -274,7 +343,7 @@ describe('the map behind the line', () => {
 		}));
 		for (const format of ['story', 'square'] as const)
 			{
-				const m = buildPicture(fixes, STATS, FROM, choices({ format }));
+				const m = buildPicture(fixes, STATS, FROM, TO, choices({ format }));
 				pictureEnds(fixes)!.forEach((end, i) => {
 					const dot = i ? m.end! : m.start!;
 					expect(onMap(m, end).x).toBeCloseTo(dot.x, 3);
@@ -285,10 +354,10 @@ describe('the map behind the line', () => {
 
 	it('leaves a sticker bare only without the map, and has no camera without a line', () => {
 		const sticker = (map: boolean) =>
-			buildPicture(north(20, 100), STATS, FROM, choices({ format: 'sticker', map }));
+			buildPicture(north(20, 100), STATS, FROM, TO, choices({ format: 'sticker', map }));
 		expect([sticker(false).bare, sticker(true).bare]).toEqual([true, false]);
 		expect(sticker(true).view).not.toBeNull();
-		expect(buildPicture([], STATS, FROM, choices({})).view).toBeNull();
+		expect(buildPicture([], STATS, FROM, TO, choices({})).view).toBeNull();
 	});
 
 	it.each(['story', 'square'] as const)('is credited whenever it is drawn (%s)', (format) => {
@@ -306,7 +375,7 @@ describe('the map behind the line', () => {
 					set: () => true
 				}
 			) as CanvasRenderingContext2D;
-			const m = buildPicture(north(20, 100), STATS, FROM, choices({ format }));
+			const m = buildPicture(north(20, 100), STATS, FROM, TO, choices({ format }));
 			drawPicture(ctx, m, {} as Ink, 'sans', null, map);
 			return written;
 		};
