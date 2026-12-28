@@ -6,17 +6,15 @@ nav_order: 4
 
 # Identity & access
 
-> **Status (2026-07-07):** BUILT. People authenticate by km_session, programs by a read-only access key (see [Access keys](#access-keys)); the WS relay uses the connection's service token + km_device_access (no per-user Traccar cookie). Single user-group deployment, NOT multi-tenant; fleet-wide h3/stat aggregates need a device grant (2026-12-10).
+> **Status:** built. Single user-group deployment, NOT multi-tenant.
 
 How KalaMaps owns its users, why Traccar became optional, and where
-multi-user isolation is enforced. Built 2026-06-11/12 on
-`feat/user-management`.
+multi-user isolation is enforced.
 
 ## Why
 
-KalaMaps authenticated exclusively through Traccar: every request
-re-validated a Traccar bearer token against the OIDC userinfo endpoint, and
-device authorisation called Traccar's `/api/devices` per request. That made
+Authentication through Traccar alone (every request validating a Traccar
+bearer token, device authorisation calling `/api/devices` each time) makes
 Traccar a hard runtime dependency for identity, against the decoupling
 direction now codified in the [architecture plan](architecture-plan.html)
 (principle 5: only the loader talks to Traccar).
@@ -26,8 +24,8 @@ login**. KalaMaps owns identity; Traccar is one login provider among
 (potentially) others, and the daily identity source when configured,
 but never required.
 
-An earlier design proxied Traccar's `/api/users` as the user store. It was
-discarded the same day: it deepens coupling and cannot serve local users.
+Traccar's `/api/users` as the user store was rejected: it deepens coupling
+and cannot serve local users.
 
 ## The model
 
@@ -50,10 +48,7 @@ Traccar device list into `km_devices` + `km_device_access` and their prefs
 (see Synced from Traccar), then **discards** the Traccar access token (used
 only for those imports). No Traccar token is
 persisted anywhere. Every request without an access key validates the `km_session` cookie against
-the DB; Traccar can be down or absent. (Superseded 2026-07-07 / isolation
-step 10: the old model kept the Traccar token as a data-plane cookie for the
-WS relay: gone; the relay now uses the connection's service token, see
-[Access control](#access-control).)
+the DB; Traccar can be down or absent.
 
 **Throttling (2026-12-10).** `security/rateLimiter.ts`, in memory (single process;
 a restart forgets, which only forgives). Failed password checks (login form and the
@@ -208,7 +203,7 @@ password (Traccar/OIDC) has nothing to change here.
 ## Open points
 
 - A user approved in approval mode must log in again, no notification.
-- Fleet-wide statistics (h3 cells and cell direction, route cells/stats/ETA,
+- Fleet-wide statistics (h3 cells, flow and cell direction, route cells/stats/ETA,
   cell stats, fuposta, predict-path, reachability) need an account that holds
   at least one device grant; admins always pass
   (`requireStatsAccess`). The aggregates have no device dimension, so a grant
@@ -218,6 +213,3 @@ password (Traccar/OIDC) has nothing to change here.
   travel-time layers, route ETA, the fuposta card, the Route analysis and Live
   delta tools) by the same rule, `shared/statsAccess.ts`, so it does not trigger
   403s; the server check stays the authority.
-- Deploying this branch invalidates all pre-existing sessions (the Traccar
-  token no longer grants identity).
-

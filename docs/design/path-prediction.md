@@ -142,7 +142,9 @@ Speed starts from the device's actual speed (the client sends it) and relaxes ov
 target pace. With `PACE = "pct"` (the default) the target is the speed at the same percentile, among
 the cell's speed deciles, as the device's speed in its start cell; `"cell"` targets the cell's mean.
 
-If the strict pass finds nothing, one relaxed pass widens the fan and drops the sample floor.
+If the strict pass finds nothing and earlier passes lost their positions here (a tunnel), the walk
+goes straight to where they came out, at their median speed. Otherwise one relaxed pass widens the
+fan and drops the sample floor.
 If that also finds nothing the walk stops, and the response says so (`complete: false`).
 
 ## Why these shapes and not others
@@ -196,7 +198,8 @@ binned by `t/n` (dwell seconds per fix, n=3425 cells):
 | --- | --- | --- | --- | --- | --- | --- |
 | agg ÷ true | 0.99 | 0.86 | 0.62 | 0.55 | 0.44 | 0.35 |
 
-Above `MAX_S_PER_FIX = 2.0` the field reports no pace and the walk holds its current speed, rather
+Above `MAX_S_PER_FIX = 2.0` the field reports no mean pace (a mode's speed match is then neutral,
+and pace `"cell"` holds the current speed; the deciles of `"pct"` have no such gate), rather
 than being told a road is a car park. The same bias affects the `t_digest` percentiles, which are
 weighted the same way, so a higher percentile is not a fix for it.
 

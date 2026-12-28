@@ -8,7 +8,7 @@ parent: Design
 Every drawn single drive carries small chevrons pointing the way driven, and a
 round mark at its start and a square one at its end. The point cloud and marked
 bundles of many drives carry none: there the lines of many directions overlap.
-The live driven line has chevrons and no end marks.
+The flyby trail of Route analysis has chevrons and no end marks.
 
 - Spaced about 90 px on the screen, computed per whole zoom step
   (`utils/trackChevrons.ts`), so a pan computes nothing and nothing crawls.
