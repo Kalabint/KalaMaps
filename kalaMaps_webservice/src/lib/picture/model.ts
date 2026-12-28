@@ -537,6 +537,33 @@ function sticker(aspect: number, n: number, words: Words): Layout {
 
 const LAYOUTS = { story, square, sticker };
 
+/** The plane fitted into the track's box, with room for the line's width and the end marks. */
+function fitInside(plane: Plane, { x, y, w, h }: Box) {
+	const pad = 30;
+	return fit(plane, { x: x + pad, y: y + pad, w: w - 2 * pad, h: h - 2 * pad });
+}
+
+/** What a drive's and a review's picture have alike: the layout's words and the map under them. */
+function frame(
+	{ format, ground }: Pick<PictureChoices, 'format' | 'ground'>,
+	layout: Layout,
+	values: Value[],
+	fitted: ReturnType<typeof fit> | null
+) {
+	return {
+		format,
+		ground,
+		width: 1080,
+		height: layout.height,
+		captions: layout.captions,
+		figures: values.map((v, i) => ({ ...v, ...layout.figures[i], hero: i === 0 })),
+		mark: layout.mark,
+		view: format === 'sticker' ? null : (fitted?.view(1080, layout.height) ?? null),
+		// In the lower right corner, under everything.
+		credit: spot(1064, layout.height - 14, 22, 'right')
+	};
+}
+
 /** Both ends, or the one when they read the same. */
 const once = ([a, b]: readonly string[]) => (a === b ? [a] : [a, b]);
 
@@ -574,15 +601,7 @@ export function buildPicture(
 	};
 	const layout = LAYOUTS[choices.format](runs.length ? plane.aspect : 1, values.length, words);
 
-	// Room inside the box for the line's own width and the end marks.
-	const pad = 30;
-	const inner = {
-		x: layout.track.x + pad,
-		y: layout.track.y + pad,
-		w: layout.track.w - 2 * pad,
-		h: layout.track.h - 2 * pad
-	};
-	const fitted = runs.length ? fit(plane, inner) : null;
+	const fitted = runs.length ? fitInside(plane, layout.track) : null;
 	const at = fitted?.at ?? ((p: Dot) => p);
 	const full = plane.runs.map((run) => run.map((p) => ({ ...at(p), kmh: p.speed, way: p.way })));
 	// Up to four kept per step, so a step of 2 px holds it to two per pixel.
@@ -602,22 +621,13 @@ export function buildPicture(
 	const first = drawn[0]?.[0];
 	const lastRun = drawn[drawn.length - 1];
 	return {
-		format: choices.format,
-		ground: choices.ground,
-		width: 1080,
-		height: layout.height,
+		...frame(choices, layout, values, fitted),
 		lineWidth,
 		runs: drawn,
 		start: first ? { x: first.x, y: first.y } : null,
 		end: lastRun ? { x: lastRun[lastRun.length - 1].x, y: lastRun[lastRun.length - 1].y } : null,
 		stops: stops.map((s) => ({ ...at(s), way: s.way })),
-		ribbon: layout.ribbon && ribbonOf(runs, stops, layout.ribbon),
-		captions: layout.captions,
-		figures: values.map((v, i) => ({ ...v, ...layout.figures[i], hero: i === 0 })),
-		mark: layout.mark,
-		view: choices.format === 'sticker' ? null : (fitted?.view(1080, layout.height) ?? null),
-		// In the lower right corner, under everything.
-		credit: spot(1064, layout.height - 14, 22, 'right')
+		ribbon: layout.ribbon && ribbonOf(runs, stops, layout.ribbon)
 	};
 }
 
@@ -688,15 +698,7 @@ export function buildReview(
 	const corners = bounds?.map(([lng, lat]) => ({ lng, lat, ts: 0, speed: 0, way: 0 }));
 	const plane = project(corners ? [corners] : []);
 	const layout = LAYOUTS[choices.format](corners ? plane.aspect : 1, values.length, words);
-	const pad = 30;
-	const fitted = corners
-		? fit(plane, {
-				x: layout.track.x + pad,
-				y: layout.track.y + pad,
-				w: layout.track.w - 2 * pad,
-				h: layout.track.h - 2 * pad
-			})
-		: null;
+	const fitted = corners ? fitInside(plane, layout.track) : null;
 	const web =
 		bounds && fitted
 			? countWays(ways, cellFor(bounds)).map((level) =>
@@ -706,21 +708,13 @@ export function buildReview(
 				)
 			: [];
 	return {
-		format: choices.format,
-		ground: choices.ground,
-		width: 1080,
-		height: layout.height,
+		...frame(choices, layout, values, fitted),
 		lineWidth: WEB_WIDTHS[0],
 		runs: [],
 		start: null,
 		end: null,
 		stops: [],
 		ribbon: null,
-		captions: layout.captions,
-		figures: values.map((v, i) => ({ ...v, ...layout.figures[i], hero: i === 0 })),
-		mark: layout.mark,
-		view: choices.format === 'sticker' ? null : (fitted?.view(1080, layout.height) ?? null),
-		credit: spot(1064, layout.height - 14, 22, 'right'),
 		web,
 		calendar: layout.ribbon ? calendarOf(data, layout.ribbon) : undefined,
 		// The column of figures beside a tall track is not to be drawn over.
