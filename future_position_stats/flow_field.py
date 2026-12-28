@@ -34,11 +34,13 @@ import math
 import threading
 import time
 from collections import OrderedDict
+from statistics import median
 
 import dir_bins
 import h3
-from h3_utils import circ_diff
+from h3_utils import child_range, circ_diff
 from path_integrator import QMIN_N
+from speed_lookup import jump_over
 
 # The comment column is the point here: this block is read down, not across.
 # fmt: off
@@ -86,27 +88,13 @@ GROUP BY h3_index, direction_bin, hour_of_day, n
 """
 
 
-def _child_range(tile):
-    """First and last h3_index at CELL_RES under a tile. The child digits sit below the tile's
-    digits, so all children lie in this range; indexes in it that are not children (digit 7) do not
-    occur in km_h3_agg."""
-    v = h3.str_to_int(tile)
-    res = (v >> 52) & 0xF
-    lo = hi = (v & ~(0xF << 52)) | (CELL_RES << 52)
-    for r in range(res + 1, CELL_RES + 1):
-        sh = (15 - r) * 3
-        lo &= ~(7 << sh)
-        hi = (hi & ~(7 << sh)) | (6 << sh)
-    return lo, hi
-
-
 def _tile_sql(tiles):
     """The tile query for some tiles and its parameters: one primary-key range per tile. The
     bounds are bound per range rather than passed as an array: with arrays joined through unnest
     the planner estimated millions of rows and spent ~140 ms in JIT compilation."""
     params, ranges = {}, []
     for i, t in enumerate(tiles):
-        params[f"lo{i}"], params[f"hi{i}"] = _child_range(t)
+        params[f"lo{i}"], params[f"hi{i}"] = child_range(t, CELL_RES)
         ranges.append(f"h3_index BETWEEN %(lo{i})s AND %(hi{i})s")
     return _SQL.replace("{ranges}", " OR ".join(ranges)), params
 
@@ -204,6 +192,12 @@ class H3FlowField:
         self.rows.update(rows)
         for (cell, b), rec in rows.items():
             self.centres.setdefault(cell, {})[b] = rec[8]
+
+    def jump(self, lat, lon, heading):
+        """Where the earlier passes that lose their positions here come out, and their median
+        speed in km/h, or None (speed_lookup.jump_over)."""
+        hit = jump_over(self.cur, (lat, lon), heading=heading, hour=self.hour)
+        return hit and (hit[0], median(hit[1]))
 
     def _sectors(self, cell, heading, half_width):
         """The cell's bins (with rows) whose centre lies within half_width of heading."""

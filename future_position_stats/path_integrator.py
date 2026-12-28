@@ -43,6 +43,8 @@ highway-snap the alignment score exists to prevent.
 
 import math
 
+from h3_utils import bearing, haversine_m
+
 # Swept parameters, read down the comment column; see the module docstring.
 # fmt: off
 STEP_M = 25.0      # advance per step; ~one res-12 cell, so every step samples new ground
@@ -116,6 +118,8 @@ def integrate(field, lat, lon, heading, kmh, horizon_s, pace=None):
       flowvec(lat, lon, bearing, half_width) -> (sum_cos, sum_sin, n, weight)
       speed(lat, lon, bearing, half_width)   -> km/h, or None when the cell has no usable pace
                                                 (the walk then keeps its current speed)
+    and, if it knows stretches without positions:
+      jump(lat, lon, heading)                -> ((lat, lon) of the far end, km/h) or None
     and, for pace "pct" (a field without these falls back to "cell"):
       ladder(lat, lon, bearing)              -> nine speed deciles q10..q90, or None
 
@@ -177,10 +181,26 @@ def _walk(field, lat, lon, heading, kmh, horizon_s, pct):
                     best = (score, b, tla, tlo)
         return best
 
+    jump = getattr(field, "jump", None)
     steps = 0
     while t < horizon_s and steps < MAX_STEPS:
         steps += 1
         best = search(narrow, HW, MIN_N)
+        if best is None and jump and (over := jump(lat, lon, h)):
+            # across a tunnel: straight to its far end at the pace of the earlier passes,
+            # ahead of the wider search, which would leave the road for one beside it
+            (end_lat, end_lon), v = over
+            v = max(v, V_FLOOR)
+            dist = haversine_m(lon, lat, end_lon, end_lat)
+            h = bearing(lat, lon, end_lat, end_lon)
+            for _ in range(math.ceil(dist / STEP_M)):
+                step = min(STEP_M, haversine_m(lon, lat, end_lon, end_lat))
+                lat, lon = advance(lat, lon, bearing(lat, lon, end_lat, end_lon), step)
+                t += step / v * 3.6
+                out.append((t, lat, lon, v, h))
+                if t >= horizon_s:
+                    break
+            continue
         if best is None:
             # Relax the gates rather than stopping at the first miss: giving up costs the whole
             # remaining horizon, so a weaker answer beats none. Strict pass first so the wider

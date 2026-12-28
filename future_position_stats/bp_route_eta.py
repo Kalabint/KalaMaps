@@ -1,4 +1,6 @@
 import math
+from datetime import datetime, timezone
+from statistics import median
 
 import dir_bins
 import h3
@@ -6,7 +8,7 @@ import h3.api.basic_int as h3_int
 import h3_utils
 from db import get_conn
 from flask import Blueprint, jsonify, request
-from speed_lookup import MAX_FILL_RUN, _gap_fill
+from speed_lookup import MAX_FILL_RUN, _gap_fill, jumped_runs
 from stats import H3_RES, N_FLOOR
 
 bp_route_eta = Blueprint("bp_route_eta", __name__)
@@ -146,6 +148,13 @@ def route_eta():
                 ),
             )
             db_rows = cur.fetchall()
+            priced = {row[0] for row in db_rows if row[1] is not None}
+            jumps = jumped_runs(
+                cur,
+                ordered_cells,
+                [c in priced for c in ordered_cells],
+                datetime.now(timezone.utc).hour,
+            )
         finally:
             cur.close()
 
@@ -171,8 +180,9 @@ def route_eta():
     if all(s is None for s in matched):
         return jsonify({"error": "No historical speed data for this route"}), 404
 
-    # Priced in this order: the cell's own history, an interpolated hole of up to
-    # MAX_FILL_RUN cells, then the fallback: OSRM's average when the caller supplies it,
+    # Priced in this order: the cell's own history, the median speed of the earlier passes
+    # through a hole they jumped (a tunnel), an interpolated hole of up to MAX_FILL_RUN cells,
+    # then the fallback: OSRM's average when the caller supplies it,
     # else the distance-weighted mean of the matched cells.
     fallback_kmh = osrm_speed_kmh
     if fallback_kmh is None:
@@ -180,12 +190,16 @@ def route_eta():
         den = sum(d for d, s in zip(dists, matched) if s is not None)
         fallback_kmh = num / den if den else None
 
-    speeds = _gap_fill(matched, max_run=MAX_FILL_RUN)
-    cells_filled = sum(1 for m, s in zip(matched, speeds) if m is None and s is not None)
+    jumped = list(matched)
+    for i, j, passes in jumps:
+        jumped[i:j] = [median(passes)] * (j - i)
+    cells_jumped = sum(j - i for i, j, _ in jumps)
+    speeds = _gap_fill(jumped, max_run=MAX_FILL_RUN)
+    cells_filled = sum(1 for m, s in zip(jumped, speeds) if m is None and s is not None)
     if fallback_kmh is not None:
         speeds = [v if v is not None else fallback_kmh for v in speeds]
     cells_fallback = sum(1 for m, s in zip(matched, speeds) if m is None and s is not None)
-    cells_fallback -= cells_filled
+    cells_fallback -= cells_filled + cells_jumped
     speeds = [max(s, MIN_TRAVERSAL_KMH) if s is not None else None for s in speeds]
 
     eta_s = 0.0
@@ -273,6 +287,7 @@ def route_eta():
             "cells_total": total_cells,
             "cells_matched": cells_matched,
             "cells_interpolated": cells_filled,
+            "cells_jumped": cells_jumped,
             "cells_fallback": cells_fallback,
             "confidence": round(cells_matched / total_cells, 3) if total_cells else 0,
             # Share of the route's distance on cells with their own history, 0..1.

@@ -119,7 +119,8 @@ HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
 REBUILD_JOB_KIND = "fuposta.rebuild"
 DERIVED_TABLES = (
     "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir, km_h3_agg_by_hour, "
-    "km_device_hour_cells, km_h3_todo, km_h3_todo_failed, km_h3_todo_episode, km_h3_prep"
+    "km_device_hour_cells, km_h3_jumps, km_h3_todo, km_h3_todo_failed, km_h3_todo_episode, "
+    "km_h3_prep"
 )
 
 # The rules the stored statistics were made with (segment classes, what each books, the

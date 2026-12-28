@@ -13,6 +13,7 @@ import sys
 import time
 
 import h3
+import h3_utils
 import psycopg2
 import pytest
 
@@ -40,7 +41,7 @@ def test_child_range_spans_exactly_the_children():
     cells.append(h3.cell_to_center_child(h3.get_pentagons(0)[3], 8))  # a pentagon tile
     for t in cells:
         ch = [h3.str_to_int(c) for c in h3.cell_to_children(t, F.CELL_RES)]
-        assert F._child_range(t) == (min(ch), max(ch)), t
+        assert h3_utils.child_range(t, F.CELL_RES) == (min(ch), max(ch)), t
 
 
 class _Cursor:

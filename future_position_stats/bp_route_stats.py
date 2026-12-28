@@ -1,8 +1,12 @@
+from datetime import datetime, timezone
+from statistics import median
+
 import dir_bins
 import h3
 import h3_utils
 from db import get_conn
 from flask import Blueprint, jsonify, request
+from speed_lookup import jumped_runs
 from stats import H3_RES, N_FLOOR, T2, T4
 
 bp_route_stats = Blueprint("bp_route_stats", __name__)
@@ -270,6 +274,27 @@ def cell_stats_hour_first(keys, hour, accel=False):
             cur.close()
 
 
+def jumped_rows(cur, cells, stats, hour=None, accel=False):
+    """Rows for the positions earlier passes jumped (speed_lookup.jumped_runs): the passes'
+    speeds over the whole hole as each position's distribution, its mean their median."""
+    known = [cell_key(c, da, db) in stats for _p, c, da, db, _b, _km in cells]
+    at = datetime.now(timezone.utc).hour if hour is None else hour
+    out = {}
+    for i, j, speeds in jumped_runs(cur, [c[1] for c in cells], known, at):
+        n = len(speeds)
+        row = {
+            "n": n,
+            "t": float(n),
+            "cdf": [sum(v <= e for v in speeds) / n for e in SPEED_EDGES],
+            "jump": True,
+        }
+        if accel:
+            row["sum_speed"], row["acdf"] = median(speeds) * n, None
+        for _p, c, da, db, _b, _km in cells[i:j]:
+            out[cell_key(c, da, db)] = row
+    return out
+
+
 def unroll_route(coords):
     """OSRM geometry -> ordered route positions.
 
@@ -372,6 +397,12 @@ def route_stats():
             if hour is not None and body.get("hour_fallback")
             else cell_speed_stats(keys, hour, accel)
         )
+        with get_conn() as conn:
+            cur = conn.cursor()
+            try:
+                stats.update(jumped_rows(cur, cells, stats, hour, accel))
+            finally:
+                cur.close()
         priced = []
         for pos, cell, da, db, _b, km in cells:
             s = stats.get(cell_key(cell, da, db))
