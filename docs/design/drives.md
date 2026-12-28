@@ -32,7 +32,9 @@ Measured over 180 days, all devices, real data, 909 device-days, a day "differin
 
 - Of the 20,333 km that are no drive's, 19,818 are chords of 200 m or more across a silence (17,207 in 26 of over 100 km), 409 lie in runs that get nowhere (282 in runs with over 400 m of path) and the rest in shorter silences.
 - **Lost with it:** real moves under 200 m, and any real travel inside a silence.
-- **Cost.** The series and the all-devices list need the drives too: 2 to 3 times their former time (31 devices, 31 days: 1.4 to 4.2 s for the list).
+- **Cost.** The drives are cut in every statement that shows distance. Each reads its rows once (`parts`: a second read writes them out in between), and the all-devices list is read a device at a time on four connections. Real data, server medians of 7 alternating runs, before the rule / with it: the list over 31 devices 160 / 171 ms for 7 days and 1,020 / 927 ms for 31; one busy car's page (days, trips, series, speed bands together, 30 days) 823 / 714 ms. The list does about twice the work for it, spread over the connections. One statement for days, trips and series is no faster than the three (817 ms).
+- **Four simulated devices** leave four connections nothing to even out: their list takes 133 / 198 ms for 7 days.
+- **Trips are partitioned by device alone:** a statement is bound to one server, and the server in the key cost a second sort.
 
 The point-and-trip walk (`/extent`, `gap_s`) knows silences only.
 
