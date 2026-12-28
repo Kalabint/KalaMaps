@@ -160,6 +160,7 @@
 	import { pointRoutePath, type TrackPoint } from '$lib/stores/pointRoute';
 	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { browser } from '$app/environment';
+	import { page } from '$app/state';
 	import {
 		followDevice,
 		routeLayerData,
@@ -197,7 +198,12 @@
 	import MapLegendStack from '$lib/components/map/MapLegendStack.svelte';
 	import MapLoadingChip from '$lib/components/map/MapLoadingChip.svelte';
 	import DeviceCard from '$lib/components/map/DeviceCard.svelte';
-	import { cardCover, cardCoverTop, coveredBottom } from '$lib/utils/cardPlacement';
+	import {
+		cardCover,
+		cardCoverTop,
+		coveredBottom,
+		dockDefaultHeight
+	} from '$lib/utils/cardPlacement';
 	import { addLegend, type LegendHandle } from '$lib/utils/mapLegend';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 
@@ -228,6 +234,7 @@
 		overlayExtras = undefined,
 		panelContent = undefined,
 		dock = undefined,
+		foldDriveCard = false,
 		filters = undefined,
 		filterSummary = undefined,
 		statsPanel = undefined,
@@ -306,6 +313,11 @@
 		/** Docked under the map, which resizes to the space above it. */
 		dock?: Snippet;
 		/**
+		 * On a phone the drive card starts folded to one line, and the band takes all
+		 * the map's third leaves while a card is there.
+		 */
+		foldDriveCard?: boolean;
+		/**
 		 * A filter bar over the map in place of the top bar and sidebar (the
 		 * statistics layout, StatsFrame).
 		 */
@@ -330,7 +342,8 @@
 	let isMobileView = $state(false);
 	let viewportH = $state(800);
 	// A full-width band. Desktop: 36% of the height, 260-420 px, and the sidebar
-	// column shortens above it. Mobile: 34%, sitting on the 56 px BottomMenu.
+	// column shortens above it. Mobile: 34% (45% framed), sitting on the BottomMenu,
+	// less where the map would get under a third of the height (dockDefaultHeight).
 	let framed = $derived(filters !== undefined);
 	let frameTop = $state(0);
 	// The floor of the phone's stats layout: the menu plus the drive dock above it.
@@ -343,9 +356,18 @@
 	const MAP_MIN_H = 120;
 	let dockUserH = $state<number | null>(null);
 	let dockDefaultH = $derived(
-		isMobileView
-			? Math.max(200, Math.round(viewportH * (framed ? 0.45 : 0.34)))
-			: Math.min(420, Math.max(260, Math.round(viewportH * 0.36)))
+		dockDefaultHeight(
+			foldDriveCard && isMobileView && menuH > 56
+				? Infinity
+				: isMobileView
+					? Math.max(200, Math.round(viewportH * (framed ? 0.45 : 0.34)))
+					: Math.min(420, Math.max(260, Math.round(viewportH * 0.36))),
+			// Between the header and the bottom menu (56 px, phone only).
+			viewportH - frameTop - (isMobileView ? 56 : 0),
+			// What the drive card takes of that, above the menu.
+			isMobileView ? menuH - 56 : 0,
+			DOCK_MIN_H
+		)
 	);
 	let dockH = $derived(
 		dockUserH === null
@@ -394,7 +416,9 @@
 			[TRACKS, ...tools.map((t) => t.name)],
 			[TRACKS, ...tools.filter((t) => t.on).map((t) => t.name)]
 		);
-	let layersOn = $state(layerUrl().read());
+	// The server reads the page's URL, so that it renders the layers the browser
+	// hydrates; in the browser the address bar is ahead of page.url.
+	let layersOn = $state(layerUrl().read(browser ? undefined : page.url));
 	function toggleLayer(name: string): void {
 		const next = new Set(layersOn);
 		if (!next.delete(name)) next.add(name);
@@ -1185,7 +1209,7 @@
 
 <!-- The selected drive's card, in the layouts' dock. -->
 {#snippet tripCard()}
-	{#if g.pointRoute}<PointRoutePanel {devices} />{/if}
+	{#if g.pointRoute}<PointRoutePanel {devices} foldable={foldDriveCard} />{/if}
 {/snippet}
 
 {#snippet layerRow(name: string, label: string, icon: string)}

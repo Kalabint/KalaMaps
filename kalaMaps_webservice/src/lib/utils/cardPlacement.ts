@@ -92,3 +92,13 @@ export function gaugeLift(
 	const blocked = blockers.some((b) => across(b) && b.top < low && b.bottom > high);
 	return high < top || blocked ? null : lift;
 }
+
+/**
+ * The height of the chart band under the map until its edge is dragged: `want`,
+ * less where the map would keep under a third of `free`, the height between the
+ * header and the bottom menu. `card` is what else stands in that height, and
+ * `least` the band's own minimum.
+ */
+export function dockDefaultHeight(want: number, free: number, card: number, least: number): number {
+	return Math.max(least, Math.min(want, free - card - Math.ceil(free / 3)));
+}

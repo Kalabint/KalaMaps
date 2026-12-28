@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { render } from '@testing-library/svelte';
-import DriveChart, { nearestIndex, hasEngineRows } from '$lib/components/stats/DriveChart.svelte';
+import DriveChart, {
+	breaksBefore,
+	nearestIndex,
+	hasEngineRows
+} from '$lib/components/stats/DriveChart.svelte';
 
 // A trip's point times, epoch ms: 1 Hz, then a 100 s stop, then a 10 min gap.
 const T0 = Date.parse('2026-11-14T18:59:30.010Z');
@@ -34,6 +38,28 @@ describe('nearestIndex: the trip point for a chart time', () => {
 		expect(nearestIndex(times, T0 + 400_000)).toBe(-1);
 		expect(nearestIndex(times, T0 + 400_000, Infinity)).toBe(3);
 		expect(nearestIndex([], T0)).toBe(-1);
+	});
+});
+
+describe('breaksBefore: a silence breaks the line, thinned rows do not', () => {
+	const s = (...at: number[]) => at.map((v) => v * 1000);
+	const at = (t: number[], kmh: number[]) => breaksBefore(t, kmh).flatMap((b, i) => (b ? [i] : []));
+
+	it('a silence with the car moving at one end breaks', () => {
+		expect(at(s(0, 71, 72, 73), [0, 33, 33, 34])).toEqual([1]);
+	});
+
+	it('rows up to the settle time and one usual spacing apart are joined', () => {
+		expect(at(s(0, 1, 2, 63, 64), [30, 5, 5, 5, 20])).toEqual([]);
+	});
+
+	it("a stand's edges are joined, a long one breaks", () => {
+		expect(at(s(0, 1, 101, 102), [10, 0, 0, 10])).toEqual([]);
+		expect(at(s(0, 1, 201, 202), [10, 0, 0, 10])).toEqual([2]);
+	});
+
+	it('a tracker that sends rarely is joined at its own spacing', () => {
+		expect(at(s(0, 90, 180, 270, 500), [50, 50, 50, 50, 50])).toEqual([4]);
 	});
 });
 

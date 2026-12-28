@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cardCoverTop, clampOffset, coveredBottom, gaugeLift } from '$lib/utils/cardPlacement';
+import { dockDefaultHeight, cardCoverTop, clampOffset, coveredBottom, gaugeLift } from '$lib/utils/cardPlacement';
 
 const bounds = { left: 100, top: 0, right: 500, bottom: 400 };
 const home = { left: 200, top: 300, right: 400, bottom: 380 };
@@ -83,5 +83,17 @@ describe('gaugeLift', () => {
 		expect(gaugeLift(home, box(15, 400, 230, 716), [bar], 0)).toBe(0);
 		expect(gaugeLift(home, box(15, 100, 375, 500), [bar], 0)).toBe(0);
 		expect(gaugeLift(home, box(15, 730, 375, 770), [bar], 0)).toBe(0);
+	});
+});
+
+describe('dockDefaultHeight', () => {
+	it('gives the map a third of the height above the menu', () => {
+		// 548 px between header and menu, 148 of them the drive card: the map keeps 183.
+		expect(dockDefaultHeight(291, 548, 148, 120)).toBe(217);
+	});
+
+	it('leaves the wanted height where the map has its third, and the band its least', () => {
+		expect(dockDefaultHeight(291, 548, 0, 120)).toBe(291);
+		expect(dockDefaultHeight(291, 300, 148, 120)).toBe(120);
 	});
 });

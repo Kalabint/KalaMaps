@@ -435,6 +435,25 @@ describe('ViewportManager Priority System', () => {
 	});
 
 	describe('fitBounds', () => {
+		it('pads a short map by less, so that a camera is still found', () => {
+			const paddings: unknown[] = [];
+			(mockMap as unknown as { cameraForBounds: (b: unknown, o: { padding: unknown }) => object }).cameraForBounds =
+				(_b, o) => {
+					paddings.push(o.padding);
+					return { center: { lng: 1.5, lat: 1.5 }, zoom: 12 };
+				};
+			(mockMap as unknown as { getCanvas: () => object }).getCanvas = () => ({
+				clientWidth: 360,
+				clientHeight: 108,
+				getBoundingClientRect: () => ({ left: 0 })
+			});
+			viewportManager.fitBounds([
+				[1, 1],
+				[2, 2]
+			]);
+			expect(paddings).toEqual([{ top: 22, bottom: 22, right: 22, left: 22 }]);
+		});
+
 		it('keeps the strip a floating panel covers out of the framing', () => {
 			const paddings: unknown[] = [];
 			(mockMap as unknown as { cameraForBounds: (b: unknown, o: { padding: unknown }) => object }).cameraForBounds =

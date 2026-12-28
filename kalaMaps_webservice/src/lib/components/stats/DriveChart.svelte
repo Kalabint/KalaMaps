@@ -1,7 +1,7 @@
 <!--
   One drive as stacked rows on a shared time axis: speed, then each engine
-  channel the device sent. Every pruned row is drawn (no averaging); a fix gap
-  longer than GAP_MS (a stop's dwell beads, or no data) breaks the line.
+  channel the device sent. Every pruned row is drawn (no averaging); a silence
+  or a long stand's gap (breaksBefore) breaks the line.
   Hovering reads all rows at that instant; `cursor` marks an instant while the
   pointer is elsewhere. `onhover` hears each fix the pointer moves onto, `onpick`
   a press and the drag after it, as FlyByPanel's.
@@ -12,8 +12,33 @@
 
 	type Col = (number | null)[];
 
-	/** A fix gap longer than this breaks a row's line: no data in between. */
+	/** A stand's rows further apart than this break a row's line: no data in between. */
 	const GAP_MS = 120_000;
+	/**
+	 * The pruner's settle_sec and stand_kmh (pruner_core.py). A car that moves keeps
+	 * a row every 8 m; one that covers no 8 m for SETTLE_MS counts as standing and
+	 * keeps only the stand's edges, both under STAND_KMH.
+	 */
+	const SETTLE_MS = 60_000;
+	const STAND_KMH = 1;
+
+	/**
+	 * For each fix, whether the line breaks before it. With the car moving at either
+	 * end, rows more than SETTLE_MS and one usual spacing (the median, for trackers
+	 * that send rarely) apart are a silence: the thinning leaves no such step.
+	 * Between a stand's edges it does, so those break after GAP_MS only.
+	 */
+	export function breaksBefore(t: readonly number[], kmh: readonly (number | null)[]): boolean[] {
+		const steps = t.slice(1).map((v, i) => v - t[i]);
+		const usual = [...steps].sort((a, b) => a - b)[steps.length >> 1] ?? 0;
+		const silence = SETTLE_MS + usual;
+		const stands = (i: number) => kmh[i] !== null && (kmh[i] as number) < STAND_KMH;
+		return t.map((v, i) => {
+			if (i === 0) return false;
+			const limit = stands(i - 1) && stands(i) ? Math.max(GAP_MS, silence) : silence;
+			return v - t[i - 1] > limit;
+		});
+	}
 
 	/**
 	 * Index of the time in `times` (ascending, epoch ms) nearest `ms`, the later
@@ -94,6 +119,7 @@
 	/** Fix times are never null (queryDriveSeries). */
 	const t = $derived((series.t ?? []) as number[]);
 	const t0 = $derived(t[0] ?? 0);
+	const breaks = $derived(breaksBefore(t, series.kmh ?? []));
 	const span = $derived(Math.max(1, (t[t.length - 1] ?? 0) - t0));
 	/** Every row keeps the marks' right margin, as they share the time axis. */
 	const MR = $derived(speedMarks.length ? SPEED_MARK_STYLE.margin : 6);
@@ -138,16 +164,16 @@
 
 	function path(col: Col, y: (v: number) => number): string {
 		let d = '';
-		let prevT: number | null = null;
+		let open = false;
 		for (let i = 0; i < col.length; i++) {
 			const v = col[i];
 			if (v === null) {
-				prevT = null;
+				open = false;
 				continue;
 			}
-			const cmd = prevT === null || t[i] - prevT > GAP_MS ? 'M' : 'L';
+			const cmd = !open || breaks[i] ? 'M' : 'L';
 			d += `${cmd}${x(t[i]).toFixed(1)},${y(v).toFixed(1)}`;
-			prevT = t[i];
+			open = true;
 		}
 		return d;
 	}
