@@ -445,7 +445,7 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 ### Pulse places
 
-**Path:** `GET /api/pulse/places?device=&tz=&server=&days=`, the new ground of the combined places widget (`places-map`; it replaces `explored` and `usual-places`, which stay registered but off by default). Parsing, scope rule and errors are `/api/pulse/routine`'s. The widget's places and drives are not here: it reads `/api/places/stays` with `period=1y` and `/api/places/dismissed` ([design](design/pulse-widgets.html), "Places map").
+**Path:** `GET /api/pulse/places?device=&tz=&server=&days=`, the new ground of the combined places widget (`places-map`; it replaces `explored` and `usual-places`, which stay registered but off by default). Parsing, scope rule and errors are `/api/pulse/routine`'s. The widget's places and drives are not here: it reads `/api/places/stays` for the last year and `/api/places/dismissed` ([design](design/pulse-widgets.html), "Places map").
 
 **Response:** `{newCells, newPrev, totalEver}`. `newCells` = hex ids of the cells whose first-ever day for the device falls in W (the range), `newPrev` = the count first seen in the equally long window before W, `totalEver` = distinct cells ever logged; all three from `queryPulseNewGround`, the same `first_seen` pass as `cellDiscovery` in `/api/pulse`, and `today` = the local day of the request. The widget sums `cellArea` over `newCells` and shows `totalEver` × 0.105 km² (mean res-9 area).
 
@@ -493,7 +493,7 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 `GET /api/places/dismissed` (session or key) answers `{dismissed: [{id, lat, lon, radiusM}]}`: the found spots the caller never wants offered again. Session only: `POST /api/places/dismissed` `{lat, lon, radiusM?}` (201 `{dismissed: {…}}`; 409 at 1000; values as for a place), `DELETE /api/places/dismissed/[id]` (204); another user's id answers 404 ([design](design/places.md)).
 
-`GET /api/places/stays?device=serverId:deviceId&period=30d|1y|all` (session or key, default `1y`) answers `{stays: [[lon, lat, arrived, left, insideS, drive, until], …]}`: one device's stays between its drives that touch the period. A stay under 5 minutes is left out. Times are epoch ms, `null` where no drive on record says; `insideS` is the part inside the period, `drive` the start of the drive that ended there, `until` what it is counted to (`left`, or the newest position while the device still stands). Drives of up to 31 days before the period are read, so that a stay over its start has an arrival. The places page asks once per device and finds the places in the browser ([design](design/places.md)).
+`GET /api/places/stays?device=serverId:deviceId&from=&to=` (session or key; ISO times, `from < to`, else 400) answers `{stays: [[lon, lat, arrived, left, insideS, drive, until], …]}`: one device's stays between its drives that touch `[from, to)`. A stay under 5 minutes is left out. Times are epoch ms, `null` where no drive on record says; `insideS` is the part inside the range, `drive` the start of the drive that ended there, `until` what it is counted to (`left`, or the newest position while the device still stands, at most `to`). Drives from 31 days before `from` are read, so that a stay over it has an arrival, and up to now, so that one over `to` has its departure. The places page asks once per selected device and finds the places in the browser ([design](design/places.md)).
 
 ### Track import
 

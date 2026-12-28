@@ -84,7 +84,10 @@
 			map = m;
 		});
 		m.on('zoomend', () => (zoomed += 1));
-		const size = new ResizeObserver(() => m.resize());
+		const size = new ResizeObserver(() => {
+			m.resize();
+			resized += 1;
+		});
 		size.observe(el!);
 		return () => {
 			size.disconnect();
@@ -100,6 +103,9 @@
 		map.setPaintProperty('places', 'circle-color', blue);
 		map.setPaintProperty('places', 'circle-stroke-color', outline(blue));
 	});
+
+	/** Counts the size changes: a map that was hidden frames once it shows. */
+	let resized = $state(0);
 
 	/** Counts the zooms: the room between the circles changes with each. */
 	let zoomed = $state(0);
@@ -132,7 +138,9 @@
 
 	$effect(() => {
 		const key = fitKey;
-		if (!map || !dots.length) return;
+		void resized;
+		// Hidden (no size): a frame computed now would be wrong.
+		if (!map || !dots.length || !el!.clientHeight) return;
 		const choice = (k: string) => k.slice(0, k.lastIndexOf('|'));
 		if (key === fitted) return;
 		if (choice(key) !== choice(fitted)) held = false;

@@ -4,23 +4,24 @@
   names go into share links and pictures. The list of named places lives here.
 -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
+	import { DATE_FLOOR } from '$lib/components/KmDateInput.svelte';
+	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import PlacesOverview from '$lib/components/stats/PlacesOverview.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
-	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
-	import { deviceGroups, type MenuDevice } from '$lib/utils/deviceGroups';
+	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import {
 		figuresOf,
 		findPlaces,
 		homeAndWork,
 		JOIN_M,
+		lastYear,
 		stayOfRow,
 		worthListing,
 		type FoundPlace,
 		type PlaceFigures,
-		type PlacePeriod,
 		type PlaceStay,
 		type StayRow
 	} from '$lib/shared/foundPlaces';
@@ -34,23 +35,31 @@
 		restoreSpots,
 		savePlaces
 	} from '$lib/stores/places';
+	import { selectedDevices } from '$lib/stores/devices';
+	import { showDisabledDevices } from '$lib/stores/ui';
+	import type { SessionUser } from '$lib/types';
+	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import { placeNaming } from '$lib/utils/placeNaming';
 	import type { Suggestion } from '$lib/utils/placeSuggest';
 	import { PLACE_ICONS, type DismissedPlace, type PlaceInput } from '$lib/utils/places';
 	import { tripHref } from '$lib/utils/urlState';
+	import type { FrontendDevice } from '../../layout-helpers';
 
-	let { data }: { data: { serverNames?: Record<string, string> } } = $props();
+	let {
+		data
+	}: {
+		data: {
+			authorizedDevices?: FrontendDevice[];
+			serverNames?: Record<string, string>;
+			user?: SessionUser;
+		};
+	} = $props();
 
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/places')!;
 	/** Requests for stays at once; each holds two statements of the pool. */
 	const AT_ONCE = 3;
 	/** The least time between two hand-overs of answers to the page. */
 	const HAND_OVER_MS = 1000;
-	const PERIODS: [PlacePeriod, string][] = [
-		['30d', '30 days'],
-		['1y', '1 year'],
-		['all', 'All']
-	];
 
 	let menuOpen = $state(false);
 	let isMobile = $state(false);
@@ -64,45 +73,59 @@
 		}
 	});
 
-	// ── Stays ────────────────────────────────────────────────────────────────
+	// ── Devices and range ────────────────────────────────────────────────────
 
-	let devices = $state.raw<(MenuDevice & { key: string })[] | null>(null);
-	const groups = $derived(deviceGroups(devices ?? []));
-	/** '' = all devices. */
-	let device = $state('');
-	let period = $state<PlacePeriod>('1y');
-	/** Stays by device key, of the chosen period; null: the read failed. */
-	let read = $state.raw(new Map<string, PlaceStay[] | null>());
-	let dismissed = $state.raw<DismissedPlace[]>([]);
-	/** Why there is no list. Without the dismissed ones "Save all" would name them. */
-	let listFailed = $state('');
+	const prefs = $derived(data.user?.prefs ?? USER_PREFS_DEFAULTS);
+	const all = $derived(data.authorizedDevices ?? []);
+	const listing = $derived(listDevices(all, prefs, $showDisabledDevices));
+	const refOf = (d: FrontendDevice): DeviceRef => ({ serverId: d.serverId, deviceId: d.id });
+	const names = $derived(new Map(all.map((d) => [deviceRefKey(refOf(d)), d.name])));
+	/** The selected devices of this user, by key. */
+	const keys = $derived($selectedDevices.map(deviceRefKey).filter((k) => names.has(k)));
+	let devicesOpen = $state(false);
 
-	async function readDevices(): Promise<(MenuDevice & { key: string })[]> {
-		const res = await fetch('/api/devices');
-		if (!res.ok) throw new Error(String(res.status));
-		const list: { serverId: string; id: number; name: string }[] = await res.json();
-		return list
-			.map((d) => ({
-				key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
-				name: d.name,
-				serverId: d.serverId,
-				serverName: data.serverNames?.[d.serverId]
-			}))
-			.sort((a, b) => a.name.localeCompare(b.name));
-	}
-
-	onMount(async () => {
-		const [list, gone] = await Promise.allSettled([readDevices(), loadDismissed()]);
-		if (list.status === 'rejected') listFailed = 'The devices could not be loaded.';
-		else if (gone.status === 'rejected') listFailed = 'The dismissed places could not be loaded.';
-		else {
-			dismissed = gone.value;
-			devices = list.value;
-		}
+	const [from, to] = lastYear(new Date());
+	let t_start = $state.raw(from);
+	let t_end = $state.raw(to);
+	const rangeKey = (a: Date, b: Date) => `${a.toISOString()}|${b.toISOString()}`;
+	/** The range the list is of: the last possible one, while dates are being typed. */
+	let span = $state(rangeKey(from, to));
+	$effect(() => {
+		if (t_start >= DATE_FLOOR && t_start < t_end) span = rangeKey(t_start, t_end);
 	});
 
-	/** Aborted when the period changes: its requests are of no use any more. */
+	function pickDevice(ref: DeviceRef): void {
+		selectedDevices.setAll([ref]);
+		devicesOpen = false;
+	}
+
+	// ── Stays ────────────────────────────────────────────────────────────────
+
+	/** Stays by device key, of `span`; null: the read failed. Deselected devices stay. */
+	let read = $state.raw(new Map<string, PlaceStay[] | null>());
+	let dismissed = $state.raw<DismissedPlace[]>([]);
+	/** The dismissed ones are read: without them "Save all" would name them. */
+	let ready = $state(false);
+	let listFailed = $state('');
+
+	onMount(() => {
+		// A selection made on another page stays.
+		if (!$selectedDevices.length)
+			selectedDevices.seedOnce(all.filter((d) => !d.disabled).map(refOf));
+		devicesOpen = !$selectedDevices.length;
+		loadDismissed().then(
+			(gone) => {
+				dismissed = gone;
+				ready = true;
+			},
+			() => (listFailed = 'The dismissed places could not be loaded.')
+		);
+	});
+
+	/** Aborted when the range changes: its requests are of no use any more. */
 	let reads = new AbortController();
+	/** The devices asked for and not yet answered. */
+	const flying = new Set<string>();
 
 	// Every hand-over computes all places again, so answers gather for a while.
 	const waiting = new Map<string, PlaceStay[] | null>();
@@ -121,93 +144,96 @@
 	function arrived(key: string, stays: PlaceStay[] | null): void {
 		waiting.set(key, stays);
 		const wait = handedAt + HAND_OVER_MS - Date.now();
-		if (wait <= 0 || read.size + waiting.size === devices!.length) handOver();
+		if (wait <= 0 || keys.every((k) => read.has(k) || waiting.has(k))) handOver();
 		else timer ??= setTimeout(handOver, wait);
 	}
 
-	/** What a period that is left still held must not reach the next one. */
+	/** What a range that is left still held must not reach the next one. */
 	function drop(): void {
 		clearTimeout(timer);
 		timer = undefined;
 		handedAt = 0;
 		waiting.clear();
+		flying.clear();
 	}
 
-	/** Reads the stays of these devices, AT_ONCE at a time; one that fails leaves the rest. */
-	function readStays(keys: string[], span: PlacePeriod, signal: AbortSignal): void {
-		const queue = [...keys];
-		const next = async (): Promise<void> => {
-			for (let key = queue.shift(); key && !signal.aborted; key = queue.shift()) {
-				let stays: PlaceStay[] | null = null;
-				try {
-					const q = new URLSearchParams({ device: key, period: span });
-					const res = await fetch(`/api/places/stays?${q}`, { signal });
-					if (res.ok) {
-						const body: { stays: StayRow[] } = await res.json();
-						stays = body.stays.map((r) => stayOfRow(key!, r));
-					}
-				} catch {
-					// Listed as failed below.
-				}
-				if (!signal.aborted) arrived(key, stays);
+	async function readOne(key: string): Promise<void> {
+		const { signal } = reads;
+		const [from, to] = span.split('|');
+		flying.add(key);
+		let stays: PlaceStay[] | null = null;
+		try {
+			const q = new URLSearchParams({ device: key, from, to });
+			const res = await fetch(`/api/places/stays?${q}`, { signal });
+			if (res.ok) {
+				const body: { stays: StayRow[] } = await res.json();
+				stays = body.stays.map((r) => stayOfRow(key, r));
 			}
-		};
-		for (let i = 0; i < AT_ONCE; i++) void next();
+		} catch {
+			// Listed as failed below.
+		}
+		if (signal.aborted) return;
+		flying.delete(key);
+		arrived(key, stays);
+		fill();
+	}
+
+	/** Asks for the selected devices not yet read, AT_ONCE at a time; one that fails leaves the rest. */
+	function fill(): void {
+		for (const key of keys) {
+			if (flying.size >= AT_ONCE) return;
+			if (!flying.has(key) && !waiting.has(key) && !read.has(key)) void readOne(key);
+		}
 	}
 
 	$effect(() => {
-		const list = devices;
-		const span = period;
-		if (!list) return;
+		void span;
 		const ctl = new AbortController();
 		reads = ctl;
 		read = new Map();
-		readStays(
-			list.map((d) => d.key),
-			span,
-			ctl.signal
-		);
 		return () => {
 			ctl.abort();
 			drop();
 		};
 	});
 
+	$effect(() => {
+		void span;
+		void keys;
+		if (ready) untrack(fill);
+	});
+
 	function retry(): void {
-		const keys = broken.map((d) => d.key);
 		const left = new Map(read);
-		for (const key of keys) left.delete(key);
+		for (const key of broken) left.delete(key);
 		read = left;
-		readStays(keys, period, reads.signal);
+		fill();
 	}
 
-	const done = $derived(!!devices && read.size === devices.length);
+	const readCount = $derived(keys.filter((k) => read.has(k)).length);
+	const done = $derived(ready && readCount === keys.length);
 	/** The devices whose read failed. */
-	const broken = $derived((devices ?? []).filter((d) => read.get(d.key) === null));
+	const broken = $derived(keys.filter((k) => read.get(k) === null));
 
 	// ── Places ───────────────────────────────────────────────────────────────
 
 	const found = $derived(
 		findPlaces(
-			[...read.values()].flatMap((v) => v ?? []),
+			keys.flatMap((k) => read.get(k) ?? []),
 			$places,
 			dismissed
 		)
 	);
-	// Asked of all devices, so that a word stays the same under the device filter.
-	const words = $derived(homeAndWork(found, new Map((devices ?? []).map((d) => [d.key, d.name]))));
+	const words = $derived(homeAndWork(found, names));
 
 	interface Row extends PlaceFigures {
 		p: FoundPlace;
-		/** The chosen device's stays. */
 		stays: PlaceStay[];
 	}
+	// Nothing selected: not the named places either.
 	const rows = $derived(
-		found
-			.map((p): Row => {
-				const stays = device ? p.stays.filter((s) => s.device === device) : p.stays;
-				return { p, stays, ...figuresOf(stays) };
-			})
+		(keys.length ? found : [])
+			.map((p): Row => ({ p, stays: p.stays, ...figuresOf(p.stays) }))
 			.filter((r) => r.p.place || r.visits)
 			.sort((a, b) => (b.totalS ?? -1) - (a.totalS ?? -1) || b.visits - a.visits)
 	);
@@ -315,6 +341,11 @@
 
 	let picked = $state.raw<{ key: string; lat: number; lon: number } | null>(null);
 	let list: HTMLElement | undefined = $state();
+	const choice = $derived(`${span}|${keys.join()}`);
+	$effect(() => {
+		void choice;
+		picked = null;
+	});
 
 	function pick(p: FoundPlace): void {
 		picked = picked?.key === p.key ? null : { key: p.key, lat: p.lat, lon: p.lon };
@@ -355,7 +386,7 @@
 				]
 					.filter(Boolean)
 					.join(' · ')
-			: 'No visit in this period';
+			: 'No visit in this range';
 </script>
 
 <svelte:head>
@@ -365,29 +396,126 @@
 <StatsFrame current={TOOL.href} bind:menuOpen bind:isMobile bind:insetLeft bind:insetBottom />
 
 <main class="places" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
-	<div class="filters">
-		<select class="km-select" bind:value={device} disabled={!!busy} aria-label="Device">
-			<option value="">All devices</option>
-			{#each groups as g (g.label)}
-				<optgroup label={g.label}>
-					{#each g.devices as d (d.key)}
-						<option value={d.key}>{d.name}</option>
-					{/each}
-				</optgroup>
+	<div class="column km-scroll">
+		<!-- Inert while a tap is saved: "Save all" names from the list it started with. -->
+		<div class="head" inert={!!busy}>
+			<DevicePanel
+				devices={listing.devices}
+				serverNames={data.serverNames ?? {}}
+				{prefs}
+				disabledCount={listing.disabledCount}
+				bind:t_start
+				bind:t_end
+				onpick={pickDevice}
+				bind:open={devicesOpen}
+			/>
+		</div>
+
+		<div class="list km-scroll" bind:this={list}>
+			{#if listFailed}
+				<p class="quiet" role="alert">{listFailed}</p>
+			{:else if !keys.length}
+				<p class="quiet">No device selected.</p>
+			{:else if !done}
+				<p class="quiet">
+					{ready ? `Reading ${readCount} of ${keys.length} devices…` : 'Loading…'}
+				</p>
+			{:else if !rows.length && !broken.length}
+				<p class="quiet">No places yet. They appear once a device has stayed somewhere.</p>
+			{/if}
+			{#each broken as key (key)}
+				<p class="quiet" role="alert">{names.get(key)} could not be read.</p>
 			{/each}
-		</select>
-		<div class="seg period" role="group" aria-label="Period">
-			{#each PERIODS as [value, label] (value)}
-				<button
-					type="button"
-					aria-pressed={period === value}
-					disabled={!!busy}
-					onclick={() => {
-						period = value;
-						picked = null;
-					}}>{label}</button
-				>
-			{/each}
+			{#if broken.length}
+				<button type="button" class="retry" onclick={retry}>
+					<span class="material-icons">refresh</span>Try again
+				</button>
+			{/if}
+			{#if suggesting}
+				<p class="quiet">Names in italics are suggestions.</p>
+			{/if}
+
+			<ul>
+				{#each shown as r (r.p.key)}
+					{@const s = r.p.place ? undefined : suggestion(r.p)}
+					{@const open = picked?.key === r.p.key}
+					<li data-key={r.p.key} class:open use:onScreen={r.p}>
+						<div class="row">
+							<button type="button" class="main" aria-expanded={open} onclick={() => pick(r.p)}>
+								<span class="material-icons">
+									{PLACE_ICONS[r.p.place?.icon ?? s?.icon ?? 'place']}
+								</span>
+								<span class="text">
+									{#if r.p.place}
+										<span class="name">{r.p.place.name}</span>
+									{:else if s}
+										<span class="name guess">{s.name}</span>
+									{:else}
+										<span class="name none">No name yet</span>
+									{/if}
+									<span class="figures">{figures(r)}</span>
+								</span>
+							</button>
+							{#if s}
+								<button
+									type="button"
+									class="act take"
+									disabled={!!busy}
+									title="Name it {s.name}"
+									aria-label="Name it {s.name}"
+									onclick={() => void save([input(r.p, s)])}
+								>
+									<span class="material-icons">check</span>
+								</button>
+							{/if}
+							{#if !r.p.place}
+								<button
+									type="button"
+									class="act"
+									disabled={!!busy}
+									title="Dismiss"
+									aria-label={s ? `Dismiss ${s.name}` : 'Dismiss'}
+									onclick={() => void dismiss(r.p)}
+								>
+									<span class="material-icons">close</span>
+								</button>
+							{/if}
+							<button
+								type="button"
+								class="act"
+								title={r.p.place ? 'Edit' : 'Name it yourself'}
+								aria-label={r.p.place ? `Edit ${r.p.place.name}` : 'Name it yourself'}
+								onclick={() => placeSheet.set(sheetFor(r.p))}
+							>
+								<span class="material-icons">edit</span>
+							</button>
+						</div>
+						{#if open}
+							{@const options = r.p.place ? [] : optionsOf(r.p)}
+							{@const href = lastDrive(r.stays)}
+							<div class="more">
+								{#if options.length > 1}
+									{#each options as o (o.name)}
+										<button
+											type="button"
+											class="chip"
+											aria-pressed={o.name === s?.name}
+											onclick={() => chosen.set(r.p.key, o.name)}>{o.name}</button
+										>
+									{/each}
+								{/if}
+								{#if href}<a {href}>Last drive there</a>{/if}
+							</div>
+						{/if}
+					</li>
+				{/each}
+			</ul>
+			{#if folded.length}
+				<button type="button" class="fold" onclick={() => (unfolded = !unfolded)}>
+					<span class="material-icons">{unfolded ? 'expand_less' : 'expand_more'}</span>
+					{folded.length} more {folded.length === 1 ? 'place' : 'places'}
+				</button>
+			{/if}
 		</div>
 	</div>
 
@@ -402,114 +530,9 @@
 				totalS: r.totalS
 			}))}
 			{picked}
-			fitKey="{period}|{device}|{done}"
+			fitKey="{choice}|{done}"
 			onpick={pickOnMap}
 		/>
-	</div>
-
-	<div class="list km-scroll" bind:this={list}>
-		{#if listFailed}
-			<p class="quiet" role="alert">{listFailed}</p>
-		{:else if !done}
-			<p class="quiet">
-				{devices ? `Reading ${read.size} of ${devices.length} devices…` : 'Loading…'}
-			</p>
-		{:else if !rows.length && !broken.length}
-			<p class="quiet">No places yet. They appear once a device has stayed somewhere.</p>
-		{/if}
-		{#each broken as d (d.key)}
-			<p class="quiet" role="alert">{d.name} could not be read.</p>
-		{/each}
-		{#if broken.length}
-			<button type="button" class="retry" onclick={retry}>
-				<span class="material-icons">refresh</span>Try again
-			</button>
-		{/if}
-		{#if suggesting}
-			<p class="quiet">Names in italics are suggestions.</p>
-		{/if}
-
-		<ul>
-			{#each shown as r (r.p.key)}
-				{@const s = r.p.place ? undefined : suggestion(r.p)}
-				{@const open = picked?.key === r.p.key}
-				<li data-key={r.p.key} class:open use:onScreen={r.p}>
-					<div class="row">
-						<button type="button" class="main" aria-expanded={open} onclick={() => pick(r.p)}>
-							<span class="material-icons">
-								{PLACE_ICONS[r.p.place?.icon ?? s?.icon ?? 'place']}
-							</span>
-							<span class="text">
-								{#if r.p.place}
-									<span class="name">{r.p.place.name}</span>
-								{:else if s}
-									<span class="name guess">{s.name}</span>
-								{:else}
-									<span class="name none">No name yet</span>
-								{/if}
-								<span class="figures">{figures(r)}</span>
-							</span>
-						</button>
-						{#if s}
-							<button
-								type="button"
-								class="act take"
-								disabled={!!busy}
-								title="Name it {s.name}"
-								aria-label="Name it {s.name}"
-								onclick={() => void save([input(r.p, s)])}
-							>
-								<span class="material-icons">check</span>
-							</button>
-						{/if}
-						{#if !r.p.place}
-							<button
-								type="button"
-								class="act"
-								disabled={!!busy}
-								title="Dismiss"
-								aria-label={s ? `Dismiss ${s.name}` : 'Dismiss'}
-								onclick={() => void dismiss(r.p)}
-							>
-								<span class="material-icons">close</span>
-							</button>
-						{/if}
-						<button
-							type="button"
-							class="act"
-							title={r.p.place ? 'Edit' : 'Name it yourself'}
-							aria-label={r.p.place ? `Edit ${r.p.place.name}` : 'Name it yourself'}
-							onclick={() => placeSheet.set(sheetFor(r.p))}
-						>
-							<span class="material-icons">edit</span>
-						</button>
-					</div>
-					{#if open}
-						{@const options = r.p.place ? [] : optionsOf(r.p)}
-						{@const href = lastDrive(r.stays)}
-						<div class="more">
-							{#if options.length > 1}
-								{#each options as o (o.name)}
-									<button
-										type="button"
-										class="chip"
-										aria-pressed={o.name === s?.name}
-										onclick={() => chosen.set(r.p.key, o.name)}>{o.name}</button
-									>
-								{/each}
-							{/if}
-							{#if href}<a {href}>Last drive there</a>{/if}
-						</div>
-					{/if}
-				</li>
-			{/each}
-		</ul>
-		{#if folded.length}
-			<button type="button" class="fold" onclick={() => (unfolded = !unfolded)}>
-				<span class="material-icons">{unfolded ? 'expand_less' : 'expand_more'}</span>
-				{folded.length} more {folded.length === 1 ? 'place' : 'places'}
-			</button>
-		{/if}
 	</div>
 
 	{#if (done && open.length) || busy === 'save' || last || err}
@@ -539,32 +562,21 @@
 		right: 0;
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
-		grid-template-rows: auto 34% minmax(0, 1fr) auto;
-		grid-template-areas: 'filters' 'map' 'list' 'bar';
+		/* The list keeps three rows on a small phone; the map gives way. */
+		grid-template-rows: auto minmax(0, 34%) minmax(12rem, 1fr) auto;
+		grid-template-areas: 'head' 'map' 'list' 'bar';
 		background: var(--km-surface-deep);
 		color: var(--km-text);
 	}
-	@media (min-width: 1024px) {
-		.places {
-			grid-template-columns: 420px minmax(0, 1fr);
-			grid-template-rows: auto minmax(0, 1fr) auto;
-			grid-template-areas: 'filters map' 'list map' 'bar map';
-		}
+	.column {
+		display: contents;
 	}
-	.filters {
-		grid-area: filters;
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 6px 10px;
+	.head {
+		grid-area: head;
 		background: var(--km-surface-sunk);
 	}
-	select {
-		flex: 1;
-		min-width: 0;
-	}
-	.period {
-		flex: none;
+	.head[inert] {
+		opacity: 0.5;
 	}
 	.map {
 		grid-area: map;
@@ -574,6 +586,50 @@
 		grid-area: list;
 		overflow-y: auto;
 		min-height: 0;
+	}
+	/* The device list or the dates unfolded: they take the column, as Replay's steps. */
+	.places:has(.head :global([aria-expanded='true'])) {
+		grid-template-rows: minmax(0, 1fr) auto;
+		grid-template-areas: 'column' 'bar';
+	}
+	.places:has(.head :global([aria-expanded='true'])) .column {
+		display: block;
+		grid-area: column;
+		min-height: 0;
+		overflow-y: auto;
+	}
+	.places:has(.head :global([aria-expanded='true'])) .list {
+		overflow: visible;
+	}
+	.places:has(.head :global([aria-expanded='true'])) .map {
+		display: none;
+	}
+	@media (min-width: 1024px) {
+		.places,
+		.places:has(.head :global([aria-expanded='true'])) {
+			grid-template-columns: 420px minmax(0, 1fr);
+			grid-template-rows: minmax(0, 1fr) auto;
+			grid-template-areas: 'column map' 'bar map';
+		}
+		.column,
+		.places:has(.head :global([aria-expanded='true'])) .column {
+			display: flex;
+			flex-direction: column;
+			grid-area: column;
+			min-height: 0;
+		}
+		.head {
+			flex: none;
+		}
+		.list {
+			flex: 1;
+		}
+		.places:has(.head :global([aria-expanded='true'])) .list {
+			flex: none;
+		}
+		.places:has(.head :global([aria-expanded='true'])) .map {
+			display: block;
+		}
 	}
 	ul {
 		margin: 0;
@@ -601,7 +657,6 @@
 		padding: 6px 6px 6px 10px;
 		text-align: left;
 	}
-	/* Not the switch in the filters: that one is app.css .seg. */
 	:where(.list, .bar) button {
 		background: none;
 		border: none;

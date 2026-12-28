@@ -734,6 +734,8 @@ describe('places map camera', () => {
 		const reads = fetchMock.mock.calls.filter(([u]) => u !== '/api/places');
 		// The new ground, the stays and the dismissed ones, each once.
 		expect(reads).toHaveLength(3);
+		const stayed = reads.map(([u]) => u).filter((u) => u.startsWith('/api/places/stays'));
+		expect(stayed[0]).toMatch(/\?device=s%3A1&from=\d{4}-[^&]+&to=\d{4}-/);
 		expect(map.fitBounds).toHaveBeenCalledOnce();
 	});
 
