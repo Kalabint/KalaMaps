@@ -49,10 +49,14 @@ const ZOOM = 12;
 const SEARCH_M = 5000;
 const TIMEOUT_MS = 8000;
 
-/** The tiles that hold ground within SEARCH_M of `at`. */
-export function tilesAround(at: LatLng, z: number): { x: number; y: number; z: number }[] {
+/** The tiles that hold ground within `searchM` of `at`. */
+export function tilesAround(
+	at: LatLng,
+	z: number,
+	searchM: number = SEARCH_M
+): { x: number; y: number; z: number }[] {
 	const n = 2 ** z;
-	const dLat = SEARCH_M / 111_195;
+	const dLat = searchM / 111_195;
 	const dLng = dLat / Math.max(0.1, Math.cos((at.lat * Math.PI) / 180));
 	const col = (lng: number) => Math.floor(((lng + 180) / 360) * n);
 	const row = (lat: number) => {
@@ -86,14 +90,14 @@ export function labelsOf(
 	});
 }
 
-async function get(url: string, signal: AbortSignal): Promise<Response> {
+export async function get(url: string, signal: AbortSignal): Promise<Response> {
 	const res = await fetch(url, { signal });
 	if (!res.ok) throw new Error(`${url}: ${res.status}`);
 	return res;
 }
 
 /** The tile URL template and its deepest zoom, from the style's own TileJSON. */
-async function tileSource(signal: AbortSignal): Promise<{ url: string; maxzoom: number }> {
+export async function tileSource(signal: AbortSignal): Promise<{ url: string; maxzoom: number }> {
 	const style = await (await get(MAP_STYLE_URL, signal)).json();
 	const tileJson = await (await get(style.sources.openmaptiles.url, signal)).json();
 	return { url: tileJson.tiles[0], maxzoom: tileJson.maxzoom ?? ZOOM };

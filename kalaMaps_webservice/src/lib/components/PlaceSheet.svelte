@@ -47,10 +47,10 @@
 			return;
 		}
 		untrack(() => {
-			name = o.place?.name ?? '';
+			name = o.place?.name ?? o.draft?.name ?? '';
 			filled = false;
-			icon = o.place?.icon ?? 'place';
-			radiusM = o.place?.radiusM ?? RADIUS_DEFAULT_M;
+			icon = o.place?.icon ?? o.draft?.icon ?? 'place';
+			radiusM = o.place?.radiusM ?? o.draft?.radiusM ?? RADIUS_DEFAULT_M;
 			at = o.place ? { lat: o.place.lat, lon: o.place.lon } : { lat: o.lat, lon: o.lon };
 			err = '';
 			sure = false;
