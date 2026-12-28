@@ -1,3 +1,4 @@
+import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
 import { kmTransaction } from '$lib/server/storage/kalamapsDb';
 
 /**
@@ -24,10 +25,14 @@ export interface ExportRow {
 	course: number | null;
 	altitude: number | null;
 	accuracy: number | null;
+	/** The JSON text as stored; read only where the other values are asked for. */
+	attributes?: string | null;
 }
 
 /** Rows per FETCH of the cursor: bounded per statement and per chunk. */
 const FETCH_BATCH = 10_000;
+/** With the attributes a row is several times as large. */
+const FETCH_BATCH_ATTRIBUTES = 2_000;
 
 /** km_pruned row -> ExportRow, with the numeric columns as numbers. */
 export function exportRow(r: {
@@ -38,6 +43,7 @@ export function exportRow(r: {
 	course: unknown;
 	altitude: unknown;
 	accuracy: unknown;
+	attributes?: string | null;
 }): ExportRow {
 	const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 	return {
@@ -47,7 +53,8 @@ export function exportRow(r: {
 		speed: num(r.speed),
 		course: num(r.course),
 		altitude: num(r.altitude),
-		accuracy: num(r.accuracy)
+		accuracy: num(r.accuracy),
+		attributes: r.attributes
 	};
 }
 
@@ -92,9 +99,59 @@ export interface GpxParts {
 	/** Speed, with course and accuracy. */
 	speed: boolean;
 	height: boolean;
+	/** Every other attribute stored with the position. */
+	other: boolean;
 }
 
-const ALL_PARTS: GpxParts = { times: true, speed: true, height: true };
+const DEFAULT_PARTS: GpxParts = { times: true, speed: true, height: true, other: false };
+
+/** Names the import reads as the point itself: an attribute must not take their place. */
+const TAKEN = new Set(['time', 'ele', 'speed', 'course', 'accuracy', 'trk', 'trkpt', 'rtept']);
+
+/** A stored name as an XML element name; no colon, which would claim a namespace. */
+function elementName(name: string): string {
+	const safe = name.replace(/[^A-Za-z0-9_.-]/g, '_');
+	return /^[A-Za-z_]/.test(safe) ? safe : `_${safe}`;
+}
+
+/** A position's attributes; none where the text is not a JSON object. */
+function readAttributes(text: string | null | undefined): Record<string, unknown> {
+	try {
+		// An integer too long for a number keeps its digits.
+		const value: unknown = JSON.parse(text ?? 'null', (_key, v, context?: { source: string }) =>
+			Number.isInteger(v) && !Number.isSafeInteger(v) ? (context?.source ?? v) : v
+		);
+		return value && typeof value === 'object' && !Array.isArray(value)
+			? (value as Record<string, unknown>)
+			: {};
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * One element for each attribute: the engine channels under their own names, the rest
+ * as stored. Objects, arrays and nulls are left out.
+ */
+function otherValues(text: string | null | undefined): string {
+	const attributes = new Map(
+		Object.entries(readAttributes(text)).filter(([, v]) => v !== null && typeof v !== 'object')
+	);
+	const out: [string, unknown][] = [];
+	const written = new Set(TAKEN);
+	for (const [channel, sources] of Object.entries(ENGINE_ATTRS)) {
+		const source = sources.find((s) => attributes.has(s));
+		if (source === undefined) continue;
+		out.push([channel, attributes.get(source)]);
+		written.add(channel);
+		attributes.delete(source);
+	}
+	for (const [name, value] of attributes) {
+		const element = elementName(name);
+		if (!written.has(element)) out.push([element, value]);
+	}
+	return out.map(([name, v]) => `<${name}>${xmlEscape(String(v))}</${name}>`).join('');
+}
 
 /** `name` is the track's; null leaves the track unnamed. */
 export function gpxOpen(name: string | null): string {
@@ -106,16 +163,17 @@ export function gpxOpen(name: string | null): string {
 }
 
 /**
- * One fix as a trkpt: elevation, time, position; speed, course and accuracy (m) in
- * extensions. The speed is m/s without a unit attribute: OsmAnd and Garmin's extension
+ * One fix as a trkpt: elevation, time, position; speed, course, accuracy (m) and any
+ * other values in extensions. The speed is m/s without a unit attribute: OsmAnd and Garmin's extension
  * read it so, whatever an attribute says.
  */
-export function gpxPoint(r: ExportRow, parts: GpxParts = ALL_PARTS): string {
-	const ext = parts.speed
+export function gpxPoint(r: ExportRow, parts: GpxParts = DEFAULT_PARTS): string {
+	const motion = parts.speed
 		? (r.speed !== null ? `<speed>${metresPerSecond(r.speed)}</speed>` : '') +
 			(r.course !== null ? `<course>${n(r.course)}</course>` : '') +
 			(r.accuracy !== null ? `<accuracy unit="m">${n(r.accuracy)}</accuracy>` : '')
 		: '';
+	const ext = motion + (parts.other ? otherValues(r.attributes) : '');
 	return (
 		`<trkpt lat="${r.lat}" lon="${r.lon}">` +
 		(parts.height && r.altitude !== null ? `<ele>${n(r.altitude)}</ele>` : '') +
@@ -187,17 +245,18 @@ export async function streamPrunedExport(
 async function writeCursor(
 	db: Parameters<Parameters<typeof kmTransaction>[0]>[0],
 	line: (row: ExportRow) => string,
-	write: (chunk: string) => void | Promise<void>
+	write: (chunk: string) => void | Promise<void>,
+	batch = FETCH_BATCH
 ): Promise<void> {
 	for (;;) {
-		const r = await db.query(`FETCH ${FETCH_BATCH} FROM ex`, []);
+		const r = await db.query(`FETCH ${batch} FROM ex`, []);
 		if (!r.rows.length) return;
 		await write(
 			r.rows
 				.map((row) => line(exportRow(row as unknown as Parameters<typeof exportRow>[0])))
 				.join('')
 		);
-		if (r.rows.length < FETCH_BATCH) return;
+		if (r.rows.length < batch) return;
 	}
 }
 
@@ -219,17 +278,18 @@ export async function streamDriveGpx(
 	const inWindow = `server_id = $1 AND deviceid = $2
 		AND fixtime >= $3::timestamptz AT TIME ZONE 'UTC'
 		AND fixtime <= $4::timestamptz AT TIME ZONE 'UTC'`;
+	const attributes = parts.other ? ', attributes' : '';
 	await kmTransaction(async (db) => {
 		await db.query(
 			`DECLARE ex CURSOR FOR
-			 SELECT w.fixtime::text AS fixtime, lat, lon, speed, course, altitude, accuracy
+			 SELECT w.fixtime::text AS fixtime, lat, lon, speed, course, altitude, accuracy${attributes}
 			 FROM (
-			   SELECT id, fixtime, lat, lon, speed, course, altitude, accuracy
+			   SELECT id, fixtime, lat, lon, speed, course, altitude, accuracy${attributes}
 			   FROM km_positions
 			   WHERE ${inWindow} AND is_spike IS NOT TRUE AND NOT (lat = 0 AND lon = 0)
 			   UNION ALL
 			   SELECT id, fixtime, ST_Y(geom)::float8, ST_X(geom)::float8,
-			          speed, course, altitude, accuracy
+			          speed, course, altitude, accuracy${attributes}
 			   FROM km_pruned p
 			   WHERE ${inWindow} AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 			     AND NOT EXISTS (SELECT 1 FROM km_positions r
@@ -239,7 +299,8 @@ export async function streamDriveGpx(
 			[serverId, deviceId, from.toISOString(), to.toISOString()]
 		);
 		await write(gpxOpen(name));
-		await writeCursor(db, (row) => gpxPoint(row, parts), write);
+		const batch = parts.other ? FETCH_BATCH_ATTRIBUTES : FETCH_BATCH;
+		await writeCursor(db, (row) => gpxPoint(row, parts), write, batch);
 		await write(gpxClose());
 	});
 }

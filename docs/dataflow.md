@@ -296,7 +296,7 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 
 ### Drive as GPX
 
-**Path:** `GET /api/drives/export?device=&from=&to=&times=&speed=&height=&name=`, the window as a GPX 1.1 file, streamed (`streamDriveGpx`). Auth, `from` and `to` as for Drive stats.
+**Path:** `GET /api/drives/export?device=&from=&to=&times=&speed=&height=&name=&other=`, the window as a GPX 1.1 file, streamed (`streamDriveGpx`). Auth, `from` and `to` as for Drive stats.
 
 | Param | Default | Description |
 |-------|---------|-------------|
@@ -304,6 +304,7 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 | `speed` | on | `0` leaves out `<speed>`, `<course>` and `<accuracy>` |
 | `height` | on | `0` leaves out `<ele>` |
 | `name` | off | `1` names the track after the device (`km_devices.name`) |
+| `other` | off | `1` adds each stored attribute as an element of `<extensions>`: engine channels under the names of `ENGINE_ATTRS`, the rest as stored; objects, arrays, nulls and names the point already uses are left out |
 
 Every `km_positions` row of the window that is not `is_spike`; a `km_pruned` row only where its raw row (same id) is gone. `(0, 0)` is left out. A null is left out, never written as 0; a stored 0 is written, although Traccar stores 0 for an altitude a tracker did not send.
 

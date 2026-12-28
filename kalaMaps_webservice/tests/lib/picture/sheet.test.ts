@@ -144,7 +144,8 @@ describe('DrivePictureSheet', () => {
 			kind: 'picture',
 			times: true,
 			speed: true,
-			height: true
+			height: true,
+			other: false
 		};
 		const first = { format: 'story', ground: 'night', ...off };
 		expect(loadChoices()).toEqual(first);
@@ -305,7 +306,10 @@ describe('DrivePictureSheet', () => {
 		expect(renderBasemap).not.toHaveBeenCalled();
 		expect(lookupPlaces).not.toHaveBeenCalled();
 		expect(asked().at(-1)).toContain('device=a1b2%3A30');
-		expect(asked().at(-1)).toContain('&times=1&speed=1&height=1&name=0');
+		expect(asked().at(-1)).toContain('&times=1&speed=1&height=1&name=0&other=0');
+		await fireEvent.click(getByRole('checkbox', { name: 'Other values' }));
+		await waitFor(() => expect(asked().at(-1)).toContain('&other=1'));
+		await waitFor(() => expect(save).not.toBeDisabled());
 		await fireEvent.click(save);
 		await fireEvent.click(getByRole('checkbox', { name: 'Height' }));
 		await fireEvent.click(getByRole('checkbox', { name: 'Device name' }));

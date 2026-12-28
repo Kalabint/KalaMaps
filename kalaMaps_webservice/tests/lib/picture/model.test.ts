@@ -24,6 +24,7 @@ const choices = (p: Partial<PictureChoices> = {}): PictureChoices => ({
 	times: true,
 	speed: true,
 	height: true,
+	other: false,
 	...p
 });
 const NAMES = { device: 'Test van', places: ['Littleby', 'Bigton'] as const };

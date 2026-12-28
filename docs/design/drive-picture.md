@@ -38,4 +38,4 @@ The Picture button beside a drive's links (`TripLinks`) makes an image or a shor
 ## GPX
 
 - **The third kind is the drive's record, not its picture:** whoever may see the device saves one drive as a file other tools read. It takes the stored positions (`/api/drives/export`, [Data flow](../dataflow.html)), not the drawn ones: those are thinned for the screen. The line art stays as the preview, to show which drive it is.
-- **Its switches say what the file carries:** times, speed and height are on, the device's name is off as on the picture, and that one choice is shared with it. Off, the name is in neither the track nor the file name.
+- **Its switches say what the file carries:** times, speed and height are on, the other stored values are off, since a tracker may send more than one wants to pass on, and the device's name is off as on the picture, one choice shared with it. Off, the name is in neither the track nor the file name.

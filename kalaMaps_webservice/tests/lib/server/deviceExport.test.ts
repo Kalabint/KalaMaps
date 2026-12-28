@@ -114,7 +114,7 @@ describe('row formatting', () => {
 		['speed', '<accuracy'],
 		['height', '<ele>']
 	])('GPX: without %s there is no %s, the rest stays', (part, tag) => {
-		const all = { times: true, speed: true, height: true };
+		const all = { times: true, speed: true, height: true, other: false };
 		const r = exportRow(row('2026-08-03 12:00:00.000'));
 		const without = gpxPoint(r, { ...all, [part]: false });
 		expect(gpxPoint(r)).toContain(tag);
@@ -128,6 +128,45 @@ describe('row formatting', () => {
 		expect(gpxPoint(exportRow(row('2026-08-03 12:00:00.000', bare)))).toBe(
 			'<trkpt lat="47.37" lon="8.54"><time>2026-08-03T12:00:00.000Z</time></trkpt>\n'
 		);
+	});
+
+	const other = (attributes: string | null) =>
+		gpxPoint(
+			{ ...exportRow(row('2026-08-03 12:00:00.000')), attributes },
+			{ times: false, speed: false, height: false, other: true }
+		);
+	const BARE = '<trkpt lat="47.37" lon="8.54"></trkpt>\n';
+	const holding = (inner: string) =>
+		`<trkpt lat="47.37" lon="8.54"><extensions>${inner}</extensions></trkpt>\n`;
+
+	it('GPX: other values, the engine channels first and under one name each', () => {
+		expect(other('{"power":12.6,"rpm":900,"io36":1800,"coolantTemp":80,"io32":null}')).toBe(
+			holding('<rpm>1800</rpm><coolant>80</coolant><power>12.6</power>')
+		);
+	});
+
+	it('GPX: other values are made fit for XML, and take no element’s place', () => {
+		const stored = {
+			'a b:c': '<&>',
+			'1st': false,
+			speed: 1,
+			time: 2,
+			ele: 3,
+			trkpt: 4,
+			list: [1],
+			map: {},
+			gone: null
+		};
+		expect(other(JSON.stringify(stored))).toBe(
+			holding('<a_b_c>&lt;&amp;&gt;</a_b_c><_1st>false</_1st>')
+		);
+		expect(other('{"iButton":12345678901234567890}')).toBe(
+			holding('<iButton>12345678901234567890</iButton>')
+		);
+	});
+
+	it.each([null, '', '{"rpm":', '[1]', '7'])('GPX: attributes %s add nothing', (text) => {
+		expect(other(text)).toBe(BARE);
 	});
 
 	it('CSV: header then one row per fix, empty fields for nulls', () => {
@@ -216,7 +255,7 @@ describe('streamPrunedExport', () => {
 	});
 });
 describe('streamDriveGpx', () => {
-	const ALL = { times: true, speed: true, height: true };
+	const ALL = { times: true, speed: true, height: true, other: true };
 	const from = new Date('2026-08-03T12:00:00Z');
 	const to = new Date('2026-08-03T13:00:00Z');
 
@@ -240,7 +279,10 @@ describe('streamDriveGpx', () => {
 						altitude: null,
 						accuracy: null
 					}),
-					row('2026-08-03 12:00:03', { speed: '0', course: '0', altitude: '0' })
+					row('2026-08-03 12:00:03', { speed: '0', course: '0', altitude: '0' }),
+					row('2026-08-03 12:00:04', {
+						attributes: '{"io36":1800,"odometer":123456,"ignition":true,"speed":99,"time":1}'
+					})
 				]
 			}
 		);
@@ -265,6 +307,9 @@ describe('streamDriveGpx', () => {
 		expect(sql).toContain('FROM km_pruned p');
 		expect(sql).toContain('NOT EXISTS (SELECT 1 FROM km_positions r');
 		expect(sql).toContain('ORDER BY w.fixtime');
+		// from both tables, and in smaller batches
+		expect(sql.match(/accuracy, attributes/g)).toHaveLength(3);
+		expect(calls[1].sql).toBe('FETCH 2000 FROM ex');
 		expect(file).toBe(gpxOpen(null) + gpxClose());
 	});
 });
