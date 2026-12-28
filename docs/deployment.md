@@ -15,7 +15,7 @@ docker compose up -d
 
 ## Environment
 
-`NODE_ENV` no longer decides cookie flags. The session, OIDC state and OIDC redirect cookies are marked `Secure` per request: only when the peer is in `KM_TRUSTED_PROXIES` and sends `X-Forwarded-Proto: https` (see [Request identity behind a proxy](#request-identity-behind-a-proxy)). Direct LAN requests over plain http get non-`Secure` cookies, so both access paths work at once, whatever `NODE_ENV` is. A proxied deployment that leaves `KM_TRUSTED_PROXIES` empty still logs in, but its cookies are not `Secure`.
+`NODE_ENV` does not decide cookie flags. The session, OIDC state and OIDC redirect cookies are marked `Secure` per request: only when the peer is in `KM_TRUSTED_PROXIES` and sends `X-Forwarded-Proto: https` (see [Request identity behind a proxy](#request-identity-behind-a-proxy)). Direct LAN requests over plain http get non-`Secure` cookies, so both access paths work at once, whatever `NODE_ENV` is. A proxied deployment that leaves `KM_TRUSTED_PROXIES` empty still logs in, but its cookies are not `Secure`.
 
 ## Ports
 
@@ -41,6 +41,8 @@ network via the connections registered in `km_connections`.
 
 KalaMaps does not include a reverse proxy. Put your own (Traefik, nginx, Caddy) in front for HTTPS termination, pointing it at host port `27155` (container port `3000`).
 
+The proxy must pass `/ws/traccar` on as a WebSocket and leave `Host` unchanged. The socket compares the browser's `Origin` with `Host` and does not read `X-Forwarded-Host`, so a rewritten `Host` leaves the map without live positions.
+
 ### Origin
 
 Absolute URLs the server generates come from the
@@ -48,7 +50,7 @@ request origin. `adapter-node` builds that from the `Host` header and assumes
 `https` unless `PROTOCOL_HEADER` says otherwise, so a proxy that forwards `Host`
 unchanged needs no configuration for HTTPS.
 
-Set one of these when that assumption does not hold:
+Where that assumption does not hold and every request arrives the same way, set one of these. With direct plain http beside a proxy, leave `ORIGIN` and `PROTOCOL_HEADER` unset ([below](#request-identity-behind-a-proxy)).
 
 | Case | Setting |
 |------|---------|
@@ -96,7 +98,7 @@ headers.
 
 ## Backups
 
-`backup_tool/backup_handler.sh` (host) drives `backup_script.sh` (in-container) to dump `kalamaps_db`. Only the derived `km_h3*` table **data** is excluded (the fuposta ingestor rebuilds it from `km_pruned`); `km_positions`, `km_pruned`, the cursors, and the control plane are all kept. Parameters, restore steps, and the restore contract: [Backups](backups.md).
+`backup_tool/backup_handler.sh` dumps `kalamaps_db` and restores it: [Backups](backups.md).
 
 ## Updating
 

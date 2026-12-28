@@ -11,10 +11,6 @@ nav_order: 7
 
 **Fix:** start the login from the host named in `OIDC_REDIRECT_URI`. Cookie flags are decided per request, see the [environment rule](deployment.md#environment).
 
-```bash
-docker compose restart kalamaps_webservice
-```
-
 ## Login redirects but nothing happens / blank page after callback
 
 **Cause:** the webservice container cannot reach the OIDC issuer under its public URL. The browser is sent to the issuer URL; the container runs discovery, token exchange and userinfo against the internal base, which defaults to the issuer URL.
@@ -66,7 +62,7 @@ No restart is needed. With OIDC configured through the environment, change `OIDC
 Reset the database (destroys all data):
 
 ```bash
-docker compose down && rm -rf postgis/data && docker compose up -d
+docker compose down && sudo rm -rf postgis/data && docker compose up -d
 ```
 
 This destroys `kalamaps_db`, including `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched. Take a [backup](backups.md) first; it keeps both.
@@ -88,11 +84,16 @@ docker compose logs kalamaps_fuposta
 
 H3 stats are built from `km_pruned`: if the loader/pruner haven't filled it yet, or the ingestor hasn't run, stats will be empty. The ingestor runs continuously; on first run it processes the full backlog before stats appear; check its logs for progress.
 
-## Webservice won't start after config change
+## A changed `.env` has no effect
 
-If `docker compose restart` doesn't pick up changes, rebuild:
+`docker compose restart` keeps the old environment. Recreate the containers:
 
 ```bash
-docker compose build --no-cache kalamaps_webservice
-docker compose up -d kalamaps_webservice
+docker compose up -d
 ```
+
+A change to the source needs a new image: `docker compose up -d --build`.
+
+## No live positions behind a proxy
+
+See [HTTPS / Reverse Proxy](deployment.md#https--reverse-proxy).
