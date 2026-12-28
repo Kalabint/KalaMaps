@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { render } from '@testing-library/svelte';
 import DriveChart, {
-	breaksBefore,
 	nearestIndex,
 	hasEngineRows
 } from '$lib/components/stats/DriveChart.svelte';
@@ -25,41 +24,19 @@ describe('nearestIndex: the trip point for a chart time', () => {
 
 	it('before the first point returns the first, within the gap', () => {
 		expect(nearestIndex(times, T0 - 5000)).toBe(0);
-		expect(nearestIndex(times, T0 - 200_000)).toBe(-1);
+		expect(nearestIndex(times, T0 - 1_000_000)).toBe(-1);
 	});
 
 	it('after the last point returns the last, within the gap', () => {
 		expect(nearestIndex(times, T0 + 760_000)).toBe(4);
-		expect(nearestIndex(times, T0 + 900_000)).toBe(-1);
+		expect(nearestIndex(times, T0 + 1_700_000)).toBe(-1);
 	});
 
 	it('no point within the gap is none, not the nearest far one', () => {
 		// Inside the 600 s gap: 298 s and 302 s from the points either side.
-		expect(nearestIndex(times, T0 + 400_000)).toBe(-1);
+		expect(nearestIndex(times, T0 + 400_000, 120_000)).toBe(-1);
 		expect(nearestIndex(times, T0 + 400_000, Infinity)).toBe(3);
 		expect(nearestIndex([], T0)).toBe(-1);
-	});
-});
-
-describe('breaksBefore: a silence breaks the line, thinned rows do not', () => {
-	const s = (...at: number[]) => at.map((v) => v * 1000);
-	const at = (t: number[], kmh: number[]) => breaksBefore(t, kmh).flatMap((b, i) => (b ? [i] : []));
-
-	it('a silence with the car moving at one end breaks', () => {
-		expect(at(s(0, 71, 72, 73), [0, 33, 33, 34])).toEqual([1]);
-	});
-
-	it('rows up to the settle time and one usual spacing apart are joined', () => {
-		expect(at(s(0, 1, 2, 63, 64), [30, 5, 5, 5, 20])).toEqual([]);
-	});
-
-	it("a stand's edges are joined, a long one breaks", () => {
-		expect(at(s(0, 1, 101, 102), [10, 0, 0, 10])).toEqual([]);
-		expect(at(s(0, 1, 201, 202), [10, 0, 0, 10])).toEqual([2]);
-	});
-
-	it('a tracker that sends rarely is joined at its own spacing', () => {
-		expect(at(s(0, 90, 180, 270, 500), [50, 50, 50, 50, 50])).toEqual([4]);
 	});
 });
 

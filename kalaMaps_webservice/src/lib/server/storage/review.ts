@@ -17,6 +17,7 @@ import {
 	isoDate,
 	zonedMidnight
 } from './pulse';
+import { droveOn } from '$lib/shared/trips';
 import { movingGap } from './movingGap';
 import { keep } from '../cache/closedHistory';
 import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
@@ -172,11 +173,6 @@ async function readPeriods(
 }
 
 // ── Figures ──────────────────────────────────────────────────────────────────
-
-function metres(a: [number, number], b: [number, number]): number {
-	const x = (b[0] - a[0]) * 111_320 * Math.cos((a[1] * Math.PI) / 180);
-	return Math.hypot(x, (b[1] - a[1]) * 110_540);
-}
 
 /** Where the drives start and end most often; null without drives. */
 export function usualPlace(trips: readonly Trip[]): [number, number] | null {
@@ -476,13 +472,7 @@ export const TRACK_MAX = 60_000;
 /** The finest tier asked for: 128 m for a month, 256 m for a year. */
 const TRACK_TIER = { month: 7, year: 8 } as const;
 const COARSEST_TIER = 12;
-/** A silent stretch longer than this that was not driven at a steady chord is a gap. */
-const BREAK_M = 1500;
-const BREAK_S = 120;
-/** Faster than this across BREAK_M is a bad position. */
-const JUMP_MS = 111;
-
-/** Fixes (epoch s, lon, lat) as delta-coded runs, broken between drives and at gaps. */
+/** Fixes (epoch s, lon, lat) as delta-coded runs, broken between drives. */
 export function encodeTrack(rows: readonly { t: number; lon: number; lat: number }[]): number[][] {
 	const runs: number[][] = [];
 	let run: number[] = [];
@@ -490,12 +480,7 @@ export function encodeTrack(rows: readonly { t: number; lon: number; lat: number
 	let px = 0;
 	let py = 0;
 	for (const r of rows) {
-		let broken = !prev;
-		if (prev) {
-			const dt = r.t - prev.t;
-			const d = metres([prev.lon, prev.lat], [r.lon, r.lat]);
-			broken = dt > TRIP_GAP_S || (d > BREAK_M && (dt > BREAK_S || d > JUMP_MS * dt));
-		}
+		const broken = !prev || !droveOn(r.t - prev.t);
 		const x = Math.round(r.lon * 1e5);
 		const y = Math.round(r.lat * 1e5);
 		if (broken) {

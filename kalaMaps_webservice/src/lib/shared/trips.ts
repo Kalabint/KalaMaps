@@ -4,8 +4,16 @@
  * live drive state (liveDelta.ts).
  */
 
-/** A silence this long ends a trip. Matches pointRoute.ts's TRIP_GAP_S. */
+/** A silence this long ends a trip. */
 export const TRIP_GAP_S = 15 * 60;
+
+/**
+ * Whether the car drove on between two fixes `seconds` apart: within a trip they
+ * belong together, however far apart (a tunnel). Wild fixes are the despiker's
+ * to remove: a bound on the speed over the chord also cuts a tracker that holds
+ * its position in a tunnel and jumps at the far end.
+ */
+export const droveOn = (seconds: number) => seconds <= TRIP_GAP_S;
 
 /**
  * A run only counts as a trip if one of its fixes lies this far from where it
