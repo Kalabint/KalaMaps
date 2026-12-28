@@ -1,6 +1,7 @@
 <!--
   The import files and where each stands: what the loader found in it, then load it, take
-  its positions out again, get the file back. Asks again while the loader is at one.
+  its positions out again, get the file back. Asks again while the loader is at one. Open
+  while a file waits for the user or the loader, else folded to one line.
 -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
@@ -31,6 +32,9 @@
 	const keyOf = (f: ImportFile) => deviceRefKey({ serverId: f.serverId, deviceId: f.deviceId });
 	const shown = $derived(only ? files.filter((f) => keyOf(f) === only) : files);
 	const checked = $derived(shown.filter((f) => f.status === 'checked'));
+	const pending = $derived(
+		shown.some((f) => ['checked', 'failed'].includes(f.status) || WORKING.includes(f.status))
+	);
 
 	export async function refresh() {
 		clearTimeout(timer);
@@ -105,91 +109,109 @@
 	</div>
 {/if}
 
-{#if checked.length > 1}
-	<div class="fl-all fl-actions">
-		<button type="button" class="btn btn-accent" onclick={importAll}
-			>Import all {checked.length} checked</button
-		>
-	</div>
-{/if}
-
 {#if shown.length}
-	<ul class="fl">
-		{#each shown as f (f.id)}
-			{@const c = f.content}
-			{@const way = wayOf(f.status, c)}
-			{@const columns = facts(c)}
-			{@const server = serverNames[f.serverId]}
-			<FileCard
-				name={f.name}
-				meta={[c.format ?? f.kind, size(f.size)].filter(Boolean).join(' · ')}
-				download={`/api/devices/import/files/${f.id}/original`}
-				way={WORKING.includes(f.status) && f.progress
-					? { ...way, note: `${count(f.progress)} ${f.progress === 1 ? 'point' : 'points'}` }
-					: way}
-			>
-				{#snippet sub()}
-					for {f.deviceName}{server ? ` · ${server}` : ''} · {when(f.createdAt)}{f.uploadedBy
-						? ` by ${f.uploadedBy}`
-						: ''}
-				{/snippet}
-				{#if f.error}<p class="fl-warn">{f.error}</p>{/if}
-				{#if columns.length}
-					<div class="fl-facts">
-						{#each columns as column, i (i)}
-							<dl>
-								{#each column as r (r.label)}
-									<div>
-										<dt>{r.label}</dt>
-										<dd>{r.value}</dd>
-									</div>
-								{/each}
-							</dl>
-						{/each}
+	<details class="fl-box" open={!!only || pending}>
+		<summary>Imported files, {shown.length}</summary>
+		{#if checked.length > 1}
+			<div class="fl-all fl-actions">
+				<button type="button" class="btn btn-accent" onclick={importAll}
+					>Import all {checked.length} checked</button
+				>
+			</div>
+		{/if}
+
+		<ul class="fl">
+			{#each shown as f (f.id)}
+				{@const c = f.content}
+				{@const way = wayOf(f.status, c)}
+				{@const columns = facts(c)}
+				{@const server = serverNames[f.serverId]}
+				<FileCard
+					name={f.name}
+					meta={[c.format ?? f.kind, size(f.size)].filter(Boolean).join(' · ')}
+					download={`/api/devices/import/files/${f.id}/original`}
+					way={WORKING.includes(f.status) && f.progress
+						? { ...way, note: `${count(f.progress)} ${f.progress === 1 ? 'point' : 'points'}` }
+						: way}
+				>
+					{#snippet sub()}
+						for {f.deviceName}{server ? ` · ${server}` : ''} · {when(f.createdAt)}{f.uploadedBy
+							? ` by ${f.uploadedBy}`
+							: ''}
+					{/snippet}
+					{#if f.error}<p class="fl-warn">{f.error}</p>{/if}
+					{#if columns.length}
+						<div class="fl-facts">
+							{#each columns as column, i (i)}
+								<dl>
+									{#each column as r (r.label)}
+										<div>
+											<dt>{r.label}</dt>
+											<dd>{r.value}</dd>
+										</div>
+									{/each}
+								</dl>
+							{/each}
+						</div>
+					{/if}
+					{#if c.jumps && c.fastest}
+						<p class="fl-warn">
+							{seamText(c.fastest)}
+							{c.jumps > 1 ? `${count(c.jumps)} such places.` : ''} Is this the right device?
+						</p>
+					{:else if c.farthest && c.farthest.meters > 500}
+						<p class="fl-seam">{seamText(c.farthest)}</p>
+					{/if}
+					<div class="fl-actions">
+						{#if f.status === 'checked' || f.status === 'removed'}
+							<button type="button" class="btn btn-accent" onclick={() => run(f, 'go')}
+								>{f.status === 'removed' ? 'Import again' : 'Import'}</button
+							>
+						{/if}
+						{#if f.status === 'failed'}
+							<button type="button" class="btn btn-accent" onclick={() => run(f, 'retry')}
+								>Check again</button
+							>
+						{/if}
+						{#if f.status === 'loaded'}
+							<a class="btn btn-ghost" href={mapLink(f)}>Show on map</a>
+						{/if}
+						{#if f.loaded && (f.status === 'loaded' || f.status === 'failed')}
+							<button type="button" class="btn btn-ghost" onclick={() => takeOut(f)}
+								>Take out</button
+							>
+						{/if}
+						{#if f.status === 'removed' || (!f.loaded && ['stored', 'checked', 'failed'].includes(f.status))}
+							<button type="button" class="btn btn-ghost" onclick={() => run(f, 'discard')}
+								>Remove from list</button
+							>
+						{/if}
 					</div>
-				{/if}
-				{#if c.jumps && c.fastest}
-					<p class="fl-warn">
-						{seamText(c.fastest)}
-						{c.jumps > 1 ? `${count(c.jumps)} such places.` : ''} Is this the right device?
-					</p>
-				{:else if c.farthest && c.farthest.meters > 500}
-					<p class="fl-seam">{seamText(c.farthest)}</p>
-				{/if}
-				<div class="fl-actions">
-					{#if f.status === 'checked' || f.status === 'removed'}
-						<button type="button" class="btn btn-accent" onclick={() => run(f, 'go')}
-							>{f.status === 'removed' ? 'Import again' : 'Import'}</button
-						>
-					{/if}
-					{#if f.status === 'failed'}
-						<button type="button" class="btn btn-accent" onclick={() => run(f, 'retry')}
-							>Check again</button
-						>
-					{/if}
-					{#if f.status === 'loaded'}
-						<a class="btn btn-ghost" href={mapLink(f)}>Show on map</a>
-					{/if}
-					{#if f.loaded && (f.status === 'loaded' || f.status === 'failed')}
-						<button type="button" class="btn btn-ghost" onclick={() => takeOut(f)}>Take out</button>
-					{/if}
-					{#if f.status === 'removed' || (!f.loaded && ['stored', 'checked', 'failed'].includes(f.status))}
-						<button type="button" class="btn btn-ghost" onclick={() => run(f, 'discard')}
-							>Remove from list</button
-						>
-					{/if}
-				</div>
-			</FileCard>
-		{/each}
-	</ul>
+				</FileCard>
+			{/each}
+		</ul>
+	</details>
 {/if}
 
 <style>
+	.fl-box {
+		margin-bottom: 1rem;
+		font-size: 0.8125rem;
+		color: var(--km-text);
+	}
+	summary {
+		padding: 0.75rem 0;
+		cursor: pointer;
+		color: var(--km-text-muted);
+	}
+	summary:hover {
+		color: var(--km-text-strong);
+	}
 	.fl {
 		display: flex;
 		flex-direction: column;
 		gap: 0.625rem;
-		margin: 0.625rem 0 0;
+		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
@@ -243,6 +265,7 @@
 	}
 	.fl-all {
 		justify-content: flex-end;
+		margin: 0 0 0.625rem;
 	}
 	.fl-actions .btn {
 		width: auto;

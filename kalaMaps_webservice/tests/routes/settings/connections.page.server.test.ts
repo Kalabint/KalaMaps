@@ -12,7 +12,7 @@ vi.mock('$lib/server/devices', () => ({
 	syncServerDevices: vi.fn(),
 	setCoverage: vi.fn(),
 	setProcessingFlag: vi.fn(),
-	listPhones: vi.fn()
+	countPhones: vi.fn()
 }));
 vi.mock('$lib/server/users', () => ({ syncServerUsers: vi.fn() }));
 vi.mock('$lib/server/config', () => ({ getOidcDiscovery: vi.fn() }));
@@ -23,12 +23,11 @@ vi.mock('$lib/server/traccarToken', () => ({ probeTraccar: vi.fn(), testTraccarT
 
 import { listConnections, duplicateServerPairs, upsertConnection } from '$lib/server/connections';
 import { getOidcDiscovery } from '$lib/server/config';
-import { listPhones } from '$lib/server/devices';
+import { countPhones } from '$lib/server/devices';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { autoRegister, serverId } from '$lib/server/osmand';
 import { actions, load } from '../../../src/routes/(protected)/settings/connections/+page.server';
 
-const PHONE = { serverId: 'osmand', id: 3, name: 'Kala phone', disabled: false, lastFixtime: null, uniqueId: 'kp1' };
 const QR = { accuracy: 'high', interval: 5 };
 
 beforeEach(() => {
@@ -36,15 +35,15 @@ beforeEach(() => {
 	vi.mocked(duplicateServerPairs).mockResolvedValue([]);
 	vi.mocked(autoRegister).mockResolvedValue(false);
 	vi.mocked(serverId).mockReturnValue('osmand');
-	vi.mocked(listPhones).mockReset().mockResolvedValue([PHONE]);
+	vi.mocked(countPhones).mockReset().mockResolvedValue(1);
 	vi.mocked(getEffectiveSetting).mockReset().mockResolvedValue(QR);
 });
 
 describe('/settings/connections load', () => {
-	it('carries the phone list and the saved QR settings', async () => {
+	it('carries the number of phones and the saved QR settings', async () => {
 		const data = (await load({ locals: { user: { isAdmin: true } } } as never)) as Record<string, unknown>;
-		expect(data.phones).toEqual([PHONE]);
-		expect(listPhones).toHaveBeenCalledOnce();
+		expect(data.phoneCount).toBe(1);
+		expect(countPhones).toHaveBeenCalledOnce();
 		expect(data.qrParams).toEqual(QR);
 		expect(getEffectiveSetting).toHaveBeenCalledWith('osmand.qr_params');
 		expect(data.autoRegister).toBe(false);
@@ -52,7 +51,7 @@ describe('/settings/connections load', () => {
 
 	it('is admin only: a non-admin reads nothing', async () => {
 		await expect(load({ locals: { user: { isAdmin: false } } } as never)).rejects.toMatchObject({ status: 403 });
-		expect(listPhones).not.toHaveBeenCalled();
+		expect(countPhones).not.toHaveBeenCalled();
 	});
 });
 

@@ -190,7 +190,7 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	{
 		key: 'osmand.qr_params',
 		label: 'Phone setup QR',
-		help: 'The Traccar Client settings a phone takes over when it scans its setup QR under Connections.',
+		help: 'The Traccar Client settings a phone takes over when it scans its setup QR.',
 		type: 'object',
 		default: DEFAULT_QR_PARAMS,
 		description:

@@ -1,6 +1,6 @@
 <!--
   Import tracks from files (admin): choose or drop them, say which device each belongs to,
-  upload. The loader checks every file (FileList) and loads it when told to.
+  upload. The loader checks every file and loads it when told to; the page's FileList shows it.
 -->
 <script lang="ts">
 	import MultiSelect, { type Item } from '$lib/components/MultiSelect.svelte';
@@ -10,19 +10,21 @@
 	import { postJson, uploadFile } from '$lib/utils/trackImport/upload';
 	import { size, type Way } from '$lib/utils/trackImport/card';
 	import FileCard from './FileCard.svelte';
-	import FileList from './FileList.svelte';
 
 	let {
 		devices,
 		serverNames,
 		preset = null,
+		onsent,
 		onchange,
 		onclose
 	}: {
 		devices: KmDevicePolicy[];
 		serverNames: Record<string, string>;
-		/** Opened on a device: it is chosen, and the list shows its files. */
+		/** Opened on a device: it is chosen. */
 		preset?: string | null;
+		/** A file arrived: the list reads again. */
+		onsent: () => void;
 		onchange: () => void;
 		onclose: () => void;
 	} = $props();
@@ -58,7 +60,6 @@
 	let notes = $state<string[]>([]);
 	let sending = $state<{ name: string; share: number } | null>(null);
 	let dragging = $state(false);
-	let list = $state<ReturnType<typeof FileList>>();
 	let seq = 0;
 
 	const needsName = $derived(chosen.some((c) => c.device === NEW));
@@ -119,13 +120,13 @@
 				);
 				if (sent.duplicate) notes.push(`${file.name}: this device has the file already.`);
 				chosen = chosen.slice(1);
-				void list?.refresh();
+				onsent();
 			}
 		} catch (e) {
 			error = `${sending?.name}: ${e instanceof Error ? e.message : String(e)}`;
 		}
 		sending = null;
-		void list?.refresh();
+		onsent();
 		onchange();
 	}
 
@@ -236,13 +237,11 @@
 			</div>
 		{/if}
 	{/if}
-
-	<FileList bind:this={list} only={preset} {serverNames} {onchange} />
 </div>
 
 <style>
 	.imp {
-		margin-bottom: 1.5rem;
+		margin-bottom: 1rem;
 		font-size: 0.8125rem;
 		color: var(--km-text);
 	}
