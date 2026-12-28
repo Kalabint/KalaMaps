@@ -683,7 +683,8 @@
 						url: trackUrl,
 						keys: trackKeys,
 						visible: tracksVisible,
-						color: trackColor
+						color: trackColor,
+						under3d: toolLayers.some((c) => c.props?.extruded)
 					})
 				]),
 		...toolLayers,

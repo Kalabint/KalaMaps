@@ -31,6 +31,11 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
 - **The forecast's casing takes the same grey**, each vertex keeping its alpha. A light one shows
   through the translucent core and turns its colours pale.
 - **The point cloud gets no edge:** it is drawn as on the bright map.
+- **The points of all tiles have one order** (`pointOrder.ts`), on both maps: brighter in front,
+  by depth from the point's colour. Drawn tile after tile, one tile's pile lay over the next
+  one's and showed the border as a straight edge. The discs are opaque, as a see-through one
+  with depth hides what is behind it; a cap on their size does not remove the edge. Off while
+  extruded columns are on the map, which the points' depth would cut into.
 - **The place dots** of villages, towns and cities are a black image in the style; the dark map
   names a light one of its own (contrast 7.4; black has 1.3).
 - **Darkening by tools** (`darkening.ts`) is chosen on the bright map; the dark one gets a share
