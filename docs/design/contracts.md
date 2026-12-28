@@ -434,8 +434,12 @@ CREATE INDEX IF NOT EXISTS km_pruned_geom_idx ON km_pruned USING GIST (geom);
 -- tables. Each holds only the rows at/coarser than its tier. The MVT query inlines
 -- `d_log2 >= N` as a LITERAL so these can be matched (see below); a tier without one
 -- is served by the next finer, the 8 m tier by km_pruned_geom_idx.
---   geom:                    d15, d14, d11, d9, d6, d5, d4
---   geom, deviceid, fixtime: d12_c, d10_c, d8_c, d7_c, d6_c
+--   geom:                    d5, d4 (boxes of zoomed-in track patches)
+--   geom, deviceid, fixtime: d12_i, d10_i, d8_i, d7_i, d6_i, INCLUDE every other
+--                            column a tile reads (index-only scan)
+-- autovacuum_vacuum_insert_scale_factor = 0.02 on the table: index-only needs all-visible
+-- pages. At 29 million rows a vacuum read 6 GB of GiST (20 s at autovacuum's pace) plus the
+-- new pages (4 s for 600,000 rows on a small copy).
 -- Full statements and the reasons: pruner/schema.sql.
 
 CREATE TABLE IF NOT EXISTS km_pruner_state (

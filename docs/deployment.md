@@ -107,6 +107,8 @@ docker compose up -d --build
 
 This rebuilds every image, Postgres included, and each service brings the database up to its code at start:
 
+An update that replaces indexes of `km_pruned` builds the new ones before it drops the old: it needs free disk for both (the five tile indexes: 3.4 GB at 29 million kept rows), and the pruner's writes wait while they build. A tile reads the index alone only on pages a vacuum has seen, so after the indexes the pruner vacuums `km_pruned` once, and `km_pruned` is set to be autovacuumed after 2 % inserts instead of 20 %.
+
 Each service keeps the steps that convert an older database in one file: `kalaMaps_webservice/src/lib/server/storage/migrations.ts`, `loader/migrations.sql`, `pruner/migrations.sql`, `future_position_stats/migrations.sql`. It runs before that service's schema, which describes only the current shape. A step is deleted once every deployment has started on a build that contains it and no backup older than that build is still to be restored.
 
 - Its tables, columns, indexes and functions. A column is added only when the catalog lacks it (a plain `ADD COLUMN IF NOT EXISTS` takes an `ACCESS EXCLUSIVE` lock even when the column exists, and every reader of the table queues behind it while it waits). In the loader, pruner and fuposta the schema step waits at most 5 s for a lock, rolls back and tries again, so a restart during a long read does not hold up the map.

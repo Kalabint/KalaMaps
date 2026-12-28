@@ -25,9 +25,16 @@ GONE = {
     "km_pruned_d_idx": "(server_id, deviceid, d_log2, fixtime)",
     "km_pruned_t_idx": "(server_id, deviceid, t_log2, fixtime)",
     **{
-        f"km_pruned_geom_d{n}": f"USING GIST (geom) WHERE d_log2 >= {n}" for n in (7, 8, 10, 12, 13)
+        f"km_pruned_geom_d{n}": f"USING GIST (geom) WHERE d_log2 >= {n}"
+        for n in (6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+    },
+    **{
+        f"km_pruned_geom_d{n}_c": f"USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= {n}"
+        for n in (6, 7, 8, 10, 12)
     },
 }
+# The coarse tiers' indexes, which a new database has in place of theirs.
+TILE = [f"km_pruned_geom_d{n}_i" for n in (6, 7, 8, 10, 12)]
 
 
 def _admin(sql):
@@ -68,19 +75,38 @@ def km():
     _admin(f'DROP DATABASE "{name}" WITH (FORCE)')
 
 
+SETTING = "autovacuum_vacuum_insert_scale_factor"
+
+
+def table(km):
+    """km_pruned's options and whether it has been vacuumed."""
+    return run(
+        km,
+        "SELECT reloptions, last_vacuum IS NOT NULL FROM pg_class "
+        "JOIN pg_stat_user_tables ON relid = oid WHERE oid = 'km_pruned'::regclass",
+    )[0]
+
+
 def older(km):
-    run(km, "DROP INDEX km_pruned_d7_idx")
+    run(km, f"ALTER TABLE km_pruned RESET ({SETTING})")
+    run(km, f"DROP INDEX km_pruned_d7_idx, {', '.join(TILE)}")
     for name, what in GONE.items():
         run(km, f"CREATE INDEX {name} ON km_pruned {what}")
 
 
 def test_older_database_ends_like_a_new_one(km):
     new = indexes(km)
-    assert "km_pruned_d7_idx" in new and not GONE.keys() & new.keys()
+    assert {"km_pruned_d7_idx", *TILE} <= new.keys() and not GONE.keys() & new.keys()
+    assert table(km) == ([f"{SETTING}=0.02"], False)
     older(km)
     run(km, "CREATE INDEX owners_own ON km_pruned (deviceid)")
     pruner.bootstrap(km)
     assert indexes(km) == {**new, "owners_own": indexes(km)["owners_own"]}
+    assert table(km) == ([f"{SETTING}=0.02"], True)
+    # Set once: an owner's own value outlasts the next start.
+    run(km, f"ALTER TABLE km_pruned SET ({SETTING} = 0.1)")
+    pruner.bootstrap(km)
+    assert table(km)[0] == [f"{SETTING}=0.1"]
 
 
 def test_a_long_reader_is_waited_out(km, monkeypatch):
@@ -100,3 +126,28 @@ def test_a_long_reader_is_waited_out(km, monkeypatch):
     reader.close()
     assert indexes(km) == new
     assert retries == []
+
+
+def test_a_tile_reads_no_table_page(km):
+    run(
+        km,
+        "INSERT INTO km_pruned (id, deviceid, fixtime, geom, speed, course, altitude, d_log2) "
+        "SELECT i, 1, timestamp '2001-01-01' + i * interval '1 s', "
+        "ST_SetSRID(ST_MakePoint(i % 100 * 0.001, i / 100 * 0.001), 4326), 1, 2, 3, 6 + i % 10 "
+        "FROM generate_series(1, 5000) i",
+    )
+    km.autocommit = True
+    run(km, "VACUUM ANALYZE km_pruned")
+    # A table this small is cheapest by a btree: without the others the tile indexes are left.
+    run(km, "ALTER TABLE km_pruned DROP CONSTRAINT km_pruned_pkey")
+    run(km, f"DROP INDEX {', '.join(indexes(km).keys() - set(TILE))}")
+    run(km, "SET enable_seqscan = off; SET enable_bitmapscan = off")
+    for tier in (12, 10, 9, 8, 7, 6):
+        plan = run(
+            km,
+            "EXPLAIN SELECT server_id, deviceid, id, geom, fixtime, speed, course, altitude "
+            "FROM km_pruned WHERE (server_id, deviceid) IN (SELECT 'traccar', 1::bigint) "
+            "AND fixtime BETWEEN '2000-01-01' AND '2030-01-01' "
+            f"AND d_log2 >= {tier} AND ST_Intersects(geom, ST_MakeEnvelope(0, 0, 1, 1, 4326))",
+        )
+        assert "Index Only Scan using km_pruned_geom_d" in "".join(r[0] for r in plan), tier

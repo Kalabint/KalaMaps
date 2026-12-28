@@ -91,7 +91,7 @@ nothing for the statistics to add beyond its end.
 **Pace** is the middle of the drives' own paces, step by step, times how the car compares with them
 now; that ratio fades over 20 s.
 
-**What bounds the read.** Candidates come from the 64 m tier (`km_pruned_geom_d6_c`: place, device
+**What bounds the read.** Candidates come from the 64 m tier (`km_pruned_geom_d6_i`: place, device
 and time in one index), the newest 400 visits and 80 drives, 720 fixes each. The last 400 days are
 read first and the whole archive only when they hold fewer than 10 drives: same accuracy, and the
 busiest spots would otherwise sort years of fixes. The read stops when the client goes away.
