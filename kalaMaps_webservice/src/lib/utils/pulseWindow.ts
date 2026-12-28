@@ -1,4 +1,5 @@
 import { deviceRefKey } from '$lib/deviceRef';
+import { B_DAYS, DAY_MS, HISTORY_DAYS } from './pulseRoutine';
 
 /**
  * The window arithmetic behind /api/pulse, split out of the route so it can be
@@ -62,6 +63,116 @@ export function prevLocalDay(day: string): string {
 	if (isNaN(d.getTime())) return day;
 	d.setUTCDate(d.getUTCDate() - 1);
 	return d.toISOString().slice(0, 10);
+}
+
+/** YYYY-MM-DD of an instant, as seen in `timeZone`. */
+export function isoDate(timeZone: string, at: Date): string {
+	return new Intl.DateTimeFormat('en-CA', {
+		timeZone,
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit'
+	}).format(at);
+}
+
+/**
+ * Epoch ms of local midnight for `YYYY-MM-DD` in `timeZone`, or null when the
+ * label is malformed or the zone cannot name that date.
+ *
+ * Resolved with Intl rather than a tz database on the server. The search is for
+ * a FIXED POINT: the instant whose own rendering in the zone is exactly
+ * 00:00 on `day`. Each pass reads the guess back, compares it with the target,
+ * and shifts by the difference; a pass that agrees returns immediately.
+ *
+ * The naive version of this — shift once, return — is WRONG and fails by whole
+ * hours: the first guess (`day`T00:00Z) renders in Zurich as 02:00 local, the
+ * correction lands correctly on 22:00Z the day before, and re-applying the
+ * same shift then walks it two hours further back every pass. Converging on the
+ * agreement test is what makes the second pass a no-op instead of a new error.
+ */
+export function zonedMidnight(timeZone: string, day: string): Date | null {
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+	const target = Date.parse(`${day}T00:00:00Z`);
+	if (isNaN(target)) return null;
+	const fmt = new Intl.DateTimeFormat('en-CA', {
+		timeZone,
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit',
+		hour: '2-digit',
+		minute: '2-digit',
+		hour12: false
+	});
+	let guess = target;
+	for (let i = 0; i < 4; i++) {
+		const parts = fmt.formatToParts(new Date(guess));
+		const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+		// en-CA renders midnight as hour 24 in some ICU versions; %24 normalises it.
+		const shown = Date.UTC(
+			get('year'),
+			get('month') - 1,
+			get('day'),
+			get('hour') % 24,
+			get('minute')
+		);
+		if (shown === target) return new Date(guess);
+		const shifted = guess - (shown - target);
+		if (shifted === guess) break; // no progress; give up rather than spin
+		guess = shifted;
+	}
+	return null;
+}
+
+/**
+ * The window behind a `days` request, shared by /api/pulse and /api/pulse/routine
+ * so both cut the same days: `days` LOCAL days ending today, both bounds local
+ * midnights (today whole). Neither bound is a "now" instant; passing the "now"
+ * instant instead would make the last day partial and drop today from the label
+ * walk.
+ */
+export function pulseWindowBounds(
+	timeZone: string,
+	days: number,
+	now: Date = new Date()
+): { from: Date; to: Date; today: string; firstDay: string } {
+	const today = isoDate(timeZone, now);
+	const firstDay = shiftDay(timeZone, today, -(days - 1));
+	return {
+		from: zonedMidnight(timeZone, firstDay) ?? new Date(now.getTime() - days * 86_400_000),
+		// Upper bound is the END of today, not its start: today's data must be in.
+		to:
+			zonedMidnight(timeZone, nextLocalDay(timeZone, today)) ??
+			new Date(now.getTime() + 86_400_000),
+		today,
+		firstDay
+	};
+}
+
+/**
+ * The windows every Pulse routine query shares. W = `days` local days ending
+ * today (the page's range), B = the 56 days before it. Exact local midnights for
+ * the labels behind the instants, so B and the history start land on day
+ * boundaries in `timeZone`, not by whole-day arithmetic across a DST change.
+ */
+export function routineWindows(timeZone: string, days: number, now: Date) {
+	const bounds = pulseWindowBounds(timeZone, days, now);
+	const zonedDay = (offset: number): Date =>
+		zonedMidnight(timeZone, shiftDay(timeZone, bounds.firstDay, offset)) ??
+		new Date(bounds.from.getTime() + offset * DAY_MS);
+	return {
+		/** W: [bounds.from, bounds.to). */
+		bounds,
+		/** B: [baselineStart, bounds.from). */
+		baselineStart: zonedDay(-B_DAYS),
+		/** Hour rows reach this far back for the usual range's earlier weeks. */
+		historyStart: zonedDay(-HISTORY_DAYS)
+	};
+}
+
+/** The hour of day (0..23) an instant falls in, in `timeZone`. */
+export function localHourFn(timeZone: string): (t: number) => number {
+	const fmt = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' });
+	return (t) => Number(fmt.format(new Date(t))) % 24;
 }
 
 /**

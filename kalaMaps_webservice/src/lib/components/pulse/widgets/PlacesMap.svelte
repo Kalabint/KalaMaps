@@ -24,10 +24,25 @@
 	import { startReconnect } from '$lib/utils/reconnect';
 	import { rangeLabel } from '../helpers';
 	import { haversineM } from '$lib/utils/pulseRoutine';
-	import { placesHeader, type PulsePlaces } from '$lib/utils/pulsePlaces';
+	import {
+		cardPlaces,
+		placesHeader,
+		type CardPlace,
+		type PulseNewGround
+	} from '$lib/utils/pulsePlaces';
+	import { localHourFn, routineWindows } from '$lib/utils/pulseWindow';
+	import {
+		findPlaces,
+		homeAndWork,
+		stayOfRow,
+		type FoundPlace,
+		type PlaceStay,
+		type StayRow
+	} from '$lib/shared/foundPlaces';
+	import { placeNaming } from '$lib/utils/placeNaming';
 	import type { PulseWidgetCtx } from '../types';
-	import { nameSpot, places } from '$lib/stores/places';
-	import { placeAt } from '$lib/utils/places';
+	import { loadDismissed, placeSheet, places } from '$lib/stores/places';
+	import { placeAt, type DismissedPlace } from '$lib/utils/places';
 	import { mountPlaceLabels, type PlaceLabels } from '$lib/utils/placeLabels';
 	import { cssColour, mapDark, themeVersion } from '$lib/theme';
 	import { parseDeviceRefKey } from '$lib/deviceRef';
@@ -43,10 +58,26 @@
 	/** Destination rows shown; the rest fold into one line. */
 	const TOP = 5;
 
-	let data = $state<PulsePlaces | null>(null);
-	let status = $state<'loading' | 'ok' | 'error'>('loading');
-	/** The selected place by its coordinates, so it survives a refetch that reorders places. */
-	let selKey = $state<string | null>(null);
+	type Status = 'loading' | 'ok' | 'error';
+
+	let ground = $state.raw<PulseNewGround | null>(null);
+	let groundStatus = $state<Status>('loading');
+	/** What the places are found in: one device's stays and the dismissed circles. */
+	let read = $state.raw<{
+		device: string;
+		stays: PlaceStay[];
+		dismissed: DismissedPlace[];
+	} | null>(null);
+	let readStatus = $state<Status>('loading');
+	const status = $derived<Status>(
+		groundStatus === 'error' || readStatus === 'error'
+			? 'error'
+			: groundStatus === 'ok' && readStatus === 'ok'
+				? 'ok'
+				: 'loading'
+	);
+	/** The tapped place, by key and position: naming a spot changes its key. 'none': no place. */
+	let picked = $state.raw<{ key: string; lat: number; lon: number } | 'none' | null>(null);
 	let full = $state(false);
 	let mapEl = $state<HTMLDivElement>();
 	let map: maplibregl.Map | null = null;
@@ -67,44 +98,109 @@
 		fog.layer.set(trackPointsUrl(location.origin, [ref], new Date(0), new Date(), DENSITY_FACTOR));
 	});
 
-	const keyOf = (p: { lon: number; lat: number }) => `${p.lon},${p.lat}`;
-	const sel = $derived(
-		data && selKey !== null ? data.places.findIndex((p) => keyOf(p) === selKey) : -1
-	);
-	const place = $derived(data && sel >= 0 ? data.places[sel] : null);
 	const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
 
-	// A string, so the fetch re-runs only when it changes: ctx itself is recreated by live
-	// fixes and page re-renders.
+	// Strings and numbers, so that nothing re-runs on a mere new ctx: live fixes and page
+	// re-renders recreate it.
+	const tz = $derived(ctx.tz);
+	const range = $derived(ctx.range);
+	const deviceName = $derived(ctx.device.name);
+
+	// The rule of the places page (shared/foundPlaces), over this device's stays.
+	const found = $derived(read ? findPlaces(read.stays, $places, read.dismissed) : []);
+	const words = $derived(homeAndWork(found, new Map([[read?.device ?? '', deviceName]])));
+	/** Those with a circle, most drives from them first. */
+	const cards = $derived.by(() => {
+		if (!read) return [];
+		const { bounds, baselineStart } = routineWindows(tz, range, new Date());
+		return cardPlaces(
+			found,
+			[bounds.from.getTime(), bounds.to.getTime()],
+			[baselineStart.getTime(), bounds.from.getTime()],
+			localHourFn(tz)
+		);
+	});
+	const sel = $derived.by(() => {
+		if (picked === 'none' || !cards.length) return -1;
+		if (picked) {
+			const { key, lat, lon } = picked;
+			const held =
+				cards.find((c) => c.p.key === key)?.p ??
+				placeAt(
+					cards.map((c) => c.p),
+					lat,
+					lon
+				);
+			if (held) return cards.findIndex((c) => c.p === held);
+		}
+		return 0;
+	});
+	const place = $derived<CardPlace | null>(cards[sel] ?? null);
+	const pick = ({ key, lat, lon }: FoundPlace) => (picked = { key, lat, lon });
+
+	const naming = placeNaming(() => words);
+	// Tiles are asked only for what the card shows.
+	$effect(() => {
+		if (!near || !place) return;
+		void naming.ask(place.p);
+		for (const [j] of place.to.slice(0, TOP)) void naming.ask(cards[j].p);
+	});
+
+	/** A new load frames the map again, also after the new ground was tapped. */
+	function loaded() {
+		if (picked === 'none') picked = null;
+		fit = true;
+	}
+
 	const url = $derived(
-		`/api/pulse/places?${new URLSearchParams({
-			device: ctx.device.key,
-			tz: ctx.tz,
-			days: String(ctx.range)
-		})}`
+		`/api/pulse/places?${new URLSearchParams({ device: deviceKey, tz, days: String(range) })}`
 	);
 
 	$effect(() => {
 		const u = url;
 		const ac = new AbortController();
-		status = 'loading';
+		groundStatus = 'loading';
 		fetch(u, { signal: ac.signal })
 			.then((r) => {
 				if (!r.ok) throw new Error(String(r.status));
-				return r.json() as Promise<PulsePlaces>;
+				return r.json() as Promise<PulseNewGround>;
 			})
 			.then((d) => {
-				data = d;
-				status = 'ok';
-				const keep = d.places.find((p) => keyOf(p) === selKey);
-				// The busiest place shows its detail without a tap.
-				selKey = keep ? selKey : d.places.length ? keyOf(d.places[0]) : null;
-				fit = true;
+				ground = d;
+				groundStatus = 'ok';
+				loaded();
 			})
 			.catch((e) => {
 				if (ac.signal.aborted || (e as Error).name === 'AbortError') return;
-				data = null;
-				status = 'error';
+				ground = null;
+				groundStatus = 'error';
+			});
+		return () => ac.abort();
+	});
+
+	// A year, the places page's default, so that both find the same spots. The range does
+	// not change them.
+	$effect(() => {
+		const device = deviceKey;
+		const ac = new AbortController();
+		readStatus = 'loading';
+		const stays = fetch(`/api/places/stays?${new URLSearchParams({ device, period: '1y' })}`, {
+			signal: ac.signal
+		}).then((r) => {
+			if (!r.ok) throw new Error(String(r.status));
+			return r.json() as Promise<{ stays: StayRow[] }>;
+		});
+		Promise.all([stays, loadDismissed()])
+			.then(([body, dismissed]) => {
+				if (ac.signal.aborted) return;
+				read = { device, stays: body.stays.map((r) => stayOfRow(device, r)), dismissed };
+				readStatus = 'ok';
+				loaded();
+			})
+			.catch(() => {
+				if (ac.signal.aborted) return;
+				read = null;
+				readStatus = 'error';
 			});
 		return () => ac.abort();
 	});
@@ -184,7 +280,7 @@
 				});
 				m.on('click', 'pm-places', (e) => {
 					const i = e.features?.[0]?.properties?.i;
-					if (typeof i === 'number' && data) selKey = keyOf(data.places[i]);
+					if (typeof i === 'number' && cards[i]) pick(cards[i].p);
 				});
 				m.on('mouseenter', 'pm-places', () => (m.getCanvas().style.cursor = 'pointer'));
 				m.on('mouseleave', 'pm-places', () => (m.getCanvas().style.cursor = ''));
@@ -224,7 +320,7 @@
 	$effect(() => {
 		// styleReady first: the map is not state, so this order keeps the effect subscribed.
 		if (!styleReady || !map) return;
-		const d = data;
+		const d = ground;
 		(map.getSource('pm-new') as maplibregl.GeoJSONSource).setData({
 			type: 'FeatureCollection',
 			features: (d?.newCells ?? []).map((id) => ({
@@ -235,14 +331,14 @@
 		});
 		(map.getSource('pm-places') as maplibregl.GeoJSONSource).setData({
 			type: 'FeatureCollection',
-			features: (d?.places ?? []).map((p, i) => ({
+			features: cards.map((c, i) => ({
 				type: 'Feature',
-				properties: { i, ends: p.ends, sel: i === sel },
-				geometry: { type: 'Point', coordinates: [p.lon, p.lat] }
+				properties: { i, ends: c.ends, sel: i === sel },
+				geometry: { type: 'Point', coordinates: [c.p.lon, c.p.lat] }
 			}))
 		});
 		const lines: GeoJSON.Feature[] = [];
-		if (d && place) {
+		if (place) {
 			const peak = Math.max(...place.to.map(([, n]) => n), 1);
 			for (const [j, n] of place.to) {
 				if (j === sel) continue;
@@ -252,8 +348,8 @@
 					geometry: {
 						type: 'LineString',
 						coordinates: [
-							[place.lon, place.lat],
-							[d.places[j].lon, d.places[j].lat]
+							[place.p.lon, place.p.lat],
+							[cards[j].p.lon, cards[j].p.lat]
 						]
 					}
 				});
@@ -263,14 +359,15 @@
 			type: 'FeatureCollection',
 			features: lines
 		});
-		if (fit && d && place) {
+		if (!fit || status !== 'ok') return;
+		if (place) {
 			fit = false;
 			// The selected place and its most frequent other destination: more places
-			// widen the view to a country and hide the 300 m places and the new ground.
+			// widen the view to a country and hide the small places and the new ground.
 			// Lines to the rest run off the edge and show their direction.
 			const top = place.to.find(([j]) => j !== sel);
-			const pts: [number, number][] = [[place.lon, place.lat]];
-			if (top) pts.push([d.places[top[0]].lon, d.places[top[0]].lat]);
+			const pts: [number, number][] = [[place.p.lon, place.p.lat]];
+			if (top) pts.push([cards[top[0]].p.lon, cards[top[0]].p.lat]);
 			if (pts.length === 1) {
 				// eslint-disable-next-line no-restricted-syntax -- standalone card map, no ViewportManager or followed camera
 				map.jumpTo({ center: pts[0], zoom: 13 });
@@ -286,8 +383,8 @@
 					{ padding: 30, maxZoom: 14, duration: 0 }
 				);
 			}
-		} else if (fit && d?.newCells.length) {
-			// No known place yet: the new ground is what there is to look at.
+		} else if (d?.newCells.length) {
+			// No place yet: the new ground is what there is to look at.
 			fit = false;
 			fitNew();
 		}
@@ -317,22 +414,20 @@
 	});
 
 	const km = (j: number) =>
-		place && data
-			? haversineM(place.lat, place.lon, data.places[j].lat, data.places[j].lon) / 1000
-			: null;
-	const header = $derived(data ? placesHeader(data.newCells, data.totalEver) : '');
+		place ? haversineM(place.p.lat, place.p.lon, cards[j].p.lat, cards[j].p.lon) / 1000 : null;
+	const header = $derived(ground ? placesHeader(ground.newCells, ground.totalEver) : '');
 	// The header's parts, so the new-ground one can be a button.
 	const headerParts = $derived(header ? header.split(' · ') : []);
 
 	/** New ground is usually outside the default frame (place plus top destination). */
 	function fitNew() {
-		if (!map || !data?.newCells.length) return;
-		selKey = null;
+		if (!map || !ground?.newCells.length) return;
+		picked = 'none';
 		let w = 180,
 			s = 90,
 			e = -180,
 			n = -90;
-		for (const id of data.newCells) {
+		for (const id of ground.newCells) {
 			for (const [lon, lat] of cellToBoundary(id, true)) {
 				w = Math.min(w, lon);
 				e = Math.max(e, lon);
@@ -349,16 +444,19 @@
 			{ padding: 30, maxZoom: 15, duration: 0 }
 		);
 	}
-	/** The viewer's name for a place found here, else its rank. */
-	const label = (i: number) => {
-		const p = data?.places[i];
-		return (p && placeAt($places, p.lat, p.lon)?.name) ?? `place ${i + 1}`;
-	};
-
 	// Hour strip: W over B, scaled to the busiest hour.
 	const peak = $derived(place ? Math.max(1, ...place.w.map((v, h) => v + place.b[h])) : 1);
-	const total = $derived(place ? sum(place.w) + sum(place.b) : 0);
+	// The other listed destinations, the fold, dismissed and unknown ones.
+	const others = $derived(place ? place.other + sum(place.to.slice(TOP).map(([, n]) => n)) : 0);
 </script>
+
+<!-- The user's name, else the places page's suggestion, in italics as there. -->
+{#snippet name(p: FoundPlace)}
+	{@const guess = p.place ? undefined : naming.suggestion(p)}
+	{#if p.place}{p.place.name}{:else if guess}<i class="guess">{guess.name}</i>{:else}<span
+			class="muted">No name yet</span
+		>{/if}
+{/snippet}
 
 <section class="card pm" class:full style:--pm-z={FULL_Z} aria-label="Places map">
 	<div class="card-head">
@@ -370,24 +468,24 @@
 			</button>
 		</span>
 	</div>
-	{#if status === 'loading' && !data}
+	{#if status === 'loading' && !read}
 		<p class="hint">Loading places.</p>
 	{:else if status === 'error'}
 		<p class="hint">Places could not be loaded.</p>
-	{:else if status === 'ok' && data && data.places.length === 0}
-		<p class="hint">No known places yet: a place needs two trip starts or ends.</p>
+	{:else if status === 'ok' && !cards.length}
+		<p class="hint">No places yet. They appear once the device has stayed somewhere.</p>
 	{/if}
-	{#if data}
+	{#if ground}
 		<div class="hdr">
 			{#each headerParts as part, i (i)}
 				{#if i > 0}<span>&nbsp;·&nbsp;</span>{/if}
-				{#if data.newCells.length && part.endsWith('new ground')}
+				{#if ground.newCells.length && part.endsWith('new ground')}
 					<button type="button" class="link" onclick={fitNew}>{part}</button>
 				{:else}{part}{/if}
 			{/each}
 		</div>
 		<div class="chart-key">
-			{#if data.newCells.length}<span><i style:background={NEW_FILL}></i>new ground</span>{/if}
+			{#if ground.newCells.length}<span><i style:background={NEW_FILL}></i>new ground</span>{/if}
 		</div>
 	{/if}
 	<div
@@ -400,13 +498,21 @@
 			ahead: 1
 		}}
 	></div>
-	{#if place && data}
+	{#if place}
 		<div class="detail">
 			<div class="kv two">
-				<span>{label(sel)}</span><b>{total} drives from here</b>
+				<span>{@render name(place.p)}</span><b>{place.from} drives from here</b>
 			</div>
-			<button type="button" class="txt name-it" onclick={() => void nameSpot(place.lat, place.lon)}>
-				{placeAt($places, place.lat, place.lon) ? 'Edit place' : 'Name this place'}
+			<button
+				type="button"
+				class="txt name-it"
+				onclick={() => {
+					// Held by position, so that the named place stays the selected one.
+					pick(place.p);
+					placeSheet.set(naming.sheetFor(place.p));
+				}}
+			>
+				{place.p.place ? 'Edit place' : 'Name this place'}
 			</button>
 			<svg
 				class="strip"
@@ -449,23 +555,18 @@
 						type="button"
 						class="row"
 						onclick={() => {
-							selKey = keyOf(data!.places[j]);
 							fit = true;
+							pick(cards[j].p);
 						}}
 					>
-						<span>to {label(j)}</span>
+						<span>to {@render name(cards[j].p)}</span>
 						<b>{n}</b>
 						<span class="dist">{d !== null && j !== sel ? `${d.toFixed(1)} km` : 'same place'}</span
 						>
 					</button>
 				{/each}
-				{#if place.to.length > TOP}
-					<div class="muted">
-						other places: {sum(place.to.slice(TOP).map(([, n]) => n))} drives
-					</div>
-				{/if}
-				{#if place.elsewhere > 0}
-					<div class="row static"><span>elsewhere</span><b>{place.elsewhere}</b></div>
+				{#if others > 0}
+					<div class="row static"><span>other places</span><b>{others}</b></div>
 				{/if}
 			</div>
 		</div>
@@ -502,6 +603,9 @@
 	}
 	.link:hover {
 		text-decoration: underline;
+	}
+	.guess {
+		font-style: italic;
 	}
 	.hdr {
 		color: var(--km-text-muted);

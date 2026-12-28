@@ -12,7 +12,7 @@ The Device tab of `/statistics` is a list of widgets the user can add, remove an
 
 One card (or the hero), one file in `src/lib/components/pulse/widgets/<Name>.svelte`. Nothing on the tab is fixed, the hero and chart included. A widget gets a single prop, `ctx` (`PulseWidgetCtx`, `pulse/types.ts`): the device, range, selected day, `isToday`, `nowMs`, the loaded `detail` and `routine`, the device's `byDay` rows, the live series, and callbacks (`selectDay`, `setHoverTrip`). Its own derivations (totals, records, bands, routine formatting) live in the file. The page keeps loading, day selection and layout.
 
-Widgets do not fetch. The exceptions are `Vehicle`, which wraps `VehiclePanel` and fetches `/api/vehicle`, and `places-map` (`/api/pulse/places`); a widget is mounted only while shown, so removing it removes the request.
+Widgets do not fetch. The exceptions are `Vehicle`, which wraps `VehiclePanel` and fetches `/api/vehicle`, and `places-map` (`/api/pulse/places`, `/api/places/stays`, `/api/places/dismissed`); a widget is mounted only while shown, so removing it removes the request.
 
 A widget that has nothing to show (no routine yet, no speed data) renders nothing, and its slot collapses.
 
@@ -86,7 +86,13 @@ Once live, the card follows the pointer by a transform and nothing reflows until
 
 ## Places map (prototype)
 
-`places-map` shows where a device's trips start and end: the known places as circles sized by their starts and ends, the range's new ground, and under both the Fog of war of `/map` (`fogLayer.ts`) over every track the device ever recorded, below the base map's place names. It is the card's picture of where the device has been. On by default, at full width. The busiest place is selected on load; selecting another shows the departures from it per local hour (the range over the 56 days before it) and its destinations, with the straight-line distance. It fetches `/api/pulse/places` itself (`needs` is empty) for the page's range and refetches when device, zone or range change. In the card the map yields to page scroll (no wheel zoom; on touch screens no one-finger drag or pinch); Full screen gives it every gesture.
+`places-map` shows where a device's drives start and end: the places as circles sized by the drives from and to them, the range's new ground, and under both the Fog of war of `/map` (`fogLayer.ts`) over every track the device ever recorded, below the base map's place names. It is the card's picture of where the device has been. On by default, at full width.
+
+- **Places are the places page's** ([Places](places.html), "The places page"), over a year of the device's stays: a circle for each that is named or in the 1 % list, never a dismissed one, and only with a drive from or to it in the range or the 56 days before it (the windows of `/api/pulse/routine`).
+- **A drive is a stay that was left** (`utils/pulsePlaces.ts`): it starts there at that local hour and goes to the place of the device's next stay. Halts under 5 minutes are not stays, so a drive cut at a traffic light counts once, to where it went. A next stay without an arrival (moved without a record) gives no destination.
+- **Names:** the user's, else the page's first suggestion in italics, else "No name yet". The tiles are asked only for the selected place and the destinations listed.
+
+The place with most drives from it is selected on load; selecting another shows the departures from it per local hour (the range over the 56 days before it) and its destinations, with the straight-line distance. Destinations past the first five, without a circle or unknown are together "other places". It fetches for itself (`needs` is empty): the new ground when device, zone or range change, the stays when the device changes. In the card the map yields to page scroll (no wheel zoom; on touch screens no one-finger drag or pinch); Full screen gives it every gesture.
 
 ## Needs and query cost
 

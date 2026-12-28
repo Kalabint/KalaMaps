@@ -1,6 +1,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, cleanup } from '@testing-library/svelte';
+import { render, cleanup, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { get } from 'svelte/store';
+import { placeSheet } from '$lib/stores/places';
 import { cellToLatLng, latLngToCell } from 'h3-js';
 import PlacesMap from '$lib/components/pulse/widgets/PlacesMap.svelte';
 import { trackPointsUrl } from '$lib/utils/trackPoints';
@@ -40,6 +42,10 @@ import { rangeLabel } from '$lib/components/pulse/helpers';
 import type { PulseWidgetCtx, PulseWidgetDef } from '$lib/components/pulse/types';
 
 vi.mock('$lib/utils/mapInit', () => ({ createKalaMap: vi.fn() }));
+vi.mock('$lib/utils/placeSuggest', () => ({
+	suggestNames: async () => [],
+	orderNames: (names: unknown[]) => names
+}));
 vi.mock('$lib/utils/trackPoints', () => ({
 	DENSITY_FACTOR: 0.1,
 	trackPointsUrl: vi.fn(() => 'http://h/{z}/{x}/{y}')
@@ -638,9 +644,16 @@ describe('places map camera', () => {
 	});
 
 	const cell = latLngToCell(47.3, 8.5, 9);
-	const place = { lon: 8.6, lat: 47.4, ends: 2, w: [], b: [], to: [], elsewhere: 0 };
+	// Two stays at one invented spot, today's drive between them.
+	const stays = () => {
+		const now = Date.now();
+		return [
+			[8.6, 47.4, now - 7_200_000, now - 3_600_000, 3600, null, now - 3_600_000],
+			[8.6, 47.4, now - 1_800_000, null, null, null, null]
+		];
+	};
 
-	async function mount(body: { places: unknown[]; newCells: string[] }) {
+	async function mount(body: { stays: unknown[]; newCells: string[] }) {
 		const gesture = { enable: vi.fn(), disable: vi.fn() };
 		const map = {
 			// The style "loads" on the next microtask.
@@ -672,9 +685,16 @@ describe('places map camera', () => {
 			fitBounds: vi.fn()
 		};
 		vi.mocked(createKalaMap).mockReturnValue(map as never);
-		const fetchMock = vi.fn(async (_url?: string) => ({
+		const fetchMock = vi.fn(async (url: string) => ({
 			ok: true,
-			json: async () => ({ newPrev: 0, totalEver: 1, ...body })
+			json: async () =>
+				url.startsWith('/api/pulse/')
+					? { newCells: body.newCells, newPrev: 0, totalEver: 1 }
+					: url.startsWith('/api/places/stays')
+						? { stays: body.stays }
+						: url === '/api/places'
+							? { places: [] }
+							: { dismissed: [] }
 		}));
 		vi.stubGlobal('fetch', fetchMock);
 		// The map is built once its element comes near the view.
@@ -699,7 +719,7 @@ describe('places map camera', () => {
 	}
 
 	it('fits the new ground while there is no known place', async () => {
-		const { map, view, ctx, fetchMock, settle } = await mount({ places: [], newCells: [cell] });
+		const { map, view, ctx, fetchMock, settle } = await mount({ stays: [], newCells: [cell] });
 		expect(map.fitBounds).toHaveBeenCalledOnce();
 		const [[[w, s], [e, n]]] = map.fitBounds.mock.calls[0];
 		const [lat, lon] = cellToLatLng(cell);
@@ -711,19 +731,20 @@ describe('places map camera', () => {
 		await view.rerender({ ctx: ctx() });
 		await settle();
 		// Beside the widget's own read stands the one of the user's named places.
-		const reads = fetchMock.mock.calls.filter((c: unknown[]) => String(c[0]).includes('/pulse/'));
-		expect(reads).toHaveLength(1);
+		const reads = fetchMock.mock.calls.filter(([u]) => u !== '/api/places');
+		// The new ground, the stays and the dismissed ones, each once.
+		expect(reads).toHaveLength(3);
 		expect(map.fitBounds).toHaveBeenCalledOnce();
 	});
 
 	it('goes to the place when there is one, not to the new ground', async () => {
-		const { map } = await mount({ places: [place], newCells: [cell] });
+		const { map } = await mount({ stays: stays(), newCells: [cell] });
 		expect(map.jumpTo).toHaveBeenCalledOnce();
 		expect(map.fitBounds).not.toHaveBeenCalled();
 	});
 
 	it('lays the fog of everywhere the device has been under the closing labels', async () => {
-		const { map } = await mount({ places: [place], newCells: [] });
+		const { map } = await mount({ stays: stays(), newCells: [] });
 		const [[, refs, from]] = vi.mocked(trackPointsUrl).mock.calls;
 		expect(refs).toEqual([{ serverId: 's', deviceId: 1 }]);
 		expect(from).toEqual(new Date(0));
@@ -731,8 +752,29 @@ describe('places map camera', () => {
 		expect(veil?.[1]).toBe('town');
 	});
 
+	it('shows the suggested word in italics, never a number, and fills the sheet with it', async () => {
+		const day = 86_400_000;
+		const night = new Date().setUTCHours(0, 0, 0, 0) - 4 * day;
+		const nights = [0, 1, 2].map((n) => {
+			const from = night + n * day - 4 * 3_600_000;
+			return [8.6, 47.4, from, from + 12 * 3_600_000, 43_200, null, from + 12 * 3_600_000];
+		});
+		const { view } = await mount({ stays: nights, newCells: [] });
+		expect(view.container.querySelector('.guess')?.textContent).toBe('Home');
+		for (const el of view.container.querySelectorAll('.kv, .row'))
+			expect(el.textContent).not.toMatch(/place \d/);
+		await fireEvent.click(view.getByRole('button', { name: 'Name this place' }));
+		expect(get(placeSheet)?.draft).toMatchObject({ name: 'Home', icon: 'home' });
+		placeSheet.set(null);
+	});
+
+	it('says that there are no places while the device has stayed nowhere', async () => {
+		const { view } = await mount({ stays: [], newCells: [] });
+		view.getByText('No places yet. They appear once the device has stayed somewhere.');
+	});
+
 	it('leaves the view with neither', async () => {
-		const { map } = await mount({ places: [], newCells: [] });
+		const { map } = await mount({ stays: [], newCells: [] });
 		expect(map.jumpTo).not.toHaveBeenCalled();
 		expect(map.fitBounds).not.toHaveBeenCalled();
 	});

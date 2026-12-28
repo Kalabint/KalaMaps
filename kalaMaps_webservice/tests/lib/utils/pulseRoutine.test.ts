@@ -7,7 +7,6 @@ import {
 	blockScores,
 	hourlyScores,
 	usualPlaces,
-	clusterPoints,
 	tripsVsUsual,
 	computeRoutine,
 	baselineThin,
@@ -204,17 +203,6 @@ describe('usualPlaces', () => {
 		expect(u.top[0]).toBeCloseTo(0.5);
 		expect(u.top[1]).toBeCloseTo(0.3);
 		expect(usualPlaces(new Map(), W)).toBeNull();
-	});
-});
-
-describe('clustering', () => {
-	// 0.001 deg lat = 111 m.
-	const at = (dLat: number): [number, number] => [8, 47 + dLat];
-	it('clusters greedily around the first point, in order', () => {
-		const ps = clusterPoints([at(0), at(0.002), at(0.0035), at(0.0036)]);
-		// 0.002 = 222 m joins; 0.0035 = 389 m from the centre founds a new place;
-		// 0.0036 joins that one.
-		expect(ps.map((p) => p.ends)).toEqual([2, 2]);
 	});
 });
 
