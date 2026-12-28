@@ -28,6 +28,7 @@ Truth: ignition on in the raw fixes (off stretches under 60 s joined), 90 days p
 | start off | 76 of 735 | 35 of 1051 | 24 of 612 | 6 of 752 |
 | end off | 117 of 735 | 27 of 1051 | 14 of 612 | 6 of 752 |
 
-- **The rest of the swallowed drives** are stops under 7 min of which `km_pruned` keeps no row with the ignition off. Keeping the rows where the ignition changes is the pruner's part, and would reach only what it prunes from then on.
+- **The pruner keeps the ignition changes** (first fix after a change that holds 60 s). Pruned again from the raw positions with that rule, 1,228 drives are listed for 1,205 true ones, none is swallowed, 10 are cut in two, the start is off in 16 of 1,203 and the end in 20. It reaches only what is pruned from then on; in what is stored, 153 stay swallowed.
 - **The new cuts** are mostly long waits with the engine running, which the kept rows cannot tell from a stop.
 - **Without ignition** (phones) nothing changes and nothing is measured: there is no truth for them.
+- **Cost.** Reading the ignition and looking back for the last switch make the statements slower. Server time, one busy device over 31 days, median, real / simulated: trips 602 to 788 / 469 to 615 ms, days 706 to 895 / 543 to 747 ms. A device without ignition pays about 100 ms of it on the trips. The days of all devices over 7 days: 764 to 914 / 378 to 499 ms (the all-devices list reads another statement).
