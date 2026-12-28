@@ -29,6 +29,7 @@ export interface PictureChoices {
 	times: boolean;
 	speed: boolean;
 	height: boolean;
+	other: boolean;
 }
 
 /** The map's pixels to one of its own units: labels and roads at twice their screen size. */

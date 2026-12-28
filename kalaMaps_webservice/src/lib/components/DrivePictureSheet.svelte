@@ -100,7 +100,7 @@
 
 	const gpxUrl = $derived(
 		gpx && drive
-			? `${tripHref('/api/drives/export', drive)}&times=${+choices.times}&speed=${+choices.speed}&height=${+choices.height}&name=${+choices.deviceName}`
+			? `${tripHref('/api/drives/export', drive)}&times=${+choices.times}&speed=${+choices.speed}&height=${+choices.height}&name=${+choices.deviceName}&other=${+choices.other}`
 			: null
 	);
 	/** The server's answer for `url`; no blob where it failed. */

@@ -7,10 +7,11 @@ import { kmQuery } from '$lib/server/storage/kalamapsDb';
 const MAX_SPAN_H = 72;
 
 /**
- * GET /api/drives/export?device=&from=&to=&times=&speed=&height=&name=
+ * GET /api/drives/export?device=&from=&to=&times=&speed=&height=&name=&other=
  *
  * This window of the device as a GPX file, every stored position of it. `times`,
- * `speed` and `height` are on unless 0; the device's name only with `name=1`.
+ * `speed` and `height` are on unless 0; the device's name only with `name=1`, the
+ * other stored values only with `other=1`.
  */
 export async function GET(event: RequestEvent) {
 	const { serverId, deviceId } = await requireDeviceParam(event);
@@ -26,7 +27,8 @@ export async function GET(event: RequestEvent) {
 	const parts = {
 		times: q.get('times') !== '0',
 		speed: q.get('speed') !== '0',
-		height: q.get('height') !== '0'
+		height: q.get('height') !== '0',
+		other: q.get('other') === '1'
 	};
 	let name: string | null = null;
 	if (q.get('name') === '1') {

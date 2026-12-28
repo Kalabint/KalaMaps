@@ -175,6 +175,8 @@ def test_a_drive_saved_as_gpx_comes_back():
         (t + 1289, 47.3712345, 8.5412345, 27.5, 271.5, -3.25, 3),
         (t + 2500, 47.37, 8.54, None, None, None, None),
         (t + 3000, 47.37, 8.54, 0, 0, 0, 3),
+        # with other values in the file, one of them stored as `speed`
+        (t + 4000, 47.37, 8.54, 5, 90, 412.5, 3),
     ]
     got = track.fixes(0, 9)
     assert len(got) == len(want) and not track.skipped

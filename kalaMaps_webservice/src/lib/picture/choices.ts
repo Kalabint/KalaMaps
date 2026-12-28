@@ -35,6 +35,7 @@ export const GPX_SWITCHES = [
 	['times', 'Times'],
 	['speed', 'Speed'],
 	['height', 'Height'],
+	['other', 'Other values'],
 	['deviceName', 'Device name']
 ] as const;
 
@@ -60,7 +61,8 @@ export function loadChoices(): PictureChoices {
 		kind: KINDS.some(([k]) => k === kept.kind) ? kept.kind! : kept.video ? 'video' : 'picture',
 		times: kept.times !== false,
 		speed: kept.speed !== false,
-		height: kept.height !== false
+		height: kept.height !== false,
+		other: kept.other === true
 	};
 }
 

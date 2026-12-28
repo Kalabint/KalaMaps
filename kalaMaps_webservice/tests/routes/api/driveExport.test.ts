@@ -33,17 +33,17 @@ describe('GET /api/drives/export', () => {
 			new Date('2026-11-14T07:00:00Z'),
 			new Date('2026-11-14T08:00:00Z'),
 			null,
-			{ times: true, speed: true, height: true },
+			{ times: true, speed: true, height: true, other: false },
 			expect.any(Function)
 		);
 		expect(kmQuery).not.toHaveBeenCalled();
 	});
 
 	it('takes the switches, and looks the name up for name=1', async () => {
-		await (await get(`${WINDOW}&times=0&speed=0&height=0&name=1`)).text();
+		await (await get(`${WINDOW}&times=0&speed=0&height=0&name=1&other=1`)).text();
 		const [, , , , name, parts] = streamDriveGpx.mock.calls[0];
 		expect(name).toBe('Cart');
-		expect(parts).toEqual({ times: false, speed: false, height: false });
+		expect(parts).toEqual({ times: false, speed: false, height: false, other: true });
 		expect(kmQuery.mock.calls[0][1]).toEqual(['a1b2', 30]);
 	});
 
