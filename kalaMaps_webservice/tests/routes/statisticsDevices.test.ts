@@ -7,7 +7,7 @@ import Pulse from '../../src/routes/(protected)/statistics/+page.svelte';
 
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
-	return { page: readable({ url: new URL('http://km.test/statistics') }) };
+	return { page: readable({ url: new URL('http://km.test/statistics'), data: {} }) };
 });
 vi.mock('$app/navigation', () => ({
 	replaceState: vi.fn(),

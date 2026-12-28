@@ -6,6 +6,23 @@ export interface MenuDevice {
 	serverName?: string;
 }
 
+/** A device of the statistics picker. */
+export interface PickerDevice extends MenuDevice {
+	key: string;
+	lastFixMs: number | null;
+}
+
+/** Where Review and Drives open: the linked device, else the main one, else the newest. */
+export function startDevice(
+	devices: readonly PickerDevice[],
+	linked: string | null | undefined,
+	main: string | null | undefined
+): string | null {
+	const named = [linked, main].find((key) => !!key && devices.some((d) => d.key === key));
+	const newest = [...devices].sort((a, b) => (b.lastFixMs ?? 0) - (a.lastFixMs ?? 0))[0];
+	return named ?? newest?.key ?? null;
+}
+
 const byName = (a: MenuDevice, b: MenuDevice) => a.name.localeCompare(b.name);
 
 export function deviceGroups<T extends MenuDevice>(
