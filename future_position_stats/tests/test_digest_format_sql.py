@@ -1,8 +1,12 @@
-"""DB-backed tests for the packed storage of t-digests (postgis/build/tdigest-packed.patch).
+"""DB-backed tests for the patch of the tdigest extension (postgis/build/tdigest-packed.patch):
+the packed storage, and the finer merge.
 
 km_h3_agg holds plain digests (written before the extension's 2.0.0-dev-packed) next to packed
 ones, and no answer may depend on which of the two a row carries. The plain ones are made here
 with the original library, which the image keeps beside the packed one.
+
+A merge of digests must give the exact percentiles to within a km/h or so, also where a cell
+holds a slow and a fast road, and the same ones in whatever order the rows are read.
 
 Everything runs in a rolled-back transaction, on values and temporary objects only.
 
@@ -11,7 +15,10 @@ Skips (not fails) when postgis isn't reachable or its tdigest does not pack.
 """
 
 import os
+import random
 import struct
+from bisect import bisect_left
+from itertools import accumulate
 
 import psycopg2
 import pytest
@@ -69,6 +76,7 @@ def digest(*centroids, compression=100, flags=1):
     return f"flags {flags} count {total} compression {compression} centroids {len(centroids)}{body}"
 
 
+MERGED = 500  # the compression of a merge of coarser digests (MERGE_COMPRESSION in the patch)
 ONE_PASS = digest(*[("50.25", 1)] * 8)
 DIGESTS = {
     "one pass": ONE_PASS,
@@ -150,12 +158,106 @@ def test_a_plain_row_is_packed_when_more_is_counted_into_it(cur):
            RETURNING d::text""",
         (digest(("60", 1)),),
     )
-    assert cur.fetchone()[0] == digest(*[("50.25", 1)] * 8, ("60", 1))
+    assert cur.fetchone()[0] == digest(*[("50.25", 1)] * 8, ("60", 1), compression=MERGED)
     cur.execute("SELECT pg_column_size(d) FROM agg")
-    assert cur.fetchone()[0] == 12 + 9
+    assert cur.fetchone()[0] == 13 + 9  # the larger compression takes a second byte
+
+
+def two_roads(cur, rows):
+    """A table of digests, one to four passes each, of a slow and a fast road that share a cell,
+    half of the time on each: 20 to 30 km/h and 85 to 105 km/h. Returns the exact percentiles."""
+    rnd = random.Random(7)
+    passes, share = [], [0, 0]
+    for i in range(rows):
+        for _ in range(rnd.randint(1, 4)):
+            fast = share[1] <= share[0]  # keeps the two within one pass of each other
+            v, w = rnd.uniform(85, 105) if fast else rnd.uniform(20, 30), rnd.randint(1, 12)
+            share[fast] += w
+            passes.append((i, v, w))
+    cur.execute("CREATE TABLE test_two_roads (i int, d tdigest) WITH (parallel_workers = 2)")
+    cur.execute(
+        """INSERT INTO test_two_roads SELECT i, tdigest(v, w, 100)
+             FROM unnest(%s::int[], %s::float8[], %s::bigint[]) x(i, v, w) GROUP BY i""",
+        [list(c) for c in zip(*passes)],
+    )
+    passes.sort(key=lambda p: p[1])
+    below = list(accumulate(w for _, _, w in passes))
+    return [passes[bisect_left(below, q * below[-1])][1] for q in QUANTILES]
+
+
+QUANTILES = (0.1, 0.46, 0.54, 0.9)
+MERGE = f"""SELECT d::text, tdigest_percentile(d, ARRAY{list(QUANTILES)}::float8[])
+              FROM (SELECT tdigest(d %s) d FROM test_two_roads) x"""
+
+
+def test_a_merge_is_exact_and_the_same_in_every_order(cur):
+    exact = two_roads(cur, 600)
+    merges = []
+    for seed in range(10):
+        cur.execute(MERGE % f"ORDER BY md5((i + {seed})::text)")
+        merges.append(cur.fetchone())
+    assert len({text for text, _ in merges}) == 1
+    # 46 % and 54 % lie at the edges of the gap: a coarse digest answers from inside it
+    assert merges[0][1] == pytest.approx(exact, abs=0.5)
+
+
+def test_parallel_workers_merge_to_the_same_digest(cur):
+    two_roads(cur, 600)
+    cur.execute("SET LOCAL max_parallel_workers_per_gather = 0")
+    cur.execute(MERGE % "")
+    alone = cur.fetchone()
+    for name in ("parallel_setup_cost", "parallel_tuple_cost", "min_parallel_table_scan_size"):
+        cur.execute(f"SET LOCAL {name} = 0")
+    cur.execute("SET LOCAL max_parallel_workers_per_gather = 2")
+    cur.execute("EXPLAIN " + MERGE % "")
+    assert "Partial Aggregate" in str(cur.fetchall())
+    cur.execute(MERGE % "")
+    assert cur.fetchone() == alone
+
+
+def test_a_merge_too_large_for_the_buffer_does_not_depend_on_the_format(cur):
+    """More than 20 000 entries, so the merge is compacted on the way."""
+    exact = two_roads(cur, 3000)
+    cur.execute("SELECT sum(tdigest_count(d)) FROM test_two_roads")
+    assert cur.fetchone()[0] > 40_000
+    results = []
+    for value in ("d", "pg_temp.plain(d::text::cstring)"):
+        cur.execute(MERGE.replace("tdigest(d %s)", f"tdigest({value} ORDER BY i)"))
+        results.append(cur.fetchone())
+    assert results[0] == results[1]
+    assert results[0][1] == pytest.approx(exact, abs=0.5)
+
+
+@pytest.mark.parametrize("compression, merged", [(100, MERGED), (1000, 1000), (5000, 5000)])
+def test_the_finest_compression_wins_whichever_comes_first(cur, compression, merged):
+    a, b = digest(("50", 3), ("60", 2)), digest(("70", 4), ("80", 1), compression=compression)
+    got = []
+    for order in ("", "DESC"):
+        cur.execute(
+            f"""SELECT tdigest(x ORDER BY i {order})::text
+                  FROM (VALUES (1, %s::tdigest), (2, %s::tdigest)) v(i, x)""",
+            (a, b),
+        )
+        got.append(cur.fetchone()[0])
+    assert got[0] == got[1]
+    assert f"count 10 compression {merged} " in got[0]
 
 
 MEAN = struct.pack("=d", 50.0).hex()
+
+
+def test_a_digest_in_order_is_read_without_merging_it_again(cur):
+    """A hundred entries of the same weight with a gap in the middle. Compacting them at 100
+    makes one entry of those around the gap; as they stand, 48 % is the 48th of them."""
+    means = [*range(1, 51), *range(101, 151)]
+    entries = [(str(m), 10) for m in means]
+    read = "SELECT tdigest_percentile(%s::tdigest, ARRAY[0, 0.48, 1])"
+    cur.execute(read, (digest(*entries),))
+    assert cur.fetchone()[0] == pytest.approx([1, 48.5, 150], abs=0.1)
+    # out of order they are compacted first, which puts them in order
+    cur.execute(read, (digest(*entries[::-1]),))
+    low, _, high = cur.fetchone()[0]
+    assert (low, high) == (1, 150)
 
 
 @pytest.mark.parametrize(
@@ -166,6 +268,7 @@ MEAN = struct.pack("=d", 50.0).hex()
         "0264" + "02" + MEAN[:-2],  # a mean cut short
         "0264" + "00" + MEAN,  # a group of nothing
         "0264" + "05" + MEAN + "01",  # two counts announced, one there
+        "0264" + "03" + MEAN + "00",  # a count of nothing
         "0264" + "ffffff7f" + MEAN,  # more entries than a digest can hold
         "0264" + "ffffffffffffffffffffff",  # a number without an end
     ],
@@ -174,8 +277,11 @@ def test_a_damaged_value_is_an_error_and_not_a_guess(cur, value):
     cur.execute("CREATE CAST (bytea AS tdigest) WITHOUT FUNCTION")
     cur.execute("SELECT decode(%s, 'hex')::tdigest::text", ("026402" + MEAN,))
     assert cur.fetchone()[0] == digest(("50", 1))  # the undamaged one reads
-    with pytest.raises(psycopg2.errors.DataCorrupted, match="invalid packed t-digest"):
-        cur.execute("SELECT tdigest_percentile(decode(%s, 'hex')::tdigest, 0.5)", (value,))
+    for read in ("tdigest_percentile({}, 0.5)", "tdigest({})"):
+        cur.execute("SAVEPOINT damaged")
+        with pytest.raises(psycopg2.errors.DataCorrupted, match="invalid packed t-digest"):
+            cur.execute(f"SELECT {read.format("decode(%s, 'hex')::tdigest")}", (value,))
+        cur.execute("ROLLBACK TO damaged")
 
 
 def test_no_function_is_left_with_the_library_that_cannot_read_packed_values(cur):
