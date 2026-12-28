@@ -550,63 +550,93 @@
 								class:asked={deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === asked}
 								class:km-open={isRow(card, d)}
 							>
-								<td
-									><span class="dev-name">{d.name}</span><span class="dev-id">#{d.id}</span
-									>{#if d.uniqueId}<span
-											class="dev-uid"
-											title={d.source === 'traccar'
-												? 'Identifier in Traccar'
-												: d.source === 'osmand'
-													? 'Identifier the phone sends'
-													: 'Identifier'}>{d.uniqueId}</span
-										>{/if}<span class="dev-fix"
-										>{d.lastFixtime
-											? `${d.source === 'traccar' ? 'seen' : 'last fix'} ${ago(d.lastFixtime)}`
-											: 'no fix yet'}</span
-									>{#if d.source === 'traccar'}<a
-											class="dev-load"
-											href={`/settings/services/loader?fetch=${d.id}#fetch`}
-											title="Load positions from Traccar again: a period, or the whole history to find positions added to Traccar later"
-											aria-label={`Load a period again for ${d.name}`}
-											><span class="material-icons">history</span></a
-										>{:else if d.source === 'osmand' && data.isAdmin}{#if d.uniqueId}<button
-												type="button"
-												class="dev-load dev-edit"
-												disabled={saving}
-												title="Set up this phone: QR code and addresses"
-												aria-label={`Set up ${d.name}`}
-												on:click={() => openCard('setup', d)}
-												><span class="material-icons">qr_code_2</span></button
-											>{/if}<button
-											type="button"
-											class="dev-load dev-edit"
-											disabled={saving}
-											aria-expanded={card?.kind === 'edit' && isRow(card, d)}
-											title="Edit name and identifier"
-											aria-label={`Edit ${d.name}`}
-											on:click={() => openCard('edit', d)}
-											><span class="material-icons">edit</span></button
-										>{/if}{#if data.isAdmin}<button
-											type="button"
-											class="dev-load dev-edit"
-											title="Import tracks into this device"
-											aria-label={`Import tracks into ${d.name}`}
-											on:click={() => importInto(d)}
-											><span class="material-icons">upload_file</span></button
-										>{/if}{#if data.isAdmin && d.dismissable}<button
-											type="button"
-											class="dev-dismiss"
-											disabled={busy}
-											title="Remove this pending phone; it never stored a fix"
-											on:click={() => dismiss(d)}>Dismiss</button
-										>{/if}{#if data.isAdmin}<button
-											type="button"
-											class="dev-delete"
-											disabled={busy}
-											title="Delete this device and all its positions"
-											on:click={() => removeDevice(d)}>Delete</button
-										>{/if}</td
-								>
+								<td>
+									<div class="dev-cell">
+										<div class="dev-who">
+											<span class="dev-name">{d.name}</span>
+											<span class="dev-meta">
+												<span>#{d.id}</span>
+												{#if d.uniqueId}<span
+														class="dev-uid"
+														title={d.source === 'traccar'
+															? 'Identifier in Traccar'
+															: d.source === 'osmand'
+																? 'Identifier the phone sends'
+																: 'Identifier'}>{d.uniqueId}</span
+													>{/if}
+												<span class="dev-fix"
+													>{d.lastFixtime
+														? `${d.source === 'traccar' ? 'seen' : 'last fix'} ${ago(d.lastFixtime)}`
+														: 'no fix yet'}</span
+												>
+											</span>
+										</div>
+										<div class="dev-acts" role="group" aria-label={`Actions for ${d.name}`}>
+											{#if d.source === 'traccar'}
+												<a
+													class="act"
+													href={`/settings/services/loader?fetch=${d.id}#fetch`}
+													title="Load positions from Traccar again: a period, or the whole history to find positions added to Traccar later"
+													aria-label={`Load a period again for ${d.name}`}
+													><span class="material-icons">history</span></a
+												>
+											{:else if d.source === 'osmand' && data.isAdmin}
+												{#if d.uniqueId}
+													<button
+														type="button"
+														class="act"
+														disabled={saving}
+														aria-expanded={card?.kind === 'setup' && isRow(card, d)}
+														title="Set up this phone: QR code and addresses"
+														aria-label={`Set up ${d.name}`}
+														on:click={() => openCard('setup', d)}
+														><span class="material-icons">qr_code_2</span></button
+													>
+												{/if}
+												<button
+													type="button"
+													class="act dev-edit"
+													disabled={saving}
+													aria-expanded={card?.kind === 'edit' && isRow(card, d)}
+													title="Edit name and identifier"
+													aria-label={`Edit ${d.name}`}
+													on:click={() => openCard('edit', d)}
+													><span class="material-icons">edit</span></button
+												>
+											{/if}
+											{#if data.isAdmin}
+												<button
+													type="button"
+													class="act"
+													title="Import tracks into this device"
+													aria-label={`Import tracks into ${d.name}`}
+													on:click={() => importInto(d)}
+													><span class="material-icons">upload_file</span></button
+												>
+												{#if d.dismissable}
+													<button
+														type="button"
+														class="act dev-dismiss"
+														disabled={busy}
+														title="Dismiss: remove this pending phone; it never stored a fix"
+														aria-label={`Dismiss ${d.name}`}
+														on:click={() => dismiss(d)}
+														><span class="material-icons">phonelink_erase</span></button
+													>
+												{/if}
+												<button
+													type="button"
+													class="act dev-delete"
+													disabled={busy}
+													title="Delete this device and all its positions"
+													aria-label={`Delete ${d.name}`}
+													on:click={() => removeDevice(d)}
+													><span class="material-icons">delete</span></button
+												>
+											{/if}
+										</div>
+									</div>
+								</td>
 								<td class="cov-cell" data-l="History">
 									<div class="seg" role="group" aria-label="History">
 										<button
@@ -854,22 +884,34 @@
 		background: var(--km-surface-raised);
 		box-shadow: inset 3px 0 0 var(--km-accent);
 	}
-	/* The identifier the search also reads, so a row found by it shows why. */
-	.dev-uid {
-		margin-left: 0.6rem;
-		font-family: var(--km-mono, ui-monospace, monospace);
-		font-size: 11px;
-		color: var(--km-text-muted);
-		white-space: normal;
+	/* Name over number, identifier and last fix; the actions beside them (under them on
+	   the phone), one group that never breaks. */
+	.dev-cell {
+		display: flex;
+		align-items: center;
+		gap: 0.25rem 0.75rem;
 	}
-	.dtable tbody td:first-child {
+	.dev-who {
+		flex: 1;
+		min-width: 8rem;
 		overflow-wrap: anywhere;
 	}
-	.dev-fix {
-		margin-left: 0.6rem;
+	.dev-meta {
+		display: flex;
+		flex-wrap: wrap;
+		column-gap: 0.75rem;
 		font-size: 11px;
-		white-space: nowrap;
 		color: var(--km-text-muted);
+	}
+	/* The identifier the search also reads, so a row found by it shows why. */
+	.dev-uid {
+		font-family: var(--km-mono, ui-monospace, monospace);
+	}
+	.dev-fix {
+		white-space: nowrap;
+	}
+	.dev-acts {
+		display: flex;
 	}
 	/* Stored positions, under the progress bar. The negative margins give back the line's
 	   height, so bar and line sit centred in a row as tall as one without it. */
@@ -885,50 +927,41 @@
 		color: var(--km-text-muted);
 		font-variant-numeric: tabular-nums;
 	}
-	/* To the loader's "Fetch positions", with this device chosen. */
-	.dev-load {
-		margin-left: 0.4rem;
-		vertical-align: -3px;
-		color: var(--km-text-muted);
-		text-decoration: none;
-	}
-	/* The pencil is a button with the look of the link beside it. */
-	button.dev-edit {
-		width: auto;
+	.act {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 30px;
 		min-height: 0;
+		height: 30px;
+		margin: 0;
 		padding: 0;
 		border: 0;
-		background: transparent;
-		cursor: pointer;
-	}
-	.dev-load .material-icons {
-		font-size: 16px;
-	}
-	.dev-dismiss {
-		width: auto;
-		margin: 0 0 0 0.6rem;
-		padding: 0.1rem 0.5rem;
-		font-size: 11px;
-	}
-	/* The row's Delete: like Dismiss in size, red because it is final. */
-	.dev-delete {
-		width: auto;
-		margin: 0 0 0 0.4rem;
-		padding: 0.1rem 0.5rem;
-		font-size: 11px;
-		background: transparent;
-		border: 1px solid var(--km-danger-line);
 		border-radius: 4px;
-		color: var(--km-danger-soft);
+		background: transparent;
+		color: var(--km-text-muted);
+		text-decoration: none;
 		cursor: pointer;
+	}
+	.act .material-icons {
+		font-size: 18px;
+	}
+	.act:hover:not(:disabled),
+	.act[aria-expanded='true'] {
+		background: var(--km-tint-05);
+		color: var(--km-text-strong);
+	}
+	.act:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+	/* Delete is red because it is final. */
+	.dev-delete {
+		color: var(--km-danger-soft);
 	}
 	.dev-delete:hover:not(:disabled) {
 		background: var(--km-danger-wash);
 		color: var(--km-danger);
-	}
-	.dev-delete:disabled {
-		opacity: 0.5;
-		cursor: default;
 	}
 	/* The close button of the inline note after a delete. */
 	.note-close {
@@ -1007,9 +1040,6 @@
 		flex-basis: 100%;
 		font-size: 11.5px;
 		color: var(--km-danger);
-	}
-	.dev-load:hover {
-		color: var(--km-text-strong);
 	}
 	.dev-search input::placeholder {
 		color: var(--km-text-muted);
@@ -1100,6 +1130,18 @@
 
 	@media (max-width: 1023px) {
 		/* tap targets ≥ ~34px */
+		.act {
+			width: 40px;
+			height: 40px;
+		}
+		.dev-cell {
+			flex-direction: column;
+			align-items: stretch;
+		}
+		/* the first icon stands under the name */
+		.dev-acts {
+			margin-left: -11px;
+		}
 		.seg-btn {
 			padding: 0.55rem 0.7rem;
 		}
@@ -1147,6 +1189,10 @@
 		}
 		.dtable tbody tr:last-child {
 			border-bottom: none;
+		}
+		/* a server's heading is one line, not a device's three */
+		.dtable tbody tr.server-row {
+			display: block;
 		}
 		.dtable tbody td {
 			display: block;

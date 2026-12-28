@@ -75,6 +75,15 @@ describe('Devices page: phone rows', () => {
 });
 
 describe('Devices page: Setup and last fix', () => {
+	it('the actions are one group, each with a name for screen readers and a tooltip', () => {
+		const r = render(DevicesPage, { data: page(true, [dev({ dismissable: true })]) });
+		const acts = [...r.getByRole('group', { name: 'Actions for Kala phone' }).children];
+		expect(acts.map((b) => b.getAttribute('aria-label'))).toEqual(
+			['Set up', 'Edit', 'Import tracks into', 'Dismiss', 'Delete'].map((w) => `${w} Kala phone`)
+		);
+		for (const b of acts) expect(b.getAttribute('title')).toBeTruthy();
+	});
+
 	const setup = (c: HTMLElement) => c.querySelector('[aria-label="Set up Kala phone"]');
 
 	it('Setup opens the QR card under the row, a second click closes it', async () => {
