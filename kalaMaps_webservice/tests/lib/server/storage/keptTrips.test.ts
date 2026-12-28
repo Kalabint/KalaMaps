@@ -28,11 +28,17 @@ const DRIVES = [
 	drive('2026-03-02T07:00:00Z', '2026-03-02T07:30:00Z'),
 	drive('2026-03-03T07:00:00Z', '2026-03-03T07:30:00Z')
 ];
-/** The first run of each later day, with the row before it. */
-const CUTS = [
-	['2026-03-02T07:00:00Z', '2026-03-02T00:30:00Z'],
-	['2026-03-03T07:00:00Z', '2026-03-02T07:30:00Z']
-].map(([cut, prev]) => ({ at: text(cut), ms: at(cut), prev: text(prev), prev_ms: at(prev) }));
+/** The window's start and the first run of each later day, with the row before it. */
+const PARTS = [
+	{ at: '2026-03-01 00:00:00', ms: at('2026-03-01T00:00:00Z'), prev: null, prev_ms: null },
+	...[
+		['2026-03-02T07:00:00Z', '2026-03-02T00:30:00Z'],
+		['2026-03-03T07:00:00Z', '2026-03-02T07:30:00Z']
+	].map(([cut, prev]) => ({ at: text(cut), ms: at(cut), prev: text(prev), prev_ms: at(prev) }))
+];
+const CUTS = PARTS.slice(1);
+/** How many rows each part holds, as the database would count them. */
+let counts: number[];
 const FROM = new Date('2026-03-01T00:00:00Z');
 const TO = new Date('2026-03-04T00:00:00Z');
 const ms = (s: string) => at(s.includes('T') ? s : `${s.replace(' ', 'T')}Z`);
@@ -49,8 +55,10 @@ beforeEach(() => {
 	vi.useFakeTimers({ toFake: ['Date'] });
 	vi.setSystemTime(new Date('2026-04-01T00:00:00Z'));
 	plain.mockReset().mockResolvedValue({ rows: [] });
+	counts = [10, 10, 0];
 	long.mockReset().mockImplementation(async (sql: string, p: unknown[]) => {
-		if (sql !== PULSE_TRIPS_SQL) return { rows: CUTS };
+		if (sql !== PULSE_TRIPS_SQL)
+			return { rows: PARTS.map((part, i) => ({ ...part, n: String(counts[i]), h: '1' })) };
 		return {
 			rows: DRIVES.filter(
 				(t) => t.started_at >= ms(p[3] as string) && t.started_at < ms(p[4] as string)
@@ -77,6 +85,14 @@ describe('queryTripRows', () => {
 		const rows = await queryTripRows('s', 1, FROM, TO);
 		expect(rows.map((t) => t.started_at)).toEqual(all);
 		expect(rows[1].ended_at).toBe(at('2026-03-02T00:30:00Z'));
+	});
+
+	it('reads a part again at once when its rows are others', async () => {
+		await starts();
+		counts[1]++;
+		long.mockClear();
+		expect(await starts()).toEqual(all);
+		expect(reads()).toEqual([[CUTS[0].prev, TO.toISOString()]]);
 	});
 
 	it('drops the parts a job rewrote and keeps the others', async () => {

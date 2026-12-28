@@ -17,10 +17,14 @@ One statement cuts for Drives, Pulse, Review and the routine tiles (`TRIP_CTE`, 
 
 One keeper in memory (`cache/closedHistory.ts`) holds what is drawn from closed history: Review's closed months, answers and tracks, and the drives of finished days for the drive list, the routine tiles and the places map (`storage/keptTrips.ts`). Pulse's own list cuts its drives on every request.
 
-- **Closed, touched, an hour:** a value is kept once its range is 30 min old, dropped when a reprune, rebuild or backfill job touches it, and after an hour (an import reports no job).
+- **Closed, touched, an hour:** a value is kept once its range is 30 min old, dropped when a reprune, rebuild or backfill job touches it, and after an hour.
+- **The drives carry a stamp of their rows,** checked on every use: per part the row before it, the number of rows and the sum of their times' hashes, so an import, a deletion or a late backlog shows at the next load. It comes with the cuts, in one statement, from `km_pruned_fix_idx`. A rewrite that keeps every time is left to the jobs and the hour.
+- **Its price,** on real data over 63 days: median 44 ms, worst device 259 ms (without the stamp 18 and 35 ms for the cuts alone).
+- **Not from `km_device_hour_cells`:** it trails `km_pruned`, covers opted-in devices only, and a fix more in an hour and cell already logged leaves it as it was.
+- **Review has no stamp:** a file import reports itself (its `pruner.reprune` job), but a deletion or a tracker's late backlog in a closed month can show an hour late there. Counting a month takes 22 ms in the median and 94 ms at worst, a year 46 and 242 ms.
 - **Per server and device, never per user.** Rights are checked before; names of places are applied after. Drives are kept without their day, so two time zones share them.
 - **Cut at silences:** a window is cut at the first run of each UTC day that follows 15 min of silence, so no drive crosses a cut, and a part read from the one row before it (the ignition as it was left) gives what the whole window gives. A block of fixed hours cannot: runs of 13 h without such a silence occur. A day without a cut joins its neighbour.
-- **Only what ends at a cut is kept:** rows that arrive late lie after it. The rest is read on every request.
+- **Only what ends at a cut is kept.** The part after the last cut is read on every request.
 - **A day, not a month:** what is not held is read in one statement whatever its length, so a shorter block costs no statements, and the open part stays small (the last day 16 to 38 ms, the last 7 days up to 223 ms on real data).
 - **Bound:** 64 MB by estimate (a drive 300 bytes, measured 251; an entry 600), the longest unused first out. Ten devices over a year at 6 drives a day are about 9 MB.
 

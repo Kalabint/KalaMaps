@@ -6,7 +6,7 @@
  */
 import { FINAL_AFTER_MS, historyChecked, onHistoryChange, touches } from './historyChanges';
 
-/** A value is read again after this, for what no job reports (an import). */
+/** A value is read again after this, for what no job reports (a deletion, a late backlog). */
 const KEEP_MS = 60 * 60_000;
 /** Estimated memory of all kept values; the longest unused go first. */
 export const KEEP_BYTES = 64 * 1024 * 1024;
@@ -20,6 +20,7 @@ interface Kept {
 	from: number;
 	to: number;
 	bytes: number;
+	stamp?: string;
 }
 const kept = new Map<string, Kept>();
 let total = 0;
@@ -43,15 +44,20 @@ onHistoryChange((changes) => {
 		if (changes.some((c) => touches(c, [e.device], e.from, e.to, e.at))) drop(k);
 });
 
-/** Is `key` held and young enough? Ask after historyChecked(). */
-export function isKept(key: string): boolean {
+/** Is `key` held, young enough and of this stamp? Ask after historyChecked(). */
+export function isKept(key: string, stamp?: string): boolean {
 	const hit = kept.get(key);
-	return !!hit && Date.now() - hit.at < KEEP_MS;
+	return !!hit && hit.stamp === stamp && Date.now() - hit.at < KEEP_MS;
 }
 
 export interface KeepOptions<T> {
 	/** The value's estimated memory. */
 	bytes: (value: T) => number;
+	/**
+	 * What the rows under the value look like, taken before it is made. Another
+	 * stamp at a later use and the value is made again.
+	 */
+	stamp?: string;
 	/**
 	 * The history a value turned out to rest on beyond [from, to]; null: on
 	 * history still open, so it is not kept.
@@ -69,7 +75,7 @@ export async function keep<T>(
 	from: number,
 	to: number,
 	make: () => Promise<T>,
-	{ bytes, drawnFrom }: KeepOptions<T>
+	{ bytes, stamp, drawnFrom }: KeepOptions<T>
 ): Promise<T> {
 	if (to + FINAL_AFTER_MS > Date.now()) {
 		let value = reading.get(key) as Promise<T> | undefined;
@@ -81,13 +87,13 @@ export async function keep<T>(
 	}
 	await historyChecked();
 	const hit = kept.get(key);
-	if (hit && isKept(key)) {
+	if (hit && isKept(key, stamp)) {
 		kept.delete(key);
 		kept.set(key, hit);
 		return hit.value as Promise<T>;
 	}
 	const value = make();
-	const entry = { value, at: Date.now(), device, from, to, bytes: ENTRY_BYTES };
+	const entry = { value, at: Date.now(), device, from, to, bytes: ENTRY_BYTES, stamp };
 	drop(key);
 	kept.set(key, entry);
 	total += entry.bytes;

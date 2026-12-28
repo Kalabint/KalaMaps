@@ -6,7 +6,8 @@
  * one of each UTC day. No drive crosses such a cut, so each comes whole and once,
  * and a part is read from the one row before it, which is all the trip rule needs
  * of the past (the ignition as it was left). Only parts that end at a cut are
- * kept: whatever arrives late lies after it. The rest is read every time.
+ * kept, the rest is read every time. Each use of a kept part checks the stamp of
+ * its rows, so an import, a deletion or a late backlog shows at the next call.
  */
 import { FINAL_AFTER_MS, historyChecked } from '../cache/historyChanges';
 import { isKept, keep } from '../cache/closedHistory';
@@ -37,54 +38,85 @@ interface Edge {
 	ms: number;
 	prev: string | null;
 	prevMs: number | null;
+	/** Of the part that starts here: its row before, its row count and their times. */
+	stamp?: string;
 }
 
-/** For each day start in $3, the first run that starts within that day. */
-const CUTS_SQL = `
-	SELECT c.fixtime::text AS at, (extract(epoch FROM c.fixtime) * 1000)::float8 AS ms,
-	       p.fixtime::text AS prev, (extract(epoch FROM p.fixtime) * 1000)::float8 AS prev_ms
-	FROM unnest($3::timestamptz[]) AS b(d)
-	CROSS JOIN LATERAL (
-		SELECT fixtime FROM (
-			SELECT fixtime, fixtime - lag(fixtime) OVER (ORDER BY fixtime) AS gap
-			FROM km_pruned
-			WHERE server_id = $1 AND deviceid = $2
-			  AND fixtime >= (b.d AT TIME ZONE 'UTC') - make_interval(secs => $4)
-			  AND fixtime < (b.d AT TIME ZONE 'UTC') + interval '1 day'
+/**
+ * The window start $5 and, for each day start in $3, the first run that starts
+ * within that day and before $6. With each, the row before it and the stamp of
+ * the rows up to the next one: how many, and the sum of their times' hashes, so
+ * that one row in place of another shows. From the (server_id, deviceid,
+ * fixtime) index alone.
+ */
+const PARTS_SQL = `
+	WITH cut AS (
+		SELECT c.fixtime AS at, p.fixtime AS prev
+		FROM unnest($3::timestamptz[]) AS b(d)
+		CROSS JOIN LATERAL (
+			SELECT fixtime FROM (
+				SELECT fixtime, fixtime - lag(fixtime) OVER (ORDER BY fixtime) AS gap
+				FROM km_pruned
+				WHERE server_id = $1 AND deviceid = $2
+				  AND fixtime >= (b.d AT TIME ZONE 'UTC') - make_interval(secs => $4)
+				  AND fixtime < (b.d AT TIME ZONE 'UTC') + interval '1 day'
+				  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+			) r
+			WHERE fixtime >= b.d AT TIME ZONE 'UTC'
+			  AND (gap IS NULL OR gap > make_interval(secs => $4))
+			ORDER BY fixtime
+			LIMIT 1
+		) c
+		LEFT JOIN LATERAL (
+			SELECT fixtime FROM km_pruned
+			WHERE server_id = $1 AND deviceid = $2 AND fixtime < c.fixtime
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
-		) r
-		WHERE fixtime >= b.d AT TIME ZONE 'UTC'
-		  AND (gap IS NULL OR gap > make_interval(secs => $4))
-		ORDER BY fixtime
-		LIMIT 1
-	) c
-	LEFT JOIN LATERAL (
-		SELECT fixtime FROM km_pruned
-		WHERE server_id = $1 AND deviceid = $2 AND fixtime < c.fixtime
-		  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
-		ORDER BY fixtime DESC
-		LIMIT 1
-	) p ON true
-	ORDER BY c.fixtime`;
+			ORDER BY fixtime DESC
+			LIMIT 1
+		) p ON true
+	), edge AS (
+		SELECT $5::timestamptz AT TIME ZONE 'UTC' AS at, NULL::timestamp AS prev
+		UNION ALL
+		SELECT at, prev FROM cut WHERE at < $6::timestamptz AT TIME ZONE 'UTC'
+	), part AS (
+		SELECT at, prev, lead(at) OVER (ORDER BY at) AS next FROM edge
+	)
+	SELECT part.at::text AS at, (extract(epoch FROM part.at) * 1000)::float8 AS ms,
+	       part.prev::text AS prev, (extract(epoch FROM part.prev) * 1000)::float8 AS prev_ms,
+	       s.n, s.h
+	FROM part
+	CROSS JOIN LATERAL (
+		-- The last part has no next one, so nothing is counted for it.
+		SELECT count(*)::text AS n, sum(timestamp_hash(fixtime))::text AS h
+		FROM km_pruned
+		WHERE server_id = $1 AND deviceid = $2 AND fixtime >= part.at AND fixtime < part.next
+	) s
+	ORDER BY part.at`;
 
-async function cutsIn(serverId: string, deviceId: number, from: Date, to: Date): Promise<Edge[]> {
+/** The edges of the window's parts: its start, then the cuts. */
+async function edgesIn(serverId: string, deviceId: number, from: Date, to: Date): Promise<Edge[]> {
+	const start: Edge = { at: from.toISOString(), ms: from.getTime(), prev: null, prevMs: null };
 	const last = Math.min(to.getTime(), Date.now() - FINAL_AFTER_MS);
 	const days: string[] = [];
 	for (let d = (Math.floor(from.getTime() / DAY_MS) + 1) * DAY_MS; d < last; d += DAY_MS)
 		days.push(new Date(d).toISOString());
-	if (!days.length) return [];
-	const r = await kmQueryLong<{ at: string; ms: number; prev: string | null; prev_ms: number }>(
-		CUTS_SQL,
-		[serverId, deviceId, days, TRIP_GAP_S]
-	);
-	return r.rows
-		.map((c) => ({
-			at: c.at,
-			ms: Number(c.ms),
-			prev: c.prev,
-			prevMs: c.prev === null ? null : Number(c.prev_ms)
-		}))
-		.filter((c) => c.ms < to.getTime());
+	if (!days.length) return [start];
+	const r = await kmQueryLong<{
+		at: string;
+		ms: number;
+		prev: string | null;
+		prev_ms: number;
+		n: string;
+		h: string | null;
+	}>(PARTS_SQL, [serverId, deviceId, days, TRIP_GAP_S, start.at, to.toISOString()]);
+	const [head, ...cuts] = r.rows.map((c) => ({
+		at: c.at,
+		ms: Number(c.ms),
+		prev: c.prev,
+		prevMs: c.prev === null ? null : Number(c.prev_ms),
+		stamp: `${c.prev}|${c.n}|${c.h}`
+	}));
+	return [{ ...start, stamp: head?.stamp }, ...cuts];
 }
 
 /** The drives of the rows in [from, to), earliest first. */
@@ -114,18 +146,18 @@ async function statement(
 
 async function read(serverId: string, deviceId: number, from: Date, to: Date): Promise<TripRow[]> {
 	const device = deviceRefKey({ serverId, deviceId });
-	const cuts = await cutsIn(serverId, deviceId, from, to);
-	const head: Edge = { at: from.toISOString(), ms: from.getTime(), prev: null, prevMs: null };
+	const starts = await edgesIn(serverId, deviceId, from, to);
+	const cuts = starts.length - 1;
 	const end: Edge = { at: to.toISOString(), ms: to.getTime(), prev: null, prevMs: null };
-	const edges = [head, ...cuts, end];
+	const edges = [...starts, end];
 	// Part i lies between edges i and i + 1; the last one ends at no cut and is open.
-	const parts = edges.slice(0, -1).map((a, i) => ({
+	const parts = starts.map((a, i) => ({
 		a,
 		b: edges[i + 1],
 		key: `d|${device}|${a.at}|${edges[i + 1].at}`,
-		closed: i < cuts.length
+		closed: i < cuts
 	}));
-	if (cuts.length) await historyChecked();
+	if (cuts) await historyChecked();
 
 	// Neighbouring parts that are not held are read in one statement.
 	const fresh: Promise<TripRow[]>[] = [];
@@ -140,7 +172,7 @@ async function read(serverId: string, deviceId: number, from: Date, to: Date): P
 		}
 		run = [];
 	};
-	parts.forEach((p, i) => (p.closed && isKept(p.key) ? flush() : run.push(i)));
+	parts.forEach((p, i) => (p.closed && isKept(p.key, p.a.stamp) ? flush() : run.push(i)));
 	flush();
 
 	const found = parts.map((p, i) =>
@@ -152,7 +184,7 @@ async function read(serverId: string, deviceId: number, from: Date, to: Date): P
 					p.b.ms,
 					// Read alone if the kept value has gone since it was looked for.
 					() => fresh[i] ?? statement(serverId, deviceId, p.a.prev ?? p.a.at, p.b.at),
-					{ bytes: (rows) => rows.length * TRIP_BYTES }
+					{ bytes: (rows) => rows.length * TRIP_BYTES, stamp: p.a.stamp }
 				)
 			: fresh[i]
 	);
