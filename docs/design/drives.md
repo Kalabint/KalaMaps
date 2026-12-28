@@ -16,18 +16,25 @@ One statement cuts for Drives, Pulse, Review and the routine tiles (`TRIP_CTE`, 
 
 ## Kept
 
-One keeper in memory (`cache/closedHistory.ts`) holds what is drawn from closed history: Review's closed months, answers and tracks, and the drives of finished days for the drive list, the routine tiles and the places map (`storage/keptTrips.ts`). Pulse's own list cuts its drives on every request.
+One keeper in memory (`cache/closedHistory.ts`) holds what is drawn from closed history: Review's closed months, answers and tracks, and, of finished days, the drives (drive list, routine tiles, places map, Pulse) and what Pulse adds up (`storage/keptTrips.ts`).
 
-- **Closed, touched, an hour:** a value is kept once its range is 30 min old, dropped when a reprune, rebuild or backfill job touches it, and after an hour.
-- **The drives carry a stamp of their rows,** checked on every use: per part the row before it, the number of rows and the sum of their times' hashes, so an import, a deletion or a late backlog shows at the next load. It comes with the cuts, in one statement, from `km_pruned_fix_idx`. A rewrite that keeps every time is left to the jobs and the hour.
-- **Its price,** on real data over 63 days: median 44 ms, worst device 259 ms (without the stamp 18 and 35 ms for the cuts alone).
+- **Closed, touched, old:** a value is kept once its range is 30 min old and dropped when a reprune, rebuild or backfill job touches it. Without a stamp it lives an hour, with one a day.
+- **Those of finished days carry a stamp of their rows,** checked on every use: per part the row before it, the number of rows and the sum of their times' hashes, so an import, a deletion or a late backlog shows at the next load. It comes with the cuts, in one statement, from `km_pruned_fix_idx`. A rewrite that keeps every time is left to the jobs and the day. No writer does that without a job: raw rows are never updated, the pruner copies them, and what it rewrites in place (tiers, skip credit, notes) no drive or Pulse figure reads.
+- **Its price,** on real data over 63 days: median 44 ms, worst device 259 ms (without the stamp 18 and 35 ms for the cuts alone). One statement per server and request, for all its devices.
 - **Not from `km_device_hour_cells`:** it trails `km_pruned`, covers opted-in devices only, and a fix more in an hour and cell already logged leaves it as it was.
 - **Review has no stamp:** a file import reports itself (its `pruner.reprune` job), but a deletion or a tracker's late backlog in a closed month can show an hour late there. Counting a month takes 22 ms in the median and 94 ms at worst, a year 46 and 242 ms.
 - **Per server and device, never per user.** Rights are checked before; names of places are applied after. Drives are kept without their day, so two time zones share them.
-- **Cut at silences:** a window is cut at the first run of each UTC day that follows 15 min of silence, so no drive crosses a cut, and a part read from the one row before it (the ignition as it was left) gives what the whole window gives. A block of fixed hours cannot: runs of 13 h without such a silence occur. A day without a cut joins its neighbour.
+- **Cut at silences:** a window is cut at the first run of each UTC day that follows 15 min of silence, so no drive crosses a cut, and a part read from the one row before it (the ignition as it was left) gives what the whole window gives; never from a row before the window, on whose day the first row would count. A block of fixed hours cannot: runs of 13 h without such a silence occur. A day without a cut joins its neighbour.
 - **Only what ends at a cut is kept.** The part after the last cut is read on every request.
 - **A day, not a month:** what is not held is read in one statement whatever its length, so a shorter block costs no statements, and the open part stays small (the last day 16 to 38 ms, the last 7 days up to 223 ms on real data).
-- **Bound:** 64 MB by estimate (a drive 300 bytes, measured 251; an entry 600), the longest unused first out. Ten devices over a year at 6 drives a day are about 9 MB.
+- **A long read goes in pieces** of at most 90 days, two at a time, each kept as it arrives, so that none meets the statement limit and a retry reads only the rest. A busy device over several years: 24 s on first load in 41 statements, the longest 3.9 s; loaded again 0.8 s, nearly all of it the stamp. One statement for it took 43 s. All devices over a year: 12 to 17 s, then 0.9 s.
+- **Two rows of one time** have no order among themselves, so a drive starting on such a pair can take either position (seen twice in 4859 drives, about 10 m apart).
+- **Bound:** 64 MB by estimate (a drive 300 bytes, measured 251; a number beside them 8; an entry 600), the longest unused first out. Several years of a busy device and a year of every other are about 12 MB together, so neither pushes the other out. Ten devices over a year of Pulse are at most about 30 MB: 6 drives a day, every quarter hour with rows, and Pulse's four values per device and day.
+- **Pulse adds up:** rows, moving time, speed bands (sums, as whole microseconds), last fix (a maximum) and the series (metres per 5 min, a slot over a cut has two shares). They are kept per quarter hour, which every zone's day is a whole number of; a day's distance and drive count come from the kept drives, which count on the day they start. A part's first row still belongs to the day of the row before it.
+- **Not added up:** cells explored (a set over all history, read from `km_device_hour_cells`) and the live tail.
+- **What is not kept is read side by side:** drives, series and the rows' sums are three statements, so a first load takes as long as the slowest. The series cuts the drives a second time, only for parts it does not hold.
+- **The list of all devices** keeps its own value (rows, last fix, each drive's start and metres) and reads nothing for a device whose parts hold no row.
+- **Route times on real data** (medians of 5, one statement per figure / first load / kept): one busy device over 30 days 852 / 792 / 79 ms and 574 / 534 / 148 ms, all devices over 7 days 196 / 208 / 46 ms.
 
 ## What counts as driven
 
