@@ -46,12 +46,14 @@
 	import { urlSlice } from '$lib/utils/urlState';
 	import { defaultPulseDevice, fleetFigures, fleetLoadWanted } from '$lib/utils/pulseWindow';
 	import { fmtKm } from '$lib/utils/pulseCurves';
+	import type { FrontendDevice } from '../layout-helpers';
 
 	let {
 		data
 	}: {
 		data: {
 			serverNames?: Record<string, string>;
+			authorizedDevices?: FrontendDevice[];
 			user?: { prefs?: { mainDevice?: string | null; pulseWidgets?: string[] | null } };
 		};
 	} = $props();
@@ -223,47 +225,68 @@
 		}
 	}
 
+	/** The picker's devices, from the page's own load or from a fresh read. */
+	function takeDevices(list: readonly FrontendDevice[]) {
+		devices = new Map(
+			list
+				.filter((d) => !d.disabled)
+				.map((d) => [
+					deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
+					{
+						name: d.name,
+						serverId: d.serverId,
+						serverName: data.serverNames?.[d.serverId] ?? d.serverId,
+						lastFixMs: d.lastFixtime ? Date.parse(d.lastFixtime) : null
+					}
+				])
+		);
+	}
+
+	/** The link's device, else the user's own main one, if the list has it. */
+	const namedDevice = () =>
+		[linked, mainDevice].find((key): key is string => !!key && devices.has(key)) ?? null;
+
 	onMount(async () => {
 		openTRCWebSocket();
+		mainDevice = data.user?.prefs?.mainDevice ?? null;
+		// The page's load has listed the devices: the figures are asked for beside the
+		// fresh list, not after it.
+		takeDevices(data.authorizedDevices ?? []);
+		const early = namedDevice();
+		let fleetRead: Promise<void> | null = null;
+		if (early) {
+			selected = early;
+			deviceChecked = true;
+			void loadDevice();
+		} else {
+			fleetRead = loadFleet();
+		}
 		try {
 			const res = await fetch('/api/devices');
-			const list: {
-				serverId: string;
-				id: number;
-				name: string;
-				disabled?: boolean;
-				lastFixtime?: string | null;
-			}[] = res.ok ? await res.json() : [];
-			devices = new Map(
-				list
-					.filter((d) => !d.disabled)
-					.map((d) => [
-						deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
-						{
-							name: d.name,
-							serverId: d.serverId,
-							serverName: data.serverNames?.[d.serverId] ?? d.serverId,
-							lastFixMs: d.lastFixtime ? Date.parse(d.lastFixtime) : null
-						}
-					])
-			);
+			if (res.ok) takeDevices(await res.json());
 		} catch {
-			/* ids still arrive from /api/pulse */
+			/* the list of the page's load stays */
 		}
 		deviceChecked = true;
-		mainDevice = data.user?.prefs?.mainDevice ?? null;
-		if (linked && devices.has(linked)) selected = linked;
-		else if (mainDevice && devices.has(mainDevice)) selected = mainDevice;
+		// Changed by the user in between, or the named device is still there: done.
+		if (early && (selected !== early || devices.has(early))) {
+			if (fleetLoadWanted(selected, tab === 'general', fleetLoaded)) void loadFleet();
+			return;
+		}
+		const named = namedDevice();
+		if (named) {
+			selected = named;
+			void loadDevice();
+		}
 		// The fleet read waits for the moment it is read: with no device selected it
 		// picks the default, and the All devices tab lists it. A Device tab load with
 		// a selected device does not pay for it (fleetLoadWanted).
-		if (selected) {
-			if (fleetLoadWanted(selected, tab === 'general', fleetLoaded)) void loadFleet();
-			void loadDevice();
-		} else {
-			await loadFleet();
+		if (!named) {
+			await (fleetRead ?? loadFleet());
 			selected = defaultPulseDevice(ranked)?.key ?? null;
 			if (selected) void loadDevice();
+		} else if (fleetLoadWanted(selected, tab === 'general', fleetLoaded)) {
+			void loadFleet();
 		}
 	});
 

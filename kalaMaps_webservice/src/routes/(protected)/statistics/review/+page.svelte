@@ -38,9 +38,17 @@
 	import { placeAt } from '$lib/utils/places';
 	import { fmtKm } from '$lib/utils/pulseCurves';
 	import { fmtDuration } from '$lib/utils/route_eta.js';
+	import type { FrontendDevice } from '../../layout-helpers';
 	import { tripHref, urlSlice } from '$lib/utils/urlState';
 
-	let { data }: { data: { user?: { prefs?: { mainDevice?: string | null } } } } = $props();
+	let {
+		data
+	}: {
+		data: {
+			user?: { prefs?: { mainDevice?: string | null } };
+			authorizedDevices?: FrontendDevice[];
+		};
+	} = $props();
 
 	const HREF = '/statistics/review';
 	const TOOL = STATS_TOOLS.find((t) => t.href === HREF)!;
@@ -74,15 +82,8 @@
 	let headH = $state(0);
 	let footH = $state(0);
 
-	onMount(async () => {
-		const res = await fetch('/api/devices');
-		const list: {
-			serverId: string;
-			id: number;
-			name: string;
-			disabled?: boolean;
-			lastFixtime?: string | null;
-		}[] = res.ok ? await res.json() : [];
+	/** Fills the picker and names the device the page opens on. */
+	function takeDevices(list: readonly FrontendDevice[]): string | null {
 		const linked = tripUrl.read($page.url).device;
 		const rows = list
 			.map((d) => ({ ...d, key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }) }))
@@ -94,8 +95,19 @@
 		const newest = [...rows].sort((a, b) =>
 			(b.lastFixtime ?? '').localeCompare(a.lastFixtime ?? '')
 		)[0];
-		selected =
-			[linked, main].find((k) => k && rows.some((d) => d.key === k)) ?? newest?.key ?? null;
+		return [linked, main].find((k) => k && rows.some((d) => d.key === k)) ?? newest?.key ?? null;
+	}
+
+	onMount(async () => {
+		// The page's load has listed the devices: the review is asked for beside the
+		// fresh list, not after it.
+		const early = takeDevices(data.authorizedDevices ?? []);
+		selected = early;
+		const res = await fetch('/api/devices');
+		if (!res.ok && early) return;
+		const fresh = takeDevices(res.ok ? await res.json() : []);
+		// A device picked in between stays.
+		if (selected === early) selected = fresh;
 		noDevices = !selected;
 	});
 
