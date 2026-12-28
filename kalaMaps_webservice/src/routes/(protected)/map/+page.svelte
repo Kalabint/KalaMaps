@@ -59,12 +59,12 @@
 		legendMax,
 		legendMeasure,
 		mountTraffic,
-		TURBO_GRADIENT,
 		type Traffic,
 		type TrafficState
 	} from '$lib/utils/trafficLayer';
 	import { accelThresh, colorMode, trafficShow } from '$lib/stores/h3HeatmapStore';
 	import { heatScale } from '$lib/utils/heatColor';
+	import { TURBO_GRADIENT } from '$lib/utils/colormap';
 	import {
 		mountTravelTime,
 		type TravelTime,

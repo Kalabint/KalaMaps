@@ -37,7 +37,8 @@
 	import { linkedTrip, urlSlice } from '$lib/utils/urlState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
-	import { turboColor } from '$lib/utils/colormap';
+	import { speedColorKmh } from '$lib/utils/colormap';
+	import LegendBar from '$lib/components/map/LegendBar.svelte';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import FoldLine from '$lib/components/stats/FoldLine.svelte';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
@@ -228,7 +229,6 @@
 	let serverDistanceKm: number | null = null;
 	let loading = false;
 	let loadError = '';
-	let maxSpeed = 1;
 	let detail = '';
 	/**
 	 * The window on screen, for TripLinks (the pickers may have moved on since
@@ -238,12 +238,6 @@
 
 	let scrubDebounce: ReturnType<typeof setTimeout> | null = null;
 	let map: maplibregl.Map | null = null;
-
-	function maxSpeedOf(list: Position[]): number {
-		let m = 1;
-		for (const p of list) if (p.speed > m) m = p.speed;
-		return m;
-	}
 
 	/**
 	 * One track window of `ref` from the endpoint. distanceKm is the window's
@@ -278,10 +272,7 @@
 			// Only when the skeleton actually changed (structural emit) — a viewport/
 			// playhead patch emit reuses the same `base` reference, and re-assigning it
 			// would re-trigger the O(N) summary reactives (totalDistanceKm/avgSpeed).
-			if (base !== basePositions) {
-				basePositions = base;
-				maxSpeed = maxSpeedOf(base);
-			}
+			if (base !== basePositions) basePositions = base;
 			if (pos.length) {
 				playheadTs = Math.min(Math.max(playheadTs, pos[0].ts), pos[pos.length - 1].ts);
 				clock.seek(playheadTs);
@@ -769,8 +760,6 @@
 	$: pathSegments = buildTrackSegments(positions, maxSegLenDeg).filter(
 		(sg) => !crossesDrives(positions[sg.idx], positions[sg.idx + 1])
 	);
-	/** One speed scale for the loaded drive and the other marked ones. */
-	$: legendMax = Math.max(maxSpeed, ...extras.map((e) => maxSpeedOf(e.pos)));
 	// The segment under the playhead, drawn even when the chord gate drops it.
 	$: gatedCurrent =
 		currentIndex + 1 < positions.length &&
@@ -792,8 +781,7 @@
 	const routeProps = {
 		getPath: (d: TrackSegment) => d.path,
 		getColor: (d: TrackSegment) => {
-			const [r, g, b] = turboColor(d.speed / legendMax);
-			return !engaged || d.idx < currentIndex ? [r, g, b, 180] : [r, g, b, 50];
+			return speedColorKmh(d.speed, !engaged || d.idx < currentIndex ? 180 : 50);
 		},
 		getWidth: 3,
 		widthMinPixels: 2,
@@ -816,7 +804,7 @@
 						darkEdge: aheadOfPlayhead,
 						visible: true,
 						props: { ...routeProps, data: pathSegments },
-						updateTriggers: { getColor: [currentIndex, legendMax, engaged] }
+						updateTriggers: { getColor: [currentIndex, engaged] }
 					},
 					{
 						id: `current-segment-${tripN}`,
@@ -824,7 +812,7 @@
 						darkEdge: aheadOfPlayhead,
 						visible: gatedCurrent.length > 0,
 						props: { ...routeProps, data: gatedCurrent },
-						updateTriggers: { getColor: [currentIndex, legendMax, engaged] }
+						updateTriggers: { getColor: [currentIndex, engaged] }
 					},
 					{
 						id: `trail-${tripN}`,
@@ -836,17 +824,14 @@
 							// position no longer equals the fix index trailStart/currentIndex are in.
 							data: pathSegments.filter((s) => s.idx >= trailStart && s.idx < currentIndex),
 							getPath: (d: TrackSegment) => d.path,
-							getColor: (d: TrackSegment) => {
-								const [r, g, b] = turboColor(d.speed / legendMax);
-								return [r, g, b, 255];
-							},
+							getColor: (d: TrackSegment) => speedColorKmh(d.speed),
 							getWidth: 5,
 							widthMinPixels: 3,
 							widthMaxPixels: 36,
 							capRounded: true,
 							jointRounded: true
 						},
-						updateTriggers: { getColor: [currentIndex, legendMax], data: [currentIndex] }
+						updateTriggers: { getColor: [currentIndex], data: [currentIndex] }
 					},
 					chevronConfig(`chevrons-${tripN}`, {
 						data: pathSegments,
@@ -860,8 +845,7 @@
 						type: 'PathLayer',
 						darkEdge: true,
 						visible: true,
-						props: { ...routeProps, data: buildTrackSegments(e.pos, maxSegLenDeg) },
-						updateTriggers: { getColor: [legendMax] }
+						props: { ...routeProps, data: buildTrackSegments(e.pos, maxSegLenDeg) }
 					})),
 					...(currentPos
 						? [
@@ -1109,15 +1093,8 @@
 				{#if detail}<span class="stat detail-chip"><span class="stat-val">{detail}</span></span
 					>{/if}
 			</div>
-			<!-- theme-lint: data colour (speed scale) -->
-			<div
-				class="legend-bar"
-				style="background: linear-gradient(to right,
-				rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
-				rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
-			></div>
-			<div class="legend-labels">
-				<span>0</span><span>{legendMax.toFixed(0)} km/h</span>
+			<div class="scale">
+				<LegendBar />
 			</div>
 
 			<div class="gap-row">
@@ -1533,18 +1510,8 @@
 		cursor: pointer;
 	}
 
-	.legend-bar {
-		margin-top: 8px;
-		height: 5px;
-		border-radius: 3px;
-		width: 100%;
-	}
-	.legend-labels {
-		display: flex;
-		justify-content: space-between;
-		font-size: 10px;
-		color: var(--km-text-faint);
-		margin-top: 1px;
+	.scale {
+		margin-top: 5px;
 	}
 
 	:global(.maplibregl-canvas) {
