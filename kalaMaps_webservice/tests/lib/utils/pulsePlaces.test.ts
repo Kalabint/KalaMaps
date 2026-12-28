@@ -32,11 +32,19 @@ const stay = (
 
 const cards = (stays: PlaceStay[], ...rest: [Parameters<typeof findPlaces>[1]?, Parameters<typeof findPlaces>[2]?]) =>
 	cardPlaces(findPlaces(stays, rest[0] ?? [], rest[1] ?? []), W, B, hourUtc);
+/** A spot by name, so that a single drive gives it a circle. */
+const named = ([lon, lat]: [number, number], id: number, name: string) => ({
+	id,
+	name,
+	icon: 'place' as const,
+	radiusM: 100,
+	lon,
+	lat
+});
 const lonOf = (c: { p: { lon: number } }) => c.p.lon;
 const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
 
 describe('cardPlaces', () => {
-	// Short stays all round, so that the hour at the shop holds over 1 % of the time.
 	const days = [
 		stay(HOME, at(54, 18), at(55, 8)),
 		stay(WORK, at(55, 9), at(55, 17)),
@@ -65,12 +73,13 @@ describe('cardPlaces', () => {
 	});
 
 	it('takes no drive that left outside both windows', () => {
-		const out = cards([
+		const stays = [
 			stay(HOME, at(-2, 18), at(-1, 8)),
 			stay(WORK, at(-1, 9), at(2, 17)),
 			stay(HOME, at(2, 18), at(70, 8)),
 			stay(WORK, at(70, 9), null)
-		]);
+		];
+		const out = cards(stays, [named(HOME, 1, 'Home'), named(WORK, 2, 'Work')]);
 		expect(out.map((c) => [lonOf(c), sum(c.w) + sum(c.b)])).toEqual([
 			[8.1, 1],
 			[8.0, 0]
@@ -79,11 +88,12 @@ describe('cardPlaces', () => {
 
 	it('gives no destination where the next stay has no arrival', () => {
 		// Left home, then moved without a record: next heard of leaving the shop.
-		const out = cards([
+		const stays = [
 			stay(HOME, at(0, 18), at(1, 8)),
 			stay(SHOP, null, at(1, 12)),
 			stay(WORK, at(1, 13), null)
-		]);
+		];
+		const out = cards(stays, [named(HOME, 1, 'Home')]);
 		const home = out.find((c) => lonOf(c) === 8.0)!;
 		expect(home.to).toEqual([]);
 		expect(home.other).toBe(1);
@@ -96,19 +106,21 @@ describe('cardPlaces', () => {
 		expect(out[1].to).toEqual([[0, 1]]);
 	});
 
-	it('keeps a named place the list rule would fold, and folds it unnamed', () => {
-		// A few minutes at the shop against weeks at the two others: under 1 %.
+	it('gives a spot a circle from two drives on, a named place from one', () => {
+		// One arrival at the shop, which was not left again.
+		const once = [...days.slice(0, 4), stay(SHOP, at(57, 18), null)];
+		expect(cards(once).map(lonOf).sort()).toEqual([8.0, 8.1]);
+		const own = cards(once, [named(SHOP, 3, 'Shop')]);
+		expect(own.map((c) => c.p.place?.name)).toContain('Shop');
+		// There and away again, for a moment against days elsewhere.
 		const brief = days.map((s) =>
-			s.at === SHOP ? { ...s, left: s.arrived! + 600_000, insideS: 600, until: s.left } : s
+			s.at === SHOP ? { ...s, left: s.arrived! + 1000, insideS: 1, until: s.left } : s
 		);
-		expect(cards(brief).map(lonOf)).toEqual([8.0, 8.1]);
-		const shop = { id: 3, name: 'Shop', icon: 'place' as const, radiusM: 100 };
-		const named = cards(brief, [{ ...shop, lon: SHOP[0], lat: SHOP[1] }]);
-		expect(named.map((c) => c.p.place?.name)).toContain('Shop');
+		expect(cards(brief).map(lonOf)).toContain(8.2);
 	});
 
 	it('shows no named place without a drive in the windows', () => {
-		const far = { id: 4, name: 'Far', icon: 'place' as const, radiusM: 100, lon: 9, lat: 46 };
+		const far = named([9, 46], 4, 'Far');
 		expect(cards(days, [far]).map((c) => c.p.place?.name)).not.toContain('Far');
 	});
 });

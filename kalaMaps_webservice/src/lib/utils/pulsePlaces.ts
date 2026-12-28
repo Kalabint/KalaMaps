@@ -9,7 +9,10 @@
  */
 
 import { cellArea } from 'h3-js';
-import { worthListing, type FoundPlace, type PlaceStay } from '$lib/shared/foundPlaces';
+import type { FoundPlace, PlaceStay } from '$lib/shared/foundPlaces';
+
+/** Drives from or to an unnamed spot before it gets a circle. */
+const SPOT_MIN_ENDS = 2;
 
 /** A place with a circle on the card. */
 export interface CardPlace {
@@ -62,9 +65,10 @@ function drivesOf(
 }
 
 /**
- * The places the card shows: named, or worth listing, never dismissed, and with
- * a drive from or to them in W or B. Most drives from them first. `found` is
- * findPlaces over one device's stays.
+ * The places the card shows, never a dismissed one: a named one with a drive
+ * from or to it in W or B, a spot with SPOT_MIN_ENDS. Not the places page's share
+ * of time, which would drop the places often driven to for a short while. Most
+ * drives from them first. `found` is findPlaces over one device's stays.
  */
 export function cardPlaces(
 	found: readonly FoundPlace[],
@@ -79,9 +83,9 @@ export function cardPlaces(
 		from.set(d.from, (from.get(d.from) ?? 0) + 1);
 		if (d.to) to.set(d.to, (to.get(d.to) ?? 0) + 1);
 	}
-	const listed = worthListing(found);
+	const endsOf = (p: FoundPlace) => (from.get(p) ?? 0) + (to.get(p) ?? 0);
 	const shown = found
-		.filter((p) => !p.dismissed && (p.place || listed.has(p)) && (from.has(p) || to.has(p)))
+		.filter((p) => !p.dismissed && endsOf(p) >= (p.place ? 1 : SPOT_MIN_ENDS))
 		.map((p): CardPlace => {
 			const out = from.get(p) ?? 0;
 			return {
@@ -89,7 +93,7 @@ export function cardPlaces(
 				w: new Array<number>(24).fill(0),
 				b: new Array<number>(24).fill(0),
 				from: out,
-				ends: out + (to.get(p) ?? 0),
+				ends: endsOf(p),
 				to: [],
 				other: 0
 			};

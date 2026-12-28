@@ -88,7 +88,7 @@ Once live, the card follows the pointer by a transform and nothing reflows until
 
 `places-map` shows where a device's drives start and end: the places as circles sized by the drives from and to them, the range's new ground, and under both the Fog of war of `/map` (`fogLayer.ts`) over every track the device ever recorded, below the base map's place names. It is the card's picture of where the device has been. On by default, at full width.
 
-- **Places are the places page's** ([Places](places.html), "The places page"), over a year of the device's stays: a circle for each that is named or in the 1 % list, never a dismissed one, and only with a drive from or to it in the range or the 56 days before it (the windows of `/api/pulse/routine`).
+- **Places are the places page's** ([Places](places.html), "The places page"), over a year of the device's stays: a circle for each named one with a drive from or to it in the range or the 56 days before it (the windows of `/api/pulse/routine`), and for each unnamed spot with two, never a dismissed one. Not the page's 1 % list: that keeps the naming list short, and here it would empty the map of the places driven to for a short while.
 - **A drive is a stay that was left** (`utils/pulsePlaces.ts`): it starts there at that local hour and goes to the place of the device's next stay. Halts under 5 minutes are not stays, so a drive cut at a traffic light counts once, to where it went. A next stay without an arrival (moved without a record) gives no destination.
 - **Names:** the user's, else the page's first suggestion in italics, else "No name yet". The tiles are asked only for the selected place and the destinations listed.
 

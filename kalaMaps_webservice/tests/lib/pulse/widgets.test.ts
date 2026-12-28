@@ -773,6 +773,15 @@ describe('places map camera', () => {
 		view.getByText('No places yet. They appear once the device has stayed somewhere.');
 	});
 
+	it('says that there were no drives where the stays have none', async () => {
+		const long = Date.now() - 200 * 86_400_000;
+		const { view } = await mount({
+			stays: [[8.6, 47.4, long, long + 3_600_000, 3600, null, long + 3_600_000]],
+			newCells: []
+		});
+		view.getByText('No drives in this range or the 56 days before.');
+	});
+
 	it('leaves the view with neither', async () => {
 		const { map } = await mount({ stays: [], newCells: [] });
 		expect(map.jumpTo).not.toHaveBeenCalled();

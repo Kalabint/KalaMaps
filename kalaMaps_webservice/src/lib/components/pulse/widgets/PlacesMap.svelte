@@ -446,7 +446,7 @@
 	}
 	// Hour strip: W over B, scaled to the busiest hour.
 	const peak = $derived(place ? Math.max(1, ...place.w.map((v, h) => v + place.b[h])) : 1);
-	// The other listed destinations, the fold, dismissed and unknown ones.
+	// The destinations past TOP, those without a circle, dismissed and unknown ones.
 	const others = $derived(place ? place.other + sum(place.to.slice(TOP).map(([, n]) => n)) : 0);
 </script>
 
@@ -473,7 +473,11 @@
 	{:else if status === 'error'}
 		<p class="hint">Places could not be loaded.</p>
 	{:else if status === 'ok' && !cards.length}
-		<p class="hint">No places yet. They appear once the device has stayed somewhere.</p>
+		<p class="hint">
+			{read?.stays.length
+				? 'No drives in this range or the 56 days before.'
+				: 'No places yet. They appear once the device has stayed somewhere.'}
+		</p>
 	{/if}
 	{#if ground}
 		<div class="hdr">
