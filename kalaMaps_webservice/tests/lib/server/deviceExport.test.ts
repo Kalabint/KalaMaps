@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // The stream is driven over a fake transaction client (the osmand.test.ts pattern):
 // DECLARE, then FETCH batches answered from a script. The formatters are pure and
-// asserted directly: time order, GPX 1.1 shape, CSV header + rows.
+// asserted directly: time order and GPX 1.1 shape.
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmTransaction: vi.fn() }));
 
 import { readFileSync } from 'node:fs';
@@ -14,8 +14,6 @@ import {
 	gpxPoint,
 	gpxClose,
 	streamDriveGpx,
-	csvHead,
-	csvLine,
 	streamPrunedExport
 } from '../../../src/lib/server/deviceExport';
 
@@ -168,16 +166,6 @@ describe('row formatting', () => {
 	it.each([null, '', '{"rpm":', '[1]', '7'])('GPX: attributes %s add nothing', (text) => {
 		expect(other(text)).toBe(BARE);
 	});
-
-	it('CSV: header then one row per fix, empty fields for nulls', () => {
-		expect(csvHead()).toBe('fixtime,lat,lon,speed_kmh,course,altitude_m,accuracy_m\n');
-		expect(csvLine(exportRow(row('2026-08-03 12:00:00.000')))).toBe(
-			'2026-08-03T12:00:00.000Z,47.37,8.54,9.26,90,412.5,3'
-		);
-		expect(
-			csvLine(exportRow(row('2026-08-03 12:00:00.000', { speed: null, course: null })))
-		).toBe('2026-08-03T12:00:00.000Z,47.37,8.54,,,412.5,3');
-	});
 });
 
 describe('streamPrunedExport', () => {
@@ -197,7 +185,7 @@ describe('streamPrunedExport', () => {
 			}
 		);
 		const chunks: string[] = [];
-		await streamPrunedExport('srv', 7, 'gpx', (c) => {
+		await streamPrunedExport('srv', 7, 'A device', (c) => {
 			chunks.push(c);
 		});
 
@@ -217,28 +205,9 @@ describe('streamPrunedExport', () => {
 		expect(times.slice(-2)).toEqual(['2026-08-04T03:00:00.000Z', '2026-08-04T04:00:00.000Z']);
 		expect([...times].sort()).toEqual(times); // ascending: time order preserved
 		expect(chunks[0].startsWith('<?xml')).toBe(true);
+		expect(chunks[0]).toContain('<name>A device</name>');
 		expect(chunks[chunks.length - 1]).toBe(gpxClose());
 		expect(txMock).toHaveBeenCalledTimes(1);
-	});
-
-	it('CSV: header chunk, row chunks, no footer', async () => {
-		script({ rows: [], rowCount: 0 }, { rows: [row('2026-08-03 12:00:00.000')] });
-		const chunks: string[] = [];
-		await streamPrunedExport('srv', 7, 'csv', (c) => {
-			chunks.push(c);
-		});
-		expect(chunks[0]).toBe(csvHead());
-		expect(chunks[1]).toContain('2026-08-03T12:00:00.000Z,47.37,8.54,9.26,90,412.5,3');
-	});
-
-	it('CSV: every row ends its line, across batches too', async () => {
-		const two = [row('2026-08-03 12:00:00.000'), row('2026-08-03 12:00:01.000')];
-		script({ rows: [], rowCount: 0 }, { rows: two });
-		let file = '';
-		await streamPrunedExport('srv', 7, 'csv', (c) => {
-			file += c;
-		});
-		expect(file.split('\n')).toHaveLength(4); // header, two rows, the end
 	});
 
 	it('streams in batches: never one chunk per row, and the loop stops at a short batch', async () => {
@@ -246,11 +215,11 @@ describe('streamPrunedExport', () => {
 		const big = Array.from({ length: 10000 }, (_, i) => row(`2026-08-03 12:00:${String(i).padStart(2, '0')}.000`));
 		script({ rows: [], rowCount: 0 }, { rows: big }, { rows: [row('2026-08-03 13:00:00.000')] });
 		const chunks: string[] = [];
-		await streamPrunedExport('srv', 7, 'csv', (c) => {
+		await streamPrunedExport('srv', 7, 'A device', (c) => {
 			chunks.push(c);
 		});
-		// header + full batch + short batch: 3 writes, no fourth FETCH after a short batch
-		expect(chunks).toHaveLength(3);
+		// head + full batch + short batch + foot: 4 writes, no third FETCH after a short batch
+		expect(chunks).toHaveLength(4);
 		expect(calls.filter((c) => c.sql.startsWith('FETCH'))).toHaveLength(2);
 	});
 });

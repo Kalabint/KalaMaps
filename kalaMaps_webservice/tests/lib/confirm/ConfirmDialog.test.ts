@@ -30,15 +30,12 @@ describe('ConfirmDialog', () => {
 			confirm: 'Delete',
 			danger: true,
 			holdSeconds: 5,
-			links: [
-				{ label: 'Download GPX', href: '/api/devices/1/export?serverId=tc&format=gpx' },
-				{ label: 'Download CSV', href: '/api/devices/1/export?serverId=tc&format=csv' }
-			]
+			links: [{ label: 'Export', href: '/api/devices/1/export?serverId=tc' }]
 		});
 		const { container } = render(ConfirmDialog);
 		const links = [...container.querySelectorAll('.links a')];
-		expect(links.map((a) => a.textContent)).toEqual(['Download GPX', 'Download CSV']);
-		expect(links[0].getAttribute('href')).toBe('/api/devices/1/export?serverId=tc&format=gpx');
+		expect(links.map((a) => a.textContent)).toEqual(['Export']);
+		expect(links[0].getAttribute('href')).toBe('/api/devices/1/export?serverId=tc');
 		// the dialog stays open when a link is taken: it is a plain navigation
 		expect(container.querySelector('dialog')).not.toBeNull();
 		get(openQuestion)?.answer(false);

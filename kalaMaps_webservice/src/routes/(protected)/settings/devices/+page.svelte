@@ -277,7 +277,7 @@
 
 	// ── Delete a device (admin) ──
 	// Destructive and irreversible, so the same hold-to-confirm the services page's
-	// rebuilds use. The export downloads come first: export, then
+	// rebuilds use. The export comes first: export, then
 	// delete all. The delete itself is one short request; the loader removes the
 	// device's positions afterwards, so the note says they are going in the background.
 	const DELETE_HOLD_S = 5;
@@ -288,8 +288,8 @@
 	let undoError: Record<string, string> = {};
 	const mkey = (m: DeletedMarkerLike) => `${m.serverId}:${m.deviceId}`;
 
-	const exportUrl = (d: Dev, format: 'gpx' | 'csv') =>
-		`/api/devices/${d.id}/export?serverId=${encodeURIComponent(d.serverId)}&format=${format}`;
+	const exportUrl = (d: Dev) =>
+		`/api/devices/${d.id}/export?serverId=${encodeURIComponent(d.serverId)}`;
 
 	async function removeDevice(d: Dev) {
 		const ok = await askConfirm({
@@ -302,10 +302,7 @@
 			confirm: 'Delete',
 			danger: true,
 			holdSeconds: DELETE_HOLD_S,
-			links: [
-				{ label: 'Download GPX', href: exportUrl(d, 'gpx') },
-				{ label: 'Download CSV', href: exportUrl(d, 'csv') }
-			]
+			links: [{ label: 'Export', href: exportUrl(d) }]
 		});
 		if (!ok) return;
 		const r = await api('DELETE', `/api/devices/${d.id}`, { serverId: d.serverId });

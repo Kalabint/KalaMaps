@@ -23,7 +23,7 @@
 </script>
 
 <script lang="ts">
-	// Prototype. A followed device on the move against all history on the road it
+	// A followed device on the move against all history on the road it
 	// is on: the stretch behind (this drive vs the usual), the stretch ahead along
 	// fuposta's predicted path (usual timing, projected arrival), the running
 	// delta, and speed and acceleration now against the usual here. The fly-by
@@ -80,6 +80,7 @@
 		kmAtTime,
 		ledgerTotals,
 		mmss,
+		openPath,
 		paceRatio,
 		pathBetween,
 		projectAhead,
@@ -89,6 +90,7 @@
 		usualOver,
 		MIN_PIECE_COVER,
 		type DriveState,
+		type Piece,
 		STOP_S,
 		type Outlook
 	} from '$lib/utils/liveDelta';
@@ -499,6 +501,7 @@
 	// ── Map: the drive so far coloured by its pace against the usual ────────────
 	/** log2(mine / usual), ±LOG_SPAN saturates: green faster, amber usual, red slower. */
 	const LOG_SPAN = 0.6;
+	const NO_PACE = { mineS: 0, usualS: null };
 	function paceColor(mine: number, usual: number | null): [number, number, number, number] {
 		if (usual === null || !(usual > 0)) return NO_DATA_COLOR;
 		const t = Math.max(-1, Math.min(1, Math.log2(mine / usual) / LOG_SPAN));
@@ -523,17 +526,24 @@
 			: [];
 	$: endPoint =
 		ahead && $fly.corridor ? pathBetween($fly.coords, $fly.cumM, endKm, endKm)[0] : null;
+	// The banked pieces, then the stretch still open up to the newest fix, in the
+	// pace of that stretch, or of the last piece while it has none (standing).
+	let runs: Pick<Piece, 'mineS' | 'usualS' | 'path'>[];
+	$: runs = [
+		...ledger.pieces,
+		{ ...(open ?? ledger.pieces.at(-1) ?? NO_PACE), path: openPath(ledger, trail) }
+	];
 	$: driveLayers = [
-		// Coloured by the piece's pace, so the speed the segments carry is unused.
+		// Coloured by the run's pace, so the speed the segments carry is unused.
 		...drivenLineLayers(
 			'live-delta-pieces',
-			ledger.pieces.flatMap((p, i) =>
+			runs.flatMap((p, i) =>
 				drivenSegments(p.path.map(([lon, lat]) => ({ lon, lat, kmh: 0 }))).map((s) => ({
 					...s,
 					idx: i
 				}))
 			),
-			(d) => paceColor(ledger.pieces[d.idx].mineS, ledger.pieces[d.idx].usualS)
+			(d) => paceColor(runs[d.idx].mineS, runs[d.idx].usualS)
 		),
 		// Drawn as /map draws a prediction: speed colours, translucent. Turbo shares
 		// greens, amber and reds with the pace colours; what tells the two apart is
@@ -605,7 +615,7 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Statistics · Live delta (prototype)</title>
+	<title>KalaMaps - Statistics · Live delta</title>
 </svelte:head>
 
 <MapWorkspace
@@ -635,7 +645,6 @@
 {#snippet controlPanel()}
 	<StatsPanel>
 		<div class="cp-head">
-			<span class="proto">Prototype</span>
 			<span class="fhint"
 				>Click a device to follow it. Its travel is compared with all history on the same road, in
 				the same direction.</span
@@ -808,20 +817,7 @@
 
 <style>
 	.cp-head {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
 		padding: 14px;
-	}
-	.proto {
-		align-self: flex-start;
-		font-size: 11px;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		padding: 2px 8px;
-		border-radius: 3px;
-		background: var(--km-proto);
-		color: var(--km-on-accent);
 	}
 	.fhint {
 		font-size: 12px;

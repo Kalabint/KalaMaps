@@ -110,7 +110,7 @@ Local accounts sync nothing. They are the way in when OIDC is off, so a
 person who uses both has two accounts.
 
 **Deleting a device** (admin, `DELETE /api/devices/[id]`). The dialog offers the
-device's thinned positions as a GPX/CSV download first (`GET /api/devices/[id]/export`;
+device's thinned positions as a GPX download first (`GET /api/devices/[id]/export`;
 it needs the `km_devices` row, so it exists only before the delete). The delete is two
 phases. The webservice's one short transaction locks the registry row, cancels the
 device's queued/running jobs (queued -> cancelled, running -> cancel_requested, the job

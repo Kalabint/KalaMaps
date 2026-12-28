@@ -313,7 +313,6 @@ export const ENDPOINTS: readonly Endpoint[] = [
 			blocks: 'Score per block of the day',
 			hourly: 'Score per day and hour',
 			trips: 'Trip counts and lengths against usual',
-			ends: 'Where trips start and end',
 			thin: 'true: too little history'
 		}
 	},
@@ -324,7 +323,6 @@ export const ENDPOINTS: readonly Endpoint[] = [
 		query: [DEVICE, SERVER, TZ, DAYS],
 		answer: {
 			places: [{ lon: 'Degrees', lat: 'Degrees', ends: 'Trip starts and ends' }],
-			cells: 'Usual H3 cells or null',
 			newCells: 'Cells first visited in the range',
 			totalEver: 'Distinct cells ever'
 		}

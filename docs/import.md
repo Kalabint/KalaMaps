@@ -21,7 +21,7 @@ A device that is off or keeps only a limited history takes no file, and one stil
 | File | Where it comes from |
 | --- | --- |
 | GPX 1.0 and 1.1 | Watches, sports apps (the "export GPX" of an activity), loggers |
-| KalaMaps CSV or GPX | Settings > Devices > Delete offers both downloads; `GET /api/devices/[id]/export` |
+| KalaMaps GPX | Settings > Devices > Delete offers it as **Export**; `GET /api/devices/[id]/export` |
 | GeoJSON | A `LineString` with `coordTimes`, or points with a `time` or `timestamp` property |
 | Google Timeline | Android: Settings app > Location > Location services > Timeline > Export Timeline data. iPhone: Google Maps > your picture > Settings > Location & Privacy > Export Timeline data |
 | Google `Records.json` | An older [Google Takeout](https://takeout.google.com) of the Location History |

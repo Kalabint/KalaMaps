@@ -42,6 +42,6 @@ nav_order: 18
 
 The drive picture's sheet, layouts and drawing (see [Drive picture](drive-picture.html)): the ways in place of the line, the days in place of the speed ribbon.
 
-- Device name, place names and map are the drive picture's switches, off at first.
+- Device name, place names and map are the drive picture's switches: place names on at first, the others off.
 - "Place names" reads "From A as far as B" through `lookupPlaces`; both spots are points of the drawn ways. The user's own names come first and are looked up at the usual place itself and the far end. The page names the usual place the same way.
 - The page's map is dark or bright by the Map preference (`mapDark`), like every base map.

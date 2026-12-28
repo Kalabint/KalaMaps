@@ -242,7 +242,7 @@ CREATE TABLE IF NOT EXISTS km_file_import (
 	server_id text NOT NULL,
 	deviceid bigint NOT NULL,
 	name text NOT NULL,
-	-- 'gpx', 'csv' or 'json' by its first bytes
+	-- 'gpx' or 'json' by its first bytes
 	kind text,
 	-- of the file as chosen, not of the gzip; NULL while the pieces arrive
 	sha256 text,

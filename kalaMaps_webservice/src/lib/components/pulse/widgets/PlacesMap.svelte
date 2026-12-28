@@ -5,7 +5,7 @@
 		id: 'places-map',
 		title: 'places',
 		description:
-			'Usual places and new ground on a map, and where trips start and end; tap a place for the drives from it.',
+			'Where the device has been and its new ground, and where trips start and end; tap a place for the drives from it.',
 		needs: [],
 		defaultOn: true,
 		order: 130,
@@ -29,6 +29,10 @@
 	import { nameSpot, places } from '$lib/stores/places';
 	import { placeAt } from '$lib/utils/places';
 	import { mountPlaceLabels, type PlaceLabels } from '$lib/utils/placeLabels';
+	import { mapDark } from '$lib/theme';
+	import { parseDeviceRefKey } from '$lib/deviceRef';
+	import { mountDarkening, type Darkening } from '$lib/utils/darkening';
+	import { FOG_DEFAULTS, mountFog, type Fog } from '$lib/utils/fogLayer';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
 
@@ -51,6 +55,17 @@
 	let near = $state(false);
 	let labels = $state.raw<PlaceLabels | null>(null);
 	$effect(() => labels?.set($places));
+	// Where the device has ever been, as Fog of war on /map draws it.
+	let fog = $state.raw<{ layer: Fog; tiles: typeof import('$lib/utils/trackPoints') } | null>(null);
+	let darkening = $state.raw<Darkening | null>(null);
+	$effect(() => darkening?.ground($mapDark));
+	const deviceKey = $derived(ctx.device.key);
+	$effect(() => {
+		const ref = parseDeviceRefKey(deviceKey);
+		if (!fog || !ref) return;
+		const { trackPointsUrl, DENSITY_FACTOR } = fog.tiles;
+		fog.layer.set(trackPointsUrl(location.origin, [ref], new Date(0), new Date(), DENSITY_FACTOR));
+	});
 
 	const keyOf = (p: { lon: number; lat: number }) => `${p.lon},${p.lat}`;
 	const sel = $derived(
@@ -120,7 +135,10 @@
 		if (!el || !near) return;
 		let dead = false;
 		let made: maplibregl.Map | null = null;
-		const build = ({ createKalaMap }: typeof import('$lib/utils/mapInit')) => {
+		const build = ([{ createKalaMap }, tiles]: [
+			typeof import('$lib/utils/mapInit'),
+			typeof import('$lib/utils/trackPoints')
+		]) => {
 			if (dead) return;
 			const m = createKalaMap(el, { longitude: 8.2, latitude: 46.8, zoom: 6 });
 			if (!m) return;
@@ -129,27 +147,16 @@
 			setGestures(m, full);
 			m.on('load', () => {
 				if (dead) return;
-				m.addSource('pm-cells', { type: 'geojson', data: empty() });
+				// The veil lies under the base map's closing run of labels, so place names stay.
+				const layers = m.getStyle().layers;
+				const names = layers.findLastIndex((l) => l.type !== 'symbol') + 1;
+				const dark = mountDarkening(m, layers[names]?.id);
+				dark.set(FOG_DEFAULTS.veil);
+				darkening = dark;
+				fog = { layer: mountFog(m, FOG_DEFAULTS, dark), tiles };
 				m.addSource('pm-new', { type: 'geojson', data: empty() });
 				m.addSource('pm-links', { type: 'geojson', data: empty() });
 				m.addSource('pm-places', { type: 'geojson', data: empty() });
-				m.addLayer({
-					id: 'pm-cells',
-					type: 'fill',
-					source: 'pm-cells',
-					filter: ['get', 'visited'],
-					// theme-lint: data colour (places drawn on the base map)
-					paint: { 'fill-color': '#3b82f6', 'fill-opacity': ['get', 'op'] }
-				});
-				// Usual cells not visited in the range: outline only.
-				m.addLayer({
-					id: 'pm-cells-out',
-					type: 'line',
-					source: 'pm-cells',
-					filter: ['!', ['get', 'visited']],
-					// theme-lint: data colour (places drawn on the base map)
-					paint: { 'line-color': '#3b82f6', 'line-width': 1 }
-				});
 				m.addLayer({
 					id: 'pm-new',
 					type: 'fill',
@@ -185,12 +192,19 @@
 				styleReady = true;
 			});
 		};
-		void import('$lib/utils/mapInit').then(build, () => startReconnect(location.href));
+		void Promise.all([import('$lib/utils/mapInit'), import('$lib/utils/trackPoints')]).then(
+			build,
+			() => startReconnect(location.href)
+		);
 		return () => {
 			dead = true;
 			styleReady = false;
 			labels?.destroy();
 			labels = null;
+			fog?.layer.destroy();
+			fog = null;
+			darkening?.destroy();
+			darkening = null;
 			made?.remove();
 			map = null;
 		};
@@ -198,27 +212,11 @@
 
 	const empty = (): GeoJSON.FeatureCollection => ({ type: 'FeatureCollection', features: [] });
 
-	// Cells and places follow the data; the camera only moves on a new load.
+	// New ground and places follow the data; the camera only moves on a new load.
 	$effect(() => {
 		// styleReady first: the map is not state, so this order keeps the effect subscribed.
 		if (!styleReady || !map) return;
 		const d = data;
-		const cellFeatures: GeoJSON.Feature[] = [];
-		if (d?.cells) {
-			const top = Math.max(...d.cells.map((c) => c.share));
-			for (const c of d.cells) {
-				const base = 0.1 + 0.5 * Math.sqrt(c.share / top);
-				cellFeatures.push({
-					type: 'Feature',
-					properties: { op: base, visited: c.visited },
-					geometry: { type: 'Polygon', coordinates: [cellToBoundary(c.id, true)] }
-				});
-			}
-		}
-		(map.getSource('pm-cells') as maplibregl.GeoJSONSource).setData({
-			type: 'FeatureCollection',
-			features: cellFeatures
-		});
 		(map.getSource('pm-new') as maplibregl.GeoJSONSource).setData({
 			type: 'FeatureCollection',
 			features: (d?.newCells ?? []).map((id) => ({
@@ -260,7 +258,7 @@
 		if (fit && d && place) {
 			fit = false;
 			// The selected place and its most frequent other destination: more places
-			// widen the view to a country and hide the 300 m places and the res-9 cells.
+			// widen the view to a country and hide the 300 m places and the new ground.
 			// Lines to the rest run off the edge and show their direction.
 			const top = place.to.find(([j]) => j !== sel);
 			const pts: [number, number][] = [[place.lon, place.lat]];
@@ -312,7 +310,7 @@
 		place && data
 			? haversineM(place.lat, place.lon, data.places[j].lat, data.places[j].lon) / 1000
 			: null;
-	const header = $derived(data ? placesHeader(data.cells, data.newCells, data.totalEver) : '');
+	const header = $derived(data ? placesHeader(data.newCells, data.totalEver) : '');
 	// The header's parts, so the new-ground one can be a button.
 	const headerParts = $derived(header ? header.split(' · ') : []);
 
@@ -379,8 +377,6 @@
 			{/each}
 		</div>
 		<div class="chart-key">
-			<!-- theme-lint: data colour (legend of the map layer) -->
-			{#if data.cells}<span><i style="background:#3b82f6"></i>usual places</span>{/if}
 			{#if data.newCells.length}<span><i style:background={NEW_FILL}></i>new ground</span>{/if}
 		</div>
 	{/if}

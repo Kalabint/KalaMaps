@@ -181,6 +181,34 @@ def test_the_backfill_waits_for_the_pruner_to_reach_the_newest_fix(monkeypatch, 
     ]
 
 
+class Places:
+    def __init__(self, places):
+        self.places, self.sent = places, []
+
+    def call(self, method, path, body=None, ok=()):
+        if method == "GET":
+            return {"places": self.places}
+        self.sent.append((method, path, body["name"]))
+
+
+@pytest.mark.parametrize("add", [True, False])  # False: a later start
+def test_places_are_named_after_the_person_and_only_plain_names_change(add):
+    early, office = cars.PEOPLE[:2]
+    plain = {"id": 4, "name": "Home", "lat": early.home[0], "lon": early.home[1]}
+    own = {"id": 5, "name": "Depot", "lat": early.work[0], "lon": early.work[1]}
+    elsewhere = {"id": 6, "name": "Home", "lat": 0.0, "lon": 0.0}
+    km = Places([plain, own, elsewhere])
+    cars.name_places(km, add)
+    assert km.sent[0] == ("PUT", "/api/places/4", "Home · Early shift")
+    added = [name for method, _, name in km.sent[1:] if method == "POST"]
+    assert len(added) == len(km.sent) - 1
+    if add:
+        assert f"Work · {office.name}" in added
+        assert "Home · Early shift" not in added and "Work · Early shift" not in added
+    else:
+        assert not added
+
+
 def test_decimal_seconds_reach_the_id(tmp_path):
     path = write(
         tmp_path,

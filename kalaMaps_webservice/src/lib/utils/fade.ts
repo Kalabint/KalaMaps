@@ -43,12 +43,16 @@ export function addFaded(
 	m: FadeMap,
 	spec: maplibregl.LayerSpecification,
 	opacity: string,
-	target: number
+	target: number,
+	before?: string
 ): void {
-	m.addLayer({
-		...spec,
-		paint: { ...(spec as { paint?: object }).paint, ...fadePaint(opacity) }
-	} as maplibregl.LayerSpecification);
+	m.addLayer(
+		{
+			...spec,
+			paint: { ...(spec as { paint?: object }).paint, ...fadePaint(opacity) }
+		} as maplibregl.LayerSpecification,
+		before
+	);
 	m.setPaintProperty(spec.id, opacity, target);
 }
 

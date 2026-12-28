@@ -40,43 +40,50 @@
 	/** Tallest day of a row; a day with no row (null) draws nothing. */
 	const peak = (v: (number | null)[]) => Math.max(1, ...v.map((x) => x ?? 0));
 	const streak = $derived(movingStreak(cells.map((c) => c?.trips ?? 0)));
+	/** Only once the device's days are read: before that, no drive is not known. */
+	const quiet = $derived(ctx.detail !== null && rangeTotals.active === 0);
 </script>
 
 <section class="card">
 	<div class="card-head"><h3>last {rangeTotals.days} full days</h3></div>
-	<div class="grid2">
-		<div class="stat">
-			<span>distance</span><b>{fmtKm(rangeTotals.km)} km</b>
-			{@render spark(perDay.km)}
-		</div>
-		<div class="stat">
-			<span>days moving</span><b>{rangeTotals.active} / {rangeTotals.days}</b>
-			<div class="squares" role="img" aria-label="Days with a drive">
-				{#each closedCells as x (x.d)}
-					<i class:on={(x.c?.trips ?? 0) > 0} class:gap={!x.c} title={x.d}></i>
-				{/each}
+	{#if quiet}
+		<p class="hint">No drives in the last {rangeTotals.days} full days.</p>
+	{:else}
+		<div class="grid2">
+			<div class="stat">
+				<span>distance</span><b>{fmtKm(rangeTotals.km)} km</b>
+				{@render spark(perDay.km)}
 			</div>
+			<div class="stat">
+				<span>days moving</span><b>{rangeTotals.active} / {rangeTotals.days}</b>
+				<div class="squares" role="img" aria-label="Days with a drive">
+					{#each closedCells as x (x.d)}
+						<i class:on={(x.c?.trips ?? 0) > 0} title={x.d}></i>
+					{/each}
+				</div>
+			</div>
+			<div class="stat">
+				<span>trips</span><b>{rangeTotals.trips}</b>
+				{@render spark(perDay.trips)}
+			</div>
+			<div class="stat">
+				<span>moving</span><b>{fmtDuration(rangeTotals.movingS)}</b>
+				{@render spark(perDay.moving)}
+			</div>
+			<div class="stat">
+				<span>per active day</span><b
+					>{fmtKm(rangeTotals.active ? rangeTotals.km / rangeTotals.active : 0)} km</b
+				>
+			</div>
+			{#if streak >= 2}
+				<div class="stat streak" class:hot={streak >= 3}>
+					<span>streak</span><b
+						><span class="material-icons">local_fire_department</span>{streak} days</b
+					>
+				</div>
+			{/if}
 		</div>
-		<div class="stat">
-			<span>trips</span><b>{rangeTotals.trips}</b>
-			{@render spark(perDay.trips)}
-		</div>
-		<div class="stat">
-			<span>moving</span><b>{fmtDuration(rangeTotals.movingS)}</b>
-			{@render spark(perDay.moving)}
-		</div>
-		<div class="stat">
-			<span>per active day</span><b
-				>{fmtKm(rangeTotals.active ? rangeTotals.km / rangeTotals.active : 0)} km</b
-			>
-		</div>
-		<div class="stat streak" class:hot={streak >= 3}>
-			<span>streak</span><b
-				><span class="material-icons">local_fire_department</span>{streak}
-				{streak === 1 ? 'day' : 'days'}</b
-			>
-		</div>
-	</div>
+	{/if}
 </section>
 
 {#snippet spark(v: (number | null)[])}
@@ -118,13 +125,14 @@
 		background: var(--km-primary);
 		border-color: var(--km-primary);
 	}
-	.squares i.gap {
-		border: 1px dashed var(--km-divider-soft);
-	}
 	.grid2 {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		gap: 8px;
+	}
+	/* No hole beside an odd last tile. */
+	.stat:last-child:nth-child(odd) {
+		grid-column: 1 / -1;
 	}
 	.streak .material-icons {
 		color: var(--km-text-faint-3);

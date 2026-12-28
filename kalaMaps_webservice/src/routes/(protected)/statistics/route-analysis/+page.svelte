@@ -573,13 +573,15 @@
 	// The smoothing toggle applies to the corridor's grid, at the POC's sigmas.
 	// Columns here are DEFAULT_COL_M (20 m) rather than routeKm/600, so sigmaCol=1
 	// is a slightly tighter blur in metres than it was; the shape is unchanged.
-	// The live corridor arrives already baked, strip and all.
-	$: strip =
-		source === 'live'
-			? $fly.strip
-			: corridor
-				? bakeStrip(smooth ? gaussianSmoothMasked(corridor.grid, 0.5, 1.0) : corridor.grid)
-				: null;
+	// Baked once per corridor and setting: every live fix sets the corridor again.
+	let strip: HTMLCanvasElement | null = null;
+	let baked: unknown[] = [];
+	$: if (corridor !== baked[0] || smooth !== baked[1]) {
+		baked = [corridor, smooth];
+		strip = corridor
+			? bakeStrip(smooth ? gaussianSmoothMasked(corridor.grid, 0.5, 1.0) : corridor.grid)
+			: null;
+	}
 	$: sections =
 		source === 'live'
 			? $fly.sections
@@ -1284,14 +1286,16 @@
 				>
 			{/if}
 		</div>
-		{#if mode === 'speed' && source !== 'live'}
+		{#if mode === 'speed'}
 			<!-- The live speed corridor is priced by the fly-by's own rebuild. -->
-			<select class="km-select" bind:value={hour} title="Hour filter">
-				<option value={null}>All hours</option>
-				{#each HOURS as h (h)}
-					<option value={h}>{String(h).padStart(2, '0')}:00</option>
-				{/each}
-			</select>
+			{#if source !== 'live'}
+				<select class="km-select" bind:value={hour} title="Hour filter">
+					<option value={null}>All hours</option>
+					{#each HOURS as h (h)}
+						<option value={h}>{String(h).padStart(2, '0')}:00</option>
+					{/each}
+				</select>
+			{/if}
 			<button
 				class="btn"
 				class:active={smooth}

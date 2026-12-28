@@ -284,13 +284,23 @@ def metres(a, b):
     return math.hypot(b[0] - a[0], (b[1] - a[1]) * k) * 111_195
 
 
-def name_places(km):
-    """Home and Work of everybody, where the user has no place there yet."""
-    there = [(p["lat"], p["lon"]) for p in km.call("GET", "/api/places")["places"]]
+def name_places(km, add):
+    """Home and Work of everybody, by name; `add` those where the user has no place yet.
+
+    A place there that is called just Home or Work gets the person's name too.
+    """
+    there = km.call("GET", "/api/places")["places"]
     for person in PEOPLE:
-        for name, icon, spot in (("Home", "home", person.home), ("Work", "work", person.work)):
-            if spot and not any(metres(spot, other) < 150 for other in there):
-                body = {"name": name, "icon": icon, "lat": spot[0], "lon": spot[1]}
+        for kind, spot in (("Home", person.home), ("Work", person.work)):
+            if not spot:
+                continue
+            near = [p for p in there if metres(spot, (p["lat"], p["lon"])) < 150]
+            name = f"{kind} · {person.name}"
+            for p in near:
+                if p["name"] == kind:
+                    km.call("PUT", f"/api/places/{p['id']}", {**p, "name": name})
+            if add and not near:
+                body = {"name": name, "icon": kind.lower(), "lat": spot[0], "lon": spot[1]}
                 km.call("POST", "/api/places", body)
 
 
@@ -379,8 +389,8 @@ def main():
     today = datetime.fromtimestamp(started, TZ).date()
     known = known_devices(km)
     monday = monday_of(known, today)
+    name_places(km, add=not known)
     if not known:  # later starts leave what the visitor changed
-        name_places(km)
         for key, value in (
             ("webservice.map_center_lat", 47.54),
             ("webservice.map_center_lon", 8.85),
