@@ -152,7 +152,9 @@ seg AS (SELECT p_server sid, p_device did, fixtime, geom, v, lead(fixtime) OVER 
            AND ST_DWithin(b.geom, p_area, 2100.0 / (111320.0 * cos(radians(ST_Y(ST_Centroid(p_area))))))
            AND (p_hod IS NULL OR EXTRACT(HOUR FROM b.fixtime) = p_hod)
            AND (nx.fixtime, nx.id) <= (c.last_fixtime, c.last_pos_id)),
-s2 AS (SELECT sid, did, fixtime, geom, v, n_v, n_geom, EXTRACT(EPOCH FROM (n_ft-fixtime))::float8 dt,
+-- MATERIALIZED: flattened into the query below, the geodesic distance is measured again for every
+-- place that names chord
+s2 AS MATERIALIZED (SELECT sid, did, fixtime, geom, v, n_v, n_geom, EXTRACT(EPOCH FROM (n_ft-fixtime))::float8 dt,
               ST_Distance(geom::geography,n_geom::geography) chord
        FROM seg WHERE n_ft IS NOT NULL)
 SELECT sid, did, fixtime, geom, v, n_v, dt, chord, ST_MakeLine(geom,n_geom),
@@ -181,7 +183,7 @@ RETURNS TABLE(server_id text, device_id bigint, h3_index bigint, time_bin smalli
               n int, t float8, sum_speed float8, m2 float8, sum_cos float8, sum_sin float8,
               lowest_fixtime timestamp, highest_fixtime timestamp,
               t_digest_state tdigest, a_digest_state tdigest,
-              sum_dist float8, sum_a_dt float8, sum_a2_dt float8, brake_t float8)
+              sum_dist float8, sum_a_dt float8, sum_a2_dt float8, brake_t float8, parent10_bin smallint)
 LANGUAGE sql STABLE AS $fn$
 WITH cls AS (SELECT * FROM km_h3_segments(p_server, p_device, p_lo_t, p_lo_i, p_hi_t, p_hi_i, p_area, p_hod)),
 mv AS (SELECT row_number() OVER () gid, server_id sid, deviceid did, dt, v, n_v, line, tb, az, oft,
@@ -196,10 +198,14 @@ cand AS (SELECT m.*, x.c FROM mv m CROSS JOIN LATERAL (
              FROM ST_DumpPoints(ST_Segmentize(m.line::geography,2)::geometry) d
             ORDER BY c) x
           WHERE p_cells9 IS NULL OR h3_cell_to_parent(x.c, 9)::bigint = ANY(p_cells9)),
-pc AS (SELECT gid, sid, did, c cell, tb, az, oft, dt, v, n_v, len, ST_Length(cg::geography) d_c,
+-- OFFSET 0: the piece and its length are worked out once. Flattened, every place that names
+-- cg or d_c cuts the line again (four cuts and three lengths per piece).
+pc AS (SELECT gid, sid, did, c cell, tb, az, oft, dt, v, n_v, len, d_c,
               ST_LineLocatePoint(line, ST_ClosestPoint(line, ST_Centroid(cg))) frac
-       FROM (SELECT gid,sid,did,c,tb,az,oft,dt,v,n_v,len,line, ST_Intersection(line, ST_SetSRID(h3_cell_to_boundary(c)::geometry,4326)) cg FROM cand) z
-       WHERE ST_Length(cg::geography)>0.01),
+       FROM (SELECT y.*, ST_Length(cg::geography) d_c
+               FROM (SELECT gid,sid,did,c,tb,az,oft,dt,v,n_v,len,line, ST_Intersection(line, ST_SetSRID(h3_cell_to_boundary(c)::geometry,4326)) cg FROM cand OFFSET 0) y
+             OFFSET 0) z
+       WHERE d_c>0.01),
 contrib AS (
   SELECT sid, did, cell, tb, az, dt*d_c/len t, d_c dist, v+(n_v-v)*frac vmid,
          CASE WHEN least(v,n_v)>=2 THEN greatest(least((n_v-v)*0.27778/dt,15),-15) END a, oft
@@ -212,10 +218,19 @@ contrib AS (
 kept AS (SELECT * FROM contrib
           WHERE p_cells9 IS NULL OR h3_cell_to_parent(cell, 9)::bigint = ANY(p_cells9)),
 -- the direction bin (km_dir_bin), each cell's bins worked out once: from the distinct cells,
--- as a LATERAL on the rows themselves runs for every one of them
-dirs AS MATERIALIZED (SELECT d.cell, b.starts, b.ids
-           FROM (SELECT DISTINCT cell FROM kept) d, LATERAL km_dir_starts(d.cell) b),
-binned AS (SELECT k.*, km_dir_pick(dirs.starts, dirs.ids, degrees(k.az)) dir
+-- as a LATERAL on the rows themselves runs for every one of them. ups: for each bin of the cell,
+-- the bin of its res-10 parent that holds its centre (as km_dir_parent_bins), in the order of
+-- starts and ids, so the roll-up of a chunk needs no second look at the cells' geometry.
+par AS MATERIALIZED (SELECT d.p, s.starts, s.ids
+          FROM (SELECT DISTINCT h3_cell_to_parent(cell, 10) p FROM kept) d, LATERAL km_dir_starts(d.p) s),
+dirs AS MATERIALIZED (SELECT d.cell, b.starts, b.ids, b.ups
+           FROM (SELECT DISTINCT cell FROM kept) d
+           JOIN par ON par.p = h3_cell_to_parent(d.cell, 10),
+           LATERAL (SELECT array_agg(lo ORDER BY lo) starts, array_agg(bin ORDER BY lo) ids,
+                           array_agg(km_dir_pick(par.starts, par.ids, centre) ORDER BY lo) ups
+                      FROM km_dir_bins(d.cell)) b),
+binned AS (SELECT k.*, km_dir_pick(dirs.starts, dirs.ids, degrees(k.az)) dir,
+                  km_dir_pick(dirs.starts, dirs.ups, degrees(k.az)) up
              FROM kept k JOIN dirs USING (cell))
 SELECT sid, did, cell::bigint, tb, dir, count(*)::int, sum(t), sum(vmid*t),
   greatest(sum(vmid*vmid*t) - power(sum(vmid*t),2)/nullif(sum(t),0), 0),
@@ -228,7 +243,8 @@ SELECT sid, did, cell::bigint, tb, dir, count(*)::int, sum(t), sum(vmid*t),
   tdigest(vmid, greatest(round(t*10)::bigint,1), 100),
   tdigest(a, greatest(round(t*10)::bigint,1), 100) FILTER (WHERE a IS NOT NULL),
   COALESCE(sum(dist),0), COALESCE(sum(a*t) FILTER (WHERE a IS NOT NULL),0), COALESCE(sum(a*a*t) FILTER (WHERE a IS NOT NULL),0),
-  COALESCE(sum(t) FILTER (WHERE a < -2.5),0)
+  COALESCE(sum(t) FILTER (WHERE a < -2.5),0),
+  min(up)  -- one per cell and direction
 -- in key order: the rollups add these rows up and merge their digests in the order they arrive
 FROM binned GROUP BY sid, did, cell, tb, dir
 ORDER BY sid, did, binned.cell, tb, dir
@@ -397,12 +413,11 @@ BEGIN
 
   -- a bin id is local to its cell: each goes to the parent's bin that holds its centre
   INSERT INTO km_h3_agg_by_dir (resolution, direction_bin, cell, n, t, sum_speed)
-  SELECT 10::smallint, m.parent_bin, m.parent, sum(a.n)::int, sum(a.t), sum(a.sum_speed)
-  FROM _h3_chunk a
-  JOIN km_dir_parent_bins(ARRAY(SELECT DISTINCT h3_index FROM _h3_chunk), 10) m
-    ON m.h3_index = a.h3_index AND m.bin = a.direction_bin
-  GROUP BY m.parent_bin, m.parent
-  ORDER BY m.parent_bin, m.parent
+  SELECT 10::smallint, parent10_bin, h3_cell_to_parent(h3_index::h3index, 10)::bigint,
+         sum(n)::int, sum(t), sum(sum_speed)
+  FROM _h3_chunk
+  GROUP BY 2, 3
+  ORDER BY 2, 3
   ON CONFLICT (resolution, direction_bin, cell) DO UPDATE SET
     n = km_h3_agg_by_dir.n + EXCLUDED.n,
     t = km_h3_agg_by_dir.t + EXCLUDED.t,
