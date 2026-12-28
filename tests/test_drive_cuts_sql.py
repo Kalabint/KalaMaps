@@ -1,12 +1,15 @@
-"""Where pulse.ts's PULSE_TRIPS_SQL cuts drives, run on invented rows.
+"""Where pulse.ts cuts drives, run on invented rows.
 
-The statement is read out of pulse.ts and given a VALUES list in place of km_pruned, so
-nothing is written: any PostGIS will do (POSTGRES_HOST, POSTGRES_PORT), and without one
-the tests skip.
+The statements are read out of pulse.ts by node and given a VALUES list in place of
+km_pruned, so nothing is written: any PostGIS will do (POSTGRES_HOST, POSTGRES_PORT), and
+without one or without node the tests skip.
 """
 
+import json
 import os
 import re
+import shutil
+import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -18,23 +21,32 @@ T0 = datetime(2030, 3, 4, 8, 0)
 M_PER_DEG = 111_195
 
 
-def _trips_sql():
-    src = PULSE_TS.read_text()
-
-    def const(name):
-        m = re.search(rf"const {name} = `((?:\\.|[^`\\])*)`;", src, re.S)
-        if m:
-            return m.group(1).replace("\\`", "`")
-        return re.search(rf"const {name} = (\d+);", src).group(1)
-
-    sql = const("PULSE_TRIPS_SQL")
-    while m := re.search(r"\$\{(\w+)\}", sql):
-        sql = sql.replace(m.group(0), const(m.group(1)))
-    return sql
+# The statements and all they are made of, as plain JavaScript: this part of pulse.ts has no
+# types but these.
+STATEMENTS_JS = r"""
+const [pulse, trips] = process.argv.slice(1).map((f) => require('fs').readFileSync(f, 'utf8'));
+const part = pulse.slice(pulse.indexOf('const RESTART_S'), pulse.indexOf('export const FLEET_PARTS'));
+const js = (trips + part)
+	.replace(/export interface [\s\S]*?\n}\n/g, '')
+	.replace(/^export /gm, '')
+	.replace('minExtent: string,', 'minExtent,')
+	.replace(/ as string\[\]/g, '');
+const names = '{ PULSE_TRIPS_SQL, PULSE_DAYS_SQL, PULSE_SERIES_SQL, PULSE_FLEET_SQL }';
+console.log(JSON.stringify(new Function(js + 'return ' + names)()));
+"""
 
 
 @pytest.fixture(scope="module")
-def cur():
+def statements():
+    if not shutil.which("node"):
+        pytest.skip("node not found")
+    trips_ts = PULSE_TS.parents[2] / "shared/trips.ts"
+    cmd = ["node", "-e", STATEMENTS_JS, str(PULSE_TS), str(trips_ts)]
+    return json.loads(subprocess.run(cmd, check=True, capture_output=True, text=True).stdout)
+
+
+@pytest.fixture(scope="module")
+def cur(statements):
     try:
         conn = psycopg2.connect(
             dbname=os.environ.get("POSTGRES_DB", "kalamaps_db"),
@@ -47,15 +59,16 @@ def cur():
     except psycopg2.OperationalError as e:
         pytest.skip(f"postgis not reachable: {e}")
     conn.set_session(readonly=True, autocommit=True)
-    yield conn.cursor()
+    cursor = conn.cursor()
+    yield lambda name, values, args: _run(cursor, statements[name], values, args)
     conn.close()
 
 
-def drives(cur, rows):
-    """rows: (seconds, metres north, speed km/h, attributes text) of one device.
-    Returns [(start s, end s)] of the drives the statement lists."""
+def _run(cursor, sql, rows, own):
+    """rows: (seconds, metres north, speed km/h, attributes text) of one device; own: the
+    statement's own parameters from $7 on."""
     values = ",".join(
-        cur.mogrify(
+        cursor.mogrify(
             "('s', 1, %s::timestamp, ST_SetSRID(ST_MakePoint(8.0, %s), 4326),"
             " %s::float, 5::float, NULL::int, %s::text)",
             (T0 + timedelta(seconds=s), 47 + m / M_PER_DEG, kmh / 1.852, attrs),
@@ -66,13 +79,17 @@ def drives(cur, rows):
         "WITH km_pruned(server_id, deviceid, fixtime, geom, speed, accuracy, t_log2, attributes)"
         f" AS (VALUES {values}), base AS"
     )
-    args = {1: "'UTC'", 2: "'s'", 3: "'{1}'", 4: "'2030-01-01'", 5: "'2031-01-01'"}
-    args |= {6: "900", 7: "200", 8: "20"}
-    sql = _trips_sql().replace("WITH base AS", table, 1)
-    sql = re.sub(r"\$(\d)(?!\d)", lambda m: args[int(m.group(1))], sql)
-    cur.execute(sql)
+    args = ["'UTC'", "'s'", "'{1}'", "'2030-01-01'", "'2031-01-01'", "900", *own]
+    sql = sql.replace("WITH base AS", table, 1)
+    cursor.execute(re.sub(r"\$(\d)(?!\d)", lambda m: args[int(m.group(1)) - 1], sql))
+    return cursor.fetchall()
+
+
+def drives(cur, rows):
+    """[(start s, end s)] of the drives the statement lists."""
     t0 = (T0 - datetime(1970, 1, 1)).total_seconds()
-    return [(round(r[1] / 1000 - t0), round(r[2] / 1000 - t0)) for r in cur.fetchall()]
+    found = cur("PULSE_TRIPS_SQL", rows, ["200", "20"])
+    return [(round(r[1] / 1000 - t0), round(r[2] / 1000 - t0)) for r in found]
 
 
 def ign(on):
@@ -115,3 +132,54 @@ def test_without_ignition_only_the_trip_gap_cuts(cur):
     assert drives(cur, rows) == [(0, 680)]
     rows = leg(0, 0, None) + leg(90 + 1000, 905, None)
     assert drives(cur, rows) == [(0, 90), (1090, 1180)]
+
+
+def lying(t, m, minutes, attrs=None):
+    """A phone that goes on reporting from where it lies: a fix a minute, 25 m to either side."""
+    return [(t + 60 * i, m + 25 * (-1) ** i, 1, attrs) for i in range(1, minutes + 1)]
+
+
+def test_a_drive_ends_where_a_phone_lies_and_goes_on_reporting(cur):
+    # it may take the first minute at the place to the drive
+    assert drives(cur, leg(0, 0, None) + lying(90, 900, 60)) == [(0, 150)]
+    # six minutes there and then a silence: it had arrived all the same
+    assert drives(cur, leg(0, 0, None) + lying(90, 900, 8)) == [(0, 150)]
+
+
+def test_a_drive_starts_where_the_phone_leaves(cur):
+    rows = lying(0, 0, 60)
+    assert drives(cur, rows + leg(3660, 0, None)) == [(3660, 3750)]
+
+
+def test_a_quarter_of_an_hour_at_a_place_parts_two_drives_and_less_does_not(cur):
+    rows = leg(0, 0, None) + lying(90, 900, 25)
+    assert drives(cur, rows + leg(1680, 900, None)) == [(0, 150), (1680, 1770)]
+    rows = leg(0, 0, None) + lying(90, 900, 10)
+    assert drives(cur, rows + leg(750, 900, None)) == [(0, 840)]
+
+
+def test_creeping_on_is_no_stay(cur):
+    # 15 m a minute: a queue, or a slow walk with many halts
+    rows = leg(0, 0, None) + [(90 + 60 * i, 900 + 15 * i, 1, None) for i in range(1, 60)]
+    assert drives(cur, rows + leg(3690, 1800, None)) == [(0, 3780)]
+
+
+def test_a_tracker_that_knows_its_ignition_is_left_to_it(cur):
+    rows = leg(0, 0, ign(True)) + lying(90, 900, 60, ign(True))
+    assert drives(cur, rows) == [(0, 3690)]
+    # even where it says so late in the run
+    rows = leg(0, 0, None) + lying(90, 900, 60) + leg(3700, 900, ign(True))
+    assert drives(cur, rows) == [(0, 3790)]
+
+
+def test_days_series_and_list_count_the_drives_metres(cur):
+    # out before midnight, half an hour there over it, and back
+    rows = leg(56_000, 0, None) + lying(56_090, 900, 30) + leg(57_910, 900, None)
+    metres = sum(r[4] for r in cur("PULSE_TRIPS_SQL", rows, ["200", "20"]))
+    assert 1800 <= metres <= 1900
+    for name, own, column in (
+        ("PULSE_DAYS_SQL", ["3", "200"], 3),
+        ("PULSE_SERIES_SQL", ["900", "200"], 1),
+        ("PULSE_FLEET_SQL", ["200"], 3),
+    ):
+        assert sum(r[column] for r in cur(name, rows, own)) == pytest.approx(metres)

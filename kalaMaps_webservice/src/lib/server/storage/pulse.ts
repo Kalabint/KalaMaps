@@ -54,7 +54,7 @@ import { kmQueryLong } from './kalamapsDb';
 import { KNOTS_TO_KMH } from '$lib/shared/units';
 import { nextLocalDay, shiftDay } from '$lib/utils/pulseWindow';
 import { SPEED_BANDS } from '$lib/utils/speedBands';
-import { MIN_TRIP_EXTENT_M, TRIP_GAP_S } from '$lib/shared/trips';
+import { MIN_TRIP_EXTENT_M, STOP_S, TRIP_GAP_S } from '$lib/shared/trips';
 
 /**
  * Postgres JIT costs these queries a fixed 0.5-0.85 s of compile time and only
@@ -84,6 +84,15 @@ const RESTART_S = 60;
  */
 const STAND_S = 420;
 const STAND_M = 20;
+
+/**
+ * Without ignition a device that goes on reporting where it lies has no silence
+ * to end its drive. It stays where the minutes of the next TRIP_GAP_S scatter
+ * less than STAY_M (root mean square) about their middle, seen for STOP_S before
+ * a silence, and this minute lies among them: a quarter of an hour at one place
+ * ends a drive whether the device falls silent there or not.
+ */
+const STAY_M = 40;
 
 /** Speed at/above which a fix counts as moving. Matches queryTripStats. */
 export const MOVING_KMH = 3;
@@ -183,12 +192,16 @@ const TRIP_CTE = `
 		-- order for every window, so seq's sort serves them all.
 		SELECT s.*,
 		       max(fixtime) FILTER (WHERE ign) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS on_ft,
+		       max(fixtime) FILTER (WHERE ign IS NOT NULL) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS said_ft,
+		       max(fixtime) FILTER (WHERE is_start = 1) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS start_ft,
 		       max(fixtime) FILTER (WHERE NOT ign) OVER (w RANGE BETWEEN UNBOUNDED PRECEDING
 		                                 AND make_interval(secs => ${RESTART_S}) PRECEDING) AS off_ft
 		FROM seq s
 		WINDOW w AS (PARTITION BY deviceid ORDER BY fixtime)
 	), tripped AS (
 		SELECT c.*, t_log2 IS NOT NULL OR ign IS FALSE AS aside,
+		       CASE WHEN ign IS NULL AND (is_start = 1 OR said_ft IS NULL OR said_ft < start_ft)
+		            THEN date_bin('1 min', fixtime, '2000-01-01') END AS minute,
 		       sum(CASE WHEN is_start = 1
 		                  OR (ign AND off_ft > COALESCE(on_ft, '-infinity'))
 		                  OR (ign IS NOT NULL
@@ -206,11 +219,15 @@ const TRIP_CTE = `
  * chord across a silence, not the jitter of a device that gets nowhere
  * (docs/design/drives.md).
  *
- * \`parts\` are the runs, cut further by \`keys\` (a day, a series bucket), so that
+ * `parts` are the runs, cut further by `keys` (a day, a series bucket), so that
  * one pass over the rows serves a statement's figures and its drives: rows read
- * twice are written out in between. \`minExtent\` is the statement's parameter for
- * MIN_TRIP_EXTENT_M; \`ends\` adds columns to \`anchored\`, \`sums\` to \`parts\` and
- * \`figures\` to \`drives\`.
+ * twice are written out in between. `minExtent` is the statement's parameter for
+ * MIN_TRIP_EXTENT_M; `ends` adds columns to `anchored`, `sums` to `parts` and
+ * `figures` to `drives`.
+ *
+ * Without ignition a run is cut by the minute too, and `pieces` ends its drives
+ * where the device stays (STAY_M): judged on the minutes, not on the fixes, of
+ * which there are twenty times as many. It looks at the run alone.
  */
 const driveCte = (
 	minExtent: string,
@@ -218,12 +235,15 @@ const driveCte = (
 ) => `
 	${TRIP_CTE}
 	, anchored AS (
-		-- g0: where the run starts, its first fix that is not of a stand.
+		-- g0: where the run starts, its first fix that is not of a stand. (The minute
+		-- changes nothing in the order; the groups below need it.)
 		SELECT t.*, first_value(geom) OVER (PARTITION BY deviceid, trip_no
-		                                    ORDER BY aside, fixtime) AS g0${ends}
+		                                    ORDER BY aside, minute, fixtime) AS g0${ends}
 		FROM tripped t
 	), parts AS (
-		SELECT server_id, deviceid, trip_no, ${keys.map((k) => `${k}, `).join('')}
+		SELECT server_id, deviceid, trip_no, ${keys.map((k) => `${k}, `).join('')}minute, aside,
+		       sum(ST_Y(geom)) FILTER (WHERE minute IS NOT NULL) AS lat_sum,
+		       sum(ST_X(geom)) FILTER (WHERE minute IS NOT NULL) AS lon_sum,
 		       count(*) AS n, min(fixtime) AS first_any, max(fixtime) AS last_fix,
 		       min(fixtime) FILTER (WHERE NOT aside) AS first_on,
 		       max(fixtime) FILTER (WHERE NOT aside) AS last_on,
@@ -232,9 +252,43 @@ const driveCte = (
 		       sum(ST_DistanceSphere(geom, prev_geom)) FILTER (WHERE is_start = 0) AS m,
 		       max(ST_DistanceSphere(g0, geom)) FILTER (WHERE t_log2 IS NULL) AS extent_m${sums}
 		FROM anchored
-		GROUP BY ${[1, 2, 3, ...keys.map((_k, i) => 4 + i)].join(', ')}
+		-- In the order of g0's window, which spares a second sort of all the rows.
+		GROUP BY deviceid, trip_no, aside, minute, ${[1, ...keys.map((_k, i) => 4 + i)].join(', ')}
+	), minutes AS (
+		-- Where the device was in each minute. A minute may be in parts (\`aside\`, \`keys\`):
+		-- each has the whole one's middle, and one of them (\`once\`) counts.
+		SELECT p.*, sum(lat_sum) OVER w / sum(n) OVER w AS lat,
+		       sum(lon_sum) OVER w / sum(n) OVER w AS lon, row_number() OVER w = 1 AS once
+		FROM parts p
+		WINDOW w AS (PARTITION BY deviceid, trip_no, minute ORDER BY aside
+		             ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+	), ahead AS (
+		SELECT m.*, max(minute) OVER a - minute AS seen, cosd(lat) ^ 2 AS k,
+		       avg(lat) FILTER (WHERE once) OVER a AS lat_m, avg(lon) FILTER (WHERE once) OVER a AS lon_m,
+		       var_pop(lat) FILTER (WHERE once) OVER a AS lat_v, var_pop(lon) FILTER (WHERE once) OVER a AS lon_v,
+		       bool_or(minute IS NULL) OVER (PARTITION BY deviceid, trip_no) AS switched
+		FROM minutes m
+		WINDOW a AS (PARTITION BY deviceid, trip_no ORDER BY minute
+		             RANGE BETWEEN CURRENT ROW AND make_interval(secs => $6) FOLLOWING)
+	), stood AS (
+		SELECT a.*, COALESCE(bool_or(NOT switched AND seen >= make_interval(secs => ${STOP_S})
+		                AND lat_v + lon_v * k <= (${STAY_M} / 111195.0) ^ 2
+		                AND (lat - lat_m) ^ 2 + (lon - lon_m) ^ 2 * k
+		                    <= 2.25 * GREATEST(lat_v + lon_v * k, (5 / 111195.0) ^ 2))
+		         OVER (PARTITION BY deviceid, trip_no ORDER BY minute
+		               RANGE BETWEEN make_interval(secs => $6) PRECEDING AND interval '1 min' PRECEDING), false) AS stays
+		FROM ahead a
+	), pieces AS (
+		-- A piece goes by the last minute of the stay before it. With each minute the
+		-- places before and after it, for a piece's ends.
+		SELECT s.*, COALESCE(max(minute) FILTER (WHERE stays) OVER w, '-infinity') AS piece,
+		       lag(lat) OVER w AS lat_0, lag(lon) OVER w AS lon_0,
+		       lead(lat) OVER w AS lat_1, lead(lon) OVER w AS lon_1,
+		       GREATEST(extent_m, lead(extent_m) OVER w) AS reach_m
+		FROM stood s
+		WINDOW w AS (PARTITION BY deviceid, trip_no ORDER BY minute, aside)
 	), drives AS (
-		SELECT server_id, deviceid, trip_no,
+		SELECT server_id, deviceid, trip_no, piece,
 		       -- Without the stand's rows at either end (aside): a run opens on the
 		       -- bead of the stop before it whenever the silence after that bead is
 		       -- shorter than the trip gap. Not by reported speed: phones walk
@@ -242,10 +296,15 @@ const driveCte = (
 		       COALESCE(min(first_on), min(first_any)) AS started_at,
 		       COALESCE(max(last_on), max(last_fix)) AS ended_at,
 		       sum(m) AS m${figures}
-		FROM parts
-		GROUP BY server_id, deviceid, trip_no
+		FROM pieces
+		WHERE NOT stays
+		GROUP BY server_id, deviceid, trip_no, piece
 		-- A drive goes somewhere (MIN_TRIP_EXTENT_M); a bead or a drifting phone does not.
-		HAVING max(extent_m) >= ${minExtent}
+		-- After a stay it is measured over its minutes and the places it lies between.
+		HAVING CASE WHEN piece = '-infinity' THEN max(reach_m) ELSE ST_DistanceSphere(
+		         ST_MakePoint(min(LEAST(lon, lon_0, lon_1)), min(LEAST(lat, lat_0, lat_1))),
+		         ST_MakePoint(max(GREATEST(lon, lon_0, lon_1)), max(GREATEST(lat, lat_0, lat_1))))
+		       END >= ${minExtent}
 	)`;
 
 /** The local day a drive counts on: the one it starts on. */
@@ -279,10 +338,10 @@ export const PULSE_DAYS_SQL = `
 		       -- float8, NOT int: 13% of fixtimes carry sub-second precision, so this
 		       -- sum lands on a fraction and an int cast would truncate it (and
 		       -- round every value down). Rounded to whole seconds in JS.
-		       sum(EXTRACT(EPOCH FROM (fixtime - prev_ft)))
+		       EXTRACT(EPOCH FROM sum(fixtime - prev_ft)
 		         FILTER (WHERE prev_ft IS NOT NULL
 		                   AND fixtime - prev_ft < make_interval(secs => $6)
-		                   AND kmh >= $7) AS moving_s`
+		                   AND kmh >= $7)) AS moving_s`
 	})}
 	, day_rows AS (
 		-- GROUP BY carries server_id: a device_id is unique only within a server,
@@ -314,16 +373,20 @@ export const PULSE_TRIPS_SQL = `
 	${SEQ_CTE}
 	${driveCte('$7', {
 		ends: `,
-		       -- g1: the last fix that is not of a stand, where the drive ends.
-		       first_value(geom) OVER (PARTITION BY deviceid, trip_no
-		                               ORDER BY aside, fixtime DESC) AS g1`,
+		       -- g1: the last fix of a stand and the last of none, in g0's order. The drive
+		       -- ends at the latter.
+		       last_value(geom) OVER (PARTITION BY deviceid, trip_no, aside ORDER BY minute, fixtime
+		                              ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS g1`,
 		sums: `,
 		       min(ST_X(g0)) AS start_lon, min(ST_Y(g0)) AS start_lat,
 		       min(ST_X(g1)) AS end_lon, min(ST_Y(g1)) AS end_lat,
 		       max(kmh) FILTER (WHERE accuracy IS NULL OR accuracy <= $8) AS max_kmh`,
 		figures: `,
-		       min(start_lon) AS start_lon, min(start_lat) AS start_lat,
-		       min(end_lon) AS end_lon, min(end_lat) AS end_lat,
+		       -- Between two stays: from the one place to the other.
+		       COALESCE((array_agg(lon_0 ORDER BY minute, aside))[1], min(start_lon)) AS start_lon,
+		       COALESCE((array_agg(lat_0 ORDER BY minute, aside))[1], min(start_lat)) AS start_lat,
+		       COALESCE((array_agg(lon_1 ORDER BY minute DESC, aside DESC))[1], (array_agg(end_lon ORDER BY aside))[1]) AS end_lon,
+		       COALESCE((array_agg(lat_1 ORDER BY minute DESC, aside DESC))[1], (array_agg(end_lat ORDER BY aside))[1]) AS end_lat,
 		       max(max_kmh) AS max_kmh`
 	})}
 	SELECT to_char(${DRIVE_DAY}, 'YYYY-MM-DD') AS day,
@@ -340,14 +403,14 @@ export const PULSE_TRIPS_SQL = `
 export const PULSE_SERIES_SQL = `
 	${SEQ_CTE}
 	${driveCte('$8', {
-		keys: ['(floor(extract(epoch FROM prev_ft) / $7) * $7 * 1000)::float8 AS t']
+		keys: ["date_bin(make_interval(secs => $7), prev_ft, '1970-01-01') AS bucket"]
 	})}
-	SELECT t, sum(m)::float8 AS m
-	FROM parts
+	SELECT (extract(epoch FROM bucket) * 1000)::float8 AS t, sum(m)::float8 AS m
+	FROM pieces
 	-- IS TRUE keeps the drives a hashed lookup: as a join the planner, which
 	-- expects one row of each, loops over every pair.
-	WHERE m IS NOT NULL
-	  AND ((server_id, deviceid, trip_no) IN (SELECT server_id, deviceid, trip_no FROM drives)) IS TRUE
+	WHERE m IS NOT NULL AND NOT stays
+	  AND ((server_id, deviceid, trip_no, piece) IN (SELECT server_id, deviceid, trip_no, piece FROM drives)) IS TRUE
 	GROUP BY 1
 	ORDER BY 1`;
 

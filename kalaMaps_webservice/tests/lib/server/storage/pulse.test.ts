@@ -206,7 +206,7 @@ describe('pulse SQL parameter numbering', () => {
 	it('takes every distance from the one definition of a drive', () => {
 		// The days, the series and the all-devices list must not count what no
 		// drive holds, such as the chord across a silence.
-		const rule = /HAVING max\(extent_m\) >= \$\d/;
+		const rule = /HAVING CASE WHEN piece = '-infinity' THEN max\(reach_m\)[^$]* >= \$\d/;
 		for (const sql of [PULSE_DAYS_SQL, PULSE_TRIPS_SQL, PULSE_SERIES_SQL, PULSE_FLEET_SQL]) {
 			expect(sql).toMatch(rule);
 		}
@@ -221,7 +221,7 @@ describe('pulse SQL parameter numbering', () => {
 		for (const col of ['start_lon', 'start_lat', 'end_lon', 'end_lat']) {
 			expect(PULSE_TRIPS_SQL).toContain(col);
 		}
-		expect(PULSE_TRIPS_SQL).toMatch(/ORDER BY aside, fixtime DESC\) AS g1/);
+		expect(PULSE_TRIPS_SQL).toMatch(/array_agg\(end_lat ORDER BY aside\)/);
 	});
 
 	it('returns each trip\'s own end instant, not a duration the client re-adds', () => {
