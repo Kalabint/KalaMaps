@@ -4,6 +4,7 @@
 	// that shows more of it. `current` marks the station of the open service page.
 	// Mounted inside /settings only (colours from settings.css).
 	import { onMount } from 'svelte';
+	import FlowRail from './FlowRail.svelte';
 	import {
 		buildFlow,
 		linkState,
@@ -57,20 +58,17 @@
 	<div class="flow" aria-label="Data pipeline">
 		<div class="line">
 			{#each stations as s, i (s.id)}
-				<section class="st {s.state}" class:current={s.id === current} class:busy={s.busy}>
-					<span class="rail" aria-hidden="true">
-						<span
-							class="pipe in {i === 0 ? 'none' : linkState(stations[i - 1], s)}"
-							class:flowing={s.flowing}
-						></span>
-						<span class="mark"><span class="material-icons">{ICON[s.id]}</span></span>
-						<span
-							class="pipe {i === stations.length - 1 ? 'none' : linkState(s, stations[i + 1])}"
-							class:flowing={stations[i + 1]?.flowing}
-						>
-							{#if i < stations.length - 1}<span class="material-icons">chevron_right</span>{/if}
-						</span>
-					</span>
+				<section class="st {s.state}" class:current={s.id === current}>
+					<FlowRail
+						stack
+						icon={ICON[s.id]}
+						into={i === 0 ? 'none' : linkState(stations[i - 1], s)}
+						out={i === stations.length - 1 ? 'none' : linkState(s, stations[i + 1])}
+						flowingIn={s.flowing}
+						flowingOut={stations[i + 1]?.flowing}
+						busy={s.busy}
+						chevron={i < stations.length - 1}
+					/>
 					<div class="body">
 						<h5>
 							{#if links}<a href={s.href} aria-current={s.id === current ? 'page' : undefined}
@@ -118,6 +116,7 @@
 		--ok: var(--km-cta);
 		--warn: var(--km-warn-pipe);
 		--off: var(--km-danger);
+		--rail-lead: 0 0 16px;
 		background: linear-gradient(180deg, var(--km-card-top) -60%, var(--km-surface) 55%);
 		border: 1px solid var(--km-border);
 		border-radius: var(--km-r-md);
@@ -152,67 +151,6 @@
 	.st.current {
 		background: linear-gradient(180deg, var(--km-wash-blue-15), var(--km-wash-blue-03));
 		box-shadow: inset 0 2px 0 var(--km-accent);
-	}
-
-	/* the line and its stations */
-	.rail {
-		display: flex;
-		align-items: center;
-		height: 30px;
-		grid-row: 1;
-	}
-	.pipe {
-		--p: var(--ok);
-		flex: 1 1 auto;
-		height: var(--flow-line);
-		position: relative;
-		background: var(--p);
-	}
-	.pipe.in {
-		flex: 0 0 16px;
-	}
-	.pipe.warn {
-		--p: var(--warn);
-	}
-	.pipe.off {
-		--p: var(--km-border-strong);
-		background: repeating-linear-gradient(90deg, var(--p) 0 4px, transparent 4px 8px);
-	}
-	.pipe.none {
-		background: none;
-	}
-	.pipe.flowing:not(.off):not(.none) {
-		background: linear-gradient(90deg, var(--p) 0 40%, var(--km-on-accent) 50%, var(--p) 60% 100%) 0
-			0 / 300% 100%;
-		animation: flow-run 1.8s linear infinite;
-	}
-	.pipe .material-icons {
-		position: absolute;
-		left: 50%;
-		top: 50%;
-		transform: translate(-50%, -50%);
-		font-size: 18px;
-		color: var(--p);
-	}
-	.mark {
-		flex: 0 0 30px;
-		width: 30px;
-		height: 30px;
-		box-sizing: border-box;
-		display: grid;
-		place-items: center;
-		border-radius: 50%;
-		/* filled in the state's colour in bright, a ring around the panel in dark */
-		background: light-dark(var(--c), var(--km-surface-sunk));
-		border: 2px solid var(--c);
-		box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 16%, transparent);
-	}
-	.mark .material-icons {
-		font-size: 16px;
-		color: light-dark(var(--km-on-accent), var(--c));
-	}
-	.st.busy .mark .material-icons {
-		animation: flow-pulse 1.2s ease-in-out infinite;
 	}
 
 	/* what each station says */
@@ -309,25 +247,6 @@
 		color: var(--km-text-muted);
 	}
 
-	@keyframes flow-run {
-		from {
-			background-position: 100% 0;
-		}
-		to {
-			background-position: 0 0;
-		}
-	}
-	@keyframes flow-pulse {
-		50% {
-			opacity: 0.25;
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.pipe.flowing:not(.off):not(.none),
-		.st.busy .mark .material-icons {
-			animation: none;
-		}
-	}
 	@media (max-width: 900px) {
 		.line {
 			grid-template-columns: 1fr;
@@ -348,29 +267,6 @@
 		}
 		.st.current {
 			box-shadow: inset 2px 0 0 var(--km-accent);
-		}
-		.rail {
-			flex: 0 0 52px;
-			flex-direction: column;
-			height: auto;
-		}
-		.pipe {
-			width: var(--flow-line);
-			height: auto;
-			min-height: 12px;
-		}
-		.pipe.in {
-			flex: 0 0 14px;
-		}
-		.pipe.off {
-			background: repeating-linear-gradient(180deg, var(--p) 0 4px, transparent 4px 8px);
-		}
-		.pipe.flowing:not(.off):not(.none) {
-			background: var(--p);
-			animation: none;
-		}
-		.pipe .material-icons {
-			transform: translate(-50%, -50%) rotate(90deg);
 		}
 		.body {
 			flex: 1;
