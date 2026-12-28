@@ -41,4 +41,20 @@ describe('ConfirmDialog', () => {
 		get(openQuestion)?.answer(false);
 		await pending;
 	});
+
+	it('lists what the question is about, each with its own link', async () => {
+		const pending = askConfirm({
+			title: 'Delete 2 devices?',
+			body: 'Gone for good.',
+			confirm: 'Delete',
+			items: [{ label: 'Car', link: { label: 'Export', href: '/e/1' } }, { label: 'Bike' }]
+		});
+		const { container } = render(ConfirmDialog);
+		const rows = [...container.querySelectorAll('li')];
+		expect(rows.map((r) => r.querySelector('span')?.textContent)).toEqual(['Car', 'Bike']);
+		expect(rows[0].querySelector('a')?.getAttribute('href')).toBe('/e/1');
+		expect(rows[1].querySelector('a')).toBeNull();
+		get(openQuestion)?.answer(false);
+		await pending;
+	});
 });

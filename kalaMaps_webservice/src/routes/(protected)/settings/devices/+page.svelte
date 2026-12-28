@@ -85,6 +85,22 @@
 	// a found row keeps saying which server it is on.
 	$: showSections = new Set(data.devices.map((d) => d.serverId)).size > 1;
 
+	// ── Ticked rows (admin) ──
+	const keyOf = (d: Dev) => deviceRefKey({ serverId: d.serverId, deviceId: d.id });
+	let ticked = new Set<string>();
+	// A tick the search hides, or of a device that is gone, is not acted on.
+	$: tickedShown = shown.filter((d) => ticked.has(keyOf(d)));
+	// What the line above the table speaks of, and what all its buttons act on.
+	$: acted = tickedShown.length ? tickedShown : shown;
+
+	function setTicked(list: Dev[], on: boolean) {
+		for (const d of list) {
+			if (on) ticked.add(keyOf(d));
+			else ticked.delete(keyOf(d));
+		}
+		ticked = ticked;
+	}
+
 	// ── A phone's card under its row: its button opens it, a second click closes it ──
 	let card: CardState | null = null;
 	let saving = false;
@@ -112,10 +128,7 @@
 			urlSlice('trip').read(new URL(window.location.href)).device ?? ''
 		);
 		const key = ref && deviceRefKey(ref);
-		if (
-			key &&
-			data.devices.some((d) => deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === key)
-		) {
+		if (key && data.devices.some((d) => keyOf(d) === key)) {
 			asked = key;
 			// Centred, so the row clears the page's edges, the phone's bottom bar included.
 			tick().then(() => document.querySelector('tr.asked')?.scrollIntoView({ block: 'center' }));
@@ -193,7 +206,7 @@
 	}
 
 	async function importInto(d: Dev) {
-		importing = deviceRefKey({ serverId: d.serverId, deviceId: d.id });
+		importing = keyOf(d);
 		await tick();
 		document.querySelector('.imp')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 	}
@@ -211,22 +224,24 @@
 		await api('POST', `/api/devices/${d.id}/dismiss`, { serverId: d.serverId });
 	}
 
-	// ── For every device shown: what the map's tick-all box is to its list ──
+	// ── For several devices at once: the ticked ones, else every one shown ──
 	const plural = (n: number) => `${n} device${n === 1 ? '' : 's'}`;
 
-	/** One request per device, one reload at the end. A refusal stops the run and is shown. */
+	/** One request per device, one reload at the end. A refusal stops the run and is shown;
+	 *  returns the devices done. */
 	async function forEachShown(
 		what: string,
 		list: Dev[],
 		path: (d: Dev) => string,
-		body: (d: Dev) => unknown
+		body: (d: Dev) => unknown,
+		method = 'PUT'
 	) {
 		busy = true;
 		errorMsg = '';
 		let done = 0;
 		for (const d of list) {
 			const res = await fetch(path(d), {
-				method: 'PUT',
+				method,
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify(body(d))
 			});
@@ -242,13 +257,14 @@
 		}
 		await invalidateAll();
 		busy = false;
+		return list.slice(0, done);
 	}
 
 	/** The bulk buttons act on many devices at once: the dialog blocks its confirm this long. */
 	const BULK_HOLD_S = 5;
 
 	async function setCoverageShown(mode: 'all' | 'window' | 'disabled') {
-		const list = shown.filter((d) => d.coverage !== mode);
+		const list = acted.filter((d) => d.coverage !== mode);
 		if (list.length === 0) return;
 		const days = data.windowDays;
 		const label = { all: 'Everything', window: `Last ${days} days`, disabled: 'Off' }[mode];
@@ -293,6 +309,9 @@
 	const exportUrl = (d: Dev) =>
 		`/api/devices/${d.id}/export?serverId=${encodeURIComponent(d.serverId)}`;
 
+	const purging = (name: string) =>
+		`“${name}” is deleted. Its positions are being removed in the background.`;
+
 	async function removeDevice(d: Dev) {
 		const ok = await askConfirm({
 			title: `Delete “${d.name}”?`,
@@ -308,8 +327,38 @@
 		});
 		if (!ok) return;
 		const r = await api('DELETE', `/api/devices/${d.id}`, { serverId: d.serverId });
-		if (r.ok) {
-			purgeNote = `“${d.name}” is deleted. Its positions are being removed in the background.`;
+		if (r.ok) purgeNote = purging(d.name);
+	}
+
+	async function removeTicked() {
+		const list = tickedShown;
+		const many = list.length > 1;
+		const ok = await askConfirm({
+			title: `Delete ${plural(list.length)}?`,
+			items: list.map((d) => ({ label: d.name, link: { label: 'Export', href: exportUrl(d) } })),
+			body:
+				`All ${many ? 'their' : 'its'} positions are removed, including the thinned positions. This cannot be undone.` +
+				(list.some((d) => d.source === 'traccar')
+					? ' A device from Traccar stays out of the sync until its marker under Deleted devices is lifted.'
+					: ''),
+			confirm: 'Delete',
+			danger: true,
+			holdSeconds: DELETE_HOLD_S
+		});
+		if (!ok) return;
+		const gone = await forEachShown(
+			'Delete',
+			list,
+			(d) => `/api/devices/${d.id}`,
+			(d) => ({ serverId: d.serverId }),
+			'DELETE'
+		);
+		// what failed, and what the run did not reach, stays ticked
+		setTicked(gone, false);
+		if (gone.length > 1) {
+			purgeNote = `${gone.length} devices are deleted. Their positions are being removed in the background.`;
+		} else if (gone.length) {
+			purgeNote = purging(gone[0].name);
 		}
 	}
 
@@ -345,7 +394,7 @@
 	// No 5 s undo after the run, as a single device has: the blocked dialog before it
 	// is the regret window.
 	async function setStatisticsShown(next: boolean) {
-		const list = shown.filter((d) => d.h3 !== next);
+		const list = acted.filter((d) => d.h3 !== next);
 		if (list.length === 0) return;
 		const ok = await askConfirm({
 			title: `Switch Statistics ${next ? 'on' : 'off'} for ${plural(list.length)}?`,
@@ -466,15 +515,17 @@
 				/>
 			</label>
 		{/if}
-		{#if shown.length > 1}
+		{#if shown.length > 1 || tickedShown.length}
 			<div class="bulk">
 				<span class="bulk-what"
-					>{query.trim()
-						? `The ${shown.length} devices found`
-						: `All ${shown.length} devices`}</span
+					>{tickedShown.length
+						? `${plural(tickedShown.length)} ticked`
+						: query.trim()
+							? `The ${shown.length} devices found`
+							: `All ${shown.length} devices`}</span
 				>
 				{#if data.isAdmin}
-					<span class="bulk-group" role="group" aria-label="History for the devices shown">
+					<span class="bulk-group" role="group" aria-label="History for several devices">
 						<span class="bulk-name">History</span>
 						<button type="button" disabled={busy} on:click={() => setCoverageShown('all')}
 							>Everything</button
@@ -488,7 +539,7 @@
 					</span>
 				{/if}
 				{#if data.isAdmin || data.optInAllowed.h3}
-					<span class="bulk-group" role="group" aria-label="Statistics for the devices shown">
+					<span class="bulk-group" role="group" aria-label="Statistics for several devices">
 						<span class="bulk-name">Statistics</span>
 						<button type="button" disabled={busy} on:click={() => setStatisticsShown(true)}
 							>On</button
@@ -498,13 +549,32 @@
 						>
 					</span>
 				{/if}
+				{#if tickedShown.length}
+					<button type="button" class="bulk-delete" disabled={busy} on:click={removeTicked}
+						>Delete</button
+					>
+				{/if}
 			</div>
 		{/if}
 		<div class="tscroll km-scroll">
 			<table class="dtable">
 				<thead>
 					<tr>
-						<th>Device</th>
+						<th>
+							{#if data.isAdmin}
+								<label class="tick">
+									<input
+										type="checkbox"
+										aria-label="Tick all devices shown"
+										checked={shown.length > 0 && tickedShown.length === shown.length}
+										indeterminate={tickedShown.length > 0 && tickedShown.length < shown.length}
+										disabled={busy || shown.length === 0}
+										on:change={() => setTicked(shown, tickedShown.length < shown.length)}
+									/>
+								</label>
+							{/if}
+							Device
+						</th>
 						<th class="gate-th"
 							><span class="gname">History</span><span class="gdef">what is loaded</span></th
 						>
@@ -555,94 +625,104 @@
 									? windowChoice(d.coverage, d.coverageDays, data.windowDays).label
 									: null
 							)}
-							<tr
-								class:asked={deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === asked}
-								class:km-open={isRow(card, d)}
-							>
+							<tr class:asked={keyOf(d) === asked} class:km-open={isRow(card, d)}>
 								<td>
-									<div class="dev-cell">
-										<div class="dev-who">
-											<span class="dev-name">{d.name}</span>
-											<span class="dev-meta">
-												<span>#{d.id}</span>
-												{#if d.uniqueId}<span
-														class="dev-uid"
-														title={d.source === 'traccar'
-															? 'Identifier in Traccar'
-															: d.source === 'osmand'
-																? 'Identifier the phone sends'
-																: 'Identifier'}>{d.uniqueId}</span
-													>{/if}
-												<span class="dev-fix"
-													>{d.lastFixtime
-														? `${d.source === 'traccar' ? 'seen' : 'last fix'} ${ago(d.lastFixtime)}`
-														: 'no fix yet'}</span
-												>
-											</span>
-										</div>
-										<div class="dev-acts" role="group" aria-label={`Actions for ${d.name}`}>
-											{#if d.source === 'traccar'}
-												<a
-													class="act"
-													href={`/settings/services/loader?fetch=${d.id}#fetch`}
-													title="Load positions from Traccar again: a period, or the whole history to find positions added to Traccar later"
-													aria-label={`Load a period again for ${d.name}`}
-													><span class="material-icons">history</span></a
-												>
-											{:else if d.source === 'osmand' && data.isAdmin}
-												{#if d.uniqueId}
+									<div class="dev-row">
+										{#if data.isAdmin}
+											<label class="tick">
+												<input
+													type="checkbox"
+													aria-label={`Tick ${d.name}`}
+													checked={ticked.has(keyOf(d))}
+													disabled={busy}
+													on:change={(e) => setTicked([d], e.currentTarget.checked)}
+												/>
+											</label>
+										{/if}
+										<div class="dev-cell">
+											<div class="dev-who">
+												<span class="dev-name">{d.name}</span>
+												<span class="dev-meta">
+													<span>#{d.id}</span>
+													{#if d.uniqueId}<span
+															class="dev-uid"
+															title={d.source === 'traccar'
+																? 'Identifier in Traccar'
+																: d.source === 'osmand'
+																	? 'Identifier the phone sends'
+																	: 'Identifier'}>{d.uniqueId}</span
+														>{/if}
+													<span class="dev-fix"
+														>{d.lastFixtime
+															? `${d.source === 'traccar' ? 'seen' : 'last fix'} ${ago(d.lastFixtime)}`
+															: 'no fix yet'}</span
+													>
+												</span>
+											</div>
+											<div class="dev-acts" role="group" aria-label={`Actions for ${d.name}`}>
+												{#if d.source === 'traccar'}
+													<a
+														class="act"
+														href={`/settings/services/loader?fetch=${d.id}#fetch`}
+														title="Load positions from Traccar again: a period, or the whole history to find positions added to Traccar later"
+														aria-label={`Load a period again for ${d.name}`}
+														><span class="material-icons">history</span></a
+													>
+												{:else if d.source === 'osmand' && data.isAdmin}
+													{#if d.uniqueId}
+														<button
+															type="button"
+															class="act"
+															disabled={saving}
+															aria-expanded={card?.kind === 'setup' && isRow(card, d)}
+															title="Set up this phone: QR code and addresses"
+															aria-label={`Set up ${d.name}`}
+															on:click={() => openCard('setup', d)}
+															><span class="material-icons">qr_code_2</span></button
+														>
+													{/if}
+													<button
+														type="button"
+														class="act dev-edit"
+														disabled={saving}
+														aria-expanded={card?.kind === 'edit' && isRow(card, d)}
+														title="Edit name and identifier"
+														aria-label={`Edit ${d.name}`}
+														on:click={() => openCard('edit', d)}
+														><span class="material-icons">edit</span></button
+													>
+												{/if}
+												{#if data.isAdmin}
 													<button
 														type="button"
 														class="act"
-														disabled={saving}
-														aria-expanded={card?.kind === 'setup' && isRow(card, d)}
-														title="Set up this phone: QR code and addresses"
-														aria-label={`Set up ${d.name}`}
-														on:click={() => openCard('setup', d)}
-														><span class="material-icons">qr_code_2</span></button
+														title="Import tracks into this device"
+														aria-label={`Import tracks into ${d.name}`}
+														on:click={() => importInto(d)}
+														><span class="material-icons">upload_file</span></button
 													>
-												{/if}
-												<button
-													type="button"
-													class="act dev-edit"
-													disabled={saving}
-													aria-expanded={card?.kind === 'edit' && isRow(card, d)}
-													title="Edit name and identifier"
-													aria-label={`Edit ${d.name}`}
-													on:click={() => openCard('edit', d)}
-													><span class="material-icons">edit</span></button
-												>
-											{/if}
-											{#if data.isAdmin}
-												<button
-													type="button"
-													class="act"
-													title="Import tracks into this device"
-													aria-label={`Import tracks into ${d.name}`}
-													on:click={() => importInto(d)}
-													><span class="material-icons">upload_file</span></button
-												>
-												{#if d.dismissable}
+													{#if d.dismissable}
+														<button
+															type="button"
+															class="act dev-dismiss"
+															disabled={busy}
+															title="Dismiss: remove this pending phone; it never stored a fix"
+															aria-label={`Dismiss ${d.name}`}
+															on:click={() => dismiss(d)}
+															><span class="material-icons">phonelink_erase</span></button
+														>
+													{/if}
 													<button
 														type="button"
-														class="act dev-dismiss"
+														class="act dev-delete"
 														disabled={busy}
-														title="Dismiss: remove this pending phone; it never stored a fix"
-														aria-label={`Dismiss ${d.name}`}
-														on:click={() => dismiss(d)}
-														><span class="material-icons">phonelink_erase</span></button
+														title="Delete this device and all its positions"
+														aria-label={`Delete ${d.name}`}
+														on:click={() => removeDevice(d)}
+														><span class="material-icons">delete</span></button
 													>
 												{/if}
-												<button
-													type="button"
-													class="act dev-delete"
-													disabled={busy}
-													title="Delete this device and all its positions"
-													aria-label={`Delete ${d.name}`}
-													on:click={() => removeDevice(d)}
-													><span class="material-icons">delete</span></button
-												>
-											{/if}
+											</div>
 										</div>
 									</div>
 								</td>
@@ -887,6 +967,47 @@
 	.bulk button:disabled {
 		opacity: 0.5;
 		cursor: default;
+	}
+	.bulk .bulk-delete {
+		color: var(--km-danger);
+		border-color: var(--km-danger-line);
+	}
+	.bulk .bulk-delete:hover:not(:disabled) {
+		color: var(--km-danger);
+		border-color: var(--km-danger);
+		background: var(--km-danger-wash);
+	}
+	/* A tick: the label is the target, the box sits in its middle. */
+	.tick {
+		display: inline-flex;
+		flex: none;
+		align-items: center;
+		justify-content: center;
+		width: 30px;
+		height: 30px;
+		vertical-align: middle;
+		cursor: pointer;
+	}
+	.tick input {
+		width: 16px;
+		height: 16px;
+		margin: 0;
+		accent-color: var(--km-cta);
+		cursor: pointer;
+	}
+	th .tick {
+		height: 18px;
+		margin: -2px 4px 0 -8px;
+	}
+	.dev-row {
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
+		margin-left: -8px;
+	}
+	.dev-row .dev-cell {
+		flex: 1;
+		min-width: 0;
 	}
 	/* The row a link asked for (?device=). */
 	.dtable tbody tr.asked {
@@ -1143,6 +1264,25 @@
 			width: 40px;
 			height: 40px;
 		}
+		.bulk button {
+			min-height: 44px;
+			min-width: 44px;
+			padding: 0 0.8rem;
+		}
+		.tick,
+		th .tick {
+			width: 44px;
+			height: 44px;
+			margin: 0;
+		}
+		/* beside the name, which the tick's middle is level with */
+		.dev-row {
+			align-items: flex-start;
+			margin-left: -14px;
+		}
+		.dev-row .tick {
+			margin-top: -5px;
+		}
 		.dev-cell {
 			flex-direction: column;
 			align-items: stretch;
@@ -1173,17 +1313,23 @@
 			display: flex;
 			background: var(--km-surface-sunk);
 		}
-		.dtable thead th:not(:last-child),
+		.dtable thead th:not(:first-child, :last-child),
 		.dtable thead .gdef {
 			display: none;
 		}
-		/* The one head left spans the row, so its line runs across. */
+		/* The two heads left, the tick's and the lock's, share the row, so its line runs across. */
 		.dtable thead th {
 			flex: 1;
 			display: flex;
-			justify-content: flex-end;
 			align-items: center;
 			gap: 0.4rem;
+		}
+		.dtable thead th:first-child {
+			padding-block: 0;
+			gap: 0;
+		}
+		.dtable thead th:last-child {
+			justify-content: flex-end;
 		}
 		.dtable thead .lockbtn {
 			margin-top: 0;
