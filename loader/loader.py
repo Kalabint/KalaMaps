@@ -1057,6 +1057,12 @@ def queue_late_recovery(km, server_id, device, lo_ts, hi_ts, recon=False):
     return True
 
 
+# (server_id, device) -> created_at of its newest recon job as last read. That only moves
+# forward (km_jobs rows are never deleted, and another loader can only add a later one), so
+# while it is younger than the interval the query cannot answer "due" and is not asked.
+_recon_seen: dict = {}
+
+
 def _maybe_queue_recon(km, conn, device, cursor_naive):
     """Periodic reconciliation — the guarantee behind the inline detector (see the
     late-arrival config block). Due when no recon job for this device was created
@@ -1072,6 +1078,16 @@ def _maybe_queue_recon(km, conn, device, cursor_naive):
     if RECON_INTERVAL_S <= 0:
         return False
     server_id = conn["server_id"]
+    key = (server_id, device)
+
+    def recent(created_at):
+        return (
+            created_at is not None
+            and (datetime.now(timezone.utc) - created_at).total_seconds() < RECON_INTERVAL_S
+        )
+
+    if recent(_recon_seen.get(key)):
+        return False
     with km.cursor() as cur:
         # per-(server, device) cadence: recon jobs carry server_id, and without the match
         # one server's sweep would suppress the other's forever on a shared device id
@@ -1084,7 +1100,8 @@ def _maybe_queue_recon(km, conn, device, cursor_naive):
         )
         last = cur.fetchone()[0]
     km.commit()
-    if last is not None and (datetime.now(timezone.utc) - last).total_seconds() < RECON_INTERVAL_S:
+    _recon_seen[key] = last
+    if recent(last):
         return False
     st = load_state(km, server_id, device)
     cached = st["earliest_fixtime"] if st else None
