@@ -1368,7 +1368,7 @@
 		color: var(--km-text);
 	}
 	.lp-row.on .material-icons {
-		color: var(--km-primary);
+		color: var(--km-accent);
 	}
 	.lp-row.on .lp-name {
 		color: var(--km-text-strong);

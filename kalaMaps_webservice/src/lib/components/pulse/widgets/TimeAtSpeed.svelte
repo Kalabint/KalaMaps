@@ -23,7 +23,7 @@
 	const bandTotal = $derived(bands.reduce((a, b) => a + b.seconds, 0));
 	function bandCss(label: string): string {
 		const band = SPEED_BANDS.find((b) => b.label === label);
-		if (!band) return 'var(--km-primary)';
+		if (!band) return 'var(--km-accent)';
 		const [r, g, b] = speedBandColor(band);
 		// theme-lint: data colour (speed scale)
 		return `rgb(${r}, ${g}, ${b})`;

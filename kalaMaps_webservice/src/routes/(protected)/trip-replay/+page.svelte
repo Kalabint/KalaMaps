@@ -1309,7 +1309,7 @@
 		color: var(--km-text);
 	}
 	.panel-btn.active {
-		color: var(--km-text-strong);
+		color: var(--km-accent);
 	}
 	.panel-btn .material-icons {
 		font-size: 24px;

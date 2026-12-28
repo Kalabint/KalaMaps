@@ -290,18 +290,14 @@
 				ctx!.fillStyle = colour('--km-chart-section-done');
 				ctx!.fillRect(x0, bandY + BAND_H - 3, (x1 - x0) * frac, 3);
 			}
-			ctx!.strokeStyle = cur
-				? colour('--km-chart-section-line')
-				: colour('--km-chart-section-rest-line');
+			ctx!.strokeStyle = cur ? colour('--km-accent') : colour('--km-chart-section-rest-line');
 			ctx!.lineWidth = 1;
 			ctx!.strokeRect(x0 + 0.5, bandY + 0.5, x1 - x0 - 1, BAND_H - 1);
 			// "mid 50" needed explaining; the speed is the corridor's history for this
 			// stretch, not anything the device did.
 			const label = `${i + 1}/${sections.length} · ${s.km0.toFixed(1)}–${s.km1.toFixed(1)} km · usually ${s.vmax} km/h`;
 			ctx!.font = cur ? '600 11px system-ui, sans-serif' : '11px system-ui, sans-serif';
-			ctx!.fillStyle = cur
-				? colour('--km-chart-section-label')
-				: colour('--km-chart-section-rest-label');
+			ctx!.fillStyle = cur ? colour('--km-accent') : colour('--km-chart-section-rest-label');
 			ctx!.textAlign = 'center';
 			ctx!.textBaseline = 'middle';
 			if (x1 - x0 > ctx!.measureText(label).width + 14)

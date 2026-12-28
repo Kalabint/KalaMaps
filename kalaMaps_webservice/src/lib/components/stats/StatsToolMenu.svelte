@@ -46,7 +46,7 @@
 
 	.menu-head .material-icons {
 		font-size: 20px;
-		color: var(--km-primary);
+		color: var(--km-accent);
 	}
 
 	.menu-sub {
@@ -68,12 +68,12 @@
 	}
 
 	.tool-row:hover {
-		border-color: var(--km-primary);
+		border-color: var(--km-accent);
 	}
 
 	.tool-row .icon {
 		font-size: 22px;
-		color: var(--km-primary);
+		color: var(--km-accent);
 	}
 
 	.txt {

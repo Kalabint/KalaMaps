@@ -315,9 +315,8 @@
 	}
 	:global(.ldm.followed .ldm-dot) {
 		box-shadow:
-			/* theme-lint: data colour (device markers on the map) */
-			0 0 0 3px #3b82f6,
-			0 1px 3px rgba(0, 0, 0, 0.45);
+			0 0 0 3px var(--km-accent),
+			/* theme-lint: data colour (device markers on the map) */ 0 1px 3px rgba(0, 0, 0, 0.45);
 	}
 	:global(.ldm-group .ldm-dot) {
 		width: 34px;

@@ -138,7 +138,7 @@
 		font-size: 11px;
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
-		color: var(--km-link);
+		color: var(--km-accent);
 	}
 	.pinned .card-title {
 		color: var(--km-warn-gold);

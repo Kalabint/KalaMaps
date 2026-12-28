@@ -9,6 +9,7 @@
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import type maplibregl from 'maplibre-gl';
 	import { roomRadii } from '$lib/shared/foundPlaces';
+	import { cssColour, themeVersion } from '$lib/theme';
 	import { createKalaMap } from '$lib/utils/mapInit';
 
 	export interface PlaceDot {
@@ -42,6 +43,15 @@
 	let held = false;
 	let fitted = '';
 
+	/** The picked place keeps its own ring. */
+	const outline = (blue: string): maplibregl.ExpressionSpecification => [
+		'case',
+		['get', 'picked'],
+		// theme-lint: data colour (the picked place on the base map)
+		'#f59e0b',
+		blue
+	];
+
 	onMount(() => {
 		const m = createKalaMap(el!, { longitude: 8.2, latitude: 46.8, zoom: 6 });
 		if (!m) {
@@ -60,12 +70,10 @@
 				layout: { 'circle-sort-key': ['-', 0, ['get', 'r']] },
 				paint: {
 					'circle-radius': ['get', 'r'],
-					// theme-lint: data colour (the places drawn on the base map)
-					'circle-color': '#2563eb',
+					'circle-color': cssColour('--km-accent'),
 					'circle-opacity': ['case', ['get', 'named'], 0.75, 0.12],
 					'circle-stroke-width': ['case', ['get', 'picked'], 4, ['<', ['get', 'r'], 5], 1, 2],
-					// theme-lint: data colour (the places drawn on the base map)
-					'circle-stroke-color': ['case', ['get', 'picked'], '#f59e0b', '#2563eb']
+					'circle-stroke-color': outline(cssColour('--km-accent'))
 				}
 			});
 			m.on('click', 'places', (e) => {
@@ -83,6 +91,14 @@
 			map = null;
 			m.remove();
 		};
+	});
+
+	$effect(() => {
+		void $themeVersion;
+		if (!map) return;
+		const blue = cssColour('--km-accent');
+		map.setPaintProperty('places', 'circle-color', blue);
+		map.setPaintProperty('places', 'circle-stroke-color', outline(blue));
 	});
 
 	/** Counts the zooms: the room between the circles changes with each. */

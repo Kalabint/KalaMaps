@@ -122,8 +122,8 @@
 					cx={x(p[0])}
 					cy={y(p[1])}
 					r="3.5"
-					fill={p[2] === ctx.day ? 'var(--km-primary-hi)' : 'var(--km-primary)'}
-					stroke="var(--km-surface-sunk)"
+					fill="var(--km-accent)"
+					stroke={p[2] === ctx.day ? 'var(--km-text-strong)' : 'var(--km-surface-sunk)'}
 					stroke-width="1"
 				>
 					<title>{tip(p[0], p[1], p[2])}</title>
@@ -149,7 +149,7 @@
 					before</span
 				>{/if}
 			<span
-				><i style="background:var(--km-primary);border-radius:50%"></i>{rangeLabel(ctx.range)}</span
+				><i style="background:var(--km-accent);border-radius:50%"></i>{rangeLabel(ctx.range)}</span
 			>
 		</div>
 	</section>

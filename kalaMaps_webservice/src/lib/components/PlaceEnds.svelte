@@ -62,7 +62,7 @@
 		color: var(--km-text);
 	}
 	button:hover {
-		border-color: var(--km-focus);
+		border-color: var(--km-accent);
 		color: var(--km-text-strong);
 	}
 	.material-icons {

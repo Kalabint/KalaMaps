@@ -662,12 +662,12 @@
 		cursor: pointer;
 	}
 	.acts button[aria-pressed='true'] {
-		border-color: var(--km-focus);
-		color: var(--km-focus);
+		border-color: var(--km-accent);
+		color: var(--km-accent);
 	}
 	.acts .go {
-		background: var(--km-primary-strong);
-		border-color: var(--km-primary-strong);
+		background: var(--km-accent);
+		border-color: var(--km-accent);
 		color: var(--km-on-accent);
 	}
 	.acts button:disabled {
@@ -702,7 +702,7 @@
 		text-decoration: none;
 	}
 	a.tile:hover {
-		border-color: var(--km-focus);
+		border-color: var(--km-accent);
 	}
 	.label,
 	h2 {
@@ -845,7 +845,7 @@
 	.bars i {
 		min-height: 2px;
 		border-radius: 2px 2px 0 0;
-		background: var(--km-primary);
+		background: var(--km-accent);
 	}
 	.bars i.zero {
 		min-height: 0;

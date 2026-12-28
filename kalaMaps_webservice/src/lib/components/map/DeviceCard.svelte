@@ -525,7 +525,7 @@
 		display: flex;
 		flex: 3;
 		min-width: 0;
-		border: 1px solid var(--km-primary);
+		border: 1px solid var(--km-accent);
 		border-radius: 6px;
 		overflow: hidden;
 	}

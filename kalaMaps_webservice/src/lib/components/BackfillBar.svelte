@@ -82,7 +82,7 @@
 	.bf-loaded {
 		position: absolute;
 		inset: 0 auto 0 0;
-		background: var(--km-blue-fill);
+		background: var(--km-accent-55);
 		opacity: 0.55;
 	}
 	.bf-loaded.done {
@@ -124,7 +124,7 @@
 	}
 	/* each share in the colour of its fill */
 	.bf-num.loaded {
-		color: var(--km-blue-dim);
+		color: var(--km-accent);
 	}
 	.bf-num.pruned {
 		color: var(--km-ok-dot);

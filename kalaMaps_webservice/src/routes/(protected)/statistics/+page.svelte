@@ -1246,7 +1246,7 @@
 		width: 14px;
 		height: 14px;
 		border: 2px solid var(--km-border-strong);
-		border-top-color: var(--km-primary);
+		border-top-color: var(--km-accent);
 		border-radius: 50%;
 		animation: spin 0.7s linear infinite;
 	}
@@ -1306,12 +1306,11 @@
 	}
 	.spark i {
 		flex: 1;
-		background: var(--km-primary);
+		background: var(--km-accent);
 		border-radius: 1px 1px 0 0;
 		opacity: 0.75;
 	}
 	.spark i.today {
-		background: var(--km-primary-hi);
 		opacity: 1;
 	}
 	.num {
@@ -1344,7 +1343,7 @@
 		font-size: 16px;
 	}
 	.edit-panel {
-		border-color: var(--km-primary);
+		border-color: var(--km-accent);
 	}
 	.edit-panel .seg button:disabled,
 	.edit-bar .seg button:disabled {
@@ -1364,7 +1363,7 @@
 		text-transform: uppercase;
 	}
 	.row.add .material-icons {
-		color: var(--km-link);
+		color: var(--km-accent);
 		font-size: 18px;
 	}
 	.row.add .rl {
@@ -1381,14 +1380,14 @@
 		padding: 0;
 		background: none;
 		border: none;
-		color: var(--km-link);
+		color: var(--km-accent);
 		font: inherit;
 		cursor: pointer;
 	}
 	.slot.editing {
 		padding-top: 14px; /* room for the controls: a column clips what pokes out above its top card */
 		margin-bottom: 20px;
-		outline: 1px dashed var(--km-blue-line);
+		outline: 1px dashed var(--km-accent-50);
 		outline-offset: 4px;
 		border-radius: 10px;
 	}
@@ -1398,8 +1397,8 @@
 	@keyframes moved-fade {
 		from {
 			box-shadow:
-				0 0 0 3px var(--km-primary),
-				0 0 22px var(--km-primary);
+				0 0 0 3px var(--km-accent),
+				0 0 22px var(--km-accent);
 		}
 		to {
 			box-shadow:
@@ -1410,16 +1409,16 @@
 	.slot.dragging {
 		z-index: 40;
 		opacity: 0.92;
-		outline-color: var(--km-primary);
+		outline-color: var(--km-accent);
 		box-shadow: 0 10px 30px var(--km-shadow-60);
 	}
 	.drop-line {
 		position: fixed;
 		z-index: 60;
 		height: 4px;
-		background: var(--km-primary);
+		background: var(--km-accent);
 		border-radius: 2px;
-		box-shadow: 0 0 8px var(--km-primary);
+		box-shadow: 0 0 8px var(--km-accent);
 		pointer-events: none;
 	}
 	/* The controls sit on the card's top edge, half over its border (the slot's padding holds the top half). */

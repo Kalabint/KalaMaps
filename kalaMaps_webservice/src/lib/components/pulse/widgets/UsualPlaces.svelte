@@ -34,7 +34,7 @@
 		...top.map((share, i) => ({
 			label: nameOf(pl.topCells[i]) ?? `place ${i + 1}`,
 			share,
-			tone: i ? 'var(--km-primary-hi)' : 'var(--km-primary-strong)'
+			tone: i ? 'var(--km-accent-55)' : 'var(--km-accent)'
 		})),
 		{
 			label: 'rest',

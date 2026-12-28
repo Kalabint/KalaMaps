@@ -81,7 +81,7 @@
 		top: 5px !important;
 		bottom: 5px !important;
 		left: 0;
-		background: var(--km-primary);
+		background: var(--km-accent);
 	}
 	.ends {
 		display: flex;

@@ -123,10 +123,10 @@
 		top: 0;
 		bottom: 0;
 		min-width: 2px;
-		background: var(--km-primary);
+		background: var(--km-accent);
 	}
 	.strip i.hot {
-		background: var(--km-primary-hi);
+		background: var(--km-accent-hover);
 	}
 	.ticks {
 		position: relative;
@@ -171,7 +171,7 @@
 	.trip .meter i {
 		display: block;
 		height: 100%;
-		background: var(--km-primary);
+		background: var(--km-accent);
 	}
 	.trip .dur,
 	.trip .kmh {
@@ -191,7 +191,7 @@
 		font-size: 18px;
 	}
 	.row:hover .go {
-		color: var(--km-primary);
+		color: var(--km-accent);
 	}
 	@media (max-width: 520px) {
 		.trip .kmh,
@@ -203,7 +203,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		color: var(--km-link);
+		color: var(--km-accent);
 		font-size: 12px;
 		text-decoration: none;
 	}

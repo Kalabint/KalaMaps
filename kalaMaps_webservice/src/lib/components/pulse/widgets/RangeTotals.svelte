@@ -107,7 +107,7 @@
 	.spark i {
 		flex: 1;
 		min-width: 1px;
-		background: var(--km-primary);
+		background: var(--km-accent);
 	}
 	.squares {
 		display: flex;
@@ -122,8 +122,8 @@
 		border: 1px solid var(--km-border-strong);
 	}
 	.squares i.on {
-		background: var(--km-primary);
-		border-color: var(--km-primary);
+		background: var(--km-accent);
+		border-color: var(--km-accent);
 	}
 	.grid2 {
 		display: grid;

@@ -310,7 +310,7 @@
 					<div class="px-3 py-2 flex items-start gap-3">
 						<input
 							type="checkbox"
-							class="form-checkbox h-5 w-5 mt-0.5 shrink-0 text-primary-600 rounded border-[color:var(--km-text-2)] focus:ring-primary-500"
+							class="form-checkbox h-5 w-5 mt-0.5 shrink-0 rounded border-[color:var(--km-text-2)]"
 							checked={selected}
 							on:change={() => selectedDevices.toggle(getDeviceRef(device))}
 							on:click|stopPropagation
@@ -452,7 +452,7 @@
 		display: inline-block;
 		padding: 0.45rem 0.9rem;
 		border-radius: 6px;
-		background: var(--km-wash-cta-90);
+		background: var(--km-accent);
 		color: var(--km-on-accent);
 		text-decoration: none;
 		font-size: 0.875rem;
@@ -568,7 +568,7 @@
 	}
 
 	.show-disabled input {
-		accent-color: var(--km-primary-strong);
+		accent-color: var(--km-accent);
 	}
 
 	/* Scrollbar: the shared .km-scroll class in app.css (on the element). */

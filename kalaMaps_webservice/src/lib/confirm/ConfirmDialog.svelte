@@ -131,7 +131,7 @@
 		align-items: center;
 		align-self: stretch;
 		padding: 0 6px;
-		color: var(--km-link);
+		color: var(--km-accent);
 	}
 	/* The question's own links (e.g. the export downloads of a delete), above the buttons. */
 	.links {

@@ -317,7 +317,7 @@
 	.login-button {
 		width: 100%;
 		padding: 0.75rem;
-		background: #2196f3;
+		background: var(--km-accent);
 		color: white;
 		border: none;
 		border-radius: 6px;
@@ -327,18 +327,18 @@
 	}
 
 	.login-button:hover {
-		background: #1e88e5;
+		background: var(--km-accent-hover);
 	}
 
 	.login-button:disabled {
-		background: #90caf9;
+		background: color-mix(in srgb, var(--km-accent) 45%, white);
 		cursor: default;
 	}
 
 	.text-button {
 		background: none;
 		border: none;
-		color: #2196f3;
+		color: var(--km-accent);
 		font-size: 0.8125rem;
 		cursor: pointer;
 		padding: 0;
