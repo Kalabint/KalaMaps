@@ -11,14 +11,9 @@
 	import Banner from '$lib/notices/Banner.svelte';
 	import ConfirmDialog from '$lib/confirm/ConfirmDialog.svelte';
 	import { lazySheet } from '$lib/utils/lazySheet';
-	import { pictureDrive } from '$lib/picture/open';
 	import { shareTarget } from '$lib/share/open';
 	import { placeSheet } from '$lib/stores/places';
 
-	const DrivePictureSheet = lazySheet(
-		pictureDrive,
-		() => import('$lib/components/DrivePictureSheet.svelte')
-	);
 	const PlaceSheet = lazySheet(placeSheet, () => import('$lib/components/PlaceSheet.svelte'));
 	const ShareSheet = lazySheet(shareTarget, () => import('$lib/components/ShareSheet.svelte'));
 
@@ -52,7 +47,6 @@
 <div class="app-layout" class:panel-is-open={$isMobileSidebarOpen}>
 	<Banner />
 	<ConfirmDialog />
-	<svelte:component this={$DrivePictureSheet} />
 	<svelte:component this={$PlaceSheet} />
 	<svelte:component this={$ShareSheet} />
 	<slot />

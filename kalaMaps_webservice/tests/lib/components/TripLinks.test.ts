@@ -10,7 +10,7 @@ vi.mock('$app/stores', async () => {
 
 import { page as pageStore } from '$app/stores';
 import TripLinks from '$lib/components/TripLinks.svelte';
-import { pictureDrive } from '$lib/picture/open';
+import { shareTarget } from '$lib/share/open';
 import { get } from 'svelte/store';
 import { tripHref } from '$lib/utils/urlState';
 
@@ -68,22 +68,25 @@ describe('TripLinks', () => {
 		expect(container.querySelector('[data-view="/trip-replay"]')?.tagName).toBe('A');
 	});
 
-	it('Picture stands beside the strip and opens the sheet for this drive', async () => {
+	it('one Share button stands beside the strip and opens the sheet for this drive', () => {
 		page.set({ url: new URL('http://km.test/map'), data: {} });
-		const { container, getByRole } = render(TripLinks, { trip: TRIP });
-		const button = getByRole('button', { name: /Picture/ });
+		const { container, getAllByRole } = render(TripLinks, { trip: TRIP });
+		const [button, ...more] = getAllByRole('button');
+		expect(more).toEqual([]);
+		expect(button.textContent).toContain('Share');
 		expect(container.querySelector('nav')!.contains(button)).toBe(false);
 		button.click();
-		expect(get(pictureDrive)).toEqual(TRIP);
-		pictureDrive.set(null);
+		const { serverId, deviceId, from, to } = TRIP;
+		expect(get(shareTarget)).toEqual({ serverId, deviceId, drive: { from, to } });
+		shareTarget.set(null);
 	});
 
 	it.each([
 		['more than one drive', { trip: TRIP, routeAnalysis: false }],
 		['a drive still loading', { trip: undefined }]
-	])('Picture is off for %s', (_, props) => {
+	])('Share is off for %s', (_, props) => {
 		page.set({ url: new URL('http://km.test/trip-replay'), data: {} });
 		const { getByRole } = render(TripLinks, props);
-		expect(getByRole('button', { name: /Picture/ })).toBeDisabled();
+		expect(getByRole('button', { name: /Share/ })).toBeDisabled();
 	});
 });

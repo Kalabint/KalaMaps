@@ -47,7 +47,7 @@ export interface Ink {
 }
 
 /** The ink of a ground, read from theme.css: the same in both of the app's modes. */
-export function pictureInk(model: Pick<PictureModel, 'format' | 'ground'>): Ink {
+export function pictureInk(model: Pick<PictureModel, 'bare' | 'ground'>): Ink {
 	const css = getComputedStyle(document.documentElement);
 	const v = (name: string) => css.getPropertyValue(name).trim();
 	const night: Ink = {
@@ -63,22 +63,24 @@ export function pictureInk(model: Pick<PictureModel, 'format' | 'ground'>): Ink 
 		clear: v('--km-pic-night-clear'),
 		web: WEB_TOKENS.night.map(v)
 	};
-	// The sticker lies on a photo: white on a dark outline, whatever the ground choice.
-	if (model.format === 'sticker') return { ...night, muted: night.text, rim: night.text };
-	if (model.ground === 'night') return night;
-	return {
+	const day: Ink = {
 		ground: v('--km-pic-day-ground'),
 		lift: v('--km-pic-day-lift'),
 		text: v('--km-pic-day-text'),
 		muted: v('--km-pic-day-muted'),
 		rim: v('--km-pic-day-rim'),
 		relief: v('--km-pic-day-relief'),
-		halo: night.halo,
-		outline: night.outline,
+		halo: v('--km-pic-halo'),
+		outline: v('--km-pic-outline'),
 		scrim: v('--km-pic-day-scrim'),
 		clear: v('--km-pic-day-clear'),
 		web: WEB_TOKENS.day.map(v)
 	};
+	const ink = model.ground === 'night' ? night : day;
+	if (!model.bare) return ink;
+	// On a photo: one ink, outlined dark by night and in the bright ground by day.
+	const edge = model.ground === 'day' && { halo: ink.ground, outline: ink.ground };
+	return { ...ink, muted: ink.text, rim: ink.text, ...edge };
 }
 
 export const rgb = (kmh: number, alpha = 1) => {
@@ -113,16 +115,16 @@ export function disc(ctx: CanvasRenderingContext2D, p: Dot, r: number, fill: str
 }
 
 /** The casing's width under a line of this picture. */
-export const rimWidth = (m: PictureModel) => m.lineWidth + (m.format === 'sticker' ? 7 : 6);
+export const rimWidth = (m: PictureModel) => m.lineWidth + (m.bare ? 7 : 6);
 
 /** Stands, start (a ring) and end (a full dot). */
 export function marks(
 	ctx: CanvasRenderingContext2D,
-	m: Pick<PictureModel, 'format' | 'lineWidth' | 'stops' | 'start' | 'end'>,
+	m: Pick<PictureModel, 'bare' | 'lineWidth' | 'stops' | 'start' | 'end'>,
 	ink: Ink
 ): void {
 	const w = m.lineWidth;
-	const dark = m.format === 'sticker' ? ink.halo : ink.ground;
+	const dark = m.bare ? ink.halo : ink.ground;
 	for (const p of m.stops) {
 		disc(ctx, p, w * 0.62, dark);
 		disc(ctx, p, w * 0.34, ink.text);
@@ -142,7 +144,7 @@ function track(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink, onMap: 
 	ctx.lineCap = 'round';
 	ctx.lineJoin = 'round';
 	ctx.save();
-	if (m.format === 'sticker') {
+	if (m.bare) {
 		ctx.shadowColor = ink.halo;
 		ctx.shadowBlur = 22;
 	}
@@ -188,7 +190,7 @@ function web(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink): void {
 	ctx.lineCap = 'round';
 	ctx.lineJoin = 'round';
 	// All rims first: one level's rim must not cut through another's line.
-	ctx.strokeStyle = m.format === 'sticker' ? ink.halo : ink.ground;
+	ctx.strokeStyle = m.bare ? ink.halo : ink.ground;
 	levels.forEach((ways, i) => {
 		ctx.lineWidth = WEB_WIDTHS[i] + 6;
 		path(ctx, ways);
@@ -428,13 +430,14 @@ function ground(
 	ctx.restore();
 	const head = Math.max(...m.captions.map((c) => c.y));
 	shade(ctx, m, ink, 'y', head - 20, head + FADE);
-	const foot = m.ribbon?.y ?? (m.calendar?.length ? m.clip!.y + m.clip!.h : null);
-	if (foot !== null) shade(ctx, m, ink, 'y', foot + 40, foot - FADE);
+	const [hero] = m.figures;
+	const foot = m.ribbon?.y ?? (m.calendar?.length ? m.clip!.y + m.clip!.h : hero?.y - hero?.size);
+	if (foot) shade(ctx, m, ink, 'y', foot + 40, foot - FADE);
 	const column = m.figures.filter((f) => f.align === 'right');
 	if (column.length) shade(ctx, m, ink, 'x', 760, 760 - 2 * FADE);
 }
 
-/** The ground, or the map with its shades. */
+/** The ground, or the map with its shades; a sticker's has round corners. */
 function backdrop(
 	ctx: CanvasRenderingContext2D,
 	m: PictureModel,
@@ -442,8 +445,15 @@ function backdrop(
 	map: CanvasImageSource | null
 ): void {
 	ctx.clearRect(0, 0, m.width, m.height);
-	if (m.format !== 'sticker' && map) ground(ctx, m, ink, map);
-	else if (m.format !== 'sticker') {
+	if (m.bare) return;
+	ctx.save();
+	if (m.format === 'sticker') {
+		ctx.beginPath();
+		ctx.roundRect(0, 0, m.width, m.height, 56);
+		ctx.clip();
+	}
+	if (map) ground(ctx, m, ink, map);
+	else {
 		const shade = ctx.createRadialGradient(
 			m.width / 2,
 			m.height * 0.34,
@@ -457,6 +467,7 @@ function backdrop(
 		ctx.fillStyle = shade;
 		ctx.fillRect(0, 0, m.width, m.height);
 	}
+	ctx.restore();
 }
 
 /** Figures (from the `first` on), captions, the mark and the map's credit. */
@@ -469,7 +480,7 @@ function words(
 	map: CanvasImageSource | null,
 	first = 0
 ): void {
-	const outline = m.format === 'sticker' ? ink.outline : null;
+	const outline = m.bare ? ink.outline : null;
 	ctx.save();
 	if (outline) {
 		ctx.shadowColor = ink.halo;
@@ -477,14 +488,22 @@ function words(
 		ctx.shadowOffsetY = 2;
 	}
 	for (const f of m.figures.slice(first)) figure(ctx, f, ink, family, roomOf(m, f), outline);
+	// A name on two lines shrinks as one, to what its wider line needs.
+	let shrink = 1;
+	for (const c of m.captions.filter((c) => c.headline)) {
+		ctx.font = font(family, 800, c.size);
+		shrink = Math.min(shrink, c.room / ctx.measureText(c.parts[0]).width);
+	}
 	for (const c of m.captions) {
 		ctx.textAlign = c.align;
 		ctx.fillStyle = c.strong ? ink.text : ink.muted;
-		ctx.font = font(family, c.strong ? (m.format === 'sticker' ? 600 : 700) : 500, c.size);
-		write(ctx, fitted(ctx, c.parts, c.join, c.room), c.x, c.y, outline);
+		const weight = c.headline ? 800 : c.strong ? (m.format === 'sticker' ? 600 : 700) : 500;
+		ctx.font = font(family, weight, c.headline ? c.size * shrink : c.size);
+		const text = c.headline ? c.parts[0] : fitted(ctx, c.parts, c.join, c.room);
+		write(ctx, text, c.x, c.y, outline);
 	}
 	mark(ctx, m, ink, family, logo, outline);
-	if (map && m.format !== 'sticker') {
+	if (map) {
 		ctx.textAlign = m.credit.align;
 		ctx.fillStyle = ink.muted;
 		ctx.font = font(family, 500, m.credit.size);
@@ -523,7 +542,7 @@ export function drawPicture(
 	backdrop(ctx, m, ink, map);
 	ctx.textBaseline = 'alphabetic';
 	if (m.web) web(ctx, m, ink);
-	else track(ctx, m, ink, !!map && m.format !== 'sticker');
+	else track(ctx, m, ink, !!map);
 	if (m.ribbon) ribbon(ctx, m.ribbon, ink);
 	calendar(ctx, m, ink);
 	words(ctx, m, ink, family, logo, map);

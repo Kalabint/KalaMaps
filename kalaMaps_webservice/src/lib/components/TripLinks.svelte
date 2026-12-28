@@ -13,7 +13,6 @@
 	import { tripHref } from '$lib/utils/urlState';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import type { PointRouteStats } from '$lib/stores/pointRoute';
-	import { openPicture } from '$lib/picture/open';
 	import { openShare } from '$lib/share/open';
 
 	/** Undefined while the drive is still loading: the strip shows as a shell of the same size. */
@@ -22,7 +21,7 @@
 		routeAnalysis = true
 	}: {
 		trip?: Pick<PointRouteStats, 'serverId' | 'deviceId' | 'from' | 'to'>;
-		/** False where the window is more than one drive: Route analysis and Picture take one. */
+		/** False where the window is more than one drive: Route analysis and Share take one. */
 		routeAnalysis?: boolean;
 	} = $props();
 
@@ -69,23 +68,13 @@
 		</div>
 	</nav>
 	<!-- Beside the strip, not in it: the strip is for views of the drive. -->
-	<div class="km-bar pic" class:sk={!trip}>
+	<div class="km-bar send" class:sk={!trip}>
 		<button
 			type="button"
 			disabled={!trip || !routeAnalysis}
 			title={trip && !routeAnalysis
-				? 'A picture takes a single drive: pick one drive'
-				: 'Make a picture of this drive'}
-			onclick={() => trip && openPicture(trip)}
-		>
-			<span class="material-icons">image</span><span>Picture</span>
-		</button>
-		<button
-			type="button"
-			disabled={!trip || !routeAnalysis}
-			title={trip && !routeAnalysis
-				? 'A link takes a single drive: pick one drive'
-				: 'Share a link to this drive'}
+				? 'Sharing takes a single drive: pick one drive'
+				: 'Share this drive as a link, picture, video or GPX file'}
 			onclick={() =>
 				trip &&
 				openShare({
@@ -111,10 +100,10 @@
 		min-width: 0;
 	}
 	/* Icon over a small word: narrow enough to leave the strip its labels on a phone. */
-	.pic {
+	.send {
 		border-left: 1px solid var(--km-divider);
 	}
-	.pic > button {
+	.send > button {
 		flex-direction: column;
 		gap: 0;
 		width: 48px;
@@ -122,7 +111,7 @@
 		font-size: 10px;
 		line-height: 1.2;
 	}
-	.pic > button:disabled {
+	.send > button:disabled {
 		opacity: 0.4;
 		cursor: default;
 	}

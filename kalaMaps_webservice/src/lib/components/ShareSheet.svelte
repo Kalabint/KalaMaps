@@ -1,32 +1,26 @@
 <!--
-  Making a share link, for the live position (device card) or one drive
-  (TripLinks): how long, what the page shows, then handing it over. Mounted
-  once in the protected layout.
+  Handing over what is shared: a drive as a link, picture, video or GPX file, the
+  live position (device card) as a link, a review (Review page) as a picture.
+  Mounted once in the protected layout.
   Three taps share the live position: Share, Create link, Send.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { writable } from 'svelte/store';
 	import { renderSVG } from 'uqr';
 	import Sheet from './Sheet.svelte';
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
 	import { laterToday, shareTime, shareHref } from '$lib/share/labels';
+	import { TABS, loadChoices, saveChoices, type ShareChoices } from '$lib/picture/choices';
+	import { recordableType } from '$lib/picture/record';
+	import { lazySheet } from '$lib/utils/lazySheet';
 	import { places } from '$lib/stores/places';
 	import type { ShareRequest } from '$lib/shared/shareRequest';
 
 	const HOUR_MS = 3_600_000;
-	const STORE = 'km.share.2';
-
-	/** The switches as this browser last left them. */
-	const remembered = {
-		name: true,
-		speed: true,
-		places: true,
-		way: false,
-		placeId: null as number | null
-	};
-
 	let field: HTMLInputElement | undefined = $state();
-	let shows = $state({ ...remembered });
+	/** One copy for the whole sheet: what a tab switches holds in the others. */
+	let choices = $state(loadChoices());
 	let length = $state<'hour' | 'time' | 'open'>('hour');
 	let time = $state('');
 	let start = $state<'now' | 'drive'>('now');
@@ -39,18 +33,37 @@
 	let err = $state('');
 
 	const target = $derived($shareTarget);
-	const live = $derived(!!target && !target.drive);
+	const live = $derived(!!target && !target.drive && !target.period);
+	/** The ways to hand it over. */
+	const ways = $derived(
+		!target
+			? []
+			: target.drive
+				? TABS.filter(([t]) => t !== 'video' || recordableType())
+				: TABS.filter(([t]) => t === (live ? 'link' : 'picture'))
+	);
+	const tab = $derived(ways.find(([t]) => t === choices.tab)?.[0] ?? ways[0]?.[0]);
+	const drawable = $derived(ways.some(([t]) => t === 'picture'));
+	const subject = $derived(
+		!target
+			? null
+			: (target.period ??
+					(target.drive
+						? { serverId: target.serverId, deviceId: target.deviceId, ...target.drive }
+						: null))
+	);
+	/** The picture's code, its tiles and drawing, come with the first tab that needs them. */
+	const drawing = writable(false);
+	const Picture = lazySheet(drawing, () => import('./SharePicture.svelte'));
+	$effect(() => drawing.set(!!tab && tab !== 'link'));
+
 	const canSend = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
 	$effect(() => {
 		const t = target;
 		if (!t) return;
 		untrack(() => {
-			try {
-				shows = { ...remembered, ...JSON.parse(localStorage.getItem(STORE) ?? '{}') };
-			} catch {
-				shows = { ...remembered };
-			}
+			choices = loadChoices();
 			length = 'hour';
 			start = 'now';
 			keep = 'week';
@@ -61,7 +74,7 @@
 			driveStart = null;
 			const later = new Date(Date.now() + 2 * HOUR_MS);
 			time = `${String(later.getHours()).padStart(2, '0')}:00`;
-			if (!t.drive && !t.share) void readDrive(t.serverId, t.deviceId);
+			if (!t.drive && !t.period && !t.share) void readDrive(t.serverId, t.deviceId);
 		});
 	});
 
@@ -72,10 +85,15 @@
 		if (res?.ok) driveStart = (await res.json()).driveStart ?? null;
 	}
 
+	function choose(patch: Partial<ShareChoices>): void {
+		choices = { ...choices, ...patch };
+		saveChoices(choices);
+	}
+
 	/** The place the way ahead leads to; null when off or there is none. */
 	const destination = $derived(
-		live && shows.way
-			? ($places.find((p) => p.id === shows.placeId)?.id ?? $places[0]?.id ?? null)
+		live && choices.way
+			? ($places.find((p) => p.id === choices.placeId)?.id ?? $places[0]?.id ?? null)
 			: null
 	);
 
@@ -103,14 +121,13 @@
 			deviceId: t.deviceId,
 			window,
 			shows: {
-				name: shows.name,
-				speed: shows.speed,
-				places: shows.places,
+				name: choices.deviceName,
+				speed: choices.linkSpeed,
+				places: choices.placeNames,
 				to: destination
 			},
 			password: password || null
 		};
-		localStorage.setItem(STORE, JSON.stringify(shows));
 		busy = true;
 		err = '';
 		try {
@@ -171,145 +188,176 @@
 <Sheet
 	open={!!target}
 	onclose={() => shareTarget.set(null)}
-	class="km-share"
+	class="km-share{drawable ? ' drawn' : ''}"
 	labelledby="km-share-title"
 >
 	{#if target}
-		<form onsubmit={create}>
+		{@const many = ways.length > 1}
+		<div class="frame">
 			<header>
-				<div>
-					<h4 id="km-share-title">{live ? 'Share position' : 'Share this drive'}</h4>
+				<div class="title" class:unseen={many}>
+					<h4 id="km-share-title">
+						{live ? 'Share position' : target.period ? 'Picture' : 'Share this drive'}
+					</h4>
 					{#if target.name}<p>{target.name}</p>{/if}
 				</div>
+				{#if many}
+					<div class="km-bar tabs" role="group" aria-label="As">
+						{#each ways as [value, label] (value)}
+							<button
+								type="button"
+								aria-pressed={tab === value}
+								onclick={() => choose({ tab: value })}>{label}</button
+							>
+						{/each}
+					</div>
+				{/if}
 				<button type="button" class="x" aria-label="Close">
 					<span class="material-icons">close</span>
 				</button>
 			</header>
 
-			{#if made}
-				<p class="done" role="status">
-					{made.expiresAt === null
-						? live
-							? 'Shared until you stop it'
-							: 'The link stays until you end it'
-						: `${live ? 'Shared' : 'The link works'} until ${shareTime(made.expiresAt)}`}
-				</p>
-				<!-- eslint-disable-next-line svelte/no-at-html-tags -- uqr's own SVG of our link -->
-				<div class="qr" role="img" aria-label="QR code of the link">{@html qr}</div>
-				<input
-					bind:this={field}
-					class="link"
-					type="text"
-					readonly
-					value={made.url}
-					aria-label="Link"
-					onfocus={(e) => e.currentTarget.select()}
-				/>
-				<div class="actions">
-					<button type="button" onclick={() => void copy()}>
-						<span class="material-icons">{copied ? 'check' : 'content_copy'}</span>
-						{copied ? 'Copied' : 'Copy'}
-					</button>
-					{#if canSend}
-						<button type="button" class="go" onclick={() => void send()}>
-							<span class="material-icons">send</span>Send
-						</button>
-					{/if}
-				</div>
-			{:else}
-				{#if live}
-					<div class="row">
-						<span class="what">For</span>
-						<div class="km-bar" role="group" aria-label="For how long">
-							{#each [['hour', '1 hour'], ['time', 'Until'], ['open', 'Until I stop']] as const as [key, text] (key)}
-								<button type="button" aria-pressed={length === key} onclick={() => (length = key)}
-									>{text}</button
-								>
-							{/each}
-						</div>
-					</div>
-					{#if length === 'time'}
+			{#if ways.some(([t]) => t === 'link')}
+				<!-- Kept while another tab shows: a link made stays at hand. -->
+				<form onsubmit={create} hidden={tab !== 'link'}>
+					{#if made}
+						<p class="done" role="status">
+							{made.expiresAt === null
+								? live
+									? 'Shared until you stop it'
+									: 'The link stays until you end it'
+								: `${live ? 'Shared' : 'The link works'} until ${shareTime(made.expiresAt)}`}
+						</p>
+						<!-- eslint-disable-next-line svelte/no-at-html-tags -- uqr's own SVG of our link -->
+						<div class="qr" role="img" aria-label="QR code of the link">{@html qr}</div>
 						<input
-							class="time"
-							type="time"
-							bind:value={time}
-							oninput={() => (err = '')}
-							aria-label="Until when today"
+							bind:this={field}
+							class="link"
+							type="text"
+							readonly
+							value={made.url}
+							aria-label="Link"
+							onfocus={(e) => e.currentTarget.select()}
 						/>
-					{/if}
-					<div class="row">
-						<span class="what">From</span>
-						<div class="km-bar" role="group" aria-label="From when">
-							<button type="button" aria-pressed={start === 'now'} onclick={() => (start = 'now')}
-								>Now</button
-							>
-							<button
-								type="button"
-								aria-pressed={start === 'drive'}
-								disabled={driveStart === null}
-								onclick={() => (start = 'drive')}
-								>{driveStart === null
-									? 'No drive running'
-									: `This drive, ${shareTime(driveStart)}`}</button
-							>
+						<div class="actions">
+							<button type="button" onclick={() => void copy()}>
+								<span class="material-icons">{copied ? 'check' : 'content_copy'}</span>
+								{copied ? 'Copied' : 'Copy'}
+							</button>
+							{#if canSend}
+								<button type="button" class="go" onclick={() => void send()}>
+									<span class="material-icons">send</span>Send
+								</button>
+							{/if}
 						</div>
-					</div>
-				{:else}
-					<div class="row">
-						<span class="what">Lasts</span>
-						<div class="km-bar" role="group" aria-label="How long the link works">
-							{#each [['week', 'A week'], ['month', 'A month'], ['ever', 'No end']] as const as [key, text] (key)}
-								<button type="button" aria-pressed={keep === key} onclick={() => (keep = key)}
-									>{text}</button
-								>
-							{/each}
-						</div>
-					</div>
-				{/if}
-
-				<fieldset>
-					<legend>The page shows</legend>
-					{@render toggle('Device name', shows.name, (v) => (shows.name = v))}
-					{@render toggle('Speed', shows.speed, (v) => (shows.speed = v))}
-					{@render toggle('Names of my places', shows.places, (v) => (shows.places = v))}
-					{#if live}
-						{@render toggle(
-							'Way ahead and arrival',
-							shows.way && $places.length > 0,
-							(v) => (shows.way = v),
-							!$places.length
-						)}
-						{#if destination !== null}
-							<label class="switch">
-								<span>Arrival at</span>
-								<select
-									value={destination}
-									onchange={(e) => (shows.placeId = Number(e.currentTarget.value))}
-								>
-									{#each $places as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-								</select>
-							</label>
-						{:else if !$places.length}
-							<p class="hint">Name a place first to show the way there.</p>
+					{:else}
+						{#if live}
+							<div class="row">
+								<span class="what">For</span>
+								<div class="km-bar" role="group" aria-label="For how long">
+									{#each [['hour', '1 hour'], ['time', 'Until'], ['open', 'Until I stop']] as const as [key, text] (key)}
+										<button
+											type="button"
+											aria-pressed={length === key}
+											onclick={() => (length = key)}>{text}</button
+										>
+									{/each}
+								</div>
+							</div>
+							{#if length === 'time'}
+								<input
+									class="time"
+									type="time"
+									bind:value={time}
+									oninput={() => (err = '')}
+									aria-label="Until when today"
+								/>
+							{/if}
+							<div class="row">
+								<span class="what">From</span>
+								<div class="km-bar" role="group" aria-label="From when">
+									<button
+										type="button"
+										aria-pressed={start === 'now'}
+										onclick={() => (start = 'now')}>Now</button
+									>
+									<button
+										type="button"
+										aria-pressed={start === 'drive'}
+										disabled={driveStart === null}
+										onclick={() => (start = 'drive')}
+										>{driveStart === null
+											? 'No drive running'
+											: `This drive, ${shareTime(driveStart)}`}</button
+									>
+								</div>
+							</div>
+						{:else}
+							<div class="row">
+								<span class="what">Lasts</span>
+								<div class="km-bar" role="group" aria-label="How long the link works">
+									{#each [['week', 'A week'], ['month', 'A month'], ['ever', 'No end']] as const as [key, text] (key)}
+										<button type="button" aria-pressed={keep === key} onclick={() => (keep = key)}
+											>{text}</button
+										>
+									{/each}
+								</div>
+							</div>
 						{/if}
+
+						<fieldset>
+							<legend>The page shows</legend>
+							{@render toggle('Device name', choices.deviceName, (v) => choose({ deviceName: v }))}
+							{@render toggle('Names of my places', choices.placeNames, (v) =>
+								choose({ placeNames: v })
+							)}
+							{@render toggle('Speed', choices.linkSpeed, (v) => choose({ linkSpeed: v }))}
+							{#if live}
+								{@render toggle(
+									'Way ahead and arrival',
+									choices.way && $places.length > 0,
+									(v) => choose({ way: v }),
+									!$places.length
+								)}
+								{#if destination !== null}
+									<label class="switch">
+										<span>Arrival at</span>
+										<select
+											value={destination}
+											onchange={(e) => choose({ placeId: Number(e.currentTarget.value) })}
+										>
+											{#each $places as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+										</select>
+									</label>
+								{:else if !$places.length}
+									<p class="hint">Name a place first to show the way there.</p>
+								{/if}
+							{/if}
+						</fieldset>
+						<input
+							class="pw"
+							type="text"
+							bind:value={password}
+							placeholder="Password (optional)"
+							aria-label="Password (optional)"
+							autocomplete="off"
+						/>
+						{#if err}<p class="err" role="alert">{err}</p>{/if}
+						<div class="actions">
+							<button type="submit" class="go" disabled={busy}>
+								<span class="material-icons">link</span>Create link
+							</button>
+						</div>
 					{/if}
-				</fieldset>
-				<input
-					class="pw"
-					type="text"
-					bind:value={password}
-					placeholder="Password (optional)"
-					aria-label="Password (optional)"
-					autocomplete="off"
-				/>
-				{#if err}<p class="err" role="alert">{err}</p>{/if}
-				<div class="actions">
-					<button type="submit" class="go" disabled={busy}>
-						<span class="material-icons">link</span>Create link
-					</button>
+				</form>
+			{/if}
+			{#if subject && tab && tab !== 'link' && $Picture}
+				{@const Body = $Picture}
+				<div class="body">
+					<Body {subject} kind={tab} {choices} {choose} />
 				</div>
 			{/if}
-		</form>
+		</div>
 	{/if}
 </Sheet>
 
@@ -318,7 +366,55 @@
 		max-width: 420px;
 		--km-sheet-icon-gap: 6px;
 	}
+	/* Where there is a picture to show, one size for every tab: the tabs stay put. */
+	:global(dialog.km-sheet.km-share.drawn) {
+		max-width: 560px;
+		height: calc(100dvh - 24px);
+		max-height: none;
+	}
+	.frame {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+	}
+	.body {
+		flex: 1;
+		min-height: 0;
+	}
+	.tabs {
+		flex: 1;
+		max-width: 360px;
+		margin: 0 auto;
+		border: 1px solid var(--km-divider);
+		border-radius: 8px;
+		overflow: hidden;
+	}
+	.tabs > button {
+		min-height: 44px;
+		font-size: 13px;
+	}
+	.x {
+		justify-content: center;
+		align-items: center;
+		min-width: 44px;
+		min-height: 44px;
+	}
+	.unseen {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+	form[hidden] {
+		display: none;
+	}
 	form {
+		width: 100%;
+		max-width: 420px;
+		align-self: center;
+		box-sizing: border-box;
+		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
@@ -326,8 +422,9 @@
 	}
 	header {
 		gap: 8px;
+		padding: 8px 8px 0 14px;
 	}
-	header > div {
+	.title {
 		min-width: 0;
 	}
 	header p {
@@ -355,7 +452,7 @@
 	}
 	.km-bar > button {
 		flex: auto;
-		min-height: 40px;
+		min-height: 44px;
 	}
 	.km-bar > button:disabled {
 		opacity: 0.45;
@@ -377,7 +474,7 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
-		min-height: 40px;
+		min-height: 44px;
 		font-size: 14px;
 		cursor: pointer;
 	}
@@ -421,7 +518,7 @@
 	.pw,
 	.link {
 		box-sizing: border-box;
-		min-height: 40px;
+		min-height: 44px;
 		padding: 0 10px;
 		background: var(--km-surface);
 		border: 1px solid var(--km-border-strong);
@@ -468,5 +565,11 @@
 	.qr :global(svg) {
 		width: 100%;
 		height: auto;
+	}
+	@media (min-width: 700px) {
+		:global(dialog.km-sheet.km-share.drawn) {
+			max-width: min(900px, calc(100vw - 24px));
+			height: min(760px, calc(100dvh - 16px));
+		}
 	}
 </style>
