@@ -79,7 +79,7 @@ export async function queryOSRMRoute(start, end, alternatives = 0) {
 	const profile = get(routeProfile);
 	// Profiles car, bike, foot, each at <base>/routed-<profile>/route/v1/<profile>/
 	const base = env.PUBLIC_OSRM_BASE_URL;
-	if (!base) throw new Error('Routing is not configured: set PUBLIC_OSRM_BASE_URL.');
+	if (!base) throw new Error('Directions need a routing server. None is set up here.');
 	const osrmUrl =
 		`${base.replace(/\/$/, '')}/routed-${profile}/route/v1/${profile}/` +
 		`${start.join(',')};${end.join(',')}?alternatives=${alternatives}&overview=full&geometries=geojson&annotations=speed`;
