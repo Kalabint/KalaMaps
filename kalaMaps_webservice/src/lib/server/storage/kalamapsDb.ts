@@ -185,6 +185,24 @@ CREATE TABLE IF NOT EXISTS km_deleted_devices (
 -- phone (allocation is GREATEST(max+1, nextval), under the register lock).
 CREATE SEQUENCE IF NOT EXISTS km_osmand_device_seq;
 
+-- What is drawn from finished days of km_pruned, so that it is computed once
+-- (storage/keptDays.ts; rebuilt by the next reader, so it may be emptied at any time).
+CREATE TABLE IF NOT EXISTS km_kept_days (
+	server_id text NOT NULL,
+	device_id bigint NOT NULL,
+	kind text NOT NULL,
+	-- the part that starts a window, whose start is the caller's
+	head boolean NOT NULL,
+	part_to timestamp NOT NULL,
+	part_from timestamp NOT NULL,
+	prev timestamp,
+	stamp text NOT NULL,
+	version text NOT NULL,
+	made_at timestamptz NOT NULL,
+	value json NOT NULL,
+	PRIMARY KEY (server_id, device_id, kind, head, part_to)
+);
+
 -- Per-user device authz. kind = allow | block; effective access = allow MINUS
 -- block (deny-overrides). Traccar grants land as allow rows (synced per login /
 -- on schedule); blocks are KalaMaps-owned and never clobbered by a sync.

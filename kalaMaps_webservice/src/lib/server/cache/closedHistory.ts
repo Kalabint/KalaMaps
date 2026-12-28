@@ -1,15 +1,13 @@
 /**
- * The one keeper of values drawn from closed history, in memory: Review's months,
- * answers and tracks, and the drives of finished days (storage/keptTrips.ts).
+ * The keeper, in memory, of what Review draws from closed history: its months,
+ * answers and tracks. (The drives of finished days are stored: storage/keptDays.ts.)
  * A value belongs to a server's device, never to a user: who may ask is checked
  * before. The rules are in docs/design/drives.md, "Kept".
  */
 import { FINAL_AFTER_MS, historyChecked, onHistoryChange, touches } from './historyChanges';
 
-/** A value without a stamp is read again after this: a deletion or a late backlog, no job reports. */
+/** A value is read again after this: a deletion or a late backlog, no job reports. */
 const KEEP_MS = 60 * 60_000;
-/** A stamped value is checked on every use: only a rewrite that keeps every time gets past. */
-const KEEP_STAMPED_MS = 24 * KEEP_MS;
 /** Estimated memory of all kept values; the longest unused go first. */
 export const KEEP_BYTES = 64 * 1024 * 1024;
 /** What an entry costs beside its value. */
@@ -22,7 +20,6 @@ interface Kept {
 	from: number;
 	to: number;
 	bytes: number;
-	stamp?: string;
 }
 const kept = new Map<string, Kept>();
 let total = 0;
@@ -46,21 +43,9 @@ onHistoryChange((changes) => {
 		if (changes.some((c) => touches(c, [e.device], e.from, e.to, e.at))) drop(k);
 });
 
-/** Is `key` held, young enough and of this stamp? Ask after historyChecked(). */
-export function isKept(key: string, stamp?: string): boolean {
-	const hit = kept.get(key);
-	const life = stamp === undefined ? KEEP_MS : KEEP_STAMPED_MS;
-	return !!hit && hit.stamp === stamp && Date.now() - hit.at < life;
-}
-
 export interface KeepOptions<T> {
 	/** The value's estimated memory. */
 	bytes: (value: T) => number;
-	/**
-	 * What the rows under the value look like, taken before it is made. Another
-	 * stamp at a later use and the value is made again.
-	 */
-	stamp?: string;
 	/**
 	 * The history a value turned out to rest on beyond [from, to]; null: on
 	 * history still open, so it is not kept.
@@ -78,7 +63,7 @@ export async function keep<T>(
 	from: number,
 	to: number,
 	make: () => Promise<T>,
-	{ bytes, stamp, drawnFrom }: KeepOptions<T>
+	{ bytes, drawnFrom }: KeepOptions<T>
 ): Promise<T> {
 	if (to + FINAL_AFTER_MS > Date.now()) {
 		let value = reading.get(key) as Promise<T> | undefined;
@@ -90,13 +75,13 @@ export async function keep<T>(
 	}
 	await historyChecked();
 	const hit = kept.get(key);
-	if (hit && isKept(key, stamp)) {
+	if (hit && Date.now() - hit.at < KEEP_MS) {
 		kept.delete(key);
 		kept.set(key, hit);
 		return hit.value as Promise<T>;
 	}
 	const value = make();
-	const entry = { value, at: Date.now(), device, from, to, bytes: ENTRY_BYTES, stamp };
+	const entry = { value, at: Date.now(), device, from, to, bytes: ENTRY_BYTES };
 	drop(key);
 	kept.set(key, entry);
 	total += entry.bytes;

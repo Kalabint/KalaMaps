@@ -1,5 +1,5 @@
 /**
- * A device's figures for a window, finished days kept (cache/closedHistory): its
+ * A device's figures for a window, finished days kept (keptDays.ts): its
  * drives, and what its rows add to Pulse's days, series and speed bands. The
  * answer is that of one statement over the whole window.
  *
@@ -12,8 +12,8 @@
  * time. Each use of a kept part checks the stamp of its rows, so an import, a
  * deletion or a late backlog shows at the next call.
  */
-import { FINAL_AFTER_MS, historyChecked } from '../cache/historyChanges';
-import { isKept, keep } from '../cache/closedHistory';
+import { FINAL_AFTER_MS } from '../cache/historyChanges';
+import { readKept, writeKept, type KeptPart, type Kind } from './keptDays';
 import { kmQueryLong } from './kalamapsDb';
 import {
 	FLEET_PARTS,
@@ -34,7 +34,6 @@ import {
 } from './pulse';
 import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 import { SPEED_BANDS } from '$lib/utils/speedBands';
-import { deviceRefKey } from '$lib/deviceRef';
 
 /** A drive without its day, which depends on the viewer's zone. */
 export type TripRow = Omit<PulseTripRow, 'day'>;
@@ -57,12 +56,9 @@ interface FleetPart {
 
 const DAY_MS = 86_400_000;
 const QUARTER_MS = 15 * 60_000;
-/** Estimated memory of one kept drive, and of one number beside them. */
-const TRIP_BYTES = 300;
 /** The most days one statement reads, and how many such statements of a run go at once. */
 export const PIECE_DAYS = 90;
 const PIECES_AT_ONCE = 2;
-const NUMBER_BYTES = 8;
 
 /** A place to cut: a run's first row, and the row before it. */
 interface Edge {
@@ -75,6 +71,8 @@ interface Edge {
 	stamp?: string;
 	/** The part that starts here is known to hold no row. */
 	empty?: boolean;
+	/** The database's time when the stamp was taken. */
+	seen?: string;
 }
 
 /**
@@ -121,7 +119,7 @@ const PARTS_SQL = `
 	), part AS (
 		SELECT id, at, prev, lead(at) OVER (PARTITION BY id ORDER BY at) AS next FROM edge
 	)
-	SELECT part.id::text AS id, part.at::text AS at, (extract(epoch FROM part.at) * 1000)::float8 AS ms,
+	SELECT now()::text AS seen, part.id::text AS id, part.at::text AS at, (extract(epoch FROM part.at) * 1000)::float8 AS ms,
 	       part.prev::text AS prev, (extract(epoch FROM part.prev) * 1000)::float8 AS prev_ms,
 	       s.n, s.h,
 	       CASE WHEN part.next IS NULL THEN NOT EXISTS (
@@ -142,7 +140,9 @@ const PARTS_SQL = `
 interface Part {
 	a: Edge;
 	b: Edge;
-	device: string;
+	deviceId: number;
+	/** The window's first: its start is no cut. */
+	head: boolean;
 	closed: boolean;
 }
 
@@ -170,6 +170,7 @@ async function partsOf(
 			n: string;
 			h: string | null;
 			empty: boolean;
+			seen: string;
 		}>(PARTS_SQL, [serverId, deviceIds, days, TRIP_GAP_S, start.at, to.toISOString()]);
 		for (const c of r.rows) {
 			const edges = found.get(Number(c.id));
@@ -182,19 +183,27 @@ async function partsOf(
 				prev: inside ? c.prev : null,
 				prevMs: inside ? Number(c.prev_ms) : null,
 				stamp: `${c.prev}|${c.n}|${c.h}`,
-				empty: c.empty
+				empty: c.empty,
+				seen: c.seen
 			};
 			// A device's first row is the window start: it keeps the caller's own bound.
 			if (edges) edges.push(edge);
-			else found.set(Number(c.id), [{ ...start, stamp: edge.stamp, empty: edge.empty }]);
+			else
+				found.set(Number(c.id), [
+					{ ...start, stamp: edge.stamp, empty: edge.empty, seen: edge.seen }
+				]);
 		}
-		if (found.size) await historyChecked();
 	}
 	return deviceIds.map((deviceId) => {
 		const starts = found.get(deviceId) ?? [start];
 		const edges = [...starts, end];
-		const device = deviceRefKey({ serverId, deviceId });
-		return starts.map((a, i) => ({ a, b: edges[i + 1], device, closed: i < starts.length - 1 }));
+		return starts.map((a, i) => ({
+			a,
+			b: edges[i + 1],
+			deviceId,
+			head: i === 0,
+			closed: i < starts.length - 1
+		}));
 	});
 }
 
@@ -229,20 +238,55 @@ function atMost(n: number) {
 	};
 }
 
+const keptPart = ({ a, b, deviceId, head }: Part): KeptPart => ({
+	deviceId,
+	head,
+	prev: a.prev,
+	from: a.at,
+	to: b.at,
+	stamp: a.stamp!,
+	seen: a.seen!
+});
+
+const keyOf = (kind: Kind, p: Part) => `${kind}|${p.deviceId}|${p.head}|${p.b.at}`;
+
+/** What the store holds of the closed parts, by keyOf, for all kinds from one statement. */
+async function storedOf(serverId: string, kinds: Kind[], parts: Part[]): Promise<Stored> {
+	const wanted = kinds.flatMap((kind) =>
+		parts.filter((p) => p.closed && !p.a.empty).map((p) => ({ kind, p }))
+	);
+	const values = await readKept(
+		serverId,
+		wanted.map(({ kind, p }) => ({ ...keptPart(p), kind }))
+	);
+	const stored: Stored = new Map();
+	wanted.forEach(({ kind, p }, i) => {
+		if (values[i] !== undefined) stored.set(keyOf(kind, p), values[i]);
+	});
+	return stored;
+}
+
+type Stored = Map<string, unknown>;
+
+/** Closed parts being read, shared with who asks meanwhile. */
+const loading = new Map<string, Promise<unknown>>();
+
 /**
- * One value per part: kept ones from the keeper, neighbouring others in one call
- * of `load` per piece, so that a failed piece costs its own parts only. `kind` names the value in the keeper, `none` is that of no rows.
+ * One value per part: stored ones from `stored`, neighbouring others in one call
+ * of `load` per piece, so that a failed piece costs its own parts only; each
+ * piece is stored as it arrives. `none` is the value of no rows.
  */
 function held<T>(
-	kind: string,
+	kind: Kind,
+	serverId: string,
 	parts: Part[],
+	stored: Stored,
 	load: (run: Part[]) => Promise<T[]>,
-	none: () => T,
-	bytes: (value: T) => number
+	none: () => T
 ): Promise<T>[] {
-	// With the row read before it: a window that begins after that row reads without.
-	const key = (p: Part) => `${kind}|${p.device}|${p.a.prev}|${p.a.at}|${p.b.at}`;
-	const fresh: Promise<T>[] = [];
+	const key = (p: Part) =>
+		`${kind}|${serverId}|${p.deviceId}|${p.a.prev}|${p.a.at}|${p.b.at}|${p.a.stamp}`;
+	const out: Promise<T>[] = [];
 	const slot = atMost(PIECES_AT_ONCE);
 	let run: number[] = [];
 	const flush = () => {
@@ -251,42 +295,60 @@ function held<T>(
 		for (const piece of piecesOf(run.map((at) => parts[at]))) {
 			const got = piece.every((p) => p.a.empty)
 				? Promise.resolve(piece.map(none))
-				: slot(() => load(piece));
-			piece.forEach((_p, j) => {
+				: slot(async () => {
+						const values = await load(piece);
+						await writeKept(
+							serverId,
+							kind,
+							piece.flatMap((p, j) =>
+								p.closed && !p.a.empty ? [{ ...keptPart(p), value: values[j] }] : []
+							)
+						);
+						return values;
+					});
+			piece.forEach((p, j) => {
 				const value = got.then((values) => values[j]);
-				// Not awaited if another request has kept this part meanwhile.
-				value.catch(() => {});
-				fresh[i++] = value;
+				if (p.closed) {
+					const k = key(p);
+					loading.set(k, value);
+					const done = () => loading.delete(k);
+					value.then(done, done);
+				} else value.catch(() => {});
+				out[i++] = value;
 			});
 		}
 		run = [];
 	};
-	parts.forEach((p, i) => (p.closed && isKept(key(p), p.a.stamp) ? flush() : run.push(i)));
+	parts.forEach((p, i) => {
+		const have = p.closed ? (stored.get(keyOf(kind, p)) as T | undefined) : undefined;
+		const shared = have === undefined && p.closed ? loading.get(key(p)) : undefined;
+		if (have === undefined && !shared) return run.push(i);
+		flush();
+		out[i] = (shared as Promise<T> | undefined) ?? Promise.resolve(have as T);
+	});
 	flush();
-	return parts.map((p, i) =>
-		p.closed
-			? keep(
-					key(p),
-					p.device,
-					p.a.prevMs ?? p.a.ms,
-					p.b.ms,
-					// Read alone if the kept value has gone since it was looked for.
-					() => fresh[i] ?? load([p]).then((values) => values[0]),
-					{ bytes, stamp: p.a.stamp }
-				)
-			: fresh[i]
-	);
+	return out;
 }
 
 /** The drives of each part, earliest first. */
-function tripsOf(serverId: string, deviceId: number, parts: Part[]): Promise<TripRow[]>[] {
+function tripsOf(serverId: string, parts: Part[], stored: Stored): Promise<TripRow[]>[] {
 	return held(
 		'd',
+		serverId,
 		parts,
+		stored,
 		async (run) => {
 			const r = await kmQueryLong<PulseTripRow>(
 				PULSE_TRIPS_SQL,
-				['UTC', serverId, [deviceId], ...bounds(run), TRIP_GAP_S, MIN_TRIP_EXTENT_M, SPEED_ACC_M],
+				[
+					'UTC',
+					serverId,
+					[run[0].deviceId],
+					...bounds(run),
+					TRIP_GAP_S,
+					MIN_TRIP_EXTENT_M,
+					SPEED_ACC_M
+				],
 				{ jitAboveCost: PULSE_JIT_ABOVE_COST }
 			);
 			const rows = r.rows.map((row) => ({
@@ -302,20 +364,28 @@ function tripsOf(serverId: string, deviceId: number, parts: Part[]): Promise<Tri
 			}));
 			return run.map(({ a, b }) => rows.filter((t) => t.started_at >= a.ms && t.started_at < b.ms));
 		},
-		() => [],
-		(rows) => rows.length * TRIP_BYTES
+		() => []
 	);
 }
 
 /** What each part's rows add up to. */
-function slotsOf(serverId: string, deviceId: number, parts: Part[]): Promise<Slots>[] {
+function slotsOf(serverId: string, parts: Part[], stored: Stored): Promise<Slots>[] {
 	return held(
 		's',
+		serverId,
 		parts,
+		stored,
 		async (run) => {
 			const r = await kmQueryLong<Record<string, number | null>>(
 				PULSE_SLOTS_SQL,
-				[MOVING_KMH, serverId, [deviceId], ...bounds(run), TRIP_GAP_S, run.map((p) => p.a.at)],
+				[
+					MOVING_KMH,
+					serverId,
+					[run[0].deviceId],
+					...bounds(run),
+					TRIP_GAP_S,
+					run.map((p) => p.a.at)
+				],
 				{ jitAboveCost: PULSE_JIT_ABOVE_COST }
 			);
 			const out: Slots[] = run.map(() => ({ bands: SPEED_BANDS.map(() => 0), quarters: [] }));
@@ -333,23 +403,24 @@ function slotsOf(serverId: string, deviceId: number, parts: Part[]): Promise<Slo
 			}
 			return out;
 		},
-		() => ({ bands: SPEED_BANDS.map(() => 0), quarters: [] }),
-		(s) => (s.bands.length + s.quarters.length) * NUMBER_BYTES
+		() => ({ bands: SPEED_BANDS.map(() => 0), quarters: [] })
 	);
 }
 
 /** Each part's drive distance per point of the series: its start and metres, in turn. */
-function seriesOf(serverId: string, deviceId: number, parts: Part[]): Promise<number[]>[] {
+function seriesOf(serverId: string, parts: Part[], stored: Stored): Promise<number[]>[] {
 	return held(
 		'p',
+		serverId,
 		parts,
+		stored,
 		async (run) => {
 			const r = await kmQueryLong<{ part: number; t: number; m: number }>(
 				PULSE_SERIES_SQL,
 				[
 					'UTC',
 					serverId,
-					[deviceId],
+					[run[0].deviceId],
 					...bounds(run),
 					TRIP_GAP_S,
 					SERIES_BUCKET_S,
@@ -362,8 +433,7 @@ function seriesOf(serverId: string, deviceId: number, parts: Part[]): Promise<nu
 			for (const row of r.rows) out[Number(row.part) - 1].push(Number(row.t), Number(row.m));
 			return out;
 		},
-		() => [],
-		(s) => s.length * NUMBER_BYTES
+		() => []
 	);
 }
 
@@ -381,7 +451,9 @@ export function queryTripRows(
 	let rows = reading.get(key);
 	if (!rows) {
 		rows = partsOf(serverId, [deviceId], from, to)
-			.then(([parts]) => Promise.all(tripsOf(serverId, deviceId, parts)))
+			.then(async ([parts]) =>
+				Promise.all(tripsOf(serverId, parts, await storedOf(serverId, ['d'], parts)))
+			)
 			.then((found) => found.flat())
 			.finally(() => reading.delete(key));
 		reading.set(key, rows);
@@ -463,11 +535,12 @@ export async function queryKeptPulse(
 	to: Date
 ): Promise<KeptPulse> {
 	const [parts] = await partsOf(serverId, [deviceId], from, to);
+	const stored = await storedOf(serverId, ['d', 's', 'p'], parts);
 	// Side by side: what is not kept takes as long as its slowest statement.
 	const [drives, slots, points] = await Promise.all([
-		Promise.all(tripsOf(serverId, deviceId, parts)).then((found) => found.flat()),
-		Promise.all(slotsOf(serverId, deviceId, parts)),
-		Promise.all(seriesOf(serverId, deviceId, parts))
+		Promise.all(tripsOf(serverId, parts, stored)).then((found) => found.flat()),
+		Promise.all(slotsOf(serverId, parts, stored)),
+		Promise.all(seriesOf(serverId, parts, stored))
 	]);
 	const day = dayIn(timeZone);
 	const totals = new Map<string, DayTotal>();
@@ -513,10 +586,12 @@ export async function queryKeptPulse(
 }
 
 /** What the all-devices list takes from each part of one device. */
-function fleetPartsOf(serverId: string, deviceId: number, parts: Part[]): Promise<FleetPart>[] {
+function fleetPartsOf(serverId: string, parts: Part[], stored: Stored): Promise<FleetPart>[] {
 	return held(
 		'f',
+		serverId,
 		parts,
+		stored,
 		async (run) => {
 			const r = await kmQueryLong<{
 				part: number | null;
@@ -529,7 +604,7 @@ function fleetPartsOf(serverId: string, deviceId: number, parts: Part[]): Promis
 				[
 					run.map((p) => p.a.at),
 					serverId,
-					[deviceId],
+					[run[0].deviceId],
 					...bounds(run),
 					TRIP_GAP_S,
 					MIN_TRIP_EXTENT_M
@@ -548,8 +623,7 @@ function fleetPartsOf(serverId: string, deviceId: number, parts: Part[]): Promis
 			}
 			return out;
 		},
-		() => ({ quarters: [], drives: [] }),
-		(p) => (p.quarters.length + p.drives.length) * NUMBER_BYTES
+		() => ({ quarters: [], drives: [] })
 	);
 }
 
@@ -566,6 +640,7 @@ export async function queryKeptFleet(
 	to: Date
 ): Promise<PulseFleetDay[]> {
 	const parts = await partsOf(serverId, deviceIds, from, to);
+	const stored = await storedOf(serverId, ['f'], parts.flat());
 	const known = new Map<number, string>();
 	const format = dayIn(timeZone);
 	// Devices share their quarter hours, and naming a day is the dear part.
@@ -580,7 +655,7 @@ export async function queryKeptFleet(
 	const runner = async () => {
 		while (taken < deviceIds.length) {
 			const i = taken++;
-			const found = await Promise.all(fleetPartsOf(serverId, deviceIds[i], parts[i]));
+			const found = await Promise.all(fleetPartsOf(serverId, parts[i], stored));
 			const totals = new Map<string, DayTotal>();
 			const drives: [number, number][] = [];
 			for (const p of found) {

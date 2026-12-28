@@ -105,7 +105,9 @@ only for the tables whose DDL/semantics it defines below: `km_settings`,
 Regenerable vs precious shifts with the loader: `km_positions` is
 **regenerable** (refetchable from Traccar while Traccar holds the history);
 `km_pruned` is the **archive**; once `km_positions` rolls, it is the only
-full record (plan principle 2).
+full record (plan principle 2). `km_kept_days` (webservice) is derived from
+`km_pruned` and may be emptied at any time; it checks the `pruner.*` rewrite jobs
+in `km_jobs` ([Drives](drives.html), "Kept").
 
 ### km_settings: scalar runtime settings
 
