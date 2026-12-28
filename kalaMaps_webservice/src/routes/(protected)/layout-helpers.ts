@@ -6,6 +6,8 @@ export interface FrontendDevice {
 	id: number;
 	name: string;
 	disabled: boolean;
+	/** ISO time of the newest fix; null when the device has none. */
+	lastFixtime?: string | null;
 }
 
 export async function fetchAuthorizedDevices(

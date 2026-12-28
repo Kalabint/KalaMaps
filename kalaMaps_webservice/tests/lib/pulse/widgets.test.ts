@@ -632,10 +632,20 @@ describe('places map camera', () => {
 			json: async () => ({ cells: null, newPrev: 0, totalEver: 1, ...body })
 		}));
 		vi.stubGlobal('fetch', fetchMock);
+		// The map is built once its element comes near the view.
+		vi.stubGlobal(
+			'IntersectionObserver',
+			class {
+				constructor(private seen: (entries: { isIntersecting: boolean }[]) => void) {}
+				observe = () => this.seen([{ isIntersecting: true }]);
+				disconnect = () => {};
+			}
+		);
 		const ctx = () =>
 			({ device: { key: 's:1', name: 'd' }, tz: 'UTC', range: 7 }) as unknown as PulseWidgetCtx;
 		const view = render(PlacesMap, { props: { ctx: ctx() } });
 		const settle = async () => {
+			await vi.dynamicImportSettled();
 			await new Promise((r) => setTimeout(r));
 			await tick();
 		};

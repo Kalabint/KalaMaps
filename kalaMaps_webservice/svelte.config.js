@@ -5,6 +5,9 @@ const config = {
 	preprocess: vitePreprocess(),
 	kit: {
 		adapter: adapter(),
+		// Small stylesheets travel in the page: each as its own file is one more
+		// request the first paint waits for. 4096 takes in the sheets' styles.
+		inlineStyleThreshold: 4096,
 		// A tab open across a deploy asks for the old build's hashed CSS, which is
 		// gone (404: pages render unstyled). Once a new version is seen, the next
 		// navigation is a full page load.
