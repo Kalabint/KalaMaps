@@ -8,7 +8,6 @@ import {
 	hourlyScores,
 	usualPlaces,
 	clusterPoints,
-	tripEnds,
 	tripsVsUsual,
 	computeRoutine,
 	baselineThin,
@@ -208,7 +207,7 @@ describe('usualPlaces', () => {
 	});
 });
 
-describe('clustering and trip ends', () => {
+describe('clustering', () => {
 	// 0.001 deg lat = 111 m.
 	const at = (dLat: number): [number, number] => [8, 47 + dLat];
 	it('clusters greedily around the first point, in order', () => {
@@ -216,48 +215,6 @@ describe('clustering and trip ends', () => {
 		// 0.002 = 222 m joins; 0.0035 = 389 m from the centre founds a new place;
 		// 0.0036 joins that one.
 		expect(ps.map((p) => p.ends)).toEqual([2, 2]);
-	});
-	it('counts W trip ends near a place with at least two baseline points', () => {
-		const trip = (s: number, e: number, t = 0): RoutineTrip => ({
-			startedAt: t,
-			distanceM: 5000,
-			startLon: 8,
-			startLat: 47 + s,
-			endLon: 8,
-			endLat: 47 + e
-		});
-		const B = [trip(0, 0.05, 1), trip(0.0005, 0.05, 2), trip(0, 0.2, 3)];
-		const W = [trip(0.1, 0.0002), trip(0.1, 0.3), trip(0.1, 0.0501)];
-		const r = tripEnds(W, B);
-		// Places: A (3 starts/ends), B (2), singles C (0.2) excluded.
-		expect(r.known).toBe(2);
-		expect(r.endsKnown).toBe(2);
-		expect(r.tripsW).toBe(3);
-		expect(r.top.slice(0, 2)).toEqual([3, 2]);
-	});
-	it('gives nodes, edges between them and trips leaving to nowhere', () => {
-		const trip = (s: number, e: number, t = 0): RoutineTrip => ({
-			startedAt: t,
-			distanceM: 5000,
-			startLon: 8,
-			startLat: 47 + s,
-			endLon: 8,
-			endLat: 47 + e
-		});
-		// A at 0 (3 baseline points), B at 0.05 (2); 0.5 is no place.
-		const B = [trip(0, 0.05, 1), trip(0, 0.05, 2), trip(0, 0, 3)];
-		const W = [trip(0, 0.05), trip(0.05, 0), trip(0, 0.5), trip(0.0001, 0.0002), trip(0.4, 0.5)];
-		const r = tripEnds(W, B);
-				expect(r.nodes).toHaveLength(2);
-		expect(r.edges).toEqual([{ a: 0, b: 1, n: 2 }]);
-		expect(r.nodes[0].elsewhere).toBe(1);
-		expect(r.nodes[1].elsewhere).toBe(0);
-		expect(r.nodes[0].loops).toBe(1);
-		expect(r.neither).toBe(1);
-		// Relative layout: B lies 0.05 deg (about 5.6 km) north of A, centred on the pair.
-		expect(r.nodes[0].x).toBe(0);
-		expect(r.nodes[1].y - r.nodes[0].y).toBeCloseTo(5566, -1);
-		expect(r.nodes[0].y + r.nodes[1].y).toBe(0);
 	});
 });
 
@@ -334,13 +291,12 @@ describe('thin baseline (one rule for all cards)', () => {
 		expect(r.medianKmB).toBeNull();
 		expect(r.binsB).toBeNull();
 	});
-	it('computeRoutine with a thin B hides trip comparison and trip ends, as routine and places do', () => {
+	it('computeRoutine with a thin B hides trip comparison, as routine and places do', () => {
 		const rows = hours(NOW - 14 * DAY_MS, 40, () => ['a']);
 		const r = computeRoutine(rows, trips, [w0, NOW], [NOW - 63 * DAY_MS, w0], utc);
 		expect(r.thin).toBe(true);
 		expect(r.routine.score).toBeNull();
 		expect(r.places).toBeNull();
-		expect(r.ends).toBeNull();
 		expect(r.trips.usualPerWeek).toBeNull();
 		expect(r.trips.binsB).toBeNull();
 		expect(r.trips.countW).toBe(2);
@@ -349,7 +305,6 @@ describe('thin baseline (one rule for all cards)', () => {
 		const rows = hours(NOW - 63 * DAY_MS, 56 * 24, () => ['a']);
 		const r = computeRoutine(rows, trips, [w0, NOW], [NOW - 63 * DAY_MS, w0], utc);
 		expect(r.thin).toBe(false);
-		expect(r.ends).not.toBeNull();
 		expect(r.trips.usualPerWeek).toBeCloseTo(1 / 8);
 		expect(r.trips.binsB).not.toBeNull();
 	});

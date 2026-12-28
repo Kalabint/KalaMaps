@@ -313,7 +313,6 @@ export const ENDPOINTS: readonly Endpoint[] = [
 			blocks: 'Score per block of the day',
 			hourly: 'Score per day and hour',
 			trips: 'Trip counts and lengths against usual',
-			ends: 'Where trips start and end',
 			thin: 'true: too little history'
 		}
 	},

@@ -82,7 +82,7 @@ describe('validateWidgetDefs', () => {
 
 describe('the widget files', () => {
 	it('the registry holds one validated definition and component per file', () => {
-		expect(WIDGETS.length).toBe(14);
+		expect(WIDGETS.length).toBe(13);
 		expect(() => validateWidgetDefs(WIDGET_DEFS)).not.toThrow();
 		expect(WIDGETS.every((w) => typeof w.component === 'function')).toBe(true);
 	});
@@ -98,7 +98,6 @@ describe('the widget files', () => {
 			['routine-score', false],
 			['routine-blocks', false],
 			['trips-vs-usual', false],
-			['trip-ends', false],
 			['places-map', true]
 		]);
 	});
@@ -283,7 +282,6 @@ describe('needs and query gating', () => {
 			'routine-score',
 			'routine-blocks',
 			'trips-vs-usual',
-			'trip-ends',
 			'usual-places'
 		];
 		expect(needsRoutine(unionNeeds(all))).toBe(true);

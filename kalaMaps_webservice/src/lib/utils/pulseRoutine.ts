@@ -322,51 +322,6 @@ export function clusterPoints(points: [number, number][], radiusM = PLACE_RADIUS
 	return places;
 }
 
-/** Shown places in the node plot: at most this many, biggest first. */
-export const MAX_NODES = 8;
-
-export interface EndNode {
-	/** Rank by baseline ends, 0 = biggest. */
-	id: number;
-	/** Metres east / north of the centroid of the shown nodes, for the plot. */
-	x: number;
-	y: number;
-	/** Where the place is, for the name the viewer gave it. */
-	lat: number;
-	lon: number;
-	/** Baseline starts + ends. */
-	ends: number;
-	/** Range trips that started and ended here. */
-	loops: number;
-	/** Range trips with one end here and the other at no shown node. */
-	elsewhere: number;
-}
-
-export interface TripsBetween {
-	/** Node ids, a < b. */
-	a: number;
-	b: number;
-	/** Range trips between the two, either direction. */
-	n: number;
-}
-
-export interface TripEnds {
-	/** Places with at least KNOWN_MIN_ENDS baseline starts+ends. */
-	known: number;
-	/** W trips whose end lies within the radius of a known place. */
-	endsKnown: number;
-	tripsW: number;
-	/** Biggest places' start+end counts, descending. */
-	top: number[];
-	nodes: EndNode[];
-	/** Only pairs with at least one range trip. */
-	edges: TripsBetween[];
-	/** Range trips with neither end at a shown node. */
-	neither: number;
-}
-
-const M_PER_DEG = 111_320;
-
 /** Index of the nearest place within PLACE_RADIUS_M, or -1. */
 export function nearestPlace(places: readonly Place[], lon: number, lat: number): number {
 	let best = -1;
@@ -389,57 +344,6 @@ export function tripPoints(trips: readonly RoutineTrip[]): [number, number][] {
 			[t.startLon, t.startLat],
 			[t.endLon, t.endLat]
 		]);
-}
-
-/** B's trip starts and ends (time order) cluster into places; W's trip ends are tested against them. */
-export function tripEnds(tripsW: RoutineTrip[], tripsB: RoutineTrip[]): TripEnds {
-	const places = clusterPoints(tripPoints(tripsB));
-	const known = places.filter((p) => p.ends >= KNOWN_MIN_ENDS);
-	const endsKnown = tripsW.filter((t) => nearestPlace(known, t.endLon, t.endLat) >= 0).length;
-
-	const shown = [...known].sort((a, b) => b.ends - a.ends).slice(0, MAX_NODES);
-	const lon0 = shown.reduce((s, p) => s + p.lon, 0) / (shown.length || 1);
-	const lat0 = shown.reduce((s, p) => s + p.lat, 0) / (shown.length || 1);
-	const kx = Math.cos((lat0 * Math.PI) / 180) * M_PER_DEG;
-	const nodes: EndNode[] = shown.map((p, id) => ({
-		id,
-		x: Math.round((p.lon - lon0) * kx),
-		y: Math.round((p.lat - lat0) * M_PER_DEG),
-		lat: Math.round(p.lat * 1e5) / 1e5,
-		lon: Math.round(p.lon * 1e5) / 1e5,
-		ends: p.ends,
-		loops: 0,
-		elsewhere: 0
-	}));
-	const pair = new Map<number, number>();
-	let neither = 0;
-	for (const t of tripsW) {
-		const s = nearestPlace(shown, t.startLon, t.startLat);
-		const e = nearestPlace(shown, t.endLon, t.endLat);
-		if (s < 0 && e < 0) neither++;
-		else if (s >= 0 && s === e) nodes[s].loops++;
-		else if (s >= 0 && e >= 0) {
-			const k = Math.min(s, e) * MAX_NODES + Math.max(s, e);
-			pair.set(k, (pair.get(k) ?? 0) + 1);
-		} else nodes[Math.max(s, e)].elsewhere++;
-	}
-	const edges = [...pair].map(([k, n]) => ({
-		a: Math.floor(k / MAX_NODES),
-		b: k % MAX_NODES,
-		n
-	}));
-	return {
-		known: known.length,
-		endsKnown,
-		tripsW: tripsW.length,
-		top: [...places]
-			.sort((a, b) => b.ends - a.ends)
-			.slice(0, 4)
-			.map((p) => p.ends),
-		nodes,
-		edges,
-		neither
-	};
 }
 
 const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
@@ -508,8 +412,6 @@ export interface PulseRoutine {
 	blocks: BlockScore[];
 	hourly: HourlyScores;
 	trips: TripsVsUsual;
-	/** Null when the baseline is thin: no usual places to test against. */
-	ends: TripEnds | null;
 	/** True when B has under MIN_HOURS_B logged hours. */
 	thin: boolean;
 	places: UsualPlaces | null;
@@ -541,7 +443,6 @@ export function computeRoutine(
 		blocks: blockScores(rows, w, b, localHour, spanDays),
 		hourly: hourlyScores(rows, w, b, localHour, localDay),
 		trips: tripsVsUsual(tw, tb, thin, localClock, localDay),
-		ends: thin ? null : tripEnds(tw, tb),
 		thin,
 		places: !thin ? usualPlaces(bs.share, ws.share) : null
 	};
