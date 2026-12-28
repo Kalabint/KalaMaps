@@ -258,7 +258,7 @@ export interface UsualPlaces {
 	topCells: string[];
 }
 
-export interface UsualCell {
+interface UsualCell {
 	cell: string;
 	/** Share of the baseline time, in [0, 1]. */
 	share: number;
@@ -268,10 +268,9 @@ export interface UsualCell {
 
 /**
  * Baseline cells by share until USUAL_SHARE is reached, biggest first; null when
- * the baseline holds no time. The one selection behind the usual-places card and
- * the places map, so both count the same cells.
+ * the baseline holds no time.
  */
-export function usualCells(B: Share, W: Share): UsualCell[] | null {
+function usualCells(B: Share, W: Share): UsualCell[] | null {
 	let total = 0;
 	for (const v of B.values()) total += v;
 	if (total <= 0) return null;

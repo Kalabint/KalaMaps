@@ -323,7 +323,6 @@ export const ENDPOINTS: readonly Endpoint[] = [
 		query: [DEVICE, SERVER, TZ, DAYS],
 		answer: {
 			places: [{ lon: 'Degrees', lat: 'Degrees', ends: 'Trip starts and ends' }],
-			cells: 'Usual H3 cells or null',
 			newCells: 'Cells first visited in the range',
 			totalEver: 'Distinct cells ever'
 		}

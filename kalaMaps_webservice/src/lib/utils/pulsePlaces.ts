@@ -2,9 +2,8 @@
  * Pulse places map maths: where trips start and end, which hours they leave at,
  * and where they go. Pure; the queries live in server/storage/pulsePlaces.ts.
  *
- * Places are clustered as the trip-ends card does, but over B's and W's trip
- * starts and ends (time order; the card's known places are B's alone), kept when
- * at least KNOWN_MIN_ENDS points fell in. A
+ * Places are clustered over B's and W's trip starts and ends (time order), kept
+ * when at least KNOWN_MIN_ENDS points fell in. A
  * trip's start and end each belong to the nearest known place within
  * PLACE_RADIUS_M, else "elsewhere". Departures and destinations count the trips
  * of W and B together; the hour strip keeps the two apart.
@@ -13,13 +12,9 @@
 import { cellArea } from 'h3-js';
 import {
 	KNOWN_MIN_ENDS,
-	buildShare,
-	baselineThin,
 	clusterPoints,
 	nearestPlace,
 	tripPoints,
-	usualCells,
-	type HourRow,
 	type RoutineTrip
 } from './pulseRoutine';
 
@@ -38,18 +33,9 @@ export interface PulsePlace {
 	elsewhere: number;
 }
 
-export interface PulseCell {
-	/** H3 index in hex, as h3-js reads it; the rollup's bigint cells arrive as decimal strings. */
-	id: string;
-	share: number;
-	visited: boolean;
-}
-
 export interface PulsePlaces {
 	/** Known places, most ends first. */
 	places: PulsePlace[];
-	/** Usual cells; null when the baseline is thin. */
-	cells: PulseCell[] | null;
 	/** Cells whose first logged day for the device falls in the range; hex ids. */
 	newCells: string[];
 	/** Cells first logged in the equally long window before the range. */
@@ -57,9 +43,6 @@ export interface PulsePlaces {
 	/** Distinct cells ever logged. */
 	totalEver: number;
 }
-
-/** What computePlaces knows from trips and hour rows; the new-ground fields come from their own query. */
-export type PulsePlacesCore = Pick<PulsePlaces, 'places' | 'cells'>;
 
 /** Mean res-9 cell area, km2 (101,088 m2 measured for one cell); only for counts with no ids. */
 export const RES9_KM2 = 0.105;
@@ -69,17 +52,13 @@ export const round = (v: number, dp: number): number => {
 	return Math.round(v * f) / f;
 };
 
-/**
- * `trips` cover [b[0], w[1]); W's are those starting from w[0] on. The hour rows
- * feed the usual cells under the same baseline-thin rule as the routine card.
- */
+/** `trips` cover [b[0], w[1]); W's are those starting from w[0] on. */
 export function computePlaces(
-	rows: HourRow[],
 	trips: RoutineTrip[],
 	w: [number, number],
 	b: [number, number],
 	localHour: (t: number) => number
-): PulsePlacesCore {
+): PulsePlace[] {
 	const ordered = [...trips].sort((x, y) => x.startedAt - y.startedAt);
 	const known = clusterPoints(tripPoints(ordered))
 		.filter((p) => p.ends >= KNOWN_MIN_ENDS)
@@ -110,19 +89,7 @@ export function computePlaces(
 	out.forEach((p, i) => {
 		p.to = [...dest[i]].sort((x, y) => y[1] - x[1] || x[0] - y[0]);
 	});
-
-	const bs = buildShare(rows, b[0], b[1]);
-	const ws = buildShare(rows, w[0], w[1]);
-	const cells = baselineThin(bs.hours) ? null : usualCells(bs.share, ws.share);
-	return {
-		places: out,
-		cells:
-			cells?.map((c) => ({
-				id: BigInt(c.cell).toString(16),
-				share: round(c.share, 4),
-				visited: c.visited
-			})) ?? null
-	};
+	return out;
 }
 
 /** Area of the given res-9 cells in km2, each at its own latitude. */
@@ -136,18 +103,11 @@ export function newGroundKm2(ids: readonly string[]): number {
 const fmtKm2 = (v: number): string =>
 	v >= 100 ? Math.round(v).toLocaleString('en-US') : v >= 10 ? v.toFixed(0) : v.toFixed(1);
 
-/** The places card's header: usual places visited, new ground, ground ever. */
-export function placesHeader(
-	cells: readonly PulseCell[] | null,
-	newCells: readonly string[],
-	totalEver: number
-): string {
-	const parts: string[] = [];
-	if (cells) parts.push(`${cells.filter((c) => c.visited).length} / ${cells.length} usual places`);
-	parts.push(
-		newCells.length ? `${fmtKm2(newGroundKm2(newCells))} km² new ground` : 'no new ground'
-	);
+/** The places card's header: new ground, ground ever. */
+export function placesHeader(newCells: readonly string[], totalEver: number): string {
+	const fresh = newCells.length
+		? `${fmtKm2(newGroundKm2(newCells))} km² new ground`
+		: 'no new ground';
 	// Average area: summing cellArea over every cell ever would be tens of thousands of calls.
-	parts.push(`${fmtKm2(totalEver * RES9_KM2)} km² ever`);
-	return parts.join(' · ');
+	return `${fresh} · ${fmtKm2(totalEver * RES9_KM2)} km² ever`;
 }
