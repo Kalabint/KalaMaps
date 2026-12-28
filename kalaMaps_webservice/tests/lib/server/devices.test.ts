@@ -19,7 +19,7 @@ import {
 	setUserDevices,
 	setUserDeviceBlock,
 	importDevicesForUser,
-	listPhones
+	countPhones
 } from '../../../src/lib/server/devices';
 
 const kmQueryMock = vi.mocked(kmQuery);
@@ -205,20 +205,10 @@ describe('importDevicesForUser (OIDC login import)', () => {
 	});
 });
 
-describe('listPhones (Settings > Connections)', () => {
-	it('reads the OsmAnd devices in one query and maps them like every device list', async () => {
-		kmQueryMock.mockResolvedValueOnce({
-			rows: [
-				{ server_id: 'osmand', device_id: '1', name: 'Kala phone', disabled: false, unique_id: 'kp1', last_fixtime: new Date('2026-12-01T10:00:00Z') },
-				{ server_id: 'osmand', device_id: '2', name: 'zz9', disabled: true, unique_id: 'zz9', last_fixtime: null }
-			],
-			rowCount: 2
-		} as never);
-		expect(await listPhones()).toEqual([
-			{ serverId: 'osmand', id: 1, name: 'Kala phone', disabled: false, uniqueId: 'kp1', lastFixtime: '2026-12-01T10:00:00.000Z' },
-			{ serverId: 'osmand', id: 2, name: 'zz9', disabled: true, uniqueId: 'zz9', lastFixtime: null }
-		]);
-		expect(kmQueryMock).toHaveBeenCalledTimes(1);
+describe('countPhones', () => {
+	it('counts the OsmAnd devices', async () => {
+		kmQueryMock.mockResolvedValueOnce({ rows: [{ n: '2' }], rowCount: 1 } as never);
+		expect(await countPhones()).toBe(2);
 		expect(sqlOf(0)).toContain("FROM km_devices WHERE source = 'osmand'");
 	});
 });

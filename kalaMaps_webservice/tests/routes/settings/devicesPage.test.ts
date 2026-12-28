@@ -74,6 +74,40 @@ describe('Devices page: phone rows', () => {
 	});
 });
 
+describe('Devices page: Setup and last fix', () => {
+	const setup = (c: HTMLElement) => c.querySelector('[aria-label="Set up Kala phone"]');
+
+	it('Setup opens the QR card under the row, a second click closes it', async () => {
+		const r = render(DevicesPage, { data: page(true, [dev({})]) });
+		await fireEvent.click(setup(r.container)!);
+		expect(r.getByTestId('phone-created-uid')).toHaveTextContent('kp1');
+		expect(r.getByTestId('phone-qr').querySelector('svg')).not.toBeNull();
+		await fireEvent.click(setup(r.container)!);
+		expect(r.queryByTestId('phone-created')).toBeNull();
+	});
+
+	it('Setup is for a phone with an identifier, and for admins', () => {
+		for (const [admin, d] of [
+			[true, TRACCAR],
+			[true, dev({ uniqueId: undefined })],
+			[false, dev({})]
+		] as const) {
+			const r = render(DevicesPage, { data: page(admin, [d]) });
+			expect(r.container.querySelector('[aria-label^="Set up"]')).toBeNull();
+			r.unmount();
+		}
+	});
+
+	it("every source says when it was last heard of; Traccar's date is a contact", () => {
+		const at = new Date(Date.now() - 3 * 3600_000).toISOString();
+		const text = (d: unknown) => render(DevicesPage, { data: page(true, [d]) }).container;
+		expect(text(dev({ lastFixtime: at }))).toHaveTextContent('last fix 3h ago');
+		expect(text(dev({ source: 'import', lastFixtime: at }))).toHaveTextContent('last fix 3h ago');
+		expect(text({ ...TRACCAR, lastFixtime: at })).toHaveTextContent('seen 3h ago');
+		expect(text(dev({}))).toHaveTextContent('no fix yet');
+	});
+});
+
 describe('Devices page: delete (admin only)', () => {
 	const marker = (over: Record<string, unknown> = {}) => ({
 		serverId: 'tc',

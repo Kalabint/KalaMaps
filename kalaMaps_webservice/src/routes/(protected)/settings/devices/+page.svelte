@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
-	import { apiFetch } from '$lib/utils/settingsPage';
+	import { ago, apiFetch } from '$lib/utils/settingsPage';
 	import BackfillBar from '$lib/components/BackfillBar.svelte';
 	import { pointsLabel, type DevicePoints } from '$lib/utils/pointCount';
 	import PhoneCard, { type CardState } from '../PhoneCard.svelte';
@@ -83,18 +83,18 @@
 	// a found row keeps saying which server it is on.
 	$: showSections = new Set(data.devices.map((d) => d.serverId)).size > 1;
 
-	// ── A phone's card under its row: the pencil opens it, a second click closes it ──
+	// ── A phone's card under its row: its button opens it, a second click closes it ──
 	let card: CardState | null = null;
 	let saving = false;
 	let qrParams = data.qrParams;
 	const isRow = (c: CardState | null, d: Dev) =>
 		!!c && 'id' in c && c.id === d.id && c.serverId === d.serverId;
-	function editPhone(d: Dev) {
+	function openCard(kind: 'edit' | 'setup', d: Dev) {
 		card =
-			card?.kind === 'edit' && isRow(card, d)
+			card?.kind === kind && isRow(card, d)
 				? null
 				: {
-						kind: 'edit',
+						kind,
 						serverId: d.serverId,
 						id: d.id,
 						name: d.name,
@@ -374,8 +374,8 @@
 	</div>
 	<p class="ch-sub">
 		Which devices KalaMaps loads, how much of their history, and whether they take part in the
-		traffic statistics. Names come from Traccar; a phone's name is set under Connections, an
-		import's when it is made.
+		traffic statistics. Names come from Traccar; a phone is added under Connections and renamed
+		here, an import is named when it is made.
 		<span class="internal"
 			>A locked gate is admin-only: users can move it in neither direction. Switching a gate off
 			purges that device's data for it. Workers honour the policy at run start (snapshot rule).</span
@@ -559,20 +559,33 @@
 												: d.source === 'osmand'
 													? 'Identifier the phone sends'
 													: 'Identifier'}>{d.uniqueId}</span
-										>{/if}{#if d.source === 'traccar'}<a
+										>{/if}<span class="dev-fix"
+										>{d.lastFixtime
+											? `${d.source === 'traccar' ? 'seen' : 'last fix'} ${ago(d.lastFixtime)}`
+											: 'no fix yet'}</span
+									>{#if d.source === 'traccar'}<a
 											class="dev-load"
 											href={`/settings/services/loader?fetch=${d.id}#fetch`}
 											title="Load positions from Traccar again: a period, or the whole history to find positions added to Traccar later"
 											aria-label={`Load a period again for ${d.name}`}
 											><span class="material-icons">history</span></a
-										>{:else if d.source === 'osmand' && data.isAdmin}<button
+										>{:else if d.source === 'osmand' && data.isAdmin}{#if d.uniqueId}<button
+												type="button"
+												class="dev-load dev-edit"
+												disabled={saving}
+												title="Set up this phone: QR code and addresses"
+												aria-label={`Set up ${d.name}`}
+												on:click={() => openCard('setup', d)}
+												><span class="material-icons">qr_code_2</span></button
+											>{/if}<button
 											type="button"
 											class="dev-load dev-edit"
 											disabled={saving}
-											aria-expanded={isRow(card, d)}
+											aria-expanded={card?.kind === 'edit' && isRow(card, d)}
 											title="Edit name and identifier"
 											aria-label={`Edit ${d.name}`}
-											on:click={() => editPhone(d)}><span class="material-icons">edit</span></button
+											on:click={() => openCard('edit', d)}
+											><span class="material-icons">edit</span></button
 										>{/if}{#if data.isAdmin}<button
 											type="button"
 											class="dev-load dev-edit"
@@ -851,6 +864,12 @@
 	}
 	.dtable tbody td:first-child {
 		overflow-wrap: anywhere;
+	}
+	.dev-fix {
+		margin-left: 0.6rem;
+		font-size: 11px;
+		white-space: nowrap;
+		color: var(--km-text-muted);
 	}
 	/* Stored positions, under the progress bar. The negative margins give back the line's
 	   height, so bar and line sit centred in a row as tall as one without it. */
