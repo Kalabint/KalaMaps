@@ -623,8 +623,11 @@ whose cached rows differ from its claim is re-pruned: consecutive such gaps as
 one span, plus a tail past the last bead that no run processed. The newest
 window, where late uploads land, is checked every 10 min
 (`KM_PRUNER_VERIFY_RECENT_S`); the whole archive, oldest first in 14-day
-windows, once a day (`KM_PRUNER_VERIFY_EVERY_S`). A gap whose rows the cache
-has already dropped is left alone; late rows into a gap that lost some of its
+windows, once a day (`KM_PRUNER_VERIFY_EVERY_S`). Both read every gap's rows.
+Comparing only a window's totals of claims and rows was rejected, as two faults
+that cancel leave them equal; so were per-day marks of what is unchanged, which
+save little database time for a second state on the archive's guard. A gap whose
+rows the cache has already dropped is left alone; late rows into a gap that lost some of its
 rows are caught by the id sum. While the loader is still sweeping rows in
 below the archive's newest bead (`backfill_at < last_fixtime`, a Traccar
 device whose coverage was widened and is swept again from its floor), both

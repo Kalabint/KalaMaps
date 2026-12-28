@@ -1591,13 +1591,18 @@ chain AS (
 )
 SELECT c.sf, c.si, c.ef, c.ei, c.claim, coalesce(n.n, 0), c.idsum, coalesce(n.s, 0)::bigint
   FROM chain c LEFT JOIN cnt n ON n.ef = c.ef AND n.ei = c.ei
- WHERE c.inside ORDER BY c.ef, c.ei
+ WHERE c.inside
+   -- bad_only: just the gaps _check_window acts on, so a sound window hands back no row
+   AND (NOT %(bad_only)s OR coalesce(n.n, 0) > c.claim
+        OR (n.n > 0 AND (n.n < c.claim OR c.idsum <> n.s)))
+ ORDER BY c.ef, c.ei
 """
 
 
-def archive_gaps(km, server_id, device, frm, to):
+def archive_gaps(km, server_id, device, frm, to, bad_only=False):
     """[(start key or None, end key, claim, rows, claim idsum or None, rows idsum)] for the
-    beads whose fixtime is in [frm, to) (naive UTC datetimes); see _GAPS_SQL."""
+    beads whose fixtime is in [frm, to) (naive UTC datetimes); see _GAPS_SQL. bad_only: only
+    those whose rows do not bear out the claim."""
     lo = _last_bead_before(km, server_id, device, (frm, -1))
     with km.cursor() as cur:
         cur.execute(
@@ -1625,6 +1630,7 @@ def archive_gaps(km, server_id, device, frm, to):
                 "hi_i": hi[1],
                 "lo_t": lo[0] if lo else None,
                 "lo_i": lo[1] if lo else None,
+                "bad_only": bad_only,
             },
         )
         rows = cur.fetchall()
@@ -1642,7 +1648,8 @@ def _check_window(km, server_id, device, tiers, at, window, deadline):
     prev = _last_bead_before(km, server_id, device, at)
     frm = prev[0] if prev is not None else datetime.fromtimestamp(at, tz=timezone.utc)
     to = datetime.fromtimestamp(at + window, tz=timezone.utc).replace(tzinfo=None)
-    gaps = [list(g) for g in archive_gaps(km, server_id, device, frm.replace(tzinfo=None), to)]
+    frm = frm.replace(tzinfo=None)
+    gaps = [list(g) for g in archive_gaps(km, server_id, device, frm, to, bad_only=True)]
     with km.cursor() as cur:
         cur.execute(
             "SELECT EXTRACT(EPOCH FROM max(fixtime)) FROM km_pruned "
