@@ -3,15 +3,12 @@
  * Pulse's (keptTrips.ts), so the figures are those of the Drives list and of
  * Pulse. New ground comes from km_device_hour_cells, as on Pulse's "Explored";
  * the track comes from a coarse tier. Stays are the time between the drives
- * (shared/stays.ts). Of all this only the farthest point of a period that is over
- * is held in memory.
+ * (shared/stays.ts). None of it is held in memory.
  */
 import { kmQueryLong } from './kalamapsDb';
 import { TRIP_GAP_S, isoDate, zonedMidnight } from './pulse';
 import { dayIn, queryDrivesAndQuarters, queryTripRows, type TripRow } from './keptTrips';
-import { deviceRefKey } from '$lib/deviceRef';
 import { droveOn } from '$lib/shared/trips';
-import { FINAL_AFTER_MS, historyChecked, onHistoryChange, touches } from '../cache/historyChanges';
 import {
 	daysBetween,
 	periodBounds,
@@ -128,6 +125,15 @@ export function summarise(all: readonly Trip[], cut: number) {
 
 const NOT_NULL_ISLAND = 'NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)';
 
+/**
+ * Tier `tier` and coarser, named one by one. Asked as `d_log2 >= N`, a read in time order
+ * takes a tile's GiST index, which looks cheap and reads every device of the period.
+ * Named, the btree (server_id, deviceid, d_log2, fixtime) seeks the period in each tier.
+ * Inlined: a partial index matches literals only.
+ */
+const tiersFrom = (tier: number): string =>
+	`d_log2 = ANY('{${Array.from({ length: 31 - tier }, (_, i) => tier + i)}}')`;
+
 export async function firstFix(serverId: string, deviceId: number): Promise<Date | null> {
 	const r = await kmQueryLong<{ t: number }>(
 		`SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t FROM km_pruned
@@ -140,7 +146,7 @@ export async function firstFix(serverId: string, deviceId: number): Promise<Date
 /** 512 m: the far end of a way, at a quarter of the rows of the lines' tier. */
 const FAR_TIER = 9;
 
-async function readFarthest(
+async function farthest(
 	serverId: string,
 	deviceId: number,
 	from: Date,
@@ -157,40 +163,6 @@ async function readFarthest(
 	);
 	const m = r.rows[0]?.m;
 	return m === null || m === undefined ? null : Math.round(m);
-}
-
-/** A deletion or a late backlog, no job reports: read again after this. */
-const FAR_KEEP_MS = 3_600_000;
-/** By device, range and place. One read is about 1 s of a busy car's year. */
-const farKept = new Map<
-	string,
-	{ at: number; device: string; from: number; to: number; m: Promise<number | null> }
->();
-
-onHistoryChange((changes) => {
-	for (const [key, e] of farKept)
-		if (changes.some((c) => touches(c, [e.device], e.from, e.to, e.at))) farKept.delete(key);
-});
-
-/** readFarthest, held for a range that is closed. */
-async function farthest(
-	serverId: string,
-	deviceId: number,
-	from: Date,
-	to: Date,
-	place: [number, number] | null
-): Promise<number | null> {
-	const read = () => readFarthest(serverId, deviceId, from, to, place);
-	if (to.getTime() + FINAL_AFTER_MS > Date.now()) return read();
-	await historyChecked();
-	const device = deviceRefKey({ serverId, deviceId });
-	const key = `${device}|${+from}|${+to}|${place}`;
-	const hit = farKept.get(key);
-	if (hit && Date.now() - hit.at < FAR_KEEP_MS) return hit.m;
-	const entry = { at: Date.now(), device, from: +from, to: +to, m: read() };
-	farKept.set(key, entry);
-	entry.m.catch(() => farKept.delete(key));
-	return entry.m;
 }
 
 /**
@@ -323,10 +295,7 @@ export async function queryReview(
 	const cut = Math.min(end.getTime(), now.getTime());
 	const [far, prevFar, cells] = await Promise.all([
 		farthest(serverId, deviceId, from, end, usual),
-		covered
-			? // A running period's cut moves with the clock: never the same range twice.
-				(running ? readFarthest : farthest)(serverId, deviceId, prevFrom, new Date(prevCut), usual)
-			: null,
+		covered ? farthest(serverId, deviceId, prevFrom, new Date(prevCut), usual) : null,
 		since && days.length
 			? newCells(serverId, deviceId, from, new Date(cut), prevFrom, new Date(prevCut))
 			: null
@@ -435,7 +404,7 @@ export async function queryReviewTrack(
 		const r = await kmQueryLong<{ t: number; lon: number; lat: number }>(
 			`SELECT extract(epoch FROM fixtime)::float8 AS t, ST_X(geom) AS lon, ST_Y(geom) AS lat
 			 FROM km_pruned
-			 WHERE server_id = $1 AND deviceid = $2 AND d_log2 >= ${tier}
+			 WHERE server_id = $1 AND deviceid = $2 AND ${tiersFrom(tier)}
 			   AND fixtime >= $3 AND fixtime < $4 AND ${NOT_NULL_ISLAND}
 			 ORDER BY fixtime
 			 LIMIT ${TRACK_MAX + 1}`,

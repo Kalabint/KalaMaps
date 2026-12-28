@@ -122,21 +122,6 @@ describe('queryReview', () => {
 		expect(r.hours.weekday.days + r.hours.weekend.days).toBe(108);
 	});
 
-	it('holds the farthest point of a period that is over, and of no other', async () => {
-		const far = () => long.mock.calls.filter(([sql]) => sql.includes('ST_SetSRID')).length;
-		// A device of its own: what another test read is held.
-		const ask = (period: string) =>
-			queryReview('UTC', 'srv', 7, parseReviewPeriod(period)!, new Date('2026-12-04T12:00:00Z'));
-		await ask('2026-11');
-		const closed = far();
-		expect(closed).toBe(2);
-		await ask('2026-11');
-		expect(far()).toBe(closed);
-		await ask('2026-12');
-		await ask('2026-12');
-		expect(far()).toBe(closed + 4);
-	});
-
 	it('counts a day whose one row is booked on the row before it', async () => {
 		others = [at('2026-11-24T23:45:00Z'), 1, 1_500_000, at('2026-11-25T06:00:00Z')];
 		const r = await review('2026-11', '2027-01-10T00:00:00Z');
@@ -200,7 +185,7 @@ describe('the track', () => {
 
 	it('takes the next coarser tier when one has too many points', async () => {
 		long.mockImplementation(async (sql: string) => ({
-			rows: sql.includes('d_log2 >= 7')
+			rows: sql.includes("d_log2 = ANY('{7,")
 				? new Array(TRACK_MAX + 1).fill(row(0, 8))
 				: [row(0, 8), row(10, 8.01)]
 		}));

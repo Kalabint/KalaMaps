@@ -429,7 +429,8 @@ CREATE TABLE IF NOT EXISTS km_pruned (
     skipped_points integer,          -- input fixes this keep represents
     PRIMARY KEY (server_id, deviceid, id)
 );
-CREATE INDEX IF NOT EXISTS km_pruned_d7_idx   ON km_pruned (server_id, deviceid, d_log2, fixtime) WHERE d_log2 >= 7;
+-- One device without a map box. The Review track names its tiers (d_log2 = ANY), else GiST is taken.
+CREATE INDEX IF NOT EXISTS km_pruned_d7_i     ON km_pruned (server_id, deviceid, d_log2, fixtime) INCLUDE (geom) WHERE d_log2 >= 7;
 CREATE INDEX IF NOT EXISTS km_pruned_fix_idx  ON km_pruned (server_id, deviceid, fixtime);
 CREATE INDEX IF NOT EXISTS km_pruned_geom_idx ON km_pruned USING GIST (geom);
 -- Partial GiST indexes: the single-table analogue of the 9 legacy physical LOD

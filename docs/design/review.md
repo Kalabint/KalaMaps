@@ -29,7 +29,7 @@ nav_order: 18
 
 - **Drives and driving time are Pulse's,** from the stored days ([Drives](drives.html), "Kept"): one window over the period before, the period and the month after. For a stay across an edge, further back or on in windows that double until one holds a drive.
 - **Hours are Pulse's quarter hours:** the time up to a fix counts in the hour of the fix before it.
-- **Only the farthest point of a period that is over is held in memory,** an hour, dropped when a rewrite job touches it: 0.4 to 1.4 s of a year's read per period, and two periods a page. Everything else is read on every request.
+- **Nothing is held in memory.** The farthest point and the track are index-only reads of `km_pruned_d7_i` for one device. The track names its tiers (`d_log2 = ANY`): asked as `d_log2 >= N`, the planner takes a tile's GiST index, which reads every device of the period. The farthest point keeps `>=`: it gets the btree as it is, and named tiers make it read the table.
 - **The track** comes from the 128 m tier for a month and 256 m for a year, one tier coarser for as long as it has more than 60,000 points.
 - **The map stops short of the fold** on a phone: the first tiles' label and the top of their value show above the bottom menu, so the page is seen to go on without an arrow or a hint text.
 
