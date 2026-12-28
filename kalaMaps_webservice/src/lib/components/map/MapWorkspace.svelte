@@ -234,6 +234,7 @@
 		overlayExtras = undefined,
 		panelContent = undefined,
 		dock = undefined,
+		foldDriveCard = false,
 		filters = undefined,
 		filterSummary = undefined,
 		statsPanel = undefined,
@@ -312,6 +313,11 @@
 		/** Docked under the map, which resizes to the space above it. */
 		dock?: Snippet;
 		/**
+		 * On a phone the drive card starts folded to one line, and the band takes all
+		 * the map's third leaves while a card is there.
+		 */
+		foldDriveCard?: boolean;
+		/**
 		 * A filter bar over the map in place of the top bar and sidebar (the
 		 * statistics layout, StatsFrame).
 		 */
@@ -351,9 +357,11 @@
 	let dockUserH = $state<number | null>(null);
 	let dockDefaultH = $derived(
 		dockDefaultHeight(
-			isMobileView
-				? Math.max(200, Math.round(viewportH * (framed ? 0.45 : 0.34)))
-				: Math.min(420, Math.max(260, Math.round(viewportH * 0.36))),
+			foldDriveCard && isMobileView && menuH > 56
+				? Infinity
+				: isMobileView
+					? Math.max(200, Math.round(viewportH * (framed ? 0.45 : 0.34)))
+					: Math.min(420, Math.max(260, Math.round(viewportH * 0.36))),
 			// Between the header and the bottom menu (56 px, phone only).
 			viewportH - frameTop - (isMobileView ? 56 : 0),
 			// What the drive card takes of that, above the menu.
@@ -1201,7 +1209,7 @@
 
 <!-- The selected drive's card, in the layouts' dock. -->
 {#snippet tripCard()}
-	{#if g.pointRoute}<PointRoutePanel {devices} />{/if}
+	{#if g.pointRoute}<PointRoutePanel {devices} foldable={foldDriveCard} />{/if}
 {/snippet}
 
 {#snippet layerRow(name: string, label: string, icon: string)}

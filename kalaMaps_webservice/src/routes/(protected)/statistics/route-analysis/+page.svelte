@@ -1121,6 +1121,7 @@
 	bind:statsMenuOpen={menuOpen}
 	statsBusy={source !== null}
 	dock={source && !($isMobile && filtersOpen) ? chartDock : undefined}
+	foldDriveCard
 	filters={controlPanel}
 	statsPanel={controlPanel}
 	filterSummary={src === 'device' ? filterSummary : undefined}
