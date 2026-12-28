@@ -1,9 +1,15 @@
 /**
- * km_user_places. Every statement is bound to one user id: a place belongs to the
- * person who named it.
+ * km_user_places and km_dismissed_places. Every statement is bound to one user
+ * id: a place belongs to the person who named or dismissed it.
  */
 import { MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';
-import { PLACES_MAX, type NamedPlace, type PlaceInput } from '$lib/utils/places';
+import {
+	PLACES_MAX,
+	type Circle,
+	type DismissedPlace,
+	type NamedPlace,
+	type PlaceInput
+} from '$lib/utils/places';
 import { kmQuery, kmQueryLong, kmTransaction } from './kalamapsDb';
 import { MOVING_KMH } from './pulse';
 
@@ -17,23 +23,62 @@ export async function listPlaces(userId: number): Promise<NamedPlace[]> {
 	return r.rows;
 }
 
-/** null when the user already has PLACES_MAX places. */
-export async function createPlace(userId: number, p: PlaceInput): Promise<NamedPlace | null> {
+/** Inserts one row; null when the user already has PLACES_MAX rows in the table. */
+async function insertCapped<R extends object>(
+	table: 'km_user_places' | 'km_dismissed_places',
+	userId: number,
+	row: Record<string, unknown>,
+	returning: string
+): Promise<R | null> {
+	const columns = ['user_id', ...Object.keys(row)];
 	return kmTransaction(async (client) => {
 		// The account row is the lock, so that parallel requests cannot pass the count together.
 		await client.query('SELECT 1 FROM km_users WHERE id = $1 FOR UPDATE', [userId]);
-		const n = await client.query(
-			'SELECT count(*)::int AS n FROM km_user_places WHERE user_id = $1',
-			[userId]
-		);
+		const n = await client.query(`SELECT count(*)::int AS n FROM ${table} WHERE user_id = $1`, [
+			userId
+		]);
 		if (n.rows[0].n >= PLACES_MAX) return null;
-		const r = await client.query<NamedPlace>(
-			`INSERT INTO km_user_places (user_id, name, icon, lat, lon, radius_m)
-			 VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLS}`,
-			[userId, p.name, p.icon, p.lat, p.lon, p.radiusM]
+		const r = await client.query<R>(
+			`INSERT INTO ${table} (${columns.join(', ')})
+			 VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING ${returning}`,
+			[userId, ...Object.values(row)]
 		);
 		return r.rows[0];
 	});
+}
+
+/** null when the user already has PLACES_MAX places. */
+export function createPlace(userId: number, p: PlaceInput): Promise<NamedPlace | null> {
+	const { name, icon, lat, lon, radiusM } = p;
+	return insertCapped('km_user_places', userId, { name, icon, lat, lon, radius_m: radiusM }, COLS);
+}
+
+const DISMISSED_COLS = `id::int AS id, lat, lon, radius_m AS "radiusM"`;
+
+export async function listDismissed(userId: number): Promise<DismissedPlace[]> {
+	const r = await kmQuery<DismissedPlace>(
+		`SELECT ${DISMISSED_COLS} FROM km_dismissed_places WHERE user_id = $1 ORDER BY id`,
+		[userId]
+	);
+	return r.rows;
+}
+
+/** null when the user has already dismissed PLACES_MAX places. */
+export function dismissPlace(userId: number, c: Circle): Promise<DismissedPlace | null> {
+	return insertCapped(
+		'km_dismissed_places',
+		userId,
+		{ lat: c.lat, lon: c.lon, radius_m: c.radiusM },
+		DISMISSED_COLS
+	);
+}
+
+export async function deleteDismissed(userId: number, id: number): Promise<boolean> {
+	const r = await kmQuery('DELETE FROM km_dismissed_places WHERE user_id = $1 AND id = $2', [
+		userId,
+		id
+	]);
+	return !!r.rowCount;
 }
 
 /** null when the user has no place of this id. */

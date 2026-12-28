@@ -173,6 +173,14 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	},
 	{
 		method: 'GET',
+		route: '/(protected)/api/places/dismissed',
+		summary: 'Found places the key owner has dismissed',
+		answer: {
+			dismissed: [{ id: 'Dismissal id', lat: 'Degrees', lon: 'Degrees', radiusM: 'Metres' }]
+		}
+	},
+	{
+		method: 'GET',
 		route: '/(protected)/api/places/stays',
 		summary: 'The stays of one device between its drives, for finding its places',
 		query: [DEVICE, p('period', 'string', '30d, 1y (default) or all')],

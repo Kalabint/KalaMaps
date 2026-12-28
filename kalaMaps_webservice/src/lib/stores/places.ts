@@ -4,7 +4,13 @@
  * that another account never sees them. Never used on a share link's page.
  */
 import { writable } from 'svelte/store';
-import { placeAt, type NamedPlace, type PlaceInput } from '$lib/utils/places';
+import {
+	placeAt,
+	type Circle,
+	type DismissedPlace,
+	type NamedPlace,
+	type PlaceInput
+} from '$lib/utils/places';
 
 const list = writable<NamedPlace[]>([], () => {
 	void loadPlaces();
@@ -27,7 +33,7 @@ export async function loadPlaces(): Promise<NamedPlace[] | null> {
 	}
 }
 
-async function request(method: string, url: string, body?: PlaceInput): Promise<Response> {
+async function request(method: string, url: string, body?: object): Promise<Response> {
 	const res = await fetch(url, {
 		method,
 		headers: body && { 'content-type': 'application/json' },
@@ -77,6 +83,22 @@ export async function removePlaces(ids: readonly number[]): Promise<void> {
 	} finally {
 		await loadPlaces();
 	}
+}
+
+// The dismissed spots are the places page's alone: it holds the list itself.
+
+export async function loadDismissed(): Promise<DismissedPlace[]> {
+	const res = await request('GET', '/api/places/dismissed');
+	return ((await res.json()) as { dismissed: DismissedPlace[] }).dismissed;
+}
+
+export async function dismissSpot({ lat, lon, radiusM }: Circle): Promise<DismissedPlace> {
+	const res = await request('POST', '/api/places/dismissed', { lat, lon, radiusM });
+	return ((await res.json()) as { dismissed: DismissedPlace }).dismissed;
+}
+
+export async function restoreSpots(ids: readonly number[]): Promise<void> {
+	for (const id of ids) await request('DELETE', `/api/places/dismissed/${id}`);
 }
 
 export interface SheetOpen {

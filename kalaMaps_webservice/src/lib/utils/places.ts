@@ -49,8 +49,15 @@ export interface NamedPlace extends PlaceInput {
 	id: number;
 }
 
+export type Circle = Pick<PlaceInput, 'lat' | 'lon' | 'radiusM'>;
+
+/** A found spot the user never wants offered again. */
+export interface DismissedPlace extends Circle {
+	id: number;
+}
+
 /** The nearest place whose own radius holds the point, else null. */
-export function placeAt<P extends Pick<PlaceInput, 'lat' | 'lon' | 'radiusM'>>(
+export function placeAt<P extends Circle>(
 	places: readonly P[],
 	lat: number | null | undefined,
 	lon: number | null | undefined
@@ -86,6 +93,21 @@ export function routeLabel(places: readonly NamedPlace[], d: Ends): string | nul
 	return [from, '→', to].filter(Boolean).join(' ');
 }
 
+const num = (v: unknown, lo: number, hi: number) =>
+	typeof v === 'number' && v >= lo && v <= hi ? v : null;
+
+/** The circle of a request body, or what is wrong with it. */
+export function parseCircle(body: unknown): Circle | string {
+	if (!body || typeof body !== 'object') return 'Body must be a JSON object';
+	const b = body as Record<string, unknown>;
+	const lat = num(b.lat, -90, 90);
+	const lon = num(b.lon, -180, 180);
+	if (lat === null || lon === null) return 'lat and lon must be degrees';
+	const radiusM = num(b.radiusM ?? RADIUS_DEFAULT_M, RADIUS_MIN_M, RADIUS_MAX_M);
+	if (radiusM === null) return `radiusM must be ${RADIUS_MIN_M} to ${RADIUS_MAX_M}`;
+	return { lat, lon, radiusM: Math.round(radiusM) };
+}
+
 /** A request body as a place, or what is wrong with it. */
 export function parsePlaceInput(body: unknown): PlaceInput | string {
 	if (!body || typeof body !== 'object') return 'Body must be a JSON object';
@@ -97,12 +119,7 @@ export function parsePlaceInput(body: unknown): PlaceInput | string {
 	const icon = b.icon ?? 'place';
 	if (typeof icon !== 'string' || !Object.hasOwn(PLACE_ICONS, icon))
 		return `icon must be one of ${Object.keys(PLACE_ICONS).join(', ')}`;
-	const num = (v: unknown, lo: number, hi: number) =>
-		typeof v === 'number' && v >= lo && v <= hi ? v : null;
-	const lat = num(b.lat, -90, 90);
-	const lon = num(b.lon, -180, 180);
-	if (lat === null || lon === null) return 'lat and lon must be degrees';
-	const radiusM = num(b.radiusM ?? RADIUS_DEFAULT_M, RADIUS_MIN_M, RADIUS_MAX_M);
-	if (radiusM === null) return `radiusM must be ${RADIUS_MIN_M} to ${RADIUS_MAX_M}`;
-	return { name, icon: icon as PlaceIcon, lat, lon, radiusM: Math.round(radiusM) };
+	const circle = parseCircle(body);
+	if (typeof circle === 'string') return circle;
+	return { name, icon: icon as PlaceIcon, ...circle };
 }

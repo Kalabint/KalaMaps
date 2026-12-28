@@ -86,6 +86,48 @@ describe('findPlaces', () => {
 	});
 });
 
+describe('a dismissed spot', () => {
+	// Stored around the middle one period saw; later stays end 60 m off it.
+	const gone = { id: 3, lat: lat(0), lon: 20, radiusM: 75 };
+	const names = new Map([['s:1', 'Van']]);
+	const shown = (stays: PlaceStay[]) => findPlaces(stays, [], [gone]).filter((p) => !p.dismissed);
+	const words = (places: ReturnType<typeof findPlaces>) =>
+		[...homeAndWork(places, now, names).values()].map((w) => w.name);
+
+	it('takes later stays 60 m off its middle, whatever a period’s own middle is', () => {
+		const later = [60, 60, -60, 55].map((m, i) => stay(m, at(i, 1), at(i, 2)));
+		expect(shown(later)).toEqual([]);
+		expect(shown([...later, stay(900, at(9, 1), at(9, 2))])).toHaveLength(1);
+		expect(findPlaces(later, [], [gone])[0]).toMatchObject({ dismissed: true, place: null });
+	});
+
+	it('passes neither Home nor Work on to another spot', () => {
+		// Spots slept at and worked at too, though less than the dismissed ones.
+		const nights = Array.from({ length: 5 }, (_, d) => stay(8000, at(30 + d, 18), at(31 + d, 7)));
+		expect(words(findPlaces([...weeks(0, 3000), ...nights], [], [gone]))).toEqual(['Work']);
+		const days = weeks(0, 6000).filter((s) => s.at[1] === lat(6000) && s.arrived! < at(18, 0));
+		const atWork = { ...gone, lat: lat(3000) };
+		expect(words(findPlaces([...weeks(0, 3000), ...days], [], [atWork]))).toEqual(['Home']);
+	});
+
+	it('still counts in the device’s total', () => {
+		const stays = [stay(0, at(-365, 0), at(-1, 0)), stay(3000, at(0, 8), at(0, 9))];
+		const rest = (of: PlaceStay[]) =>
+			[...worthListing(findPlaces(of, [], [gone]))].filter((p) => !p.dismissed);
+		expect(rest(stays)).toEqual([]);
+		expect(rest(stays.slice(1))).toHaveLength(1);
+	});
+
+	it('gives way to a named place inside it', () => {
+		const named: NamedPlace = { ...gone, id: 7, name: 'Back', icon: 'place', radiusM: 100 };
+		const found = findPlaces([stay(10, at(0, 1), at(0, 2))], [named], [gone]);
+		expect(found.map((p) => [p.place?.id ?? null, p.dismissed, p.stays.length])).toEqual([
+			[7, false, 1],
+			[null, true, 0]
+		]);
+	});
+});
+
 describe('homeAndWork', () => {
 	const names = new Map([
 		['s:1', 'Van'],

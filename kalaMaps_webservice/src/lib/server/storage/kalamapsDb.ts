@@ -133,6 +133,18 @@ CREATE TABLE IF NOT EXISTS km_user_places (
 );
 CREATE INDEX IF NOT EXISTS km_user_places_user_idx ON km_user_places (user_id);
 
+-- Found spots a user has dismissed. Apart from km_user_places, whose readers must
+-- never meet one.
+CREATE TABLE IF NOT EXISTS km_dismissed_places (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
+	lat double precision NOT NULL,
+	lon double precision NOT NULL,
+	radius_m integer NOT NULL CHECK (radius_m BETWEEN 50 AND 1000),
+	created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS km_dismissed_places_user_idx ON km_dismissed_places (user_id);
+
 -- Device registry, keyed (server_id, device_id). server_id is the km_connections
 -- slug — the multi-server key.
 CREATE TABLE IF NOT EXISTS km_devices (
