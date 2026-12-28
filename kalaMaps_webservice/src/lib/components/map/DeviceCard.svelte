@@ -24,7 +24,7 @@
 -->
 <script lang="ts">
 	import { LiveData, followDevice } from '$lib/stores/shared';
-	import { cardNode, cardOpen } from '$lib/stores/cardDismissed';
+	import { cardNode, cardOpen, stripNode } from '$lib/stores/cardDismissed';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { deviceHref } from '$lib/utils/urlState';
@@ -32,7 +32,7 @@
 	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 	import { buildCardRows } from '$lib/utils/deviceCardRows';
 	import { ParkedWatch, wayThereHref, type Parked } from '$lib/utils/parked';
-	import { clampOffset } from '$lib/utils/cardPlacement';
+	import { cardCoverTop, clampOffset, FOLLOW_BAND_PX } from '$lib/utils/cardPlacement';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { nameSpot, places } from '$lib/stores/places';
 	import { PLACE_ICONS, placeAt } from '$lib/utils/places';
@@ -207,6 +207,24 @@
 		return () => ro.disconnect();
 	});
 
+	// The speed strip across the top of a narrow map; it grows as its chart arrives.
+	let topCover = $state(0);
+	$effect(() => {
+		const strip = $stripNode;
+		const map = wrapEl?.parentElement;
+		if (!open || !map || !strip) {
+			topCover = 0;
+			return;
+		}
+		const measure = () =>
+			(topCover = cardCoverTop(map.getBoundingClientRect(), strip.getBoundingClientRect()));
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(strip);
+		ro.observe(map);
+		return () => ro.disconnect();
+	});
+
 	let drag: {
 		px: number;
 		py: number;
@@ -265,6 +283,7 @@
 		class="dc-wrap"
 		bind:this={wrapEl}
 		style:left="{leftInset}px"
+		style:top="{topCover}px"
 		style:bottom="{Math.max(bottomInset, attribH)}px"
 	>
 		<div
@@ -274,6 +293,7 @@
 			aria-label="{name} details"
 			bind:this={cardEl}
 			style:transform="translate({off.x}px, {off.y}px)"
+			style:max-height="calc(100% - {FOLLOW_BAND_PX}px)"
 		>
 			<div
 				class="dc-head"
@@ -426,8 +446,6 @@
 		pointer-events: auto;
 		width: 100%;
 		max-width: 360px;
-		/* Room for the followed device's marker and name above the card. */
-		max-height: calc(100% - 64px);
 		display: flex;
 		flex-direction: column;
 		background: var(--km-surface-sunk);

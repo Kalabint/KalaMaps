@@ -7,6 +7,9 @@ export interface Box {
 	bottom: number;
 }
 
+/** The least height of free map between floating cards that shows a marker and its name. */
+export const FOLLOW_BAND_PX = 70;
+
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 /**

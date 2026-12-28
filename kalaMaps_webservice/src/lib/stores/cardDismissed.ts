@@ -28,6 +28,9 @@ export const cardOpen = createCardOpen(followDevice);
 /** The open card's element: what else floats over the map keeps clear of it. */
 export const cardNode = writable<HTMLElement | null>(null);
 
+/** The map's speed strip while it is up: the card keeps a band free below it. */
+export const stripNode = writable<HTMLElement | null>(null);
+
 /** /map is where the card belongs; elsewhere it would cover the page's own map. */
 export const isMapPath = (pathname: string) => pathname === '/map' || pathname.startsWith('/map/');
 
