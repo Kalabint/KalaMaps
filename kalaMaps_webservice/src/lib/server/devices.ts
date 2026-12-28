@@ -460,6 +460,12 @@ export async function deleteDevice(
 		);
 		deleted.km_jobs_cancelled = jobs.rowCount ?? 0;
 
+		// Drawn from the device's positions; no reader is left for them.
+		await db.query('DELETE FROM km_kept_days WHERE server_id = $1 AND device_id = $2', [
+			serverId,
+			deviceId
+		]);
+
 		// The bounded rows: one statement each. km_share_tokens keys on device_id
 		// alone; only rows pinned to THIS server are removed — a legacy NULL-server
 		// row is ambiguous across servers and left alone (it 404s on its own once no
