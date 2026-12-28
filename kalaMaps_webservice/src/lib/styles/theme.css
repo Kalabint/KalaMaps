@@ -288,17 +288,11 @@
 	--km-map-ctrl-line: #444444;
 	--km-map-ctrl-text: #bbbbbb;
 
-	/* ── Paper: white in every mode (QR code, box-plot card, notes over the map) ── */
+	/* ── Paper: white in every mode (QR code, notes over the map) ── */
 	--km-paper: #ffffff;
 	--km-paper-ink: #000000;
 	--km-paper-title: #333333;
-	--km-paper-faint: #999999;
-	--km-paper-note: #888888;
-	--km-paper-grid-note: #e67e22;
-	--km-paper-box: #d3d3d3;
-	--km-paper-shadow-20: rgba(0, 0, 0, 0.2);
 	--km-paper-veil: rgba(255, 255, 255, 0.8);
-	--km-paper-veil-50: rgba(255, 255, 255, 0.5);
 	--km-page-under: #f3f4f6;
 
 	/* ── The drive picture (lib/picture): a file sent out of the app, so its two grounds

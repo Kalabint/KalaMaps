@@ -1,7 +1,6 @@
 /**
- * The numbers behind the map page's route strip: one small chart of the 500 m
- * behind and the 1 km ahead of the followed device, read from the fly-by state
- * the Route analysis and Live delta pages already hold. Nothing here fetches or
+ * The numbers behind the route strip of the map and Replay: one small chart of
+ * the 500 m behind and the 1 km ahead of a car, read from a fly-by state. Nothing here fetches or
  * draws; the component only turns these km/km/h points into pixels.
  */
 import { ageParts } from '$lib/utils/settingsPage';
@@ -15,6 +14,13 @@ import {
 	valueAtCdf,
 	type Cell
 } from '$lib/utils/liveDelta';
+
+/** One way on from the strip. */
+export interface StripLink {
+	href: string;
+	name: string;
+	icon: string;
+}
 
 /** Route shown behind the device, km. */
 export const BACK_KM = 0.5;

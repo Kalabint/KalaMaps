@@ -59,7 +59,10 @@
 	import { driveSeries, nearestIndex } from '$lib/components/stats/DriveChart.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import { RPM_HOLD_MS } from '$lib/utils/rpmDial';
-	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
+	import ReplayRouteStrip from '$lib/components/map/ReplayRouteStrip.svelte';
+	import { STATS_TOOLS } from '$lib/components/stats/tools';
+	import { statsAccess } from '$lib/stores/statsAccess';
+	import { tripHref } from '$lib/utils/urlState';
 	import type { SessionUser } from '$lib/types';
 
 	type Position = TrackPoint;
@@ -81,33 +84,8 @@
 	let panelOpen = true;
 	/** The sidebar column: on desktop it floats over the left of the map. */
 	let sidebarEl: HTMLDivElement | undefined;
-	let fupostaOpen = false;
-
-	let fupostaPos: { lat: number; lon: number; course: number; speed: number } | null = null;
-	let fupostaInterval: ReturnType<typeof setInterval> | null = null;
-
-	$: {
-		if (fupostaOpen && positions.length > 0) {
-			if (!fupostaInterval) {
-				fupostaInterval = setInterval(() => {
-					if (currentPos)
-						// eslint-disable-next-line svelte/infinite-reactive-loop -- async timer update; fupostaPos is read only as a child prop, not a $: dependency
-						fupostaPos = {
-							lat: currentPos.lat,
-							lon: currentPos.lng,
-							course: currentPos.course,
-							speed: currentPos.speed
-						};
-				}, 3000);
-			}
-		} else {
-			if (fupostaInterval) {
-				clearInterval(fupostaInterval);
-				fupostaInterval = null;
-			}
-			if (!fupostaOpen) fupostaPos = null;
-		}
-	}
+	/** The route strip, for the drive at the playhead. */
+	let stripOpen = false;
 
 	// ── Linked trip ───────────────────────────────────────────────────────────
 	/**
@@ -577,6 +555,35 @@
 		? drivesInWindow(feeds[deviceRefKey(loaded)], loaded.from, loaded.to)
 		: null;
 
+	/** Route analysis takes the loaded window where it is one drive. */
+	$: oneDrive =
+		!!loaded &&
+		routeAnalysisLinked({
+			range: loaded.range,
+			playWindows: playWindows.length,
+			drives: loadedDrives
+		});
+
+	// ── Route strip ───────────────────────────────────────────────────────────
+	// The drive at the playhead: the marked drive it is in, else the loaded window.
+	// The skeleton, not the refined track: its distances hold while the map moves.
+	$: driveI = Math.max(
+		0,
+		playWindows.findIndex((w) => playheadTs <= w.to)
+	);
+	$: stripDrive =
+		playWindows.length > 1
+			? basePositions.filter(
+					(p) => p.ts >= playWindows[driveI].from && p.ts <= playWindows[driveI].to
+				)
+			: basePositions;
+	// Live delta is live only, so Replay leads to Route analysis alone.
+	const routeTool = STATS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
+	$: stripLinks =
+		loaded && oneDrive && $statsAccess
+			? [{ name: routeTool.name, icon: routeTool.icon, href: tripHref(routeTool.href, loaded) }]
+			: [];
+
 	/** A row of a device's drive list: its window, loaded as a link to it is. */
 	const pickDrive = (ref: DeviceRef, d: Drive) =>
 		void loadAll(ref, new Date(d.startedAt), new Date(d.endedAt), false);
@@ -948,10 +955,6 @@
 		stopPlay();
 		loader.destroy();
 		if (scrubDebounce) clearTimeout(scrubDebounce);
-		if (fupostaInterval) {
-			clearInterval(fupostaInterval);
-			fupostaInterval = null;
-		}
 	});
 
 	function onPathClick(e: CustomEvent) {
@@ -994,15 +997,7 @@
 	<!-- While a drive loads this is a shell of the loaded block's size (.sk, app.css). -->
 	{#if panelOpen && (loading || (loaded && positions.length > 0))}
 		<div class="trip">
-			<TripLinks
-				trip={loading ? undefined : (loaded ?? undefined)}
-				routeAnalysis={!!loaded &&
-					routeAnalysisLinked({
-						range: loaded.range,
-						playWindows: playWindows.length,
-						drives: loadedDrives
-					})}
-			/>
+			<TripLinks trip={loading ? undefined : (loaded ?? undefined)} routeAnalysis={oneDrive} />
 		</div>
 	{/if}
 	{#if panelOpen && (loading || positions.length > 0)}
@@ -1114,8 +1109,14 @@
 			<DeckGLOverlay {map} layerConfigs={deckLayerConfigs} on:featureClick={onPathClick} />
 		{/if}
 		<VehicleGauges speed={gaugeSpeed} time={gaugeTime} rpm={gaugeRpm} ignition={gaugeIgnition} />
-		{#if fupostaOpen}
-			<FuturePositionStats replayPos={fupostaPos} on:hide={() => (fupostaOpen = false)} />
+		{#if stripOpen && positions.length > 1}
+			<ReplayRouteStrip
+				positions={stripDrive}
+				ts={playheadTs}
+				kmh={currentPos?.ts === playheadTs ? currentPos.speed : undefined}
+				links={stripLinks}
+				on:hide={() => (stripOpen = false)}
+			/>
 		{/if}
 	{/snippet}
 
@@ -1135,8 +1136,8 @@
 				<span class="sidebar-title">Trip Replay</span>
 				<button
 					class="panel-btn"
-					class:active={fupostaOpen}
-					on:click={() => (fupostaOpen = !fupostaOpen)}
+					class:active={stripOpen}
+					on:click={() => (stripOpen = !stripOpen)}
 					title="Speed statistics"
 				>
 					<span class="material-icons">query_stats</span>
