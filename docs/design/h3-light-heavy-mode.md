@@ -344,6 +344,25 @@ again.
 Counts, dwell and mean speed of a cell equal the query-time sum. Its percentiles
 can differ slightly: the table merges what is merged already (see Merging digests).
 
+**One index instead of the two on the parent, built and not taken.** The res-12
+cells under any cell share its leading digits, so they are one range of
+`h3_index` (a pentagon's too), and an index on `(hour_of_day, h3_index)` answers
+for res 8 and 10 alike. On 7.45 M real rows with packed digests:
+
+| | two parent indexes | one on (hour, cell) |
+|---|---|---|
+| both, freshly built | 450 MB | 187 MB |
+| table with all its indexes | 2,240 MB | 1,977 MB |
+| tiles, median | 22 to 647 ms | 22 to 675 ms |
+| ingest, remake | | the same within 6 % |
+
+It saves an eighth of the disk and no time. In return the tiles need a second way
+to ask for as long as a database lacks the index, JIT off (a join on ranges is
+estimated at many times the table), and an older web service times out on the
+hour view of the changed table. Without any index for the hour, by ranges on the
+primary key alone, city tiles at res 8 took up to 4.9 s; the rollup down to res 8
+and 10 would be 385 MB.
+
 ## Merging digests
 
 A cell of a tile, a row of the rollups and a route's cell are merges of many
