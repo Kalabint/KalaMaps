@@ -110,10 +110,10 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_log2 >= 3` is the
 
 1. Device filter: `(server_id, deviceid) IN` unnested pair set
 2. Time filter: `fixtime BETWEEN t_start AND t_end`
-3. LOD filter: `d_log2 >= level`; the level is inlined as an integer **literal** so the planner matches the partial GiST indexes `km_pruned_geom_d*`, each `WHERE d_log2 >= N` (a bind parameter would not). `t_log2` keepalive beads are deliberately *not* OR-ed in; that would defeat partial-index matching for a rounding-error fraction of rows.
+3. LOD filter: `d_log2 >= level`; the level is inlined as an integer **literal** so the planner matches the partial GiST indexes `km_pruned_geom_d*`, each `WHERE d_log2 >= N` (a bind parameter would not). `t_log2` keepalive beads are deliberately *not* OR-ed in; that would defeat partial-index matching for a rounding-error fraction of rows. From level 6 up the scan is index-only on `km_pruned_geom_d*_i`, which needs the tile box kept in a `MATERIALIZED` CTE: with the box folded in, the planner ANDs bitmaps of other indexes and reads the table.
 4. Spatial filter: `ST_Intersects(geom, tile_bbox)`
-5. Snap to grid: `ST_SnapToGrid(geom_3857, tolerance)`, tolerance = tier `distance_m` × `density_factor`, min 1
-6. Deduplicate per `(server_id, deviceid, snapped_geom)`, keeping the newest point
+5. Grid cell per point: `round(x / tolerance)`, `round(y / tolerance)` in 3857, the cell `ST_SnapToGrid` gives; tolerance = tier `distance_m` × `density_factor`, min 1
+6. Deduplicate per `(server_id, deviceid, cell)`, keeping the newest point, by hash aggregate (no sort of the box's rows)
 7. `ST_AsMVT` with `mvtConfig` extent/buffer/clip (`src/lib/server/config/index.ts`) → protobuf
 
 **Caching:** `Cache-Control: private, max-age=3600`; the source table is echoed in `X-KalaMaps-Source`.

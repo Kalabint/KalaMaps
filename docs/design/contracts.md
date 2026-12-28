@@ -508,7 +508,8 @@ roughly a decade of headroom; the RAM bound is the pool cap below, not
 `max_connections`. GUC precedence: `ALTER ROLE` outranks
 `ALTER SYSTEM`/postgresql.conf, so only `SET LOCAL` or
 `ALTER ROLE … IN DATABASE` could override it. (It removes the spill, not the
-per-row geometry cost; dense tiles stay geometry-bound.) Persisted for fresh
+per-row geometry cost; dense tiles stay geometry-bound.) The tile query thins by hash aggregate
+without that sort. Persisted for fresh
 volumes in `postgis/build/docker-entrypoint-initdb.d/05-role-config.sh` (runs
 once on init: `ALTER ROLE "$POSTGRES_USER" SET work_mem='128MB'`); an existing
 volume needs a manual `ALTER ROLE`. Rebuilding the postgis
