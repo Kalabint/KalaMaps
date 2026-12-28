@@ -5,6 +5,7 @@
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
 	import DriveChart, { driveSeries } from '$lib/components/stats/DriveChart.svelte';
+	import type { DriveSeries } from '$lib/shared/engineAttrs';
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import PlaceEnds from '$lib/components/PlaceEnds.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
@@ -77,7 +78,7 @@
 
 	let openDrive = $state<Drive | null>(null);
 	const open = $derived(openDrive?.startedAt ?? null);
-	let series = $state(new Map<number, Partial<Record<string, (number | null)[]>>>());
+	let series = $state(new Map<number, DriveSeries>());
 	interface Compare {
 		n: number;
 		thisMin: number;
@@ -291,7 +292,7 @@
 				<div class="detail">
 					<div class="chart">
 						{#if series.has(d.startedAt)}
-							<DriveChart series={series.get(d.startedAt)!} speedMarks={data.speedMarks} />
+							<DriveChart series={series.get(d.startedAt)!} trip={t} speedMarks={data.speedMarks} />
 						{:else}
 							<p class="muted">Loading…</p>
 						{/if}

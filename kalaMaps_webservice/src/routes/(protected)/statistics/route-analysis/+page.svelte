@@ -65,7 +65,7 @@
 		type FoldPositionRow
 	} from '$lib/components/stats/routeChart';
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
-	import DriveChart, { driveSeries, hasEngineRows } from '$lib/components/stats/DriveChart.svelte';
+	import DriveChart, { driveSeries, hasDriveRows } from '$lib/components/stats/DriveChart.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
 	import { dayLabel } from '$lib/utils/dayLabel';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
@@ -147,7 +147,7 @@
 	const CHART_MT = 6;
 	const CHART_MB = 30;
 
-	/** drive: the trip's own speed and engine rows over time (DriveChart), a recorded trip only. */
+	/** drive: the trip's own speed and value rows over time (DriveChart), a recorded trip only. */
 	let mode: 'speed' | 'fold' | 'drive' = 'speed';
 	let fold: FoldKind = 'hour';
 	// Folds on the local clock (day, week) ask in the browser's zone.
@@ -778,12 +778,12 @@
 	let series: Awaited<ReturnType<typeof driveSeries>> | undefined;
 	let seriesTrip: PointRouteStats | null = null;
 	let seriesCtl: AbortController | null = null;
-	// Asked for once per recorded trip of 24 h or less as it loads: whether it has engine
+	// Asked for once per recorded trip of 24 h or less as it loads: whether it has value
 	// rows decides the Drive button, and the view reuses these columns.
 	$: loadSeries(driveTrip);
-	/** The Drive view exists only for a trip with an engine channel: speed alone repeats the speed chart. */
-	$: driveView = driveTrip && hasEngineRows(series) ? driveTrip : null;
-	// A planned route, a followed device, a trip over 24 h or one without engine rows has no drive view.
+	/** The Drive view exists only for a trip with a value besides speed: speed alone repeats the speed chart. */
+	$: driveView = driveTrip && hasDriveRows(series) ? driveTrip : null;
+	// A planned route, a followed device, a trip over 24 h or one with speed alone has no drive view.
 	$: noDriveView = source !== null && (!driveTrip || series !== undefined) && !driveView;
 	$: if (mode === 'drive' && noDriveView) mode = 'speed';
 
@@ -1311,6 +1311,7 @@
 				<DriveChart
 					speedMarks={data.speedMarks}
 					{series}
+					trip={driveView}
 					cursor={driveAt}
 					onhover={(ms) => (hoverKm = ms === null ? null : kmAtMs(ms))}
 					onpick={drivePick}
@@ -1345,7 +1346,7 @@
 					class="btn"
 					class:active={mode === 'drive'}
 					on:click={() => (mode = 'drive')}
-					title="This trip over time: speed and each engine channel the device sent">Drive</button
+					title="This trip over time: speed and each value the device sent">Drive</button
 				>
 			{/if}
 		</div>

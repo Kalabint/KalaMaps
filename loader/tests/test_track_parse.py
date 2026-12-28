@@ -3,6 +3,7 @@ trusted. All coordinates are invented."""
 
 import gzip
 import io
+import json
 import os
 import sys
 
@@ -179,3 +180,62 @@ def test_a_drive_saved_as_gpx_comes_back():
             assert fix[7] is True
         else:
             assert fix[3] == pytest.approx(speed, abs=2e-4) and fix[7] is False
+
+
+def test_gpx_extensions_are_kept_under_one_name_each():
+    ext = (
+        "<extensions><gpxtpx:TrackPointExtension><gpxtpx:atemp>21.5</gpxtpx:atemp>"
+        "<gpxtpx:hr>142</gpxtpx:hr><gpxtpx:cad>0</gpxtpx:cad></gpxtpx:TrackPointExtension>"
+        "<power>250</power><respiration>31</respiration><note>text</note>"
+        "<import>7</import><big>12345678901234567890</big></extensions>"
+    )
+    plain = "<extensions><gpxtpx:hr>x</gpxtpx:hr></extensions>"
+    a, b, c = parse(gpx([pt(0, 47, extra=ext), pt(1, 47, extra=plain), pt(2, 47)])).fixes(0, 3)
+    assert a[8] == {"temp1": 21.5, "heartRate": 142, "cadence": 0, "watts": 250, "respiration": 31}
+    assert type(a[8]["heartRate"]) is int
+    # nothing is made up for a point that says nothing, or nothing readable
+    assert b[8] == c[8] == {}
+
+
+def test_values_follow_their_point_through_the_sort():
+    hr = "<extensions><hr>{}</hr></extensions>"
+    track = parse(gpx([pt(2, 47, extra=hr.format(3)), pt(0, 47), pt(1, 47, extra=hr.format(2))]))
+    assert [f[8] for f in track.fixes(0, 3)] == [{}, {"heartRate": 2}, {"heartRate": 3}]
+
+
+def test_what_kalamaps_wrote_comes_back_under_the_same_names():
+    ext = "<extensions><power>12.6</power><ignition>false</ignition><temp>4</temp></extensions>"
+    data = gpx([pt(0, 47, extra=ext)]).replace("<gpx ", '<gpx creator="KalaMaps" ')
+    assert parse(data).fixes(0, 1)[0][8] == {"power": 12.6, "ignition": False, "temp": 4}
+
+
+def test_geojson_per_point_arrays():
+    def line(props, kind="LineString"):
+        coords = [[8.0, 47.0], [8.0, 47.001]]
+        times = ["2024-05-01T10:00:00Z", "2024-05-01T10:00:01Z"]
+        if kind == "MultiLineString":
+            coords, times = [coords], [times]
+        return json.dumps(
+            {
+                "type": "Feature",
+                "geometry": {"type": kind, "coordinates": coords},
+                "properties": {"coordTimes": times, **props},
+            }
+        )
+
+    a, b = parse(line({"heartrates": [120, None], "watts": [200, 210], "temps": [18]})).fixes(0, 2)
+    assert a[8] == {"heartRate": 120, "watts": 200, "temp1": 18}
+    assert b[8] == {"watts": 210}
+    nested = {"coordinateProperties": {"heart": [[99, 100]], "cads": [[80, 81]]}}
+    got = parse(line(nested, "MultiLineString")).fixes(0, 2)
+    assert [f[8] for f in got] == [
+        {"heartRate": 99, "cadence": 80},
+        {"heartRate": 100, "cadence": 81},
+    ]
+
+
+def test_too_many_values_are_refused(monkeypatch):
+    monkeypatch.setattr(track_parse, "MAX_CELLS", 2)
+    hr = "<extensions><hr>90</hr></extensions>"
+    with pytest.raises(track_parse.TrackFileError, match="too many"):
+        parse(gpx([pt(i, 47, extra=hr) for i in range(3)]))

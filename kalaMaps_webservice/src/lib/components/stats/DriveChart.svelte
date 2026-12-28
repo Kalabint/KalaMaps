@@ -1,13 +1,14 @@
 <!--
-  One drive as stacked rows on a shared time axis: speed, then each engine
-  channel the device sent. Every pruned row is drawn (no averaging); a silence
-  that ends a trip breaks the line.
+  One drive as stacked rows on a shared time axis: speed, then each value of
+  DRIVE_ROWS the device sent, and on request every other number. Every pruned row
+  is drawn (no averaging); a silence that ends a trip breaks the line.
   Hovering reads all rows at that instant; `cursor` marks an instant while the
   pointer is elsewhere. `onhover` hears each fix the pointer moves onto, `onpick`
   a press and the drag after it, as FlyByPanel's.
 -->
 <script module lang="ts">
 	import { droveOn, TRIP_GAP_S } from '$lib/shared/trips';
+	import { DRIVE_ROWS, type DriveSeries } from '$lib/shared/engineAttrs';
 	import { tripHref } from '$lib/utils/urlState';
 	import type { PointRouteStats } from '$lib/stores/pointRoute';
 
@@ -35,20 +36,22 @@
 		return Math.abs(times[i] - ms) <= within ? i : -1;
 	}
 
-	/** The channels a row is drawn for besides speed: what a car's OBD/CAN feed sends. */
-	const ENGINE_KEYS = ['rpm', 'coolant', 'throttle', 'load', 'fuelRate', 'volts'];
+	/** The rows drawn besides speed. */
+	const VALUE_KEYS = DRIVE_ROWS.flatMap((r) => ('label' in r && r.key !== 'kmh' ? [r.key] : []));
 
-	/** Whether a series carries at least one engine channel with a value; speed alone is no drive view. */
-	export function hasEngineRows(series: Partial<Record<string, Col>> | null | undefined): boolean {
-		return !!series && ENGINE_KEYS.some((k) => series[k]?.some((v) => v !== null));
+	/** Whether a series carries at least one of them with a value; speed alone is no drive view. */
+	export function hasDriveRows(series: DriveSeries | null | undefined): boolean {
+		return !!series && VALUE_KEYS.some((k) => series[k]?.some((v) => v !== null));
 	}
 
 	/** One drive's columns (/api/drives/series, at most 24 h); null when the request fails. */
 	export async function driveSeries(
 		trip: Pick<PointRouteStats, 'serverId' | 'deviceId' | 'from' | 'to'>,
-		signal?: AbortSignal
-	): Promise<Partial<Record<string, Col>> | null> {
-		const res = await fetch(tripHref('/api/drives/series', trip), { signal });
+		signal?: AbortSignal,
+		more = false
+	): Promise<DriveSeries | null> {
+		const href = tripHref('/api/drives/series', trip) + (more ? '&more=1' : '');
+		const res = await fetch(href, { signal });
 		return res.ok ? res.json() : null;
 	}
 </script>
@@ -59,12 +62,15 @@
 
 	let {
 		series,
+		trip,
 		speedMarks = [],
 		cursor = null,
 		onhover,
 		onpick
 	}: {
-		series: Partial<Record<string, Col>>;
+		series: DriveSeries;
+		/** The drive of `series`; without it the other values are not offered. */
+		trip?: Parameters<typeof driveSeries>[0] | null;
 		/** Speeds (km/h) marked across the speed row. */
 		speedMarks?: number[];
 		/** An instant (epoch ms) marked while the pointer is not over the chart. */
@@ -75,15 +81,6 @@
 		onpick?: (ms: number, start: boolean) => void;
 	} = $props();
 
-	const ROWS: { key: string; label: string; unit: string; color: string }[] = [
-		{ key: 'kmh', label: 'Speed', unit: 'km/h', color: 'var(--km-primary)' },
-		{ key: 'rpm', label: 'RPM', unit: 'rpm', color: 'var(--km-series-amber)' },
-		{ key: 'coolant', label: 'Coolant', unit: '°C', color: 'var(--km-series-red)' },
-		{ key: 'throttle', label: 'Throttle', unit: '%', color: 'var(--km-series-purple)' },
-		{ key: 'load', label: 'Engine load', unit: '%', color: 'var(--km-series-teal)' },
-		{ key: 'fuelRate', label: 'Fuel rate', unit: 'L/h', color: 'var(--km-series-green)' },
-		{ key: 'volts', label: '12 V', unit: 'V', color: 'var(--km-series-gold)' }
-	];
 	const ROW_H = 58;
 	/** The speed row with marks in it: taller, so that neighbouring marks keep apart. */
 	const MARKED_ROW_H = 76;
@@ -93,8 +90,22 @@
 	let hover = $state<number | null>(null);
 	let scrubbing = false;
 
+	/** The same drive with its other values, while they are asked for. */
+	let loaded = $state.raw<{ of: DriveSeries; data: DriveSeries } | null>(null);
+	const shown = $derived(loaded?.of === series ? loaded.data : series);
+
+	async function toggleMore(): Promise<void> {
+		if (loaded?.of === series) {
+			loaded = null;
+			return;
+		}
+		const of = series;
+		const data = await driveSeries(trip!, undefined, true).catch(() => null);
+		if (data) loaded = { of, data };
+	}
+
 	/** Fix times are never null (queryDriveSeries). */
-	const t = $derived((series.t ?? []) as number[]);
+	const t = $derived((shown.t ?? []) as number[]);
 	const t0 = $derived(t[0] ?? 0);
 	const span = $derived(Math.max(1, (t[t.length - 1] ?? 0) - t0));
 	/** Every row keeps the marks' right margin, as they share the time axis. */
@@ -114,8 +125,16 @@
 
 	const rows = $derived.by(() => {
 		let top = 0;
-		return ROWS.flatMap((r) => {
-			const col = series[r.key];
+		const listed = DRIVE_ROWS.flatMap((r) => ('label' in r ? [{ ...r, col: shown[r.key] }] : []));
+		const others = Object.entries(shown.more ?? {}).map(([name, col]) => ({
+			key: `more:${name}`,
+			label: name,
+			unit: '',
+			color: 'var(--km-series-violet)',
+			col
+		}));
+		return [...listed, ...others].flatMap((r) => {
+			const col = r.col;
 			if (!col) return [];
 			const vals = col.filter((v): v is number => v !== null);
 			if (!vals.length) return [];
@@ -156,6 +175,7 @@
 
 	function fmt(v: number | null | undefined, unit: string): string {
 		if (v === null || v === undefined) return '–';
+		if (!unit) return String(Number(v.toFixed(2)));
 		const n = unit === 'V' ? v.toFixed(1) : Math.round(v).toString();
 		return `${n} ${unit}`;
 	}
@@ -260,6 +280,11 @@
 				<text class="axis" x={W - MR} y={chartH + 12} text-anchor="end">{clockAt(t0 + span)}</text>
 			{/if}
 		</svg>
+		{#if trip && series.others?.length}
+			<button type="button" class="more" onclick={toggleMore}>
+				{loaded?.of === series ? 'Fewer values' : `More values (${series.others.length})`}
+			</button>
+		{/if}
 	{/if}
 </div>
 
@@ -302,6 +327,17 @@
 	.axis {
 		fill: var(--km-text-faint-2);
 		font-size: 10px;
+	}
+	.more {
+		display: block;
+		min-height: 36px;
+		padding: 0 6px;
+		background: none;
+		border: none;
+		color: var(--km-text-muted);
+		font-size: 12px;
+		text-decoration: underline;
+		cursor: pointer;
 	}
 	.muted {
 		color: var(--km-text-faint-2);

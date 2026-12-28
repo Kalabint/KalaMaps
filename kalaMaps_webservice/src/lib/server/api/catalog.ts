@@ -191,9 +191,17 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	{
 		method: 'GET',
 		route: '/(protected)/api/drives/series',
-		summary: 'Columns of one drive, at most 24 h: speed and engine channels',
-		query: [DEVICE, FROM, TO],
-		answer: { t: 'Epoch ms per row', kmh: 'km/h per row', rpm: 'Where the tracker sends it' }
+		summary: 'Columns of one drive, at most 24 h: speed, height, body and engine values',
+		query: [DEVICE, FROM, TO, p('more', 'integer', '1: also the columns of `others`')],
+		answer: {
+			t: 'Epoch ms per row',
+			kmh: 'km/h per row',
+			height: 'Metres',
+			heartRate: 'bpm; like every column, only where the positions have it',
+			rpm: 'Where the tracker sends it',
+			others: 'Names of the other numbers the positions carry',
+			more: 'With more=1: a column per name in others'
+		}
 	},
 	{
 		method: 'GET',
