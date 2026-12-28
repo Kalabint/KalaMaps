@@ -1,4 +1,4 @@
-/** Handing the finished picture over: the system's share sheet, or a download. */
+/** Handing the finished file over: the system's share sheet, or a download. */
 import { isoLocal } from '$lib/utils/dateLabels';
 import type { PictureFormat } from './model';
 
@@ -18,6 +18,12 @@ export function pictureFileName(
 ): string {
 	const parts = [isoLocal(new Date(from)), ...names.map(safe).filter(Boolean), format];
 	return `kalamaps-drive-${parts.join('-')}.${extension}`;
+}
+
+/** The day and, if the file says it, the device. */
+export function gpxFileName(from: number, names: string[] = []): string {
+	const parts = [isoLocal(new Date(from)), ...names.map(safe).filter(Boolean)];
+	return `kalamaps-drive-${parts.join('-')}.gpx`;
 }
 
 /** The period, the names that are on the picture, the format. */
