@@ -272,7 +272,7 @@ describe('a live link with a way ahead', () => {
 		// A place of its own for each test: the way ahead is kept by car and place.
 		const place = { lat: 10.03 + ++places * 0.01, lon: 20, radiusM: 100 };
 		m.query.mockImplementation(async (sql: string) => ({
-			rows: /FROM km_places/.test(sql) ? [place] : []
+			rows: /FROM km_user_places/.test(sql) ? [place] : []
 		}));
 		// An earlier drive to the place.
 		m.passes.mockResolvedValue([

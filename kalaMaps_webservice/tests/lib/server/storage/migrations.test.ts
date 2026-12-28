@@ -14,7 +14,8 @@ describe('migrations', () => {
 			'share-token-server',
 			'share-token-places',
 			'share-token-maker',
-			'share-token-server-backfill'
+			'share-token-server-backfill',
+			'user-places-rename'
 		]);
 	});
 

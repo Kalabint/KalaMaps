@@ -31,7 +31,7 @@ export const NAME_MAX = 40;
 export const RADIUS_MIN_M = 50;
 export const RADIUS_MAX_M = 1000;
 export const RADIUS_DEFAULT_M = PLACE_RADIUS_M;
-export const PLACES_MAX = 200;
+export const PLACES_MAX = 1000;
 
 export interface PlaceInput {
 	name: string;
@@ -55,6 +55,9 @@ export function placeAt<P extends Pick<PlaceInput, 'lat' | 'lon' | 'radiusM'>>(
 	let best: P | null = null;
 	let bestD = Infinity;
 	for (const p of places) {
+		// A degree of latitude is over 111 km: most places of a long list end here,
+		// without the trigonometry.
+		if (Math.abs(p.lat - lat) * 111_000 > p.radiusM) continue;
 		const d = haversineM(p.lat, p.lon, lat, lon);
 		if (d <= p.radiusM && d < bestD) {
 			best = p;

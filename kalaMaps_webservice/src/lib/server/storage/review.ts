@@ -245,7 +245,7 @@ export function summarise(digest: MonthDigest, cut: number) {
 
 const NOT_NULL_ISLAND = 'NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)';
 
-async function firstFix(serverId: string, deviceId: number): Promise<Date | null> {
+export async function firstFix(serverId: string, deviceId: number): Promise<Date | null> {
 	const r = await kmQueryLong<{ t: number }>(
 		`SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t FROM km_pruned
 		 WHERE server_id = $1 AND deviceid = $2 ORDER BY fixtime LIMIT 1`,

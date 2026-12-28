@@ -27,7 +27,7 @@ export async function loadPlaces(): Promise<NamedPlace[] | null> {
 	}
 }
 
-async function send(method: string, url: string, body?: PlaceInput): Promise<void> {
+async function request(method: string, url: string, body?: PlaceInput): Promise<Response> {
 	const res = await fetch(url, {
 		method,
 		headers: body && { 'content-type': 'application/json' },
@@ -37,6 +37,11 @@ async function send(method: string, url: string, body?: PlaceInput): Promise<voi
 		const e = (await res.json().catch(() => null)) as { message?: string } | null;
 		throw new Error(e?.message ?? `HTTP ${res.status}`);
 	}
+	return res;
+}
+
+async function send(method: string, url: string, body?: PlaceInput): Promise<void> {
+	await request(method, url, body);
 	await loadPlaces();
 }
 
@@ -45,8 +50,47 @@ export const savePlace = (id: number | null, input: PlaceInput) =>
 
 export const removePlace = (id: number) => send('DELETE', `/api/places/${id}`);
 
+/**
+ * Names several spots, one after the other; the list is read once at the end.
+ * `ids` are those made, so that they can be taken back, also after a failure.
+ */
+export async function savePlaces(
+	inputs: readonly PlaceInput[],
+	progress: (saved: number) => void = () => {}
+): Promise<{ ids: number[]; error: string | null }> {
+	const ids: number[] = [];
+	let error: string | null = null;
+	try {
+		for (const input of inputs) {
+			const res = await request('POST', '/api/places', input);
+			ids.push(((await res.json()) as { place: NamedPlace }).place.id);
+			progress(ids.length);
+		}
+	} catch (e) {
+		error = e instanceof Error ? e.message : String(e);
+	}
+	await loadPlaces();
+	return { ids, error };
+}
+
+export async function removePlaces(ids: readonly number[]): Promise<void> {
+	try {
+		for (const id of ids) await request('DELETE', `/api/places/${id}`);
+	} finally {
+		await loadPlaces();
+	}
+}
+
+export interface SheetOpen {
+	lat: number;
+	lon: number;
+	place?: NamedPlace;
+	/** What a new place's fields start with: a suggestion, not yet saved. */
+	draft?: Partial<Pick<PlaceInput, 'name' | 'icon' | 'radiusM'>>;
+}
+
 /** The point the naming sheet is open for, or the place it edits; null = closed. */
-export const placeSheet = writable<{ lat: number; lon: number; place?: NamedPlace } | null>(null);
+export const placeSheet = writable<SheetOpen | null>(null);
 
 /** Opens the sheet where a place is met: on the place the point lies in, else for a new one. */
 export async function nameSpot(lat: number, lon: number): Promise<void> {

@@ -464,7 +464,9 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 ### Places
 
-`GET /api/places` (session or key) answers `{places: [{id, name, icon, lat, lon, radiusM}]}`, the caller's own. Session only: `POST /api/places` `{name, icon?, lat, lon, radiusM?}` (201; 409 at 200 places), `PUT /api/places/[id]` (the whole place), `DELETE` (204); another user's id answers 404. `name` 1 to 40 characters; `icon` one of `home work school shopping sports family place`; `radiusM` 50 to 1000, default 300 ([design](design/places.md)). `/api/drives` and the trips of `/api/pulse` carry `startLat`, `startLon`, `endLat`, `endLon` for matching them.
+`GET /api/places` (session or key) answers `{places: [{id, name, icon, lat, lon, radiusM}]}`, the caller's own. Session only: `POST /api/places` `{name, icon?, lat, lon, radiusM?}` (201; 409 at 1000 places), `PUT /api/places/[id]` (the whole place), `DELETE` (204); another user's id answers 404. `name` 1 to 40 characters; `icon` one of `home work school shopping sports family place`; `radiusM` 50 to 1000, default 300 ([design](design/places.md)). `/api/drives` and the trips of `/api/pulse` carry `startLat`, `startLon`, `endLat`, `endLon` for matching them.
+
+`GET /api/places/stays?device=serverId:deviceId&period=30d|1y|all` (session or key, default `1y`) answers `{stays: [[lon, lat, arrived, left, insideS, drive], …]}`: one device's stays between its drives that touch the period. A stay under 5 minutes is left out. Times are epoch ms, `null` where no drive on record says; `insideS` is the part inside the period, `drive` the start of the drive that ended there. Drives of up to 31 days before the period are read, so that a stay over its start has an arrival. The places page asks once per device and finds the places in the browser ([design](design/places.md)).
 
 ### Messages
 
@@ -579,7 +581,7 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 |-------|----------|
 | `km_connections` | Traccar data sources and/or OIDC IdPs; the loader reads enabled data-source rows for creds |
 | `km_devices` | Device registry (server-manager synced); `h3_enabled` opts a device into H3 ingestion. `coverage_window` is the per-device coverage **demand** (NULL = full history, interval = rolling window): the loader reconciles actual raw depth toward it, it is not a passive cap |
-| `km_places` | Places a user has named, deleted with the user ([Places](#places)) |
+| `km_user_places` | Places a user has named, deleted with the user ([Places](#places)) |
 | `km_msg_targets`, `km_msg_rules`, `km_msg_devices`, `km_msg_events` | Message targets, rules, per-device cursor and what was sent ([contract](design/contracts.md#message-tables)) |
 | `km_tiers` | The LOD ladder (log2_m, distance_m, time_min, min_zoom): read by pruner and MVT/trip-replay zoom resolution |
 | `km_settings` | Runtime overrides (`fuposta.h3_mode`, `loader.*`, `pruner.*`); defaults live in consumer code |
