@@ -738,7 +738,7 @@ const WAY_ROWS_MAX = 50_000;
  * behind both trip-replay and the public tripshare track. A row shows at this
  * zoom when its distance axis qualifies (d_log2 >= level) — same predicate as
  * the map MVT. level is a validated integer, inlined to match the per-tier
- * partial indexes; the (deviceid, d_log2, fixtime) btree serves the range scan.
+ * partial indexes; the (server_id, deviceid, fixtime) btree serves the range scan.
  *
  * TWO modes on one query:
  *  - No bbox (overview / playhead loads): the range's true first/last fix are
