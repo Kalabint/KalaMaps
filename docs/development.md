@@ -108,10 +108,9 @@ src/
 │   │   ├── security/           # session.ts, permissions.ts, password, audit, redirect
 │   │   ├── storage/            # kalamapsDb.ts (shared pg pool), queries/mvt.ts
 │   │   ├── config/             # km_settings keys + typed access
-│   │   ├── h3Resolution.ts     # Zoom → H3 resolution
 │   │   ├── fupostaProxy.ts     # Proxy to the Python service
 │   │   └── connections.ts, devices.ts, users.ts, jobs.ts, …  # Flat domain modules
-│   ├── shared/                 # Client/server-shared code (cookies, units, relay resolution)
+│   ├── shared/                 # Client/server-shared code (cookies, units, relay and H3 resolution)
 │   ├── stores/                 # Svelte stores (devices, viewState, ui, h3HeatmapStore)
 │   ├── utils/
 │   │   ├── viewport/ViewportManager.ts  # Map movement state machine

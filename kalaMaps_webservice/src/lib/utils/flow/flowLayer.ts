@@ -263,7 +263,7 @@ export function mountFlow(
 			)
 		);
 		if (gone || id !== generation) return;
-		const cells = (tiles.flat() as FlowCell[]).filter(
+		const cells = (tiles.flatMap((t) => t ?? []) as FlowCell[]).filter(
 			([lon, lat]) => lon >= box.west && lon <= box.east && lat >= box.south && lat <= box.north
 		);
 		const lat = (box.south + box.north) / 2;

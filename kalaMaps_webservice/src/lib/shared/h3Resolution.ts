@@ -1,7 +1,6 @@
 /**
- * Single source of truth for H3 resolution bands (h3-cells tile endpoint).
- * Server-side only: the client no longer snaps zooms — deck's own tile
- * requests are the URL source of truth (see utils/tileCache.ts).
+ * The H3 resolution of each tile zoom (h3-cells tile endpoint). The server picks a tile's cells
+ * by it, the map's tile refinement (utils/sameSizeRefinement.ts) reads which zooms draw alike.
  */
 
 export interface ResolutionBreakpoint {

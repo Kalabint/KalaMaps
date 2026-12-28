@@ -9,6 +9,10 @@ nav_order: 12
 The cells show one typical speed per hexagon, both directions of a road mixed. Flow draws the
 direction bins the statistics hold: streams along the roads, each at the speed driven that way.
 
+The cells' hexagon size changes with the tile zoom (`src/lib/shared/h3Resolution.ts`), so a cached
+tile of another zoom is no stand-in for a missing one, except while the view crosses from one size
+to the next for the first time (`utils/sameSizeRefinement.ts`).
+
 `src/lib/utils/flow/`: `streams.ts` (the walk and the deck buffers, no map), `flow.worker.ts`,
 `flowLayer.ts` (tiles, rebuilds, clock), `flowTripsLayer.ts` (the particles).
 
