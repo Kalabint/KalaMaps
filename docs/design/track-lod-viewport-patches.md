@@ -32,7 +32,7 @@ Three independent causes, all measured (one tracker: about 0.3% as many coarse p
 **The refinement fetch unit is bbox+zoom, not a time window.** The server
 answers "all points of this device inside this bbox at this tier, time-ordered",
 exact geometry via the existing per-level partial GiST indexes
-(`km_pruned_geom_dN`; dense-city worst case 41,711 rows in 182 ms cold at the 16 m
+(`km_pruned_geom_d*`; dense-city worst case 41,711 rows in 182 ms cold at the 16 m
 tier, `log2_m` 4 — measured as "level 7" under the superseded rank keying).
 The client holds a bounded set of such patches over the permanent coarse
 skeleton and evicts least-recently-visible patches beyond a point budget.

@@ -63,26 +63,27 @@ CREATE INDEX IF NOT EXISTS km_pruned_geom_idx ON km_pruned USING GIST (geom);
 -- Not every tier has one of each kind: each index costs disk and a write per bead it
 -- holds, so add one only for a read that a measurement shows to need it.
 --
--- Geometry alone: the box of a zoomed-in track patch (d4, d5, d6), and the tiles of the
--- coarse tiers over all time, where device and time filter next to nothing.
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d15 ON km_pruned USING GIST (geom) WHERE d_log2 >= 15;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d14 ON km_pruned USING GIST (geom) WHERE d_log2 >= 14;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d11 ON km_pruned USING GIST (geom) WHERE d_log2 >= 11;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d9  ON km_pruned USING GIST (geom) WHERE d_log2 >= 9;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d6  ON km_pruned USING GIST (geom) WHERE d_log2 >= 6;
+-- Geometry alone: the box of a zoomed-in track patch (d4, d5).
 CREATE INDEX IF NOT EXISTS km_pruned_geom_d5  ON km_pruned USING GIST (geom) WHERE d_log2 >= 5;
 CREATE INDEX IF NOT EXISTS km_pruned_geom_d4  ON km_pruned USING GIST (geom) WHERE d_log2 >= 4;
 
--- With device and time (btree_gist) for the zooms the map serves hottest. The MVT query
--- filters device + time + bbox together; a geom-only partial answers just the bbox, so
--- the planner has to BitmapAnd it against a btree and pays for that btree's whole device
--- and time slice (a z8 tile over every device: 1.6 s of 2.0 s). One scan of the composite
--- resolves all three (1,998 -> 376 ms).
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d12_c ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 12;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d10_c ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 10;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d8_c  ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 8;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d7_c  ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 7;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d6_c  ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 6;
+-- Place, device and time (btree_gist), and in INCLUDE every other column a tile reads, so
+-- that a tile is an index-only scan. A coarse tier's rows are strewn over the whole table,
+-- about one a page: fetched from the table, a tile over all time costs as many page reads
+-- as it has points, and ran into the statement timeout on an archive larger than memory.
+-- geom is there twice because the key holds only its box. The pruner's UPDATEs touch no
+-- column of these, so they stay HOT. A column the MVT query selects from km_pruned has to
+-- be added to all five.
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d12_i ON km_pruned USING GIST (geom, deviceid, fixtime)
+    INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 12;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d10_i ON km_pruned USING GIST (geom, deviceid, fixtime)
+    INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 10;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d8_i  ON km_pruned USING GIST (geom, deviceid, fixtime)
+    INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 8;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d7_i  ON km_pruned USING GIST (geom, deviceid, fixtime)
+    INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 7;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d6_i  ON km_pruned USING GIST (geom, deviceid, fixtime)
+    INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 6;
 
 -- Per-(server, device) resume cursor + carried state.
 CREATE TABLE IF NOT EXISTS km_pruner_state (

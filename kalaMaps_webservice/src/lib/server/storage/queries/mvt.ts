@@ -4,12 +4,14 @@ import { mvtConfig } from '$lib/server/config';
  * MVT tile query against the pruner output `km_pruned` (kalamaps_db). The LOD
  * level is inlined as an integer LITERAL (resolved in JS from km_tiers, see
  * resolvePrunedTier) so the planner can match the per-level partial GiST
- * indexes `km_pruned_geom_dN (geom) WHERE d_log2 >= N` — the single-table
+ * indexes `km_pruned_geom_d* … WHERE d_log2 >= N` — the single-table
  * analogue of the legacy "one physical table per LOD". A row shows when its
  * distance axis qualifies (`d_log2 >= level`); the t_log2 keepalive beads are
  * a rounding-error fraction and are not OR-ed in, since that defeats partial
  * index matching. Snap-to-grid thinning is retained — same render-density dedup
  * as the legacy path.
+ * The coarse indexes hold every column read here, so a tile is an index-only
+ * scan: a column added to the SELECT goes into their INCLUDE too (pruner/schema.sql).
  *
  * @param level finest LOD whose min_zoom <= zoom (0 = coarsest .. 8 = finest)
  *
