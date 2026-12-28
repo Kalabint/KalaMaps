@@ -69,6 +69,34 @@ BEGIN
   END LOOP;
 END $$;
 
+-- step 4 | since 2026-12-28 | km_pruned with d_idx, t_idx or geom_d7/d8/d10/d12/d13 -> d7_idx
+-- Indexes no read needs, each a write per bead and, together, much of the archive's disk.
+-- The new one is built first, so no page is slow in between: the build takes a SHARE lock
+-- (reads go on, writes to km_pruned wait until the start-up transaction commits). The drop
+-- needs ACCESS EXCLUSIVE, held from then to the commit that follows. A long reader makes it
+-- time out; retried here, because the whole transaction starting over would build again.
+DO $$
+BEGIN
+  IF to_regclass('km_pruned') IS NULL THEN RETURN; END IF;
+  IF to_regclass('km_pruned_d7_idx') IS NULL THEN
+    CREATE INDEX km_pruned_d7_idx ON km_pruned (server_id, deviceid, d_log2, fixtime) WHERE d_log2 >= 7;
+  END IF;
+  IF coalesce(to_regclass('km_pruned_d_idx'), to_regclass('km_pruned_t_idx'),
+              to_regclass('km_pruned_geom_d7'), to_regclass('km_pruned_geom_d8'),
+              to_regclass('km_pruned_geom_d10'), to_regclass('km_pruned_geom_d12'),
+              to_regclass('km_pruned_geom_d13')) IS NULL THEN RETURN; END IF;
+  LOOP
+    BEGIN
+      DROP INDEX IF EXISTS km_pruned_d_idx, km_pruned_t_idx, km_pruned_geom_d7,
+        km_pruned_geom_d8, km_pruned_geom_d10, km_pruned_geom_d12, km_pruned_geom_d13;
+      EXIT;
+    EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+      RAISE LOG 'km_pruned: a reader holds the table, dropping the old indexes again in 5 s';
+      PERFORM pg_sleep(5);
+    END;
+  END LOOP;
+END $$;
+
 -- ============================================================================================
 -- NOT RUN: applied by hand (902c13cb), kept for restoring older backups.
 -- Everything below is a comment. LOD ladder: rank-keyed -> threshold-keyed. A backup from

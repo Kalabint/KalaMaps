@@ -427,22 +427,16 @@ CREATE TABLE IF NOT EXISTS km_pruned (
     skipped_points integer,          -- input fixes this keep represents
     PRIMARY KEY (server_id, deviceid, id)
 );
-CREATE INDEX IF NOT EXISTS km_pruned_d_idx    ON km_pruned (server_id, deviceid, d_log2, fixtime);
-CREATE INDEX IF NOT EXISTS km_pruned_t_idx    ON km_pruned (server_id, deviceid, t_log2, fixtime);
+CREATE INDEX IF NOT EXISTS km_pruned_d7_idx   ON km_pruned (server_id, deviceid, d_log2, fixtime) WHERE d_log2 >= 7;
 CREATE INDEX IF NOT EXISTS km_pruned_fix_idx  ON km_pruned (server_id, deviceid, fixtime);
 CREATE INDEX IF NOT EXISTS km_pruned_geom_idx ON km_pruned USING GIST (geom);
--- Per-tier partial GiST indexes: the single-table analogue of the 9 legacy
--- physical LOD tables. Each holds only the rows at/coarser than its tier, so a
--- low-zoom tile (whose envelope makes the plain geom index non-selective) scans a
--- small slice. The MVT query inlines `d_log2 >= N` as a LITERAL so these can be
--- matched (see below). The 8 m tier (log2_m 3) is the whole table, already served
--- by km_pruned_geom_idx, so it gets no partial index.
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d15 ON km_pruned USING GIST (geom) WHERE d_log2 >= 15;
---  ... d14, d13, d12, d11, d10, d9, d8, d7, d6, d5 ...
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d4  ON km_pruned USING GIST (geom) WHERE d_log2 >= 4;
--- Covering variants (geom, deviceid, fixtime) on the tiers the trip-replay bbox
--- step-down hits hardest: d12_c, d10_c, d8_c, d7_c, d6_c.
--- Full list: pruner/schema.sql.
+-- Partial GiST indexes: the single-table analogue of the 9 legacy physical LOD
+-- tables. Each holds only the rows at/coarser than its tier. The MVT query inlines
+-- `d_log2 >= N` as a LITERAL so these can be matched (see below); a tier without one
+-- is served by the next finer, the 8 m tier by km_pruned_geom_idx.
+--   geom:                    d15, d14, d11, d9, d6, d5, d4
+--   geom, deviceid, fixtime: d12_c, d10_c, d8_c, d7_c, d6_c
+-- Full statements and the reasons: pruner/schema.sql.
 
 CREATE TABLE IF NOT EXISTS km_pruner_state (
     server_id          text NOT NULL DEFAULT 'traccar',
@@ -490,8 +484,8 @@ never swap. **The `t_log2` axis is NOT OR-ed into the map query.** Tested agains
 keepalive beads are a rounding-error fraction (~0.02% of rows) and at their
 zoom levels are already covered by nearby movement points; OR-ing a second
 column in defeats partial-index matching and forced a full-table scan (z7 over
-full history: ~7 s → ~0.55 s once dropped). `t_log2` / `km_pruned_t_idx`
-are not used by the map; trip and Pulse queries read `t_log2 IS NULL` to tell
+full history: ~7 s → ~0.55 s once dropped). `t_log2`
+is not used by the map; trip and Pulse queries read `t_log2 IS NULL` to tell
 movement points from dwell beads.
 
 `work_mem` is raised to **128 MB as a role default**
