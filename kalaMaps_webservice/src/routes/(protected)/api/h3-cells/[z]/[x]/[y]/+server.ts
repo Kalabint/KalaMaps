@@ -1,7 +1,7 @@
 import { error } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import { zoomToResolution } from '$lib/server/h3Resolution';
+import { zoomToResolution } from '$lib/shared/h3Resolution';
 
 // AUTHZ: reads the device-blind h3 aggregates (all devices folded together), so it needs
 // a device grant (admins pass). Cache-Control is private so a shared cache cannot hand a

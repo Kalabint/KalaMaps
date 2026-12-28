@@ -279,6 +279,8 @@
 					// the heatmap player gates bin advancement on it (a fixed interval
 					// outran deck's layer rebuild and frames never showed).
 					onViewportLoad: commonProps.onViewportLoad,
+					// Which cached tiles are drawn (sameSizeRefinement); absent = deck's own rule.
+					refinementStrategy: commonProps.refinementStrategy,
 					// Cache-first tile load, ahead of the hours being warmed: the prefetcher
 					// asks loadTile for EXACTLY these URLs (it mirrors the indices recorded
 					// here), so bin scrubs over warmed data cost zero network.

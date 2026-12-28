@@ -132,7 +132,7 @@ There is no raw-table bypass: every zoom reads `km_pruned` (`d_log2 >= 3` is the
 
 | Param | Default | Description |
 |-------|---------|-------------|
-| `resolution` | from zoom | H3 resolution, clamped 2–12 (`src/lib/server/h3Resolution.ts`: z<2→2, z<4→4, z<7→6, z<10→8, z<13→10, else 12) |
+| `resolution` | from zoom | H3 resolution, clamped 2–12 (`src/lib/shared/h3Resolution.ts`: z<2→2, z<4→4, z<7→6, z<10→8, z<13→10, else 12) |
 | `collapse` | `none` | Time aggregation: `none` (hour-of-week, heavy only), `day` (hour-of-day), `all` |
 | `time_bin` | current hour-of-week | 0–167 (`none`) or 0–23 (`day`) |
 | `speed_floor` / `speed_ceil` | 0 / 200 | km/h band for `occ`: occupancy counts only time moving inside the band (ceil ≥ 200 = open-ended) |

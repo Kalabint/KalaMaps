@@ -16,6 +16,7 @@ import { derived, get, type Unsubscriber } from 'svelte/store';
 import { turboColor } from '$lib/utils/colormap';
 import { PrefetchManager, buildTileUrls, cellsQuery } from '$lib/utils/h3Prefetch';
 import { currentDeckTiles } from '$lib/utils/tileCache';
+import { sameSizeRefinement } from '$lib/utils/sameSizeRefinement';
 import { mapClickHeld } from '$lib/stores/ui';
 import {
 	accelThresh,
@@ -423,6 +424,8 @@ export function mountTraffic(
 	};
 
 	// ── The layer ───────────────────────────────────────────────────────────
+	const refinement = sameSizeRefinement();
+
 	function layerConfig(f: Filters) {
 		return {
 			id: TRAFFIC_LAYER,
@@ -432,6 +435,7 @@ export function mountTraffic(
 			props: {
 				data: `/api/h3-cells/{z}/{x}/{y}${cellsQuery(f.bin, f.collapse, f.floor, f.ceil, f.thresh)}`,
 				onViewportLoad,
+				refinementStrategy: refinement,
 				onHover,
 				onClick,
 				getFillColor: fillOf(f.color),
