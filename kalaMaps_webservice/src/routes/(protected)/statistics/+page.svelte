@@ -3,6 +3,7 @@
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
+	import DevicePicker from '$lib/components/stats/DevicePicker.svelte';
 	import '$lib/components/pulse/widgets.css';
 	import { WIDGET_DEFS, widgetComponent } from '$lib/components/pulse/registry';
 	import {
@@ -43,7 +44,6 @@
 	import { extendSeries, liveSeries, mergeSeries, type LiveFix } from '$lib/utils/pulseLive';
 	import { fmtDistance } from '$lib/utils/route_eta.js';
 	import { ago } from '$lib/utils/settingsPage';
-	import { deviceGroups } from '$lib/utils/deviceGroups';
 	import { urlSlice } from '$lib/utils/urlState';
 	import { defaultPulseDevice, fleetFigures, fleetLoadWanted } from '$lib/utils/pulseWindow';
 	import { fmtKm } from '$lib/utils/pulseCurves';
@@ -356,28 +356,6 @@
 		range = n;
 		void loadDevice();
 	}
-
-	async function toggleMain() {
-		const next = mainDevice === selected ? null : selected;
-		const res = await fetch('/api/user/prefs', {
-			method: 'PUT',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ mainDevice: next })
-		});
-		if (res.ok) mainDevice = next;
-	}
-
-	/** Per server, the most recently active device first. */
-	const groups = $derived(
-		deviceGroups(
-			[...devices].map(([key, d]) => ({ key, ...d })),
-			(a, b) => (b.lastFixMs ?? 0) - (a.lastFixMs ?? 0)
-		)
-	);
-
-	/** The select's options in display order, for the < > steppers. */
-	const deviceOrder = $derived(groups.flatMap((g) => g.devices.map((d) => d.key)));
-	const selIdx = $derived(selected ? deviceOrder.indexOf(selected) : -1);
 
 	// ── Device tab ──────────────────────────────────────────────────────────
 	const selDay = $derived(day ?? todayLabel ?? '');
@@ -815,57 +793,12 @@
 						<button class:on={range === n} onclick={() => setRange(n)}>{n} d</button>
 					{/each}
 				</div>
-				<div class="device-picker">
-					<div class="seg step">
-						<button
-							aria-label="Previous device"
-							title="Previous device"
-							disabled={selIdx < 1}
-							onclick={() => pickDevice(deviceOrder[selIdx - 1])}
-							><span class="material-icons">chevron_left</span></button
-						>
-					</div>
-					<select
-						class="km-select"
-						value={selected ?? ''}
-						onchange={(e) => pickDevice(e.currentTarget.value)}
-						aria-label="Device"
-					>
-						<option value="" disabled>Select a device</option>
-						{#each groups as g (g.label)}
-							<optgroup label={g.label}>
-								{#each g.devices as d (d.key)}
-									<option value={d.key}
-										>{d.key === mainDevice ? '★ ' : ''}{d.name} · {d.lastFixMs === null
-											? 'no fix'
-											: ago(new Date(d.lastFixMs).toISOString())}</option
-									>
-								{/each}
-							</optgroup>
-						{/each}
-					</select>
-					<div class="seg step">
-						<button
-							aria-label="Next device"
-							title="Next device"
-							disabled={selIdx < 0 || selIdx >= deviceOrder.length - 1}
-							onclick={() => pickDevice(deviceOrder[selIdx + 1])}
-							><span class="material-icons">chevron_right</span></button
-						>
-					</div>
-					{#if selected}
-						<button
-							class="star"
-							class:on={mainDevice === selected}
-							title={mainDevice === selected
-								? 'Main device: Pulse opens on it. Click to unset.'
-								: 'Make this your main device: Pulse opens on it'}
-							onclick={toggleMain}
-						>
-							<span class="material-icons">{mainDevice === selected ? 'star' : 'star_border'}</span>
-						</button>
-					{/if}
-				</div>
+				<DevicePicker
+					devices={[...devices].map(([key, d]) => ({ key, ...d }))}
+					{selected}
+					onpick={pickDevice}
+					bind:mainDevice
+				/>
 			{/if}
 			{#if tab === 'personal' && selected}
 				<div class="seg edit-seg">
@@ -1167,16 +1100,6 @@
 		align-items: center;
 		gap: 10px 14px;
 	}
-	.device-picker {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-	/* The look and the default width come from .km-select (app.css). Device names
-	   run long, so this one keeps a cap on how wide the control may grow. */
-	.device-picker select {
-		max-width: 60vw;
-	}
 	@media (max-width: 600px) {
 		.top {
 			display: grid;
@@ -1194,31 +1117,14 @@
 			grid-row: 2;
 			grid-column: 2;
 		}
-		.device-picker {
+		.top :global(.device-picker) {
 			grid-column: 1 / -1;
-		}
-		.device-picker select {
-			flex: 1;
-			min-width: 0;
-			max-width: none;
 		}
 		.status {
 			grid-row: 1;
 			grid-column: 3;
 			justify-self: end;
 		}
-	}
-	.star {
-		display: flex;
-		padding: 4px;
-		background: none;
-		border: none;
-		color: var(--km-text-faint-2);
-		cursor: pointer;
-	}
-	.star.on,
-	.star:hover {
-		color: var(--km-yellow);
 	}
 	.status {
 		margin-left: auto;

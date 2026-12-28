@@ -8,11 +8,12 @@
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
+	import DevicePicker from '$lib/components/stats/DevicePicker.svelte';
 	import PlaceTimes from '$lib/components/stats/PlaceTimes.svelte';
 	import ReviewMap from '$lib/components/stats/ReviewMap.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
-	import { deviceGroups, type MenuDevice } from '$lib/utils/deviceGroups';
+	import { startDevice, type PickerDevice } from '$lib/utils/deviceGroups';
 	import { places } from '$lib/stores/places';
 	import {
 		dayAfter,
@@ -73,9 +74,9 @@
 		}
 	});
 
-	let devices = $state<(MenuDevice & { key: string })[]>([]);
-	const groups = $derived(deviceGroups(devices));
+	let devices = $state<PickerDevice[]>([]);
 	let selected = $state<string | null>(null);
+	let mainDevice = $state(untrack(() => data.user?.prefs?.mainDevice ?? null));
 	let noDevices = $state(false);
 	let period = $state(parseReviewPeriod(periodUrl.read($page.url).period) ?? thisMonth);
 	let review = $state.raw<ReviewData | null>(null);
@@ -91,17 +92,14 @@
 		const rows = list
 			.map((d) => ({ ...d, key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }) }))
 			.filter((d) => !d.disabled || d.key === linked);
-		devices = rows.map(({ key, name, serverId }) => ({
+		devices = rows.map(({ key, name, serverId, lastFixtime }) => ({
 			key,
 			name,
 			serverId,
-			serverName: data.serverNames?.[serverId]
+			serverName: data.serverNames?.[serverId],
+			lastFixMs: lastFixtime ? Date.parse(lastFixtime) : null
 		}));
-		const main = data.user?.prefs?.mainDevice ?? null;
-		const newest = [...rows].sort((a, b) =>
-			(b.lastFixtime ?? '').localeCompare(a.lastFixtime ?? '')
-		)[0];
-		return [linked, main].find((k) => k && rows.some((d) => d.key === k)) ?? newest?.key ?? null;
+		return startDevice(devices, linked, mainDevice);
 	}
 
 	onMount(async () => {
@@ -351,15 +349,7 @@
 		<ReviewMap ways={ways ?? []} {bounds} {padding} />
 		<div class="head" bind:clientHeight={headH}>
 			<div class="row">
-				<select class="km-select" bind:value={selected} aria-label="Device">
-					{#each groups as g (g.label)}
-						<optgroup label={g.label}>
-							{#each g.devices as d (d.key)}
-								<option value={d.key}>{d.name}</option>
-							{/each}
-						</optgroup>
-					{/each}
-				</select>
+				<DevicePicker {devices} {selected} onpick={(key) => (selected = key)} bind:mainDevice />
 				<div class="seg kind" role="group" aria-label="Month or year">
 					<button
 						type="button"
@@ -574,7 +564,7 @@
 		/* The map's own gestures reach through what is not a control. */
 		pointer-events: none;
 	}
-	.head :global(*) {
+	.head :global(:is(.seg, select, button)) {
 		pointer-events: auto;
 	}
 	.head {
@@ -595,12 +585,24 @@
 		max-width: 560px;
 		margin: 0 auto;
 	}
-	select {
-		min-width: 0;
-		max-width: 55%;
+	/* The picker may need more than the line under it. */
+	.row {
+		width: fit-content;
+		min-width: min(560px, 100%);
+		max-width: 100%;
 	}
 	.kind {
 		flex: none;
+	}
+	@media (max-width: 600px) {
+		.row {
+			flex-direction: column;
+			align-items: stretch;
+			gap: 8px;
+		}
+		.kind {
+			align-self: center;
+		}
 	}
 	h1 {
 		margin: 0;

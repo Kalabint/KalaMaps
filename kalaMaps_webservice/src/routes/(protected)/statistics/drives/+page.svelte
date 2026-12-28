@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
+	import DevicePicker from '$lib/components/stats/DevicePicker.svelte';
 	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
 	import DriveChart, { driveSeries } from '$lib/components/stats/DriveChart.svelte';
 	import type { DriveSeries } from '$lib/shared/engineAttrs';
@@ -10,7 +11,7 @@
 	import PlaceEnds from '$lib/components/PlaceEnds.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
-	import { deviceGroups } from '$lib/utils/deviceGroups';
+	import { startDevice, type PickerDevice } from '$lib/utils/deviceGroups';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { linkedTrip, tripHref, urlSlice } from '$lib/utils/urlState';
 	import { summarizeDrives } from '$lib/utils/driveSummary';
@@ -27,13 +28,6 @@
 			speedMarks?: number[];
 		};
 	} = $props();
-
-	interface Device {
-		name: string;
-		serverId: string;
-		serverName: string;
-		lastFixMs: number | null;
-	}
 
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/drives')!;
 	const tripUrl = urlSlice('trip');
@@ -56,8 +50,9 @@
 		}
 	});
 
-	let devices = $state(new Map<string, Device>());
+	let devices = $state<PickerDevice[]>([]);
 	let selected = $state<string | null>(null);
+	let mainDevice = $state(untrack(() => data.user?.prefs?.mainDevice ?? null));
 	let err = $state<string | null>(null);
 
 	/**
@@ -107,26 +102,20 @@
 			const shown = list.filter(
 				(d) => !d.disabled || deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === linkedKey
 			);
-			devices = new Map(
-				shown.map((d) => [
-					deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
-					{
-						name: d.name,
-						serverId: d.serverId,
-						serverName: data.serverNames?.[d.serverId] ?? d.serverId,
-						lastFixMs: d.lastFixtime ? Date.parse(d.lastFixtime) : null
-					}
-				])
-			);
+			devices = shown.map((d) => ({
+				key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
+				name: d.name,
+				serverId: d.serverId,
+				serverName: data.serverNames?.[d.serverId],
+				lastFixMs: d.lastFixtime ? Date.parse(d.lastFixtime) : null
+			}));
 		} catch (e) {
 			err = e instanceof Error ? e.message : String(e);
 		}
-		const main = data.user?.prefs?.mainDevice ?? null;
-		const newest = [...devices].sort((a, b) => (b[1].lastFixMs ?? 0) - (a[1].lastFixMs ?? 0))[0];
 		const linked = link ? deviceRefKey(link.device) : null;
 		if (linked && link?.window) focus = link.window.at;
 		else tripUrl.write({ from: null, to: null });
-		selected = linked ?? (main && devices.has(main) ? main : (newest?.[0] ?? null));
+		selected = startDevice(devices, linked, mainDevice);
 	});
 
 	// The device changed: the URL names it, and the selection was the old device's.
@@ -150,7 +139,7 @@
 	const summary = $derived(marks.length > 1 ? summarizeDrives(marks.map((m) => m.d)) : null);
 	const todayLabel = isoLocal(new Date());
 	/** The listed device's name: the marks can only span this device's drives. */
-	const deviceName = $derived(selected ? (devices.get(selected)?.name ?? null) : null);
+	const deviceName = $derived(devices.find((d) => d.key === selected)?.name ?? null);
 
 	/** The marks shrink to the open row alone (none without one). */
 	function resetMarks(): void {
@@ -210,8 +199,6 @@
 	};
 
 	const selectedRef = $derived(selected ? parseDeviceRefKey(selected) : null);
-
-	const groups = $derived(deviceGroups([...devices].map(([key, d]) => ({ key, ...d }))));
 </script>
 
 <svelte:head>
@@ -225,25 +212,16 @@
 <main class="drives km-scroll" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
 	<div class="wrap">
 		<header class="top">
-			<select
-				class="km-select"
-				value={selected ?? ''}
-				onchange={(e) => {
-					selected = e.currentTarget.value;
+			<DevicePicker
+				{devices}
+				{selected}
+				onpick={(key) => {
+					selected = key;
 					// A linked window that matched no drive is the old device's.
 					tripUrl.write({ from: null, to: null });
 				}}
-				aria-label="Device"
-			>
-				<option value="" disabled>Select a device</option>
-				{#each groups as g (g.label)}
-					<optgroup label={g.label}>
-						{#each g.devices as d (d.key)}
-							<option value={d.key}>{d.name}</option>
-						{/each}
-					</optgroup>
-				{/each}
-			</select>
+				bind:mainDevice
+			/>
 			{#if err}<span class="status err">{err}</span>{/if}
 		</header>
 
@@ -343,11 +321,6 @@
 		align-items: center;
 		gap: 10px;
 	}
-	/* The look and the default width come from .km-select (app.css). Device names
-	   run long, so this one keeps a cap on how wide the control may grow. */
-	select {
-		max-width: 60vw;
-	}
 	.status {
 		margin-left: auto;
 		display: flex;
@@ -427,10 +400,9 @@
 			--drive-bleed: 10px;
 			padding: 10px 10px 24px;
 		}
-		select {
+		.top :global(.device-picker) {
 			flex: 1;
 			min-width: 0;
-			max-width: none;
 		}
 	}
 </style>
