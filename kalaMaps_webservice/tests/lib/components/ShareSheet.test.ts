@@ -2,10 +2,11 @@ import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { render, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
 import ShareSheet from '$lib/components/ShareSheet.svelte';
 import { shareTarget } from '$lib/share/open';
+import type { OwnShare } from '$lib/shared/shareRequest';
 
 vi.mock('$app/navigation', () => ({ pushState: vi.fn() }));
 vi.mock('$lib/picture/record', () => ({ recordableType: () => 'video/mp4' }));
-/** Loaded only when a picture's tab is opened. */
+/** Loaded only when a picture's tab shows. */
 const pictureLoaded = vi.hoisted(() => vi.fn());
 vi.mock('$lib/components/SharePicture.svelte', async () => {
 	pictureLoaded();
@@ -45,15 +46,28 @@ const places = (view: Awaited<ReturnType<typeof open>>) =>
 	view.getByRole('switch', { name: 'Names of my places' });
 
 describe('ShareSheet', () => {
-	it('a drive opens on the link, without the picture code, and keeps the tab chosen', async () => {
-		const view = await open(DRIVE);
-		expect(tabs(view)).toEqual(['Link*', 'Picture', 'Video', 'GPX']);
+	it('a drive opens on the picture, loading its code then, and keeps the tab chosen', async () => {
+		render(ShareSheet);
+		await new Promise((r) => setTimeout(r));
 		expect(pictureLoaded).not.toHaveBeenCalled();
-		await fireEvent.click(view.getByRole('button', { name: 'GPX' }));
+		cleanup();
+		const view = await open(DRIVE);
+		expect(tabs(view)).toEqual(['Link', 'Picture*', 'Video', 'GPX']);
 		await waitFor(() => expect(pictureLoaded).toHaveBeenCalled());
+		await fireEvent.click(view.getByRole('button', { name: 'GPX' }));
 		cleanup();
 		shareTarget.set(null);
 		expect(tabs(await open(DRIVE))).toEqual(['Link', 'Picture', 'Video', 'GPX*']);
+	});
+
+	it('opens a link that exists on Link, leaving the kept tab alone', async () => {
+		localStorage.setItem('km-share-3', '{"tab":"gpx"}');
+		const share = { url: '/tripshare/abc', expiresAt: null } as OwnShare;
+		const view = await open({ ...DRIVE, share });
+		expect(tabs(view)).toEqual(['Link*', 'Picture', 'Video', 'GPX']);
+		expect(localStorage.getItem('km-share-3')).toBe('{"tab":"gpx"}');
+		await fireEvent.click(view.getByRole('button', { name: 'Picture' }));
+		expect(tabs(view)).toEqual(['Link', 'Picture*', 'Video', 'GPX']);
 	});
 
 	it('the live position is a link only, whatever tab a drive left', async () => {
@@ -67,6 +81,7 @@ describe('ShareSheet', () => {
 	it('has one value for the names the link and the picture both show, on at first', async () => {
 		localStorage.setItem('km.share.2', '{"places":false}');
 		const view = await open(DRIVE);
+		await fireEvent.click(view.getByRole('button', { name: 'Link' }));
 		expect(places(view)).toBeChecked();
 		expect(view.getByRole('switch', { name: 'Device name' })).toBeChecked();
 		await fireEvent.click(places(view));

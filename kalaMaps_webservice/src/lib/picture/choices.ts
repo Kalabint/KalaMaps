@@ -72,7 +72,7 @@ export function loadChoices(): ShareChoices {
 		placeNames: kept.placeNames !== false,
 		coordinates: kept.coordinates === true,
 		map: kept.map !== false,
-		tab: TABS.some(([t]) => t === kept.tab) ? kept.tab! : 'link',
+		tab: TABS.some(([t]) => t === kept.tab) ? kept.tab! : 'picture',
 		times: kept.times !== false,
 		speed: kept.speed !== false,
 		height: kept.height !== false,
