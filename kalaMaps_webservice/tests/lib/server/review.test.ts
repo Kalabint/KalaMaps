@@ -1,7 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { long, plain } = vi.hoisted(() => ({ long: vi.fn(), plain: vi.fn() }));
+const { long, plain, drives, filled } = vi.hoisted(() => ({
+	long: vi.fn(),
+	plain: vi.fn(),
+	drives: vi.fn(),
+	filled: vi.fn()
+}));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQueryLong: long, kmQuery: plain }));
+vi.mock('$lib/server/storage/keptTrips', async (actual) => ({
+	...(await actual<typeof import('$lib/server/storage/keptTrips')>()),
+	queryTripRows: drives,
+	queryDrivesAndQuarters: filled
+}));
 
 import {
 	TRACK_MAX,
@@ -11,13 +21,11 @@ import {
 	usualPlace,
 	type Trip
 } from '$lib/server/storage/review';
-import { forgetKept } from '$lib/server/cache/closedHistory';
 import { parseReviewPeriod } from '$lib/shared/review';
 import { callTool } from '$lib/server/api/mcpTools';
 
 const at = (iso: string) => Date.parse(iso);
 const trip = (start: string, km: number, ends: Trip['ends']) => ({
-	day: start.slice(0, 10),
 	started_at: at(start),
 	ended_at: at(start) + 3_600_000,
 	distance_m: km * 1000,
@@ -39,58 +47,38 @@ const TRIPS = [
 ];
 
 let since = '2026-09-15T00:00:00Z';
+let trips: typeof TRIPS;
+/** Quarter hours beside those of the drives: start, rows, microseconds moving, last fix. */
+let others: number[];
 
-/** Answers each statement from TRIPS, within the window it asks for. */
+const within = (from: Date, to: Date) =>
+	trips.filter((t) => t.started_at >= from.getTime() && t.started_at < to.getTime());
+
+/** Drives from `trips` and an hour of moving at each, within the windows asked for. */
 beforeEach(() => {
-	forgetKept();
 	since = '2026-09-15T00:00:00Z';
+	trips = TRIPS;
+	others = [];
 	plain.mockReset().mockResolvedValue({ rows: [] });
-	long.mockReset().mockImplementation(async (sql: string, p: unknown[]) => {
+	long.mockReset().mockImplementation(async (sql: string) => {
 		if (sql.includes('LIMIT 1')) return { rows: [{ t: at(since) }] };
 		if (sql.includes('km_device_hour_cells')) return { rows: [{ cur: 7, prev: 4, ever: 11 }] };
-		if (sql.includes('ST_DistanceSphere(geom, ST_SetSRID')) return { rows: [{ m: 1234.4 }] };
-		const within = TRIPS.filter(
-			(t) => t.started_at >= at(p[3] as string) && t.started_at < at(p[4] as string)
-		);
-		if (sql.includes('AS hour'))
-			return { rows: within.map((t) => ({ day: t.day, hour: 8, s: 3600 })) };
-		return { rows: within };
+		return { rows: [{ m: 1234.4 }] };
 	});
+	drives.mockReset().mockImplementation(async (_s, _d, from, to) => within(from, to));
+	filled.mockReset().mockImplementation(async (_s, _d, from, to, a: number, b: number) => ({
+		trips: within(from, to),
+		quarters: [
+			...within(new Date(a), new Date(b)).flatMap((t) => [t.started_at, 1, 3600e6, t.ended_at]),
+			...others
+		]
+	}));
 });
 
 const review = (period: string, now: string) =>
 	queryReview('UTC', 'srv', 1, parseReviewPeriod(period)!, new Date(now));
 
 describe('queryReview', () => {
-	it('holds at most six statements at once over both periods', async () => {
-		since = '2024-09-15T00:00:00Z';
-		const answer = long.getMockImplementation()!;
-		let running = 0;
-		let most = 0;
-		let months = 0;
-		long.mockImplementation(async (sql: string, p: unknown[]) => {
-			most = Math.max(most, ++running);
-			if (sql.includes('AS hour')) months++;
-			await new Promise((r) => setTimeout(r, 1));
-			running--;
-			return answer(sql, p);
-		});
-		await review('2026', '2027-01-10T00:00:00Z');
-		// Both years, the month after, and back to the first record for the drive before.
-		expect(months).toBe(24 + 1 + 4);
-		expect(most).toBe(6);
-	});
-
-	it('reads an open month once for two who ask at the same time', async () => {
-		const now = new Date().toISOString();
-		const month = now.slice(0, 7);
-		const [a, b] = await Promise.all([review(month, now), review(month, now)]);
-		expect(b).toBe(a);
-		expect(long.mock.calls.filter(([sql]) => sql.includes('LIMIT 1'))).toHaveLength(1);
-		await review(month, now);
-		expect(long.mock.calls.filter(([sql]) => sql.includes('LIMIT 1'))).toHaveLength(2);
-	});
-
 	it('sets a running month against as many days of the month before', async () => {
 		const r = await review('2026-12', '2026-12-04T12:00:00Z');
 		expect(r.running).toBe(true);
@@ -129,48 +117,55 @@ describe('queryReview', () => {
 			'2026-12-02'
 		]);
 		expect(r.days[4][1]).toBe(40_000);
-		expect(r.hours.weekday.s[8]).toBe(6 * 3600);
+		expect([r.hours.weekday.s[8], r.hours.weekday.s[18]]).toEqual([5 * 3600, 3600]);
 		// From the first record to the 31st of December.
 		expect(r.hours.weekday.days + r.hours.weekend.days).toBe(108);
 	});
 
-	it('keeps a period that is over and reads a running one again', async () => {
-		await review('2026-11', '2027-01-10T00:00:00Z');
-		const reads = long.mock.calls.length;
-		await review('2026-11', '2027-01-10T00:00:00Z');
-		expect(long.mock.calls.length).toBe(reads);
+	it('holds the farthest point of a period that is over, and of no other', async () => {
+		const far = () => long.mock.calls.filter(([sql]) => sql.includes('ST_SetSRID')).length;
+		// A device of its own: what another test read is held.
+		const ask = (period: string) =>
+			queryReview('UTC', 'srv', 7, parseReviewPeriod(period)!, new Date('2026-12-04T12:00:00Z'));
+		await ask('2026-11');
+		const closed = far();
+		expect(closed).toBe(2);
+		await ask('2026-11');
+		expect(far()).toBe(closed);
+		await ask('2026-12');
+		await ask('2026-12');
+		expect(far()).toBe(closed + 4);
+	});
+
+	it('counts a day whose one row is booked on the row before it', async () => {
+		others = [at('2026-11-24T23:45:00Z'), 1, 1_500_000, at('2026-11-25T06:00:00Z')];
+		const r = await review('2026-11', '2027-01-10T00:00:00Z');
+		expect(r.days.map((d) => d[0])).toContain('2026-11-25');
+		expect(r.days.at(-1)).toEqual(['2026-11-25', 0, null]);
+		expect(r.hours.weekday.s[23]).toBe(2);
 	});
 });
 
 describe('the stays of a review', () => {
 	it('walks past empty months for the drive before and the one after', async () => {
-		const trips = [
+		trips = [
 			trip('2026-08-20T08:00:00Z', 5, [HOME, WORK]),
-			trip('2027-01-05T08:00:00Z', 5, [WORK, HOME])
+			trip('2027-04-05T08:00:00Z', 5, [WORK, HOME])
 		];
 		since = '2026-08-01T00:00:00Z';
-		const answer = long.getMockImplementation()!;
-		long.mockImplementation(async (sql: string, p: unknown[]) => {
-			if (!sql.includes('g0') || sql.includes('AS hour')) return answer(sql, p);
-			const [a, b] = [at(p[3] as string), at(p[4] as string)];
-			return { rows: trips.filter((t) => t.started_at >= a && t.started_at < b) };
-		});
-		const r = await review('2026-11', '2027-02-10T00:00:00Z');
+		const r = await review('2026-11', '2027-05-10T00:00:00Z');
 		expect(r.stays).toEqual([
 			expect.objectContaining({
 				arrived: at('2026-08-20T09:00:00Z'),
-				left: at('2027-01-05T08:00:00Z'),
+				left: at('2027-04-05T08:00:00Z'),
 				insideS: 30 * 86_400
 			})
 		]);
 	});
 
-	it('does not keep a period that is over while the device still stands', async () => {
-		await review('2026-12', '2027-02-10T00:00:00Z');
-		const reads = long.mock.calls.length;
+	it('leaves the last stay open while the device still stands', async () => {
 		const r = await review('2026-12', '2027-02-10T00:00:00Z');
 		expect(r.stays.at(-1)!.running).toBe(true);
-		expect(long.mock.calls.length).toBeGreaterThan(reads);
 	});
 });
 
@@ -204,7 +199,7 @@ describe('the track', () => {
 	});
 
 	it('takes the next coarser tier when one has too many points', async () => {
-		long.mockReset().mockImplementation(async (sql: string) => ({
+		long.mockImplementation(async (sql: string) => ({
 			rows: sql.includes('d_log2 >= 7')
 				? new Array(TRACK_MAX + 1).fill(row(0, 8))
 				: [row(0, 8), row(10, 8.01)]

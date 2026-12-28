@@ -461,8 +461,30 @@ export function queryTripRows(
 	return rows;
 }
 
+/**
+ * For Review: the drives in [from, to), and the quarter hours (as Slots has
+ * them) of its parts that touch [quartersFrom, quartersTo).
+ */
+export async function queryDrivesAndQuarters(
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date,
+	quartersFrom: number,
+	quartersTo: number
+): Promise<{ trips: TripRow[]; quarters: number[] }> {
+	const [parts] = await partsOf(serverId, [deviceId], from, to);
+	const stored = await storedOf(serverId, ['d', 's'], parts);
+	const own = parts.filter((p) => p.b.ms > quartersFrom && p.a.ms < quartersTo);
+	const [trips, slots] = await Promise.all([
+		Promise.all(tripsOf(serverId, parts, stored)),
+		Promise.all(slotsOf(serverId, own, stored))
+	]);
+	return { trips: trips.flat(), quarters: slots.flatMap((s) => s.quarters) };
+}
+
 /** The day an instant falls on in `timeZone`, YYYY-MM-DD. */
-function dayIn(timeZone: string): (t: number) => string {
+export function dayIn(timeZone: string): (t: number) => string {
 	const format = new Intl.DateTimeFormat('en-CA', {
 		timeZone,
 		year: 'numeric',

@@ -20,7 +20,7 @@ One statement cuts for Drives, Pulse, Review and the routine tiles (`TRIP_CTE`, 
 
 ## Kept
 
-Of finished days, the drives (drive list, routine tiles, places map, Pulse) and what Pulse adds up are computed once and stored in `km_kept_days` (`storage/keptDays.ts`, read by `storage/keptTrips.ts`), one row per device, kind and part of a day: the first reader writes it, a restart keeps it. It may be emptied at any time. Review's closed months, answers and tracks are held in memory (`cache/closedHistory.ts`): 64 MB, an hour each.
+Of finished days, the drives (drive list, routine tiles, places map, Pulse) and what Pulse adds up are computed once and stored in `km_kept_days` (`storage/keptDays.ts`, read by `storage/keptTrips.ts`), one row per device, kind and part of a day: the first reader writes it, a restart keeps it. It may be emptied at any time. Review reads the same rows ([Review](review.html), "Reads").
 
 - **A part is closed** once its end is 30 min old. No value in memory stands beside the table.
 - **What a stored value answers for,** checked on every use, or it is made again and replaced:
@@ -33,7 +33,6 @@ Of finished days, the drives (drive list, routine tiles, places map, Pulse) and 
 - **A deleted device** loses its rows with the deletion, and a read still running writes none.
 - **Failures:** a store that cannot be read or written costs time, not the answer. Two readers of one part write the same; the one whose stamp is older never replaces the younger.
 - **Head parts:** the part that starts a window begins where the caller says. One is stored per cut, so asking for other starts replaces it and the table does not grow with them.
-- **Review has no stamp:** a file import reports itself (its `pruner.reprune` job), but a deletion or a tracker's late backlog in a closed month can show an hour late there. Counting a month takes 22 ms in the median and 94 ms at worst, a year 46 and 242 ms.
 - **Per server and device, never per user.** Rights are checked before; names of places are applied after. Drives are kept without their day, so two time zones share them.
 - **Cut at silences:** a window is cut at the first run of each UTC day that follows 15 min of silence, so no drive crosses a cut, and a part read from the one row before it (the ignition as it was left) gives what the whole window gives; never from a row before the window, on whose day the first row would count. A block of fixed hours cannot: runs of 13 h without such a silence occur. A day without a cut joins its neighbour.
 - **Only what ends at a cut is kept.** The part after the last cut is read on every request.
