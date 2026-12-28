@@ -104,11 +104,11 @@ function canShare(share: () => Promise<void>) {
 }
 
 describe('DrivePictureSheet', () => {
-	it('saves under the day and the format alone', async () => {
+	it('saves under the day, the places and the format', async () => {
 		const { save, queryByRole } = await open();
 		expect(queryByRole('button', { name: /Share/ })).toBeNull();
 		await fireEvent.click(save);
-		expect(saved).toEqual(['kalamaps-drive-2026-11-14-story.png']);
+		expect(saved).toEqual(['kalamaps-drive-2026-11-14-Zürich-Höngg-Bigton-story.png']);
 		expect(vi.mocked(URL.createObjectURL).mock.calls[0][0]).toMatchObject({ size: PNG.size });
 		expect(pictureFileName(DRIVE.from, 'sticker')).toBe('kalamaps-drive-2026-11-14-sticker.png');
 	});
@@ -138,7 +138,7 @@ describe('DrivePictureSheet', () => {
 	it('remembers the choices', async () => {
 		const off = {
 			deviceName: false,
-			placeNames: false,
+			placeNames: true,
 			coordinates: false,
 			map: false,
 			kind: 'picture',
@@ -154,18 +154,16 @@ describe('DrivePictureSheet', () => {
 		await fireEvent.click(getByRole('checkbox', { name: 'Coordinates' }));
 		expect(loadChoices()).toEqual({ ...first, format: 'sticker', coordinates: true });
 		expect(getByRole('button', { name: 'Day' })).toBeDisabled();
-		localStorage.setItem('km-picture', '{"format":"poster"');
+		localStorage.setItem('km-picture-2', '{"format":"poster"');
 		expect(loadChoices()).toEqual(first);
 	});
 
 	const drawn = () => vi.mocked(drawPicture).mock.calls.at(-1)![1];
 	const said = () => drawn().captions.flatMap((c) => c.parts);
 
-	it('asks for places only when switched on, at the drawn ends, and names the file', async () => {
+	it('asks for places at the drawn ends, and names the file', async () => {
 		const { getByRole, save } = await open();
-		expect(lookupPlaces).not.toHaveBeenCalled();
 		await fireEvent.click(getByRole('checkbox', { name: 'Device name' }));
-		await fireEvent.click(getByRole('checkbox', { name: 'Place names' }));
 		await waitFor(() => expect(said()).toContain('Bigton'));
 		await waitFor(() => expect(save).not.toBeDisabled());
 		await fireEvent.click(save);
@@ -184,7 +182,7 @@ describe('DrivePictureSheet', () => {
 				json: async () => (url === '/api/places' ? { places: [place] } : [])
 			}))
 		);
-		localStorage.setItem('km-picture', '{"placeNames":true}');
+		localStorage.setItem('km-picture-2', '{"placeNames":true}');
 		render(DrivePictureSheet);
 		const figures = { distanceM: 0, drives: 1, drivingS: 0, daysDriven: 1 };
 		openReviewPicture({
@@ -218,7 +216,7 @@ describe('DrivePictureSheet', () => {
 
 	it('says so and still saves when no place is known', async () => {
 		vi.mocked(lookupPlaces).mockResolvedValue(null);
-		localStorage.setItem('km-picture', '{"placeNames":true}');
+		localStorage.setItem('km-picture-2', '{"placeNames":true}');
 		const { getByRole, save } = await open();
 		await waitFor(() => expect(getByRole('status').textContent).toBe('No place names found.'));
 		await waitFor(() => expect(save).not.toBeDisabled());
@@ -255,7 +253,7 @@ describe('DrivePictureSheet', () => {
 
 	it('draws the plain ground and says so when there is no map', async () => {
 		vi.mocked(renderBasemap).mockResolvedValue(null);
-		localStorage.setItem('km-picture', '{"map":true}');
+		localStorage.setItem('km-picture-2', '{"map":true}');
 		const { getByRole, save } = await open();
 		await waitFor(() => expect(getByRole('status').textContent).toBe('No map available.'));
 		await waitFor(() => expect(save).not.toBeDisabled());
@@ -271,12 +269,11 @@ describe('DrivePictureSheet', () => {
 	const signalOf = (i: number) => vi.mocked(recordVideo).mock.calls[i][3];
 
 	it.each([
-		['{"video":true}', 'video'],
-		['{"video":false}', 'picture'],
-		['{"video":true,"kind":"gpx"}', 'gpx'],
+		['{"kind":"video"}', 'video'],
+		['{"kind":"gpx"}', 'gpx'],
 		['{"kind":"kml"}', 'picture']
 	])('reads the kept kind of %s as %s', (kept, kind) => {
-		localStorage.setItem('km-picture', kept);
+		localStorage.setItem('km-picture-2', kept);
 		expect(loadChoices().kind).toBe(kind);
 	});
 
@@ -297,7 +294,7 @@ describe('DrivePictureSheet', () => {
 
 	it('saves the drive as GPX with what is switched on, and names the device only then', async () => {
 		exports();
-		localStorage.setItem('km-picture', '{"kind":"gpx","map":true,"placeNames":true}');
+		localStorage.setItem('km-picture-2', '{"kind":"gpx","map":true,"placeNames":true}');
 		const { getByRole, queryByRole, save } = await open();
 		await waitFor(() => expect(getByRole('status').textContent).toBe('2 positions, 1 kB'));
 		// the picture's choices are gone, and its map and places are not asked for
@@ -329,7 +326,7 @@ describe('DrivePictureSheet', () => {
 	it('has nothing to save when the export fails', async () => {
 		exports(false);
 		const view = render(DrivePictureSheet);
-		localStorage.setItem('km-picture', '{"kind":"picture"}');
+		localStorage.setItem('km-picture-2', '{"kind":"picture"}');
 		openPicture(DRIVE);
 		await fireEvent.click(await view.findByRole('button', { name: 'GPX' }));
 		await waitFor(() =>
@@ -339,12 +336,12 @@ describe('DrivePictureSheet', () => {
 	});
 
 	it('offers no video where the browser records none', async () => {
-		localStorage.setItem('km-picture', '{"video":true,"format":"sticker"}');
+		localStorage.setItem('km-picture-2', '{"kind":"video","format":"sticker"}');
 		const { queryByRole, getByRole, save } = await open();
 		expect(queryByRole('button', { name: 'Video' })).toBeNull();
 		expect(getByRole('button', { name: 'Sticker' })).toHaveAttribute('aria-pressed', 'true');
 		await fireEvent.click(save);
-		expect(saved).toEqual(['kalamaps-drive-2026-11-14-sticker.png']);
+		expect(saved).toEqual(['kalamaps-drive-2026-11-14-Zürich-Höngg-Bigton-sticker.png']);
 	});
 
 	it('makes the video before it can be saved, without a sticker', async () => {
@@ -354,7 +351,7 @@ describe('DrivePictureSheet', () => {
 			progress(0.4);
 			return new Promise((r) => (finish = r));
 		});
-		localStorage.setItem('km-picture', '{"format":"sticker"}');
+		localStorage.setItem('km-picture-2', '{"format":"sticker"}');
 		const view = await open();
 		const { getByRole, queryByRole, save, container } = view;
 		await fireEvent.click(getByRole('button', { name: 'Video' }));
@@ -366,7 +363,7 @@ describe('DrivePictureSheet', () => {
 		await waitFor(() => expect(save).not.toBeDisabled());
 		expect(container.querySelector('video')).not.toBeNull();
 		await fireEvent.click(save);
-		expect(saved).toEqual(['kalamaps-drive-2026-11-14-story.mp4']);
+		expect(saved).toEqual(['kalamaps-drive-2026-11-14-Zürich-Höngg-Bigton-story.mp4']);
 		// The sticker is still the picture's choice.
 		expect(loadChoices()).toMatchObject({ kind: 'video', format: 'sticker' });
 		await fireEvent.click(getByRole('button', { name: 'Picture' }));
@@ -377,7 +374,7 @@ describe('DrivePictureSheet', () => {
 	it('starts anew on a changed switch and ends with the sheet', async () => {
 		canRecord();
 		vi.mocked(recordVideo).mockReturnValue(new Promise(() => {}));
-		localStorage.setItem('km-picture', '{"video":true}');
+		localStorage.setItem('km-picture-2', '{"kind":"video"}');
 		vi.spyOn(history, 'back').mockImplementation(() => {});
 		const view = render(DrivePictureSheet);
 		openPicture(DRIVE);
@@ -393,7 +390,7 @@ describe('DrivePictureSheet', () => {
 	it('starts over after the page was in the background, and says so', async () => {
 		canRecord();
 		vi.mocked(recordVideo).mockReturnValue(new Promise(() => {}));
-		localStorage.setItem('km-picture', '{"video":true}');
+		localStorage.setItem('km-picture-2', '{"kind":"video"}');
 		const view = render(DrivePictureSheet);
 		openPicture(DRIVE);
 		await waitFor(() => expect(recordVideo).toHaveBeenCalledTimes(1));
@@ -410,7 +407,7 @@ describe('DrivePictureSheet', () => {
 	it('gives up after three recordings with a hole in them', async () => {
 		canRecord();
 		vi.mocked(recordVideo).mockResolvedValue(null);
-		localStorage.setItem('km-picture', '{"video":true}');
+		localStorage.setItem('km-picture-2', '{"kind":"video"}');
 		const view = render(DrivePictureSheet);
 		openPicture(DRIVE);
 		await waitFor(() =>

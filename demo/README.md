@@ -31,7 +31,9 @@ The first start fills in stages (measured on 12 cores with a load above 25 from 
 the positions are in after about 3 minutes, tracks and drives are complete after about 13, the
 H3 speed statistics after about 20.
 
-Places named Home and Work are added where the four rest, when their devices are first added.
+Places are added where the four rest and work, when their devices are first added, each named
+after its device ("Home · Apprentice"). A later start gives a place there that is called just
+"Home" or "Work" the device's name too.
 
 A demo that holds other devices keeps them: start it as above, the four are added beside
 them. Delete the ones that get no more fixes in Settings > Devices.

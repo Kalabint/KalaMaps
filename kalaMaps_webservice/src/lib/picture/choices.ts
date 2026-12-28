@@ -1,7 +1,7 @@
 /** The sheet's choices, remembered on this device. */
 import type { PictureChoices, PictureFormat, PictureGround, PictureKind } from './model';
 
-const KEY = 'km-picture';
+const KEY = 'km-picture-2';
 export const FORMATS: [PictureFormat, string][] = [
 	['story', 'Story'],
 	['square', 'Square'],
@@ -40,12 +40,11 @@ export const GPX_SWITCHES = [
 ] as const;
 
 /**
- * No name or place is added unless the user has said otherwise; a GPX file is a record
- * of the drive, so its measurements are on.
+ * Place names are on; device name and coordinates are added only when the user says so. A
+ * GPX file is a record of the drive, so its measurements are on.
  */
 export function loadChoices(): PictureChoices {
-	// `video` is how a phone may have the choice of the video stored.
-	let kept: Partial<PictureChoices> & { video?: boolean } = {};
+	let kept: Partial<PictureChoices> = {};
 	try {
 		kept = JSON.parse(localStorage.getItem(KEY) ?? '{}') ?? {};
 	} catch {
@@ -55,10 +54,10 @@ export function loadChoices(): PictureChoices {
 		format: FORMATS.some(([f]) => f === kept.format) ? kept.format! : 'story',
 		ground: GROUNDS.some(([g]) => g === kept.ground) ? kept.ground! : 'night',
 		deviceName: kept.deviceName === true,
-		placeNames: kept.placeNames === true,
+		placeNames: kept.placeNames !== false,
 		coordinates: kept.coordinates === true,
 		map: kept.map === true,
-		kind: KINDS.some(([k]) => k === kept.kind) ? kept.kind! : kept.video ? 'video' : 'picture',
+		kind: KINDS.some(([k]) => k === kept.kind) ? kept.kind! : 'picture',
 		times: kept.times !== false,
 		speed: kept.speed !== false,
 		height: kept.height !== false,
