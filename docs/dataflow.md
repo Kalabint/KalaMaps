@@ -268,7 +268,7 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 
 ### Extent
 
-**Path:** `GET /api/trip-replay/{deviceId}/extent?at=&gap_s=&server=`, the `[from, to]` of the trip containing an instant; the point-route click names an instant, not a window.
+**Path:** `GET /api/trip-replay/{deviceId}/extent?at=&gap_s=&server=&quality=`, the `[from, to]` of the trip containing an instant; the point-route click names an instant, not a window.
 
 **Auth:** Same path as the track endpoint above: session + `authorizeDevices()`, 401 when authorisation fails, 403 when the device is not granted, `?server=` qualifies the device the same way.
 
@@ -277,15 +277,18 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 | `at` | required | ISO 8601 instant; missing or unparsable → 400 |
 | `gap_s` | 900 | Silence in seconds that ends a trip; integer 1–21600, else 400 |
 | `server` | first authorised server carrying the id | Disambiguates the device |
+| `quality` | | `0` leaves `quality` out of the response |
 
-**Algorithm:** walks out from `at` over `km_pruned` at full detail (every `d_log2`) to the first gap longer than `gap_s` on each side; the returned `from`/`to` are the first and last fix of that run that is not a dwell bead (the run's own edges when it holds beads only). Full detail is the point: a parked device emits only dwell beads (`t_log2`), so it reads as the silence it is, whereas resolving the extent from an LOD tier would depend on how much ground the device covered. The scan opens at ±6 h around `at` and widens to ±24 h, then ±72 h, only while a side is unresolved (`EXTENT_SPAN_STEPS_H`, `storage/kalamapsDb.ts`). If `at` itself falls in a silence the SQL returns the run that ended before it; the route does not guard or flag this.
+**Algorithm:** at the default `gap_s` the answer is the drive of the Drives list around `at` (`queryDriveAt`, `docs/design/drives.md`), and `stats` carries that drive's distance, duration and top speed. The run described next is found first, and is the answer where the list has no drive there or `gap_s` differs. It walks out from `at` over `km_pruned` at full detail (every `d_log2`) to the first gap longer than `gap_s` on each side; the returned `from`/`to` are the first and last fix of that run that is not a dwell bead (the run's own edges when it holds beads only). Full detail is the point: a parked device emits only dwell beads (`t_log2`), so it reads as the silence it is, whereas resolving the extent from an LOD tier would depend on how much ground the device covered. The scan opens at ±6 h around `at` and widens to ±24 h, then ±72 h, only while a side is unresolved (`EXTENT_SPAN_STEPS_H`, `storage/kalamapsDb.ts`). If `at` itself falls in a silence the SQL returns the run that ended before it; the route does not guard or flag this.
 
 **Response:** `{extent: {from, to, truncated}, stats, quality}`, `from`/`to` ISO 8601. `truncated: true` = the run was still going at the edge of the widest scan, so `[from, to]` is a floor. No fixes within ±6 h of `at` → `{extent: null, stats: null}` (no `quality` key). The totals ride along with the extent because anything measured off the drawn track changes with the zoom.
 
 - `stats` = `{points, distanceKm, durationS, movingS, maxKmh, avgKmh, avgMovingKmh}` over `[from, to]` inclusive at full detail, or `null` below 2 fixes. Distance is the chord sum over every kept row; `movingS` sums the gap ending at each fix at ≥ 3 km/h (no gap cap); `avgMovingKmh` = distance / `movingS`. `(0, 0)` rows are excluded.
-- `quality` = `{fixes, gaps, gapS, gapShare, longestGapS, scatterP90M, offsetP50M, offsetP90M}` (`storage/tripQuality.ts`), or `null` below 2 fixes. A gap is a step of at least 30 s and 10× the trip's median step that also covers at least 200 m; `gapShare` is the share of chord distance inside gaps (0–1). `scatterP90M` = p90 distance (m) of a fix from the chord of its neighbours, over steps of at most 5 s (null when none qualify). `offsetP50M`/`offsetP90M` = lateral distance (m) from the centroid of other traversals within about 25 m heading within ±30°, over a strided sample (target 200) of fixes above 20 km/h, needing at least 10 corridor points (null where no corridor is known). The corridor is built from every device's `km_pruned` rows, not only the caller's grants; only the aggregate distances leave the server. Warning thresholds are client-side (`src/lib/utils/tripQuality.ts`).
+- `quality` = `{fixes, gaps, gapS, gapShare, longestGapS, scatterP90M, offsetP50M, offsetP90M}` (`storage/tripQuality.ts`), or `null` below 2 fixes. A gap is a step of at least 30 s and 10× the trip's median step that also covers at least 200 m; `gapShare` is the share of chord distance inside gaps (0–1). `scatterP90M` = p90 distance (m) of a fix from the chord of its neighbours, over steps of at most 5 s (null when none qualify). `offsetP50M`/`offsetP90M` = lateral distance (m) from the centroid of other traversals within about 25 m heading within ±30°, over a strided sample (target 200) of fixes above 20 km/h, reading at most 150 corridor points per fix and needing at least 10 (null where no corridor is known). The corridor is built from every device's `km_pruned` rows, not only the caller's grants; only the aggregate distances leave the server. Warning thresholds are client-side (`src/lib/utils/tripQuality.ts`).
 
 **Caching:** none set, unlike the track endpoint.
+
+**Quality alone:** `GET /api/trip-replay/{deviceId}/quality?from=&to=&server=` → `{quality}`, the same object for a window `/extent` answered (at most 144 h), same grant check. The drive card asks it beside the track. Not open to API keys: `/extent` answers them the same.
 
 ### Drive stats
 

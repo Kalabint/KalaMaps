@@ -7,9 +7,10 @@ import { fetchDriveTrack, tripReplayUrl } from '$lib/utils/tripReplayApi';
  *
  * The MVT tile carries deviceid + fixtime per feature, so the click already
  * identifies the point. What it does not carry is the trip's extent, so
- * /api/trip-replay/<id>/extent resolves it (server-side, against full-detail
- * fixtimes) and returns the trip's totals with it. The track is then ONE fetch
- * of that window at the finest tier.
+ * /api/trip-replay/<id>/extent resolves it (server-side: the drive of the list,
+ * else the run between two silences) and returns the trip's totals with it. The
+ * track is then ONE fetch of that window at the finest tier. The data quality is
+ * asked beside it and holds nothing back.
  *
  * No LOD, deliberately. A trip is already bounded — cut at TRIP_GAP_S, p99 is
  * ~4k fixes — so the skeleton-plus-viewport-patch machinery /trip-replay needs
@@ -45,7 +46,7 @@ export type PointRouteStats = {
 	avgMovingKmh: number;
 	maxKmh: number;
 	points: number;
-	/** Raw-fix quality of the same window; null when too few fixes. */
+	/** Raw-fix quality of the same window; null when too few fixes, or not there with the track. */
 	quality: TripQuality | null;
 	/** LOD tier the track came back at, e.g. "8m"; coarser than the finest when over the row cap. */
 	detail: string;
@@ -55,12 +56,19 @@ export const pointRoutePath = writable<TrackPoint[]>([]);
 export const pointRouteStats = writable<PointRouteStats | null>(null);
 export const pointRouteLoading = writable(false);
 export const pointRouteError = writable<string | null>(null);
+/**
+ * The quality of the open trip when it arrived after the card. Its own store: a
+ * changed pointRouteStats is a new trip to the pages that draw it.
+ */
+export const pointRouteLateQuality = writable<TripQuality | null>(null);
 
 /** A gap this long ends a trip (a stop, not a pause at a light). */
 export const TRIP_GAP_S = 15 * 60;
 
 /** In-flight request; a second click aborts the first rather than racing it. */
 let inflight: AbortController | null = null;
+/** The newest selection: a quality that answers after it was made is an older trip's. */
+let newest: AbortController | null = null;
 
 export function destroyPointRoute(): void {
 	inflight?.abort();
@@ -70,6 +78,7 @@ export function destroyPointRoute(): void {
 export function clearPointRoute(): void {
 	pointRoutePath.set([]);
 	pointRouteStats.set(null);
+	pointRouteLateQuality.set(null);
 	pointRouteError.set(null);
 }
 
@@ -84,7 +93,7 @@ export async function selectPointRoute(
 ): Promise<void> {
 	inflight?.abort();
 	const ctl = new AbortController();
-	inflight = ctl;
+	inflight = newest = ctl;
 
 	const atMs = tsSeconds * 1000;
 	pointRouteLoading.set(true);
@@ -93,7 +102,8 @@ export async function selectPointRoute(
 		const extentRes = await fetch(
 			tripReplayUrl(deviceId, serverId, '/extent', {
 				at: new Date(atMs).toISOString(),
-				gap_s: String(TRIP_GAP_S)
+				gap_s: String(TRIP_GAP_S),
+				quality: '0'
 			}),
 			{ cache: 'no-store', signal: ctl.signal }
 		);
@@ -101,7 +111,6 @@ export async function selectPointRoute(
 		const meta: {
 			extent: { from: string; to: string } | null;
 			stats: Omit<PointRouteStats, 'deviceId' | 'serverId' | 'from' | 'to' | 'quality'> | null;
-			quality: PointRouteStats['quality'];
 		} = await extentRes.json();
 		if (!meta.extent || !meta.stats) {
 			clearPointRoute();
@@ -111,17 +120,26 @@ export async function selectPointRoute(
 
 		const from = Date.parse(meta.extent.from);
 		const to = Date.parse(meta.extent.to);
+		let quality: TripQuality | null = null;
+		let shown = false;
+		void fetchQuality(deviceId, serverId, meta.extent, ctl.signal).then((q) => {
+			if (newest !== ctl) return;
+			if (shown) pointRouteLateQuality.set(q);
+			else quality = q;
+		});
 		const track = await fetchDriveTrack(deviceId, serverId, from, to, ctl.signal);
 
+		pointRouteLateQuality.set(null);
 		pointRouteStats.set({
 			deviceId,
 			serverId,
 			from,
 			to,
 			...meta.stats,
-			quality: meta.quality,
+			quality,
 			detail: track.detail
 		});
+		shown = true;
 		pointRoutePath.set(track.positions);
 	} catch (e) {
 		// An abort is a newer click superseding this one — leave its state alone.
@@ -133,6 +151,24 @@ export async function selectPointRoute(
 			inflight = null;
 			pointRouteLoading.set(false);
 		}
+	}
+}
+
+/** The window's data quality; null where there is none to show, also on a failure. */
+async function fetchQuality(
+	deviceId: number,
+	serverId: string,
+	window: { from: string; to: string },
+	signal: AbortSignal
+): Promise<TripQuality | null> {
+	try {
+		const res = await fetch(tripReplayUrl(deviceId, serverId, '/quality', window), {
+			cache: 'no-store',
+			signal
+		});
+		return res.ok ? (await res.json()).quality : null;
+	} catch {
+		return null;
 	}
 }
 

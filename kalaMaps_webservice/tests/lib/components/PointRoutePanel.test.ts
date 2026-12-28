@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, fireEvent } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
-import { pointRouteStats } from '$lib/stores/pointRoute';
+import { pointRouteStats, pointRouteLateQuality } from '$lib/stores/pointRoute';
 
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
@@ -34,7 +35,10 @@ const stats = {
 };
 
 describe('PointRoutePanel: the drive card on a phone', () => {
-	afterEach(() => pointRouteStats.set(null));
+	afterEach(() => {
+		pointRouteStats.set(null);
+		pointRouteLateQuality.set(null);
+	});
 	// The card fades in; jsdom has no Web Animations.
 	Element.prototype.animate ??= () =>
 		({ cancel() {}, finished: Promise.resolve() }) as unknown as Animation;
@@ -59,5 +63,24 @@ describe('PointRoutePanel: the drive card on a phone', () => {
 		const { container } = show(false);
 		expect(container.querySelector('.pr-line')).not.toBeNull();
 		expect(container.querySelector('.pr-open')).toBeNull();
+	});
+
+	it('counts warnings that come after the card in its header, and lists them on a tap', async () => {
+		const { container } = show(false);
+		pointRouteLateQuality.set({
+			fixes: 100,
+			gaps: 0,
+			gapS: 0,
+			gapShare: 0,
+			longestGapS: 0,
+			scatterP90M: 9,
+			offsetP50M: null,
+			offsetP90M: null
+		});
+		await tick();
+		expect(container.querySelector('.pr-warn')).toBeNull();
+		await fireEvent.click(container.querySelector('.pr-late')!);
+		expect(container.querySelector('.pr-warn')?.textContent).toContain('Jittery');
+		expect(container.querySelector('.pr-late')).toBeNull();
 	});
 });
