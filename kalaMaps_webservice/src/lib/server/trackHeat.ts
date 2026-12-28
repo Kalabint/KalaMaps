@@ -4,11 +4,12 @@
  * the client over the assembled view (lib/utils/heatColor.ts).
  *
  *   1. filter   an activity ends at a jump (faster than `maxKmh`) or at a gap: a
- *               step longer than `stepX` spacings off the track's cadence
- *               (`maxGapS`). The same rule at every tier, so a line loses detail
- *               on zoom-out but never vanishes (activities). Stopped points are dropped: once the time-averaged
- *               velocity over the window falls below the stop speed, following
- *               points are skipped until the track leaves the stop radius
+ *               step longer than `stepX` spacings that the steps beside it do
+ *               not bear out (`goesOn`). The same rule at every tier, so a line
+ *               loses detail on zoom-out but never vanishes (activities). Stopped
+ *               points are dropped: once the time-averaged velocity over the
+ *               window falls below the stop speed, following points are skipped
+ *               until the track leaves the stop radius
  *   2. jitter   a normal offset against road-snapped GPS piling into one-pixel
  *               streets: 2 m in the method, 0 by default here, where nothing is
  *               snapped. The method draws it per activity; here it is per
@@ -77,21 +78,63 @@ function continues(p: Fix[], i: number, d: number, dt: number, bridgeM: number):
 }
 
 /**
- * The sparsest logger cadence, s: a ferry's and sparse OSM traces' 60 s.
- * Uncapped, an 8 h gap beside a step let it span 82 min: 50 km chords.
+ * The sparsest logger cadence, s: the 60 s of a ferry and of sparse OSM traces,
+ * whose fixes come some seconds late. Uncapped, an 8 h gap beside a step let it
+ * span 82 min: 50 km chords.
  */
-const CADENCE_MAX_S = 60;
+const CADENCE_MAX_S = 75;
+
+/** The hardest a vehicle brakes, pulls away or turns, m/s2. */
+const ACCEL_MAX = 3;
+
+/** The motion of the step a -> b, m/s east and north. */
+function motion(a: Fix, b: Fix): [number, number] {
+	const k = Math.cos(((a.lat + b.lat) / 2) * (Math.PI / 180)) * M_PER_DEG;
+	const dt = b.t - a.t;
+	return [((b.lng - a.lng) * k) / dt, ((b.lat - a.lat) * M_PER_DEG) / dt];
+}
+
+/**
+ * Is the long step p[i-1] -> p[i] (dt s) part of the way? The steps beside it say:
+ * their spacing in time is the logger's cadence, their motion the pace of the stretch.
+ * - At the cadence, up to 3 x the shorter of them: any change of motion a vehicle
+ *   can make in that time. So a fix every 30 s draws its honest 900 m, stops and
+ *   bends included, and a place thrown 100 m aside and back within 5 s is no way.
+ * - At the cadence or within maxGapS: one step beside it has half to twice its pace
+ *   and does not lead straight back.
+ * With no step beside it nothing bears it out.
+ */
+function goesOn(p: Fix[], i: number, dt: number, maxGapS: number): boolean {
+	const beside: { m: [number, number]; dt: number }[] = [];
+	for (const j of [i - 1, i + 1]) {
+		if (j > 0 && j < p.length) beside.push({ m: motion(p[j - 1], p[j]), dt: p[j].t - p[j - 1].t });
+	}
+	if (!beside.length) return false;
+	const cadence = Math.min(...beside.map((b) => b.dt));
+	const regular = cadence <= CADENCE_MAX_S && dt <= 3 * cadence;
+	if (!regular && dt > maxGapS) return false;
+	const [x, y] = motion(p[i - 1], p[i]);
+	if (
+		regular &&
+		beside.every((b) => Math.hypot(x - b.m[0], y - b.m[1]) <= (ACCEL_MAX * (dt + b.dt)) / 2)
+	) {
+		return true;
+	}
+	const v = Math.hypot(x, y);
+	return beside.some(({ m: [bx, by] }) => {
+		const vb = Math.hypot(bx, by);
+		return v >= 0.5 * vb && v <= 2 * vb && x * bx + y * by >= 0;
+	});
+}
 
 /**
  * A track's activities. Per step, the same at every tier: faster than maxKmh is a
- * jump and cuts; up to maxStepM (stepX spacings, about 4 px) is drawn whatever its
- * time gap, so further out larger gaps close; longer is drawn only at the track's
- * cadence, no longer in time than maxGapS or 3 x the shorter step beside it when
- * that is a logger's cadence (CADENCE_MAX_S), not a gap of its own.
- * Anything else is a gap and stays open, unless the motion carries straight across
- * (continues): a ferry's or a tunnel's silence, up to bridgeM. The old fixed limits (30 s + the spacing at 1 m/s, stepX
- * spacings) cut sparse loggers zoomed in and walks zoomed out: 24 % of 994 OSM
- * route pieces and 15 % of device-days vanished at some zoom.
+ * jump and cuts; up to maxStepM is drawn whatever its time gap, as the thinning alone
+ * leaves such steps; a longer one only where the steps beside it bear it out
+ * (goesOn). Anything else is a gap or a jump and stays open, unless the motion
+ * carries straight across (continues): a ferry's or a tunnel's silence, up to
+ * bridgeM. Fixed limits in time and length cut sparse loggers zoomed in and walks
+ * zoomed out: 24 % of 994 OSM route pieces and 15 % of device-days vanished at some zoom.
  * A fix at the previous one's time is skipped, not a cut.
  */
 function activities(
@@ -109,15 +152,9 @@ function activities(
 		if (i > 0) {
 			const dt = p[i].t - p[i - 1].t;
 			const d = metres(p[i - 1], p[i]);
-			// The track's cadence here: the shorter step beside this one, if any.
-			const cadence = Math.min(
-				i > 1 ? p[i - 1].t - p[i - 2].t : Infinity,
-				i + 1 < p.length ? p[i + 1].t - p[i].t : Infinity
-			);
-			const allowedS = cadence <= CADENCE_MAX_S ? Math.max(maxGapS, 3 * cadence) : maxGapS;
 			if (
 				(d / dt) * 3.6 > maxKmh ||
-				(d > maxStepM && dt > allowedS && !continues(p, i, d, dt, bridgeM))
+				(d > maxStepM && !goesOn(p, i, dt, maxGapS) && !continues(p, i, d, dt, bridgeM))
 			) {
 				if (cur.length > 1) out.push(cur);
 				cur = [];
@@ -321,20 +358,23 @@ export function renderCounts(
 	return { counts: acc, stats: { activities: nAct, points: nPts, stopped: nStop } };
 }
 
-/** The spacing floor of the step limit, m: one raw ~1 Hz second at 250 km/h (HeatSettings.stepX). */
+/**
+ * The shortest step that has to be borne out, m: one raw ~1 Hz second at 250 km/h.
+ * At four of them (278 m) every silence of a phone indoors is a line across the block.
+ */
 const STEP_FLOOR_M = 250 / 3.6;
 
-/** The longest step `activities` keeps whatever its time gap, m. */
+/** The longest step `activities` keeps whatever its time gap, m: stepX spacings, about 4 px. */
 export function maxStepM(s: HeatSettings, servedM: number): number {
-	return s.stepX * Math.max(servedM, STEP_FLOOR_M);
+	return Math.max(s.stepX * servedM, STEP_FLOOR_M);
 }
 
 /**
- * The longest silence `continues` closes, m: 4 x maxStepM (about 16 px), so it grows
- * on zoom-out and shrinks on zoom-in. Fixed in metres it drew chords across curved
- * lines: at 20 km 520 of them over 1,436 km at z11 around Zurich, at 4 km still some
- * at z13.
+ * The longest silence `continues` closes, m: 4 x stepX spacings (about 16 px), so it
+ * grows on zoom-out and shrinks on zoom-in, down to 1.1 km. Fixed in metres it drew
+ * chords across curved lines: at 20 km 520 of them over 1,436 km at z11 around Zurich,
+ * at 4 km still some at z13.
  */
 export function bridgeM(s: HeatSettings, servedM: number): number {
-	return 4 * maxStepM(s, servedM);
+	return 4 * s.stepX * Math.max(servedM, STEP_FLOOR_M);
 }

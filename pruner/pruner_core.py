@@ -4,7 +4,7 @@ adapted to the service: emit kind-tagged points and assign the two LOD axes per 
 data-plane contract (docs/design/contracts.md).
 
 Two outputs per kept point:
-  - kind:    0 = movement, 1 = dwell keepalive bead
+  - kind:    0 = movement, 1 = dwell keepalive bead, 2 = ignition switch only (SWITCH)
   - d_log2: log2(distance_m) of the coarsest DISTANCE tier the point survives
     (15 = 32768 m coarsest .. 3 = 8 m finest — HIGH is coarse)
   - t_log2: tier key of the coarsest TIME cadence a bead satisfies (movement = None)
@@ -32,6 +32,7 @@ class Point(NamedTuple):
     lat: float
     speed: float  # km/h (converted from DB knots ×1.852 at the loader/source)
     acc: float = 0.0  # reported accuracy metres (0 = absent) — despike's P0
+    ign: bool | None = None  # None: the fix does not report ignition
 
 
 _R = 6371008.8  # matches PostGIS ST_DistanceSphere
@@ -153,14 +154,56 @@ class RobustConfig:
     # The following fix makes an edge only when it comes within this: a pruner band reads
     # no further past its end (pruner.HORIZON_S), so batch and bands decide alike.
     stand_next_s: float = 300.0
+    # The first fix after an ignition change that lasts this long is kept (see
+    # _switches): without it a short stop leaves nothing with the ignition off. The
+    # drives cut on the same figure (RESTART_S, the webservice's storage/pulse.ts).
+    # At most pruner.HORIZON_S, so batch and bands decide alike. 0 = off.
+    ignition_hold_s: float = 60.0
 
 
-# kept point: (Point, kind, represented) — kind 0=movement 1=bead; represented =
+# Kept.kind of a fix that only the ignition rule keeps: outside the distance chain.
+SWITCH = 2
+
+
+# kept point: (Point, kind, represented) — kind 0=movement 1=bead 2=SWITCH; represented =
 # input fixes this keep stands for (decimated points since the previous keep)
 class Kept(NamedTuple):
     p: Point
     kind: int
     represented: int = 0
+
+
+def _switches(points, hold_s, silence_s) -> list[Point]:
+    """The first fix of each stretch of one ignition state that lasts hold_s and differs
+    from the stretch before it that did; a shorter one (a restart, a flickering line) is
+    no change, nor is the return from it. Fixes without ignition are passed over, so a
+    device without it gets none.
+
+    A silence over silence_s starts afresh: a band's context may not reach the state
+    before it, and the machine keeps the first fix after it whatever it says."""
+    out, held, first = [], None, None  # first: opens a stretch that is not `held`
+    last_t = -math.inf
+    for p in points:
+        if p.ign is None:
+            continue
+        if p.t - last_t > silence_s:
+            if first is not None:
+                out.append(first)
+            held, first = None, None
+        last_t = p.t
+        if held is None:
+            held = p.ign
+        if first is not None and p.ign != first.ign:
+            if p.t - first.t >= hold_s:
+                out.append(first)
+                held = first.ign
+            first = None
+        if first is None and p.ign != held:
+            first = p
+    # nothing changes it back within the input, which reaches hold_s past a band's end
+    if first is not None:
+        out.append(first)
+    return out
 
 
 def prune(points, cfg: RobustConfig) -> list[Kept]:
@@ -330,6 +373,10 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
     # here deterministic — no random representative). NOTE: counted over prune()'s
     # input window; exact per-commit-band counts ride on the batch==incremental rework.
     kind_by_id = {k.p.id: k.kind for k in kept}
+    # beside the machine, not inside it: every row it keeps stays as it is
+    if cfg.ignition_hold_s > 0:
+        for p in _switches(points, cfg.ignition_hold_s, cfg.keepalive_sec):
+            kind_by_id.setdefault(p.id, SWITCH)
     out2, skipped = [], 0
     for p in points:
         kind = kind_by_id.get(p.id)
@@ -370,13 +417,15 @@ def assign_levels(kept: list[Kept], tiers):
     Returns dict id -> (d_log2, t_log2). d_log2 is set for every point (the
     coarsest distance tier it survives via the nested dither chain). t_log2 is
     set only for keepalive beads (kind 1), via the analogous time chain;
-    movement points get t_log2 = None. t_log2 carries the tier's DISTANCE key —
+    movement points get t_log2 = None. A SWITCH point stays out of the chains and
+    gets the finest tier, so no coarser zoom gains a dot where a car stands and the
+    other points keep their levels. t_log2 carries the tier's DISTANCE key —
     the time ladder repeats 64 min across five tiers, so log2(time_min) is not
     unique and cannot identify a tier.
     """
     tiers = sorted(tiers, key=lambda r: -r["log2_m"])  # 0=coarsest .. -1=finest
     finest = tiers[-1]["log2_m"]
-    pts = [k.p for k in kept]
+    pts = [k.p for k in kept if k.kind != SWITCH]
 
     # ── distance chain: every point starts at the finest tier, then each
     # coarser tier decimates the one below; a point's d_log2 ends as the
@@ -408,4 +457,4 @@ def assign_levels(kept: list[Kept], tiers):
             t_log2[b.id] = tier["log2_m"]
         cur_b = keep
 
-    return {p.id: (d_log2[p.id], t_log2.get(p.id)) for p in pts}
+    return {k.p.id: (d_log2.get(k.p.id, finest), t_log2.get(k.p.id)) for k in kept}

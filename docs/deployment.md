@@ -112,6 +112,23 @@ Each service keeps the steps that convert an older database in one file: `kalaMa
 - Its tables, columns, indexes and functions. A column is added only when the catalog lacks it (a plain `ADD COLUMN IF NOT EXISTS` takes an `ACCESS EXCLUSIVE` lock even when the column exists, and every reader of the table queues behind it while it waits). In the loader, pruner and fuposta the schema step waits at most 5 s for a lock, rolls back and tries again, so a restart during a long read does not hold up the map.
 - The extensions: a rebuilt Postgres image brings new extension files, but the database keeps the version it was created with until `ALTER EXTENSION ... UPDATE`. fuposta updates `h3` and `tdigest`, the loader PostGIS (`postgis_extensions_upgrade()`), each a no-op when current. If the image is too old for the code, fuposta stops with `h3 x in the database, 4.2.3 needed: rebuild the postgis image` instead of a missing-function error.
 
+The image's `tdigest` 2.0.0-dev-packed stores the hexagon statistics in about a third of the space ([why and how](design/h3-light-heavy-mode.md#digest-storage-postgisbuildtdigest-packedpatch)). Nothing is converted at start: old rows stay readable, and each is packed when something is next counted into it, which does not shrink the file. To get the space back at once, rewrite the tables with fuposta stopped. Each statement locks its table until it is done (heatmap and forecasts wait), and needs free disk for the new copy beside the old one:
+
+```sql
+ALTER TABLE km_h3_agg
+  ALTER t_digest_state TYPE tdigest USING t_digest_state::text::tdigest,
+  ALTER a_digest_state TYPE tdigest USING a_digest_state::text::tdigest;
+-- the same for km_h3_agg_all, and for km_h3_stats in heavy mode
+```
+
+Merges are finer since the same version ([why](design/h3-light-heavy-mode.md#merging-digests)). Tiles and forecasts have that at once; what was stored merged keeps its coarse digests until it is made again. For the heatmap over all hours one statement does it, with fuposta stopped:
+
+```sql
+SELECT km_h3_build_prerolls();
+```
+
+An image from before that version cannot read packed rows. It does not misread them: every query on the digests stops with `could not access file "tdigest_packed"`, fuposta stops at start, and all other tables work. Put the newer image back; nothing is lost. To stay on the older one, dump the database with the newer image and restore it into the older: a dump carries digests as text, in the plain format.
+
 The webservice adds its own columns at start. `km_share_tokens.server_id` (the connection a share link belongs to) arrives this way; existing links get the connection filled in while exactly one connection is enabled. Otherwise they stay without one, are served only while a single connection is enabled, and Settings → Share links marks them; create such a link again to bind it to its device's server.
 
 The PostGIS init scripts in `docker-entrypoint-initdb.d/` only run on an empty data directory. Only the extension setup (`10-extensions.sql`, `IF NOT EXISTS`-guarded) and the role config (`05-role-config.sh`, work_mem) live there now, the loader, pruner and fuposta ingestor bootstrap their own schemas on every container start, so schema changes need no init-script step.

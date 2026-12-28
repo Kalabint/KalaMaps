@@ -118,8 +118,8 @@ available, go ahead"). Rationale and protocol: the
 - **Despike**: built, then **relocated to the loader**
   (was a pruner pre-pass). It runs once at ingest and flags
   `is_spike` on `km_positions`, so pruner, h3, and trip analytics all read clean data;
-  the pruner no longer despikes (it reads `is_spike = false`). Algorithm
-  unchanged (P0 accuracy ceiling, P1 speed disagreement, P2 dwell-excursion
+  the pruner no longer despikes (it reads `is_spike = false`). Three
+  passes (P0 accuracy ceiling, P1 jump aside and back, P2 dwell-excursion
   bracket, **no speed ceiling**; planes are legit). `km_spikes` stays unbuilt
   (flag-in-place, not a separate audit table). See the loader contract.
 - **Two-state machine**: MOVING → seeded-dither decimation; STOPPED →

@@ -165,10 +165,17 @@ default). Nothing is computed at the door (`geom` is built by the pruner at the
 
 ### Despike (in the loader, in place)
 
-Three-pass (P0 accuracy / P1 kinematic / P2 dwell-excursion; no speed
+Three-pass (P0 accuracy / P1 jump / P2 dwell-excursion; no speed
 ceiling). Flags `is_spike = true`, keeps the row (audit/evidence); consumers read
 `WHERE is_spike = false`. The frontier never advances past an open excursion
 (needs the next fix), bounded by a 24 h defer.
+
+A Traccar device's rows are judged block by block instead (`_despike_block`): an
+excursion open at a block's end is held for one more tick, then committed as kept.
+Replayed over 3 days of 6 devices at 60 s a tick that drops 274 of the 1,995 fixes a
+single pass drops; the rest are mostly still drifts of 2 to 15 minutes. Holding it
+until it is judged would drop 1,894, but drives, tracks, hexagons and arrival
+messages would wait up to 15 minutes after each departure.
 
 ### Control flow
 

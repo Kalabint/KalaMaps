@@ -130,7 +130,14 @@ def test_run_rebuild_wipes_tables_and_cursors_in_one_tx_then_finishes():
     finish_i = next(i for i, s in enumerate(sqls) if "UPDATE km_jobs" in s)
 
     # every derived table in the single TRUNCATE
-    for table in ("km_h3_stats", "km_h3_agg", "km_h3_agg_all", "km_h3_agg_by_dir", "km_h3_todo"):
+    for table in (
+        "km_h3_stats",
+        "km_h3_agg",
+        "km_h3_agg_all",
+        "km_h3_agg_by_dir",
+        "km_h3_agg_by_hour",
+        "km_h3_todo",
+    ):
         assert table in sqls[truncate_i]
     # atomicity: truncate AND cursor delete BOTH before the first COMMIT
     assert truncate_i < first_commit_i and cursor_del_i < first_commit_i
