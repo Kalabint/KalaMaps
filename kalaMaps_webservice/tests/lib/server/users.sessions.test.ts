@@ -11,6 +11,11 @@ vi.mock('../../../src/lib/server/storage/kalamapsDb', () => ({
 	)
 }));
 
+const endShares = vi.fn();
+vi.mock('../../../src/lib/server/security/shareToken', () => ({
+	endSharesWithoutRight: (id: number) => endShares(id)
+}));
+
 import { kmQuery } from '../../../src/lib/server/storage/kalamapsDb';
 import * as users from '../../../src/lib/server/users';
 
@@ -89,9 +94,12 @@ describe('updateUser and sessions', () => {
 			await users.updateUser(4, { ...base, disabled: true });
 			expect(kmTransaction).toHaveBeenCalledTimes(1);
 			expect(kmQueryMock).not.toHaveBeenCalled();
-			expect(inTx).toHaveLength(2);
+			expect(inTx).toHaveLength(4);
 			expect(inTx[0]).toMatch(/^WITH prev AS .* UPDATE km_users/);
 			expect(inTx[1]).toContain('DELETE FROM km_sessions');
+			expect(inTx[2]).toContain('DELETE FROM km_api_keys');
+			expect(inTx[3]).toContain('UPDATE km_share_tokens SET revoked_at = now()');
+			expect(endShares).toHaveBeenCalledWith(4);
 		} finally {
 			g.__kmq = original;
 		}

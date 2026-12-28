@@ -11,29 +11,39 @@
      only streams from "now" on — the DB heals load-time and outage gaps). -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { escStopsFollow } from '$lib/utils/follow/escStopsFollow';
 	import maplibregl from 'maplibre-gl';
 	import { page } from '$app/state';
 	import MapShell from '$lib/components/map/MapShell.svelte';
+	import { mountPlaceLabels } from '$lib/utils/placeLabels';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
-	import { turboColor } from '$lib/utils/colormap';
+	import { speedColorKmh } from '$lib/utils/colormap';
+	import LegendBar from '$lib/components/map/LegendBar.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { ViewportPriority } from '$lib/types/mapbox';
 	import { CoarseHold } from '$lib/utils/follow/coarseHold';
 	import { trackPoint, trackSample } from '$lib/utils/follow/trackMotion';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
+	import { onceBoth } from '$lib/utils/follow/onceBoth';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
-	import {
-		buildTrackSegments,
-		nearestEndpointIndex,
-		nearestTsIndex
-	} from '$lib/utils/follow/pathClick';
+	import { buildTrackSegments, clickedFixTs, nearestTsIndex } from '$lib/utils/follow/pathClick';
+	import { chevronConfig } from '$lib/utils/chevronLayer';
+	import { segmentProps } from '$lib/utils/trackLine';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
+	import { driveGoesOn } from '$lib/shared/trips';
+	import { shareTime } from '$lib/share/labels';
 	import type { PageData } from './$types';
 
 	// Only rendered once the share is open (see +page.svelte).
 	let { data }: { data: Extract<PageData, { locked: false }> } = $props();
+
+	// The tab and a chat's preview of the link; `name` is there only if the link shows it.
+	const preview = $derived({
+		title: data.name ? `${data.name} on KalaMaps` : 'Shared on KalaMaps',
+		text: data.name && data.live ? 'Live position on the map.' : 'A shared position on the map.'
+	});
 
 	// One fix on the track. Speed is km/h (the /track endpoint already converts;
 	// live WS frames are Traccar-native knots and get converted on ingest below).
@@ -41,6 +51,9 @@
 
 	const POLL_MS = 15_000;
 	const WS_RETRY_MS = 5_000;
+	const AHEAD_MS = 30_000;
+	// A browser clock running ahead must not reload the page over and over.
+	const END_RECHECK_MS = 15_000;
 	const LIVE_AGE_MS = 60_000; // a fix younger than this reads as "live"
 	// Whether the camera takes itself to the device on load is a SEPARATE question from
 	// whether the badge says "live", and needs a looser threshold: a device reporting
@@ -71,25 +84,27 @@
 	let map: maplibregl.Map | null = null;
 	let viewportManager: ViewportManager | null = null;
 	let coarseHold: CoarseHold | null = null;
-	let positions = $state<Pos[]>([]);
+	let positions = $state.raw<Pos[]>([]);
 	// The overview skeleton — stable across viewport/playhead patch merges (only an
 	// overview load, live append, or tail sync replaces it). Trip-level summaries
 	// derive from this, not `positions`, so a viewport refine landing every ~1.5 s
 	// during playback does not re-run O(N) haversine/scans over the whole track.
-	let basePositions = $state<Pos[]>([]);
+	let basePositions = $state.raw<Pos[]>([]);
 	// Trip distance (km) from the server's odometer delta over the whole share window —
 	// zoom-independent, unlike a haversine sum over the LOD-thinned points. null until the
 	// first /track response, or when the window carries no odometer (→ point-sum fallback).
 	let serverDistanceKm = $state<number | null>(null);
 	// Top speed (km/h) over the whole share window at full detail, from the same response.
 	let serverMaxKmh = $state<number | null>(null);
-	// Red "Daten nicht verfügbar" ONLY when there is nothing to show — a transient
+	// Red "No data available" ONLY when there is nothing to show — a transient
 	// refresh failure while a track is on screen must not drop or flag it.
 	let failed = $state(false);
 	// True from page open until the FIRST /track fetch settles (ok or fail); drives
-	// the centred "lädt…" state so the user sees activity before any data arrives.
+	// the centred "Loading…" state so the user sees activity before any data arrives.
 	let loading = $state(true);
 	let now = $state(Date.now()); // ticking clock so the "age" label stays fresh
+	// The way to the sharer's destination, when the link shows it (track?ahead=1).
+	let ahead = $state.raw<{ arrivesAt: number | null; line: [number, number][] } | null>(null);
 
 	// Height/elevation + speed graph — off by default, shown on toggle.
 	let showGraph = $state(false);
@@ -133,7 +148,7 @@
 	// fix can be newer than the archive). A reduce, not `Math.max(...spread)`: the
 	// spread stack-overflows on a large array.
 	const maxSpeed = $derived(
-		basePositions.reduce((m, p) => Math.max(m, p.speed), serverMaxKmh ?? 0)
+		data.speed ? basePositions.reduce((m, p) => Math.max(m, p.speed), serverMaxKmh ?? 0) : 0
 	);
 
 	// ── Timeline ↔ position ─────────────────────────────────────────────────────
@@ -164,11 +179,13 @@
 	});
 
 	// Gauge follows the scrubbed fix while scrubbing, else the latest fix.
-	const gaugeSpeed = $derived(selectedPos ? Math.round(selectedPos.speed) : null);
+	const gaugeSpeed = $derived(data.speed && selectedPos ? Math.round(selectedPos.speed) : null);
 
 	const ageMs = $derived(latest ? Math.max(0, now - latest.ts) : null);
 	const isLive = $derived(ageMs !== null && ageMs < LIVE_AGE_MS);
 	const recentlyActive = $derived(ageMs !== null && ageMs < FOLLOW_ON_LOAD_AGE_MS);
+	// A boolean of its own: the layers are rebuilt when it turns, not with every tick of `now`.
+	const underWay = $derived(data.live && driveGoesOn(positions, now));
 	const ageLabel = $derived(ageMs === null ? '' : isLive ? 'live' : formatAge(ageMs));
 
 	// Trip summary over the stable base — a mid-track viewport patch must not re-run
@@ -201,9 +218,18 @@
 	});
 
 	const windowLabel = $derived(
-		`${fmtStamp(new Date(data.viewFrom).getTime())} – ${
-			data.viewTo ? fmtStamp(new Date(data.viewTo).getTime()) : 'live'
-		}`
+		data.live
+			? data.endsAt === null
+				? 'live'
+				: `live, ends ${shareTime(data.endsAt, now)}`
+			: `${fmtStamp(new Date(data.viewFrom).getTime())} – ${fmtStamp(new Date(data.viewTo!).getTime())}`
+	);
+	const aheadLabel = $derived(
+		!ahead
+			? ''
+			: ahead.arrivesAt === null
+				? 'arrived'
+				: `arrives about ${shareTime(Math.max(ahead.arrivesAt, now), now)}`
 	);
 
 	// ── Deck.GL layers (same speed→turbo colouring as trip-replay) ─────────────
@@ -215,15 +241,8 @@
 	/** Click a route segment → move the playhead to its nearest endpoint (the
 	 *  map-side twin of tapping the graph). Shared resolver with /trip-replay. */
 	function onPathClick(e: CustomEvent): void {
-		const { feature, coordinate, layer } = e.detail as {
-			feature?: { idx?: number };
-			coordinate?: number[];
-			layer?: { id?: string };
-		};
-		if (layer?.id !== 'track' || feature?.idx === undefined || !coordinate) return;
-		const targetIdx = nearestEndpointIndex(positions, feature.idx, coordinate);
-		if (targetIdx === null) return;
-		const targetTs = positions[targetIdx].ts;
+		const targetTs = clickedFixTs(positions, e.detail, ['track']);
+		if (targetTs === null) return;
 		scrubTs = targetTs;
 		ensureDetail(targetTs);
 		// Mid-playback: continue from the clicked spot, like a timeline drop.
@@ -231,29 +250,70 @@
 	}
 
 	const deckLayerConfigs = $derived(
-		positions.length < 2
+		positions.length === 0
 			? []
 			: [
 					{
 						id: 'track',
 						type: 'PathLayer',
+						darkEdge: true,
 						visible: true,
 						pickable: true, // click-to-scrub (onPathClick); overlay widens the pick radius
 						props: {
 							data: pathSegments,
-							getPath: (d: { path: number[][] }) => d.path,
-							getColor: (d: { speed: number }) => {
-								const [r, g, b] = turboColor(d.speed / Math.max(1, maxSpeed));
-								return [r, g, b, 220];
-							},
-							getWidth: 4,
-							widthMinPixels: 3,
-							widthMaxPixels: 28,
-							capRounded: true,
-							jointRounded: true
+							// Without speed the line is one colour: the other would tell it.
+							...segmentProps(
+								(d) => (data.speed ? speedColorKmh(d.speed, 220) : [10, 132, 255, 220]),
+								4,
+								3,
+								28
+							)
 						},
-						updateTriggers: { getColor: [maxSpeed, positions.length] }
+						updateTriggers: { getColor: [positions.length] }
 					},
+					...(ahead && ahead.line.length > 1
+						? [
+								{
+									id: 'ahead',
+									type: 'PathLayer',
+									visible: true,
+									pickable: false,
+									props: {
+										data: [ahead.line],
+										getPath: (d: [number, number][]) => d,
+										getColor: [10, 132, 255, 110],
+										getWidth: 6,
+										widthMinPixels: 5,
+										widthMaxPixels: 12,
+										capRounded: true,
+										jointRounded: true
+									}
+								},
+								{
+									id: 'destination',
+									type: 'ScatterplotLayer',
+									visible: true,
+									pickable: false,
+									props: {
+										data: [ahead.line[ahead.line.length - 1]],
+										getPosition: (d: [number, number]) => d,
+										getRadius: 7,
+										getFillColor: [10, 132, 255, 255],
+										getLineColor: [255, 255, 255, 255],
+										stroked: true,
+										lineWidthMinPixels: 3,
+										radiusMinPixels: 7,
+										radiusMaxPixels: 10
+									}
+								}
+							]
+						: []),
+					chevronConfig('track-chevrons', {
+						data: pathSegments,
+						positions,
+						base: basePositions,
+						ends: underWay ? 'start' : true
+					}),
 					...(selectedPos
 						? [
 								{
@@ -795,7 +855,7 @@
 
 	// ── Data load (LOD overview + inner windows, shared with /trip-replay) ──────
 	// Constructed in onMount (a closure) so the static `data.layerConfig` read is
-	// not a reactive top-level capture; used only post-mount (onMapReady / WS).
+	// not a reactive top-level capture; used only post-mount (onMount / map / WS).
 	let loader!: LodTrackLoader;
 
 	let trackLoaded = false; // the overview landed at least once
@@ -803,34 +863,36 @@
 	// retry fired into a still-running load cancelled it — on a link slower than
 	// the poll period the first overview never completed at all.
 	let overviewInFlight = false;
-	let fittedOnce = false;
+	// The overview is asked for on mount, beside the map; what needs both waits.
+	const framing = onceBoth(frameTrack);
+
+	function frameTrack(): void {
+		// A LIVE device gets the same treatment as Play — whole trip first, then the
+		// camera drops onto it — because opening the link IS already the live state:
+		// the LIVE button is disabled while live and following, so nothing else would
+		// ever hand the camera over. A stale device keeps the overview instead:
+		// chasing a fix that has not moved for hours throws the trip away.
+		//
+		// Judged when the beat ENDS, off the same reactive age the header renders.
+		// Judging it here instead read the newest point of the OVERVIEW LOD, which
+		// lags the live edge — the page said "live" while the camera had already
+		// decided the device was stale and stayed on the overview.
+		armFollowIntro(() => recentlyActive && !playing && scrubTs === null, engageLive);
+		// Fine detail around the playhead end (the live edge, or the window end).
+		if (latest) loader.requestInner(latest.ts, mapZoom());
+	}
 
 	async function loadOverview(): Promise<void> {
 		overviewInFlight = true;
 		try {
 			const pos = await loader.loadOverview(
 				new Date(data.viewFrom),
-				data.viewTo ? new Date(data.viewTo) : null
+				data.live ? null : new Date(data.viewTo!)
 			);
 			if (pos === null) return; // superseded by a newer load
 			trackLoaded = true;
 			failed = false;
-			if (!fittedOnce && pos.length > 0) {
-				fittedOnce = true;
-				// A LIVE device gets the same treatment as Play — whole trip first, then the
-				// camera drops onto it — because opening the link IS already the live state:
-				// the LIVE button is disabled while live and following, so nothing else would
-				// ever hand the camera over. A stale device keeps the overview instead:
-				// chasing a fix that has not moved for hours throws the trip away.
-				//
-				// Judged when the beat ENDS, off the same reactive age the header renders.
-				// Judging it here instead read the newest point of the OVERVIEW LOD, which
-				// lags the live edge — the page said "live" while the camera had already
-				// decided the device was stale and stayed on the overview.
-				armFollowIntro(() => recentlyActive && !playing && scrubTs === null, engageLive);
-			}
-			// Fine detail around the playhead end (the live edge, or the window end).
-			if (pos.length > 0) loader.requestInner(pos[pos.length - 1].ts, mapZoom());
+			if (pos.length > 0) framing.data();
 		} catch {
 			// Keep whatever is on screen; go red only when there is nothing at all.
 			// The always-on poll keeps retrying this load until it lands.
@@ -853,20 +915,26 @@
 	const refineScheduler = createBurstDebounce(refineVisible);
 
 	function refineVisible(): void {
-		if (!map || !loader.hasOverview) return;
-		const b = map.getBounds();
-		// Chord gate threshold: 2× the viewport diagonal. Only reassigned when it
-		// changes by >15% (a zoom, not a pan) — otherwise every settle re-tessellates
-		// the whole PathLayer. ($state dedupes bit-equal E/W pans; the guard also
-		// covers the small N/S-pan drift from mercator latitude scaling.)
-		const diag = 2 * Math.hypot(b.getEast() - b.getWest(), b.getNorth() - b.getSouth());
-		if (!Number.isFinite(maxSegLenDeg) || Math.abs(diag - maxSegLenDeg) > maxSegLenDeg * 0.15) {
-			maxSegLenDeg = diag;
+		if (map) maxSegLenDeg = loader.refineView(map.getBounds(), mapZoom(), maxSegLenDeg);
+	}
+
+	// ── The link's end ──────────────────────────────────────────────────────────
+	// Over, ended or locked again: the server's own page says which, and nothing of
+	// the track stays behind.
+	const leave = () => location.reload();
+	const gone = (status: number) => status === 403 || status === 404 || status === 410;
+
+	async function readAhead(): Promise<void> {
+		const from = new Date(Date.now() - 60_000).toISOString();
+		try {
+			const res = await fetch(`${trackUrl()}?ahead=1&zoom=20&from=${encodeURIComponent(from)}`, {
+				cache: 'no-store'
+			});
+			if (gone(res.status)) return leave();
+			if (res.ok) ahead = (await res.json()).ahead ?? null;
+		} catch {
+			// Offline: the last answer stands until the next one.
 		}
-		loader.requestVisible(
-			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
-			mapZoom()
-		);
 	}
 
 	// ── Live WebSocket (?token=…) with poll fallback ────────────────────────────
@@ -968,7 +1036,8 @@
 			ws = null;
 			// 1008: the relay ended the socket because the link was revoked or has
 			// expired. A reconnect would be refused.
-			if (e.code !== 1008) scheduleReconnect();
+			if (e.code === 1008) leave();
+			else scheduleReconnect();
 		};
 	}
 
@@ -995,12 +1064,15 @@
 		mapEl = container;
 		container.classList.add('tripshare-map');
 		applyCtrlOffset();
+		// The link owner's names, when the link shows them.
+		const labels = data.places.length ? mountPlaceLabels(m) : null;
+		labels?.set(data.places);
 		m.on('load', () => {
 			m.resize();
-			void loadOverview().then(() => connectWs());
-			startPoll();
+			framing.map();
 		});
 		return () => {
+			labels?.destroy();
 			refineScheduler.cancel();
 			viewportManager?.destroy();
 			viewportManager = null;
@@ -1050,6 +1122,8 @@
 		return () => ro.disconnect();
 	});
 
+	onMount(() => escStopsFollow(() => followMode, toggleFollow));
+
 	onMount(() => {
 		// Keep a press on the transport row from bubbling to MapLibre's drag handler (the
 		// row is inside the map container). Bound here, not inline, so the div needs no
@@ -1064,6 +1138,7 @@
 					`${trackUrl()}?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&zoom=${zoom}${bbox ? `&bbox=${bbox.west},${bbox.south},${bbox.east},${bbox.north}` : ''}`,
 					{ cache: 'no-store', signal }
 				);
+				if (gone(res.status)) leave();
 				if (!res.ok) throw new Error(String(res.status));
 				const body = await res.json();
 				// Full-window distance and top speed, sent with overview responses. Null on the
@@ -1081,9 +1156,25 @@
 			}
 		});
 		const tick = setInterval(() => (now = Date.now()), 10_000);
+		const end =
+			data.endsAt === null
+				? undefined
+				: setTimeout(
+						leave,
+						Math.min(Math.max(data.endsAt - Date.now() + 1500, END_RECHECK_MS), 2 ** 31 - 1)
+					);
+		let aheadTimer: ReturnType<typeof setInterval> | undefined;
+		void loadOverview().then(() => connectWs());
+		startPoll();
+		if (data.live) {
+			void readAhead();
+			aheadTimer = setInterval(() => void readAhead(), AHEAD_MS);
+		}
 		return () => {
 			destroyed = true;
 			clearInterval(tick);
+			clearTimeout(end);
+			clearInterval(aheadTimer);
 			btnsEl?.removeEventListener('pointerdown', stopBtnDrag);
 			pausePlay();
 			loader.destroy();
@@ -1167,17 +1258,17 @@
 		const s = Math.floor(ms / 1000);
 		if (s < 60) return 'live';
 		const m = Math.floor(s / 60);
-		if (m < 60) return `vor ${m} min`;
+		if (m < 60) return `${m} min ago`;
 		const h = Math.floor(m / 60);
-		if (h < 24) return `vor ${h} Std`;
-		return `vor ${Math.floor(h / 24)} Tg`;
+		if (h < 24) return `${h} h ago`;
+		return `${Math.floor(h / 24)} d ago`;
 	}
 
 	function formatDuration(ms: number): string {
 		const s = Math.floor(ms / 1000);
 		const h = Math.floor(s / 3600);
 		const m = Math.floor((s % 3600) / 60);
-		if (h > 0) return `${h} Std ${m} min`;
+		if (h > 0) return `${h} h ${m} min`;
 		if (m > 0) return `${m} min`;
 		return `${s} s`;
 	}
@@ -1195,23 +1286,21 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps — Tripshare</title>
+	<title>{preview.title}</title>
 	<!-- Chat/link preview. Without these a share link posts as a bare URL with a
-	     random 43-char token and no card, which reads as spam — the card exists to
-	     make the link tappable, nothing more.
+	     random 43-char token and no card, which reads as spam.
 
-	     Deliberately says nothing about who, where or how far: a share link gets
-	     forwarded, and the card travels with it into rooms the sender never chose.
-	     The <title> carries the same string: no device id appears anywhere on the
-	     page, its SSR payload or the /track JSON.
+	     Says who only where the link shows the device's name, and nothing of where
+	     or how far. No device id appears anywhere on the page, its SSR payload or
+	     the /track JSON.
 
 	     No og:url: that would re-emit the token into the page body, which this route
 	     deliberately never does (see +page.server.ts). Cards render without it. -->
 	<meta property="og:type" content="website" />
 	<meta property="og:site_name" content="KalaMaps" />
-	<meta property="og:title" content="KalaMaps — Tripshare" />
-	<meta property="og:description" content="Geteilte Position und Streckenverlauf auf der Karte." />
-	<meta name="description" content="Geteilte Position und Streckenverlauf auf der Karte." />
+	<meta property="og:title" content={preview.title} />
+	<meta property="og:description" content={preview.text} />
+	<meta name="description" content={preview.text} />
 	<meta name="twitter:card" content="summary" />
 </svelte:head>
 
@@ -1222,7 +1311,7 @@
 		{/if}
 		<!-- Wrapper exists purely to scope the gauge's bottom offset to this page
 		     (see .gaugeslot in the style block) without touching the shared component. -->
-		<div class="gaugeslot"><VehicleGauges speed={gaugeSpeed} /></div>
+		{#if data.speed}<div class="gaugeslot"><VehicleGauges speed={gaugeSpeed} /></div>{/if}
 
 		<!-- Centred load / empty / error state. Visible from page open (positions
 		     empty + initial /track in flight), independent of the graph toggle. -->
@@ -1230,11 +1319,11 @@
 			<div class="loadstate" role="status" aria-live="polite">
 				{#if loading}
 					<span class="spinner" aria-hidden="true"></span>
-					<span>lädt…</span>
+					<span>Loading…</span>
 				{:else if failed}
-					<span class="lserr">Daten nicht verfügbar</span>
+					<span class="lserr">No data available</span>
 				{:else}
-					<span>keine Positionen im Zeitraum</span>
+					<span>{!data.live ? 'No positions to show' : 'Waiting for the first position'}</span>
 				{/if}
 			</div>
 		{/if}
@@ -1246,7 +1335,7 @@
 				class="graphtoggle"
 				class:active={showGraph}
 				aria-pressed={showGraph}
-				title="Höhen- & Tempo-Diagramm"
+				title="Height chart"
 				onclick={() => (showGraph = !showGraph)}
 			>
 				<svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1280,18 +1369,16 @@
 					<!-- Close sits at the LEFT, where the open toggle is — so the panel is
 					     dismissed from the same side it was opened (top-right holds the map
 					     zoom controls). -->
-					<button class="gclose" aria-label="Diagramm schließen" onclick={() => (showGraph = false)}
+					<button class="gclose" aria-label="Close the chart" onclick={() => (showGraph = false)}
 						>×</button
 					>
-					<span class="gtitle">Höhe &amp; Tempo</span>
+					<span class="gtitle">{data.speed ? 'Height and speed' : 'Height'}</span>
 					<span class="glegend">
-						<span class="gk gk-alt">Höhe</span>
-						<span class="gk gk-sp">Tempo</span>
+						<span class="gk gk-alt">Height</span>
+						{#if data.speed}<span class="gk gk-sp">Speed</span>{/if}
 					</span>
 					{#if isGraphZoomed}
-						<button class="greset" title="Zoom zurücksetzen" onclick={resetGraphZoom}
-							>⤢ Reset</button
-						>
+						<button class="greset" title="Reset zoom" onclick={resetGraphZoom}>⤢ Reset</button>
 					{/if}
 				</div>
 				{#if graphData}
@@ -1299,8 +1386,8 @@
 						class="gplot"
 						bind:this={gpEl}
 						role="application"
-						aria-label="Höhen- und Tempo-Diagramm – tippen zum Anspringen, scrollen oder ziehen zum Zoomen"
-						title="Scrollen / Pinch: Zoom · Ziehen: Verschieben · Tippen: zur Position · Doppeltippen: Reset"
+						aria-label="Chart: tap to jump there, scroll or pinch to zoom"
+						title="Scroll or pinch: zoom · drag: move · tap: jump there · double tap: reset"
 						onpointerdown={graphPointerDown}
 						onpointermove={graphPointerMove}
 						onpointerup={graphPointerUp}
@@ -1312,18 +1399,20 @@
 							viewBox={`0 0 ${graphData.W} ${graphData.H}`}
 							preserveAspectRatio="none"
 							role="img"
-							aria-label="Höhe und Tempo über die Strecke"
+							aria-label="Height along the way"
 						>
 							<polyline
 								class="gline-alt"
 								points={graphData.altLine}
 								vector-effect="non-scaling-stroke"
 							/>
-							<polyline
-								class="gline-sp"
-								points={graphData.spLine}
-								vector-effect="non-scaling-stroke"
-							/>
+							{#if data.speed}
+								<polyline
+									class="gline-sp"
+									points={graphData.spLine}
+									vector-effect="non-scaling-stroke"
+								/>
+							{/if}
 							{#if graphCursorX !== null}
 								<line
 									class="gcursor"
@@ -1343,9 +1432,9 @@
 								: `${Math.round(graphData.dxLo)}`}</span
 						>
 						<span class="gmid"
-							>Höhe {Math.round(graphData.minAlt)}–{Math.round(graphData.maxAlt)} m · max {Math.round(
-								graphData.maxSp
-							)} km/h{isGraphZoomed ? ' · gezoomt' : ''}</span
+							>Height {Math.round(graphData.minAlt)}–{Math.round(graphData.maxAlt)} m{data.speed
+								? ` · max ${Math.round(graphData.maxSp)} km/h`
+								: ''}{isGraphZoomed ? ' · zoomed' : ''}</span
 						>
 						<span
 							>{graphData.useDist
@@ -1355,7 +1444,7 @@
 					</div>
 				{:else}
 					<div class="gempty">
-						{loading ? 'lädt…' : failed ? 'Daten nicht verfügbar' : 'keine Positionen'}
+						{loading ? 'Loading…' : failed ? 'No data available' : 'No positions'}
 					</div>
 				{/if}
 			</div>
@@ -1371,7 +1460,7 @@
 					bind:this={timelineEl}
 					role="slider"
 					tabindex="0"
-					aria-label="Zeitleiste – Position scrubben"
+					aria-label="Timeline: drag to move through it"
 					aria-valuemin={domainStart}
 					aria-valuemax={domainEnd}
 					aria-valuenow={selectedPos ? selectedPos.ts : domainEnd}
@@ -1393,7 +1482,7 @@
 					<span>{fmtStamp(domainStart)}</span>
 					<span class="tl-now"
 						>{isScrubbing && selectedPos
-							? `${fmtStamp(selectedPos.ts)} · ${Math.round(selectedPos.speed)} km/h`
+							? `${fmtStamp(selectedPos.ts)}${data.speed ? ` · ${Math.round(selectedPos.speed)} km/h` : ''}`
 							: ''}</span
 					>
 					<!-- Grouped so the whole control row can wrap below the stamps on a phone
@@ -1404,11 +1493,11 @@
 					<div class="tl-btns" bind:this={btnsEl}>
 						<button
 							class="tl-livebtn"
-							aria-label={playing ? 'Pause' : 'Abspielen'}
+							aria-label={playing ? 'Pause' : 'Play'}
 							disabled={positions.length < 2}
 							onclick={togglePlay}>{playing ? '⏸ Pause' : '▶ Play'}</button
 						>
-						<button class="tl-livebtn" aria-label="Wiedergabe-Tempo" onclick={cycleSpeed}
+						<button class="tl-livebtn" aria-label="Playback speed" onclick={cycleSpeed}
 							>{speedMult}×</button
 						>
 						<!-- Camera follow — independent of LIVE. Icon-only, so the row still fits
@@ -1417,8 +1506,8 @@
 							class="tl-livebtn followbtn"
 							class:live={followMode}
 							aria-pressed={followMode}
-							aria-label="Kamera folgt dem Gerät"
-							title={followMode ? 'Kamera folgt – ausschalten' : 'Kamera dem Gerät folgen lassen'}
+							aria-label="Camera follows"
+							title={followMode ? 'Stop following (Esc)' : 'Let the camera follow'}
 							onclick={toggleFollow}
 						>
 							<svg viewBox="0 0 24 24" aria-hidden="true"
@@ -1429,7 +1518,14 @@
 							class="tl-livebtn"
 							class:live={!isScrubbing}
 							disabled={!isScrubbing && followMode}
-							onclick={engageLive}>{isScrubbing ? 'zurück zu LIVE' : '● LIVE'}</button
+							onclick={engageLive}
+							>{isScrubbing
+								? data.live
+									? 'back to LIVE'
+									: 'to the end'
+								: data.live
+									? '● LIVE'
+									: '● End'}</button
 						>
 					</div>
 				</div>
@@ -1442,7 +1538,7 @@
 		bind:this={topbarEl}
 		role="button"
 		tabindex="0"
-		title="Zur letzten Position springen"
+		title="Jump to the last position"
 		onclick={flyToLatest}
 		onkeydown={(e) => {
 			if (e.key === 'Enter' || e.key === ' ') {
@@ -1452,7 +1548,7 @@
 		}}
 	>
 		<div class="lead">
-			<div class="lead-label">Letzter Fix</div>
+			<div class="lead-label">{data.name ?? 'Last seen'}</div>
 			<div class="lead-value">
 				<span class="dot" class:live={isLive}></span>
 				<span class="stamp">{latest ? fmtStamp(latest.ts) : '–'}</span>
@@ -1466,29 +1562,40 @@
 					<span class="val">{stats.distanceKm.toFixed(1)}</span><span class="lbl">km</span>
 				</div>
 				<div class="chip">
-					<span class="val">{formatDuration(stats.durationMs)}</span><span class="lbl">Dauer</span>
+					<span class="val">{formatDuration(stats.durationMs)}</span><span class="lbl">Time</span>
 				</div>
-				<div class="chip">
-					<span class="val">{Math.round(stats.avgSpeed)}</span><span class="lbl">Ø km/h</span>
-				</div>
-				<div class="chip">
-					<span class="val">{Math.round(maxSpeed)}</span><span class="lbl">Max km/h</span>
-				</div>
+				{#if data.speed}
+					<div class="chip">
+						<span class="val">{Math.round(stats.avgSpeed)}</span><span class="lbl">Ø km/h</span>
+					</div>
+					<div class="chip">
+						<span class="val">{Math.round(maxSpeed)}</span><span class="lbl">Max km/h</span>
+					</div>
+				{/if}
 			</div>
 		{/if}
 
+		{#if data.speed && stats}
+			<div class="scale"><LegendBar /></div>
+		{/if}
+
 		<div class="meta">
-			<span class="window">{windowLabel}</span>
+			<span class="window" class:state={data.live}>{windowLabel}</span>
+			{#if aheadLabel}<span class="window state">{aheadLabel}</span>{/if}
 			{#if failed}
-				<span class="warn">Daten nicht verfügbar</span>
+				<span class="warn">No data available</span>
 			{:else if stats === null}
-				<span class="muted">keine Positionen</span>
+				<span class="muted">No positions</span>
 			{/if}
 		</div>
 	</div>
 </MapShell>
 
 <style>
+	.scale {
+		min-width: 110px;
+	}
+
 	.topbar {
 		position: absolute;
 		top: 0;
@@ -1611,6 +1718,11 @@
 		color: var(--km-glass-text-50);
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
+	}
+	.meta .state {
+		font-size: 13px;
+		font-weight: 600;
+		color: var(--km-glass-text-95);
 	}
 	.meta .warn {
 		font-size: 11px;
@@ -2110,7 +2222,7 @@
 			padding: 0 8px;
 			font-size: 13px;
 			line-height: 1.2;
-			white-space: nowrap; /* "zurück zu LIVE" was breaking across two lines */
+			white-space: nowrap; /* "back to LIVE" was breaking across two lines */
 			border-radius: 10px;
 			background: var(--km-tint-15);
 		}

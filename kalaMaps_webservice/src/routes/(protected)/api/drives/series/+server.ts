@@ -6,10 +6,10 @@ import { queryDriveSeries } from '$lib/server/storage/drives';
 const MAX_SPAN_H = 24;
 
 /**
- * GET /api/drives/series?device=&from=&to=
+ * GET /api/drives/series?device=&from=&to=[&more=1]
  *
- * Columns for one drive's chart: t (epoch ms), kmh, and each engine channel
- * the rows carry (queryDriveSeries).
+ * Columns for one drive's chart: t (epoch ms), kmh, and each row the positions
+ * have a value for; `more=1` adds the other numbers they carry (queryDriveSeries).
  */
 export async function GET(event: RequestEvent) {
 	const { serverId, deviceId } = await requireDeviceParam(event);
@@ -21,5 +21,6 @@ export async function GET(event: RequestEvent) {
 	if (to.getTime() - from.getTime() > MAX_SPAN_H * 3_600_000) {
 		throw error(400, `span longer than ${MAX_SPAN_H} h`);
 	}
-	return json(await queryDriveSeries(serverId, deviceId, from, to));
+	const more = event.url.searchParams.get('more') === '1';
+	return json(await queryDriveSeries(serverId, deviceId, from, to, more));
 }

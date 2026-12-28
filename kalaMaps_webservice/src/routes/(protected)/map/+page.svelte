@@ -8,7 +8,7 @@
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
-	import { linkedTrip, urlSlice } from '$lib/utils/urlState';
+	import { linkedTrip, parsePeriod, urlSlice } from '$lib/utils/urlState';
 	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { browser } from '$app/environment';
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
@@ -26,6 +26,10 @@
 	import MapRouteStrip from '$lib/components/map/MapRouteStrip.svelte';
 	import { fupostaVisible, passesMode, showDisabledDevices } from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
+	import { nameSpot, places } from '$lib/stores/places';
+	import { mountPlaceLabels, type PlaceLabels } from '$lib/utils/placeLabels';
+	import { onLongPress } from '$lib/utils/longPress';
+	import { activeMapMode } from '$lib/stores/ui';
 	import { setLayerLoading } from '$lib/stores/mapLoading';
 	import {
 		clearPointRoute,
@@ -55,12 +59,12 @@
 		legendMax,
 		legendMeasure,
 		mountTraffic,
-		TURBO_GRADIENT,
 		type Traffic,
 		type TrafficState
 	} from '$lib/utils/trafficLayer';
-	import { accelThresh, colorMode } from '$lib/stores/h3HeatmapStore';
+	import { accelThresh, colorMode, trafficShow } from '$lib/stores/h3HeatmapStore';
 	import { heatScale } from '$lib/utils/heatColor';
+	import { TURBO_GRADIENT } from '$lib/utils/colormap';
 	import {
 		mountTravelTime,
 		type TravelTime,
@@ -246,6 +250,12 @@
 			}, 300);
 		};
 
+		// A long press or right click on the ground names that spot; a mode that
+		// takes the map's clicks keeps them.
+		const offPress = onLongPress(m, (at) => {
+			if (!get(activeMapMode)) void nameSpot(at.lat, at.lng);
+		});
+
 		m.on('load', () => {
 			setTimeout(() => m.resize(), 100);
 			if (browser) {
@@ -261,6 +271,7 @@
 		});
 
 		return () => {
+			offPress();
 			if (resizeTimeout) clearTimeout(resizeTimeout);
 			destroyPointRoute();
 			map = null;
@@ -277,6 +288,20 @@
 	// --- Date State --- (Keep t_start, t_end here for binding)
 	let t_end: Date = new Date();
 	let t_start: Date = subYears(t_end, 1); // Default to last 1 year
+
+	// A link to one device over a period (an import's "Show on map"): its tracks can be
+	// older than the default range, and are shown alone.
+	const period = parsePeriod(urlSlice('range').read(get(page).url).period);
+	if (period) [t_start, t_end] = period;
+	onMount(() => {
+		if (!period || !link || link.window) return;
+		followDevice.set(null);
+		selectedDevices.setAll([link.device]);
+	});
+
+	// ── Place names: the user's own, on unless switched off ──────────────────
+	let placeLabels: PlaceLabels | null = null;
+	$: placeLabels?.set($places);
 
 	// ── Fog of war: an overlay (MapTool) over the map's devices and range ─────
 	const FOG_TUNING_KEY = 'km_fog_tuning';
@@ -381,6 +406,7 @@
 			icon: 'local_fire_department',
 			buildings3d: false,
 			dim: heatSettings.dim,
+			darkGround: true,
 			legend: {
 				measure: 'Tracks per pixel',
 				gradient: heatScale(heatSettings.ramp),
@@ -403,12 +429,15 @@
 			label: 'Traffic map',
 			icon: 'grid_on',
 			buildings3d: false,
+			darkGround: $trafficShow === 'flow',
 			layerConfigs: trafficLayers,
 			legend: {
-				measure: legendMeasure($colorMode),
+				measure: $trafficShow === 'flow' ? 'Usual speed (km/h)' : legendMeasure($colorMode),
 				gradient: TURBO_GRADIENT,
 				minLabel: '0',
-				maxLabel: legendMax($colorMode, $accelThresh)
+				maxLabel:
+					$trafficShow === 'flow' ? legendMax('speed', 0) : legendMax($colorMode, $accelThresh),
+				note: $trafficShow === 'flow' ? 'Streams move as cars usually drive' : undefined
 			},
 			controls: trafficControls,
 			overlay: trafficOverlay,
@@ -470,6 +499,21 @@
 			layerConfigs: passesLayers,
 			controls: passesControls,
 			onmapready: (m) => passes.attach(m, true)
+		},
+		{
+			name: 'places',
+			label: 'Place names',
+			icon: 'label',
+			on: true,
+			onmapready: (m) => {
+				const l = mountPlaceLabels(m);
+				l.set($places);
+				placeLabels = l;
+				return () => {
+					l.destroy();
+					placeLabels = null;
+				};
+			}
 		}
 	];
 </script>

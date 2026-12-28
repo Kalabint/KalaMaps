@@ -47,6 +47,6 @@ describe('Settings > Share links', () => {
 
 	it('marks protected links with a secret tag, and only those', () => {
 		render(SharesPage, { data: data as never, form: null });
-		expect(screen.getAllByText('secret')).toHaveLength(1);
+		expect(screen.getAllByText('password')).toHaveLength(1);
 	});
 });

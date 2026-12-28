@@ -17,6 +17,8 @@
 	export type MapTool = {
 		/** Its token in the `layers` URL key. */
 		name: string;
+		/** On unless the URL says otherwise. */
+		on?: boolean;
 		label: string;
 		/** A Material icon name. */
 		icon: string;
@@ -36,6 +38,8 @@
 		/** How dark it wants the map, 0..1, while it is on. The darkest request is drawn once (darkening.ts). */
 		dim?: number;
 		buildings3d?: boolean;
+		/** It draws light on the ground: the map is dark under it (darkening.ts). */
+		darkGround?: boolean;
 		/** Shown under its row in the Layers panel while it is on (a tab tool: as its tab's panel). */
 		controls?: Snippet;
 		/**
@@ -51,7 +55,10 @@
 		 * on and taken off when it is not. Null while there is nothing to read the
 		 * scale against; a changing one just returns a new spec.
 		 */
-		legend?: Pick<LegendSpec, 'measure' | 'gradient' | 'minLabel' | 'maxLabel' | 'hint'> | null;
+		legend?: Pick<
+			LegendSpec,
+			'measure' | 'gradient' | 'minLabel' | 'maxLabel' | 'note' | 'hint'
+		> | null;
 		/** Drawn over the map while it is on: cards. */
 		overlay?: Snippet;
 	};
@@ -149,13 +156,17 @@
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
 	import { pointRoutePath, type TrackPoint } from '$lib/stores/pointRoute';
+	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { browser } from '$app/environment';
+	import { page } from '$app/state';
 	import {
 		followDevice,
 		routeLayerData,
 		futurePathData,
+		futurePathForecast,
 		scatterplot_data,
 		pendingTrail_data,
+		type PathHop,
 		type ScatterEntry
 	} from '$lib/stores/shared';
 	import {
@@ -167,7 +178,8 @@
 	import PointRoutePanel from '$lib/components/map/PointRoutePanel.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { AddressSearchControl } from '$lib/utils/addressSearchControl';
-	import { darkBackdrop, mountDarkening, type Darkening } from '$lib/utils/darkening';
+	import { darkBackdrop, mountDarkening, type Darkening, groundHold } from '$lib/utils/darkening';
+	import { mapDark } from '$lib/theme';
 	import { layerScope, type LayerScope } from '$lib/utils/fade';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { updateURL } from '$lib/utils/viewStateUrl';
@@ -178,13 +190,19 @@
 	import { anchorPrediction } from '$lib/utils/flybyCorridor';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
+	import { escStopsFollow } from '$lib/utils/follow/escStopsFollow';
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
 	import { get } from 'svelte/store';
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import MapLegendStack from '$lib/components/map/MapLegendStack.svelte';
 	import MapLoadingChip from '$lib/components/map/MapLoadingChip.svelte';
 	import DeviceCard from '$lib/components/map/DeviceCard.svelte';
-	import { cardCover, cardCoverTop, coveredBottom } from '$lib/utils/cardPlacement';
+	import {
+		cardCover,
+		cardCoverTop,
+		coveredBottom,
+		dockDefaultHeight
+	} from '$lib/utils/cardPlacement';
 	import { addLegend, type LegendHandle } from '$lib/utils/mapLegend';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 
@@ -215,6 +233,7 @@
 		overlayExtras = undefined,
 		panelContent = undefined,
 		dock = undefined,
+		foldDriveCard = false,
 		filters = undefined,
 		filterSummary = undefined,
 		statsPanel = undefined,
@@ -293,6 +312,11 @@
 		/** Docked under the map, which resizes to the space above it. */
 		dock?: Snippet;
 		/**
+		 * On a phone the drive card starts folded to one line, and the band takes all
+		 * the map's third leaves while a card is there.
+		 */
+		foldDriveCard?: boolean;
+		/**
 		 * A filter bar over the map in place of the top bar and sidebar (the
 		 * statistics layout, StatsFrame).
 		 */
@@ -317,7 +341,8 @@
 	let isMobileView = $state(false);
 	let viewportH = $state(800);
 	// A full-width band. Desktop: 36% of the height, 260-420 px, and the sidebar
-	// column shortens above it. Mobile: 34%, sitting on the 56 px BottomMenu.
+	// column shortens above it. Mobile: 34% (45% framed), sitting on the BottomMenu,
+	// less where the map would get under a third of the height (dockDefaultHeight).
 	let framed = $derived(filters !== undefined);
 	let frameTop = $state(0);
 	// The floor of the phone's stats layout: the menu plus the drive dock above it.
@@ -330,9 +355,18 @@
 	const MAP_MIN_H = 120;
 	let dockUserH = $state<number | null>(null);
 	let dockDefaultH = $derived(
-		isMobileView
-			? Math.max(200, Math.round(viewportH * (framed ? 0.45 : 0.34)))
-			: Math.min(420, Math.max(260, Math.round(viewportH * 0.36)))
+		dockDefaultHeight(
+			foldDriveCard && isMobileView && menuH > 56
+				? Infinity
+				: isMobileView
+					? Math.max(200, Math.round(viewportH * (framed ? 0.45 : 0.34)))
+					: Math.min(420, Math.max(260, Math.round(viewportH * 0.36))),
+			// Between the header and the bottom menu (56 px, phone only).
+			viewportH - frameTop - (isMobileView ? 56 : 0),
+			// What the drive card takes of that, above the menu.
+			isMobileView ? menuH - 56 : 0,
+			DOCK_MIN_H
+		)
 	);
 	let dockH = $derived(
 		dockUserH === null
@@ -376,8 +410,14 @@
 	// ── What is switched on (the Layers panel, the `layers` URL key) ─────────────
 	/** The track cloud's row; on unless the URL says otherwise. */
 	const TRACKS = 'tracks';
-	const layerUrl = () => layerSet([TRACKS, ...tools.map((t) => t.name)], [TRACKS]);
-	let layersOn = $state(layerUrl().read());
+	const layerUrl = () =>
+		layerSet(
+			[TRACKS, ...tools.map((t) => t.name)],
+			[TRACKS, ...tools.filter((t) => t.on).map((t) => t.name)]
+		);
+	// The server reads the page's URL, so that it renders the layers the browser
+	// hydrates; in the browser the address bar is ahead of page.url.
+	let layersOn = $state(layerUrl().read(browser ? undefined : page.url));
 	function toggleLayer(name: string): void {
 		const next = new Set(layersOn);
 		if (!next.delete(name)) next.add(name);
@@ -412,6 +452,16 @@
 	// band) reaches up over the map; the device card sits above it. Measured, because
 	// the slot's height is its content's. Zero on desktop, where the slot is a side column.
 	let cardInset = $state(0);
+	// How far the open sidebar column floats over the map's left: the card is centred
+	// in what is left.
+	let cardLeft = $state(0);
+	$effect(() => {
+		const floating = panelOpen && !isMobileView;
+		const container = sidebarEl?.parentElement?.querySelector('.map-container');
+		cardLeft = container
+			? Math.max(0, sidebarCover(sidebarEl, floating, container.getBoundingClientRect().left))
+			: 0;
+	});
 	$effect(() => {
 		void isMobileView;
 		void mapInsetBottom;
@@ -490,6 +540,14 @@
 	// The map's one darkening: the darkest request of the enabled tools.
 	let darkLevel = $derived(Math.max(0, ...enabledTools.map((t) => t.dim ?? 0)));
 	let darkening = $state<Darkening | null>(null);
+	$effect(() => darkening?.ground($mapDark));
+	// Under a tool that draws light, the map itself is dark, whatever the preference.
+	const holdGround = groundHold();
+	$effect(() => {
+		const on = enabledTools;
+		untrack(() => holdGround(on));
+	});
+	onDestroy(() => holdGround([]));
 	$effect(() => darkening?.set(darkLevel));
 
 	// Each enabled tool mounted once the map is up, keyed by name. Switched off,
@@ -600,14 +658,17 @@
 		trackDevices ? new Set(trackDevices.map(deviceRefKey)) : $selectedDeviceKeys
 	);
 	let drawnPointRoute = $derived(pointRouteLine ?? $pointRoutePath);
-	// The prediction is asked for again only every 50 m (future_path.js); in
-	// between it is drawn from the followed car's newest fix, not from behind it.
+	// Apart from allLayers, which live fixes rebuild: the trip's chevrons and its line
+	// are built again only when the trip is.
+	let pointRouteSegments = $derived(
+		drawnPointRoute.length > 1 ? buildTrackSegments(drawnPointRoute) : []
+	);
+	const forecastSegments = (hops: PathHop[]) =>
+		hops.map((h, idx) => ({ idx, path: h.path, speed: h.speed_kmh, share: h.share }));
+	// The prediction is held while the car stays on it (future_path.js); it is
+	// drawn from the followed car's newest fix, not from behind it.
 	let drawnPrediction = $derived.by(() => {
-		const segments = $futurePathData.map((seg, i) => ({
-			idx: i,
-			path: seg.path,
-			speed: seg.speed_kmh
-		}));
+		const segments = forecastSegments($futurePathData);
 		const p = $followDevice === null ? undefined : $LiveData.positions?.[$followDevice];
 		if (!p || !Number.isFinite(p.longitude) || !Number.isFinite(p.latitude)) return segments;
 		return anchorPrediction(segments, [p.longitude, p.latitude]);
@@ -622,18 +683,32 @@
 						url: trackUrl,
 						keys: trackKeys,
 						visible: tracksVisible,
-						color: trackColor
+						color: trackColor,
+						under3d: toolLayers.some((c) => c.props?.extruded)
 					})
 				]),
 		...toolLayers,
 		...(g.plannedRoute ? $routeLayerData.map((c) => ({ ...c, type: 'PathLayer' })) : []),
-		...(g.prediction ? predictionLayers('future-path', drawnPrediction) : []),
-		...(g.pointRoute && drawnPointRoute.length > 1
-			? trackLineLayers({
-					idPrefix: 'point-route',
-					casingPath: drawnPointRoute.map((pt) => [pt.lng, pt.lat]),
-					segments: buildTrackSegments(drawnPointRoute)
+		...(g.prediction
+			? predictionLayers('future-path', drawnPrediction, {
+					guess: $futurePathForecast?.source === 'statistics',
+					branches: $futurePathForecast?.branches.map(forecastSegments)
 				})
+			: []),
+		...(g.pointRoute && drawnPointRoute.length > 1
+			? [
+					...trackLineLayers({
+						idPrefix: 'point-route',
+						casingPath: drawnPointRoute.map((pt) => [pt.lng, pt.lat]),
+						segments: pointRouteSegments
+					}),
+					chevronConfig('point-route-chevrons', {
+						data: pointRouteSegments,
+						positions: drawnPointRoute,
+						// A page's refined copy (pointRouteLine) keeps the loaded trip's chevrons.
+						base: $pointRoutePath
+					})
+				]
 			: []),
 		...layerConfigs,
 		// Last: deck draws in array order, and the live trail goes over every other layer.
@@ -731,6 +806,7 @@
 			{
 				...reveal,
 				id: 'point-route-pending-casing',
+				casing: true,
 				data: p.trips,
 				getPath: (d: PulseTrip) => d.path,
 				getTimestamps: (d: PulseTrip) => d.timestamps,
@@ -799,12 +875,15 @@
 		if (id === null) return;
 		const p = $LiveData.positions?.[id];
 		if (p?.longitude != null && p?.latitude != null) {
-			updateFuturePath({
-				longitude: p.longitude,
-				latitude: p.latitude,
-				course: p.course,
-				speed: p.speed
-			});
+			updateFuturePath(
+				{
+					longitude: p.longitude,
+					latitude: p.latitude,
+					course: p.course,
+					speed: p.speed
+				},
+				id
+			);
 		}
 		pushFix(p);
 	});
@@ -816,7 +895,15 @@
 			viewportManager.coveredLeft = (canvasLeft) =>
 				sidebarCover(sidebarEl, panelOpen && !isMobileView, canvasLeft);
 			viewportManager.coveredBottom = (canvas) =>
-				cardCover(canvas, deviceCard?.getBoundingClientRect());
+				cardCover(
+					{
+						left: canvas.left + (viewportManager?.coveredLeft(canvas.left) ?? 0),
+						top: canvas.top,
+						right: canvas.right,
+						bottom: canvas.bottom
+					},
+					deviceCard?.getBoundingClientRect()
+				);
 			// Read per frame: the strip is the map page's overlay, rendered inside the container.
 			viewportManager.coveredTop = (canvas) =>
 				cardCoverTop(canvas, container.querySelector('.strip')?.getBoundingClientRect());
@@ -897,6 +984,15 @@
 		onfeatureclick?.(e);
 	}
 
+	// Escape does what the card's "Stop following" does.
+	onMount(() => {
+		if (!g.live) return;
+		return escStopsFollow(
+			() => get(followDevice) !== null,
+			() => followDevice.set(null)
+		);
+	});
+
 	onMount(() => {
 		void loadDeviceDetails(); // the live server's id, for deviceData
 		const storedDockH = Number(localStorage.getItem(DOCK_H_KEY));
@@ -954,7 +1050,7 @@
 	insetBottom={mapInsetBottom}
 	insetTop={framed ? frameTop : 0}
 	insetLeft={railW}
-	background={mapBackground ?? (darkLevel > 0 ? darkBackdrop(darkLevel) : undefined)}
+	background={mapBackground ?? (darkLevel > 0 ? darkBackdrop(darkLevel, $mapDark) : undefined)}
 	buildings3d={buildings3d && enabledTools.every((t) => t.buildings3d !== false)}
 >
 	{#snippet overlay(m)}
@@ -974,7 +1070,13 @@
 		{#each enabledTools as t (t.name)}{@render t.overlay?.()}{/each}
 		<MapLegendStack />
 		<MapLoadingChip />
-		{#if g.live}<DeviceCard {devices} {prefs} bottomInset={cardInset} bind:card={deviceCard} />{/if}
+		{#if g.live}<DeviceCard
+				{devices}
+				{prefs}
+				bottomInset={cardInset}
+				leftInset={cardLeft}
+				bind:card={deviceCard}
+			/>{/if}
 		{@render overlayExtras?.(m)}
 	{/snippet}
 
@@ -1138,7 +1240,7 @@
 
 <!-- The selected drive's card, in the layouts' dock. -->
 {#snippet tripCard()}
-	{#if g.pointRoute}<PointRoutePanel {devices} />{/if}
+	{#if g.pointRoute}<PointRoutePanel {devices} foldable={foldDriveCard} />{/if}
 {/snippet}
 
 {#snippet layerRow(name: string, label: string, icon: string)}
@@ -1180,6 +1282,25 @@
 	.dock-resize:hover::after,
 	.dock-resize.dragging::after {
 		background: var(--km-accent);
+	}
+	/* A finger needs more than the strip: a pad in its middle, mostly over the
+	   map, clear of the scale, the attribution and most of the panel's first row. */
+	@media (pointer: coarse) {
+		.dock-resize::before {
+			content: '';
+			position: absolute;
+			left: 50%;
+			top: -26px;
+			width: 160px;
+			height: 44px;
+			margin-left: -80px;
+		}
+		.dock-resize::after {
+			top: 1.5px;
+			width: 56px;
+			height: 5px;
+			margin-left: -28px;
+		}
 	}
 	.map-dock {
 		position: absolute;
@@ -1254,7 +1375,7 @@
 		color: var(--km-text);
 	}
 	.lp-row.on .material-icons {
-		color: var(--km-primary);
+		color: var(--km-accent);
 	}
 	.lp-row.on .lp-name {
 		color: var(--km-text-strong);

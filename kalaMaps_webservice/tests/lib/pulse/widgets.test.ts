@@ -3,7 +3,10 @@ import { render, cleanup } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { cellToLatLng, latLngToCell } from 'h3-js';
 import PlacesMap from '$lib/components/pulse/widgets/PlacesMap.svelte';
+import { trackPointsUrl } from '$lib/utils/trackPoints';
+import { DARKEN } from '$lib/utils/darkening';
 import { createKalaMap } from '$lib/utils/mapInit';
+import RangeTotals from '$lib/components/pulse/widgets/RangeTotals.svelte';
 import RoutineBlocks from '$lib/components/pulse/widgets/RoutineBlocks.svelte';
 import {
 	addWidget,
@@ -37,6 +40,14 @@ import { rangeLabel } from '$lib/components/pulse/helpers';
 import type { PulseWidgetCtx, PulseWidgetDef } from '$lib/components/pulse/types';
 
 vi.mock('$lib/utils/mapInit', () => ({ createKalaMap: vi.fn() }));
+vi.mock('$lib/utils/trackPoints', () => ({
+	DENSITY_FACTOR: 0.1,
+	trackPointsUrl: vi.fn(() => 'http://h/{z}/{x}/{y}')
+}));
+// The fake map here has no style for the name layer.
+vi.mock('$lib/utils/placeLabels', () => ({
+	mountPlaceLabels: () => ({ set: () => {}, destroy: () => {} })
+}));
 
 const def = (o: Partial<PulseWidgetDef> & { id: string }): PulseWidgetDef => ({
 	title: o.id,
@@ -78,7 +89,7 @@ describe('validateWidgetDefs', () => {
 
 describe('the widget files', () => {
 	it('the registry holds one validated definition and component per file', () => {
-		expect(WIDGETS.length).toBe(14);
+		expect(WIDGETS.length).toBe(13);
 		expect(() => validateWidgetDefs(WIDGET_DEFS)).not.toThrow();
 		expect(WIDGETS.every((w) => typeof w.component === 'function')).toBe(true);
 	});
@@ -94,7 +105,6 @@ describe('the widget files', () => {
 			['routine-score', false],
 			['routine-blocks', false],
 			['trips-vs-usual', false],
-			['trip-ends', false],
 			['places-map', true]
 		]);
 	});
@@ -279,7 +289,6 @@ describe('needs and query gating', () => {
 			'routine-score',
 			'routine-blocks',
 			'trips-vs-usual',
-			'trip-ends',
 			'usual-places'
 		];
 		expect(needsRoutine(unionNeeds(all))).toBe(true);
@@ -557,6 +566,34 @@ describe('revealScroll', () => {
 	});
 });
 
+describe('full days card', () => {
+	afterEach(cleanup);
+	const days = Array.from({ length: 7 }, (_, i) => `2026-03-0${i + 1}`);
+	/** `driven`: indices of the days with a drive; the last one is today. */
+	const show = (driven: number[], loaded = true) =>
+		render(RangeTotals, {
+			ctx: {
+				days,
+				todayLabel: days[6],
+				detail: loaded ? {} : null,
+				byDay: driven.map((i) => ({ day: days[i], trips: 1, distanceM: 1000, movingS: 600 }))
+			} as unknown as PulseWidgetCtx
+		}).container;
+
+	it('says in one line that the full days had no drive, whatever today had', () => {
+		const card = show([6]);
+		expect(card.textContent).toContain('No drives in the last 6 full days.');
+		expect(card.querySelector('.stat')).toBeNull();
+	});
+	it('does not claim it before the days are read', () => {
+		expect(show([], false).textContent).not.toContain('No drives');
+	});
+	it('shows the streak from two days on', () => {
+		expect(show([5]).querySelector('.streak')).toBeNull();
+		expect(show([5, 6]).querySelector('.streak')?.textContent).toContain('2 days');
+	});
+});
+
 describe('rangeLabel', () => {
 	it('names the range a tile follows, in the unit the page shows', () => {
 		expect(rangeLabel(7)).toBe('7 d');
@@ -613,6 +650,18 @@ describe('places map camera', () => {
 			addSource: vi.fn(),
 			addLayer: vi.fn(),
 			getSource: () => ({ setData: vi.fn() }),
+			getStyle: () => ({
+				layers: [
+					{ id: 'water', type: 'symbol' },
+					{ id: 'road', type: 'line' },
+					{ id: 'town', type: 'symbol' }
+				]
+			}),
+			getLayer: vi.fn(),
+			setPaintProperty: vi.fn(),
+			setLayoutProperty: vi.fn(),
+			removeLayer: vi.fn(),
+			off: vi.fn(),
 			getCanvas: () => ({ style: {} }),
 			resize: vi.fn(),
 			remove: vi.fn(),
@@ -623,15 +672,25 @@ describe('places map camera', () => {
 			fitBounds: vi.fn()
 		};
 		vi.mocked(createKalaMap).mockReturnValue(map as never);
-		const fetchMock = vi.fn(async () => ({
+		const fetchMock = vi.fn(async (_url?: string) => ({
 			ok: true,
-			json: async () => ({ cells: null, newPrev: 0, totalEver: 1, ...body })
+			json: async () => ({ newPrev: 0, totalEver: 1, ...body })
 		}));
 		vi.stubGlobal('fetch', fetchMock);
+		// The map is built once its element comes near the view.
+		vi.stubGlobal(
+			'IntersectionObserver',
+			class {
+				constructor(private seen: (entries: { isIntersecting: boolean }[]) => void) {}
+				observe = () => this.seen([{ isIntersecting: true }]);
+				disconnect = () => {};
+			}
+		);
 		const ctx = () =>
 			({ device: { key: 's:1', name: 'd' }, tz: 'UTC', range: 7 }) as unknown as PulseWidgetCtx;
 		const view = render(PlacesMap, { props: { ctx: ctx() } });
 		const settle = async () => {
+			await vi.dynamicImportSettled();
 			await new Promise((r) => setTimeout(r));
 			await tick();
 		};
@@ -651,7 +710,9 @@ describe('places map camera', () => {
 		// The page re-creates ctx on every live fix: same device, zone and range.
 		await view.rerender({ ctx: ctx() });
 		await settle();
-		expect(fetchMock).toHaveBeenCalledOnce();
+		// Beside the widget's own read stands the one of the user's named places.
+		const reads = fetchMock.mock.calls.filter((c: unknown[]) => String(c[0]).includes('/pulse/'));
+		expect(reads).toHaveLength(1);
 		expect(map.fitBounds).toHaveBeenCalledOnce();
 	});
 
@@ -659,6 +720,15 @@ describe('places map camera', () => {
 		const { map } = await mount({ places: [place], newCells: [cell] });
 		expect(map.jumpTo).toHaveBeenCalledOnce();
 		expect(map.fitBounds).not.toHaveBeenCalled();
+	});
+
+	it('lays the fog of everywhere the device has been under the closing labels', async () => {
+		const { map } = await mount({ places: [place], newCells: [] });
+		const [[, refs, from]] = vi.mocked(trackPointsUrl).mock.calls;
+		expect(refs).toEqual([{ serverId: 's', deviceId: 1 }]);
+		expect(from).toEqual(new Date(0));
+		const veil = map.addLayer.mock.calls.find(([l]) => l.id === DARKEN);
+		expect(veil?.[1]).toBe('town');
 	});
 
 	it('leaves the view with neither', async () => {

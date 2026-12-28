@@ -41,4 +41,12 @@ describe('buildTrackPointsConfig', () => {
 		const config = buildTrackPointsConfig({ url: 'u', keys: new Set(), visible: true });
 		expect(config.stacked).toBe(true);
 	});
+
+	it('keeps one order across tiles by depth, except under extruded layers', () => {
+		const opts = { url: 'u', keys: new Set<string>(), visible: true };
+		const flat = buildTrackPointsConfig(opts);
+		const under = buildTrackPointsConfig({ ...opts, under3d: true });
+		expect([flat.depthTest, flat.extensions.length]).toEqual([true, 3]);
+		expect([under.depthTest, under.extensions.length]).toEqual([false, 2]);
+	});
 });

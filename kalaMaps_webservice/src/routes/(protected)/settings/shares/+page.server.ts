@@ -6,6 +6,7 @@ import { requireAdmin } from '$lib/server/security/permissions';
 import { createShareToken, setShareTokenSecret, shareBase } from '$lib/server/security/shareToken';
 import { listDevices, serverNames } from '$lib/server/devices';
 import { enabledRelayServerIds } from '$lib/shared/relayDb';
+import { publishShareChange } from '$lib/shared/shareBus';
 import { parseDeviceRefKey } from '$lib/deviceRef';
 
 /**
@@ -28,6 +29,8 @@ interface ShareRow {
 	conn_exists: boolean;
 	conn_enabled: boolean;
 	conn_usable: boolean;
+	/** The device sends straight here: it needs no connection. */
+	pushed: boolean;
 	view_from: Date;
 	view_to: Date | null;
 	expires_at: Date | null;
@@ -38,11 +41,13 @@ interface ShareRow {
 	expired: boolean;
 	revoked: boolean;
 	secret_set: boolean;
+	places_user_id: string | null;
+	made_by: string | null;
 }
 
-export const load: PageServerLoad = async ({ locals, url }) => {
-	requireAdmin(locals);
-	const base = shareBase(url);
+export const load: PageServerLoad = async ({ locals }) => {
+	const viewer = requireAdmin(locals);
+	const base = shareBase();
 	const r = await kmQuery<ShareRow>(
 		// The device name of (server, device). A link without a server names its device
 		// only when one server alone has that number.
@@ -58,11 +63,16 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		        COALESCE(c.enabled, false) AS conn_enabled,
 		        COALESCE(c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
 		                 AND COALESCE(c.internal_base, c.api_url) IS NOT NULL, false) AS conn_usable,
+		        (c.server_id IS NULL AND EXISTS (SELECT 1 FROM km_devices d
+		                 WHERE d.server_id = t.server_id AND d.device_id = t.device_id
+		                   AND NOT d.disabled AND d.source <> 'traccar')) AS pushed,
 		        t.view_from, t.view_to, t.expires_at, t.revoked_at,
 		        t.visit_count, t.last_visit_at, t.created_at,
 		        (t.expires_at IS NOT NULL AND t.expires_at <= now()) AS expired,
 		        (t.revoked_at IS NOT NULL) AS revoked,
-		        (t.secret_hash IS NOT NULL) AS secret_set
+		        (t.secret_hash IS NOT NULL) AS secret_set,
+		        t.places_user_id,
+		        (SELECT u.username FROM km_users u WHERE u.id = t.created_by) AS made_by
 		   FROM km_share_tokens t
 		   LEFT JOIN km_connections c ON c.server_id = t.server_id
 		  ORDER BY t.created_at DESC`
@@ -72,6 +82,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const problem = (row: ShareRow): string | null => {
 		if (row.server_id === null)
 			return enabledCount === 1 ? null : 'Needs a single enabled connection.';
+		if (row.pushed) return null;
 		if (!row.conn_exists) return 'Its connection was removed.';
 		if (!row.conn_enabled) return 'Its connection is disabled.';
 		if (!row.conn_usable) return 'Its connection is not set up for data.';
@@ -85,6 +96,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			deviceId: parseInt(row.device_id),
 			deviceName: row.device_name,
 			problem: problem(row),
+			madeBy: row.made_by ?? null,
 			viewFrom: row.view_from.toISOString(),
 			viewTo: row.view_to ? row.view_to.toISOString() : null,
 			// null = eternal (never expires)
@@ -96,6 +108,13 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			revoked: row.revoked,
 			// whether the link asks for a secret; the secret itself is never readable
 			protected: row.secret_set,
+			// whose place names the link shows: the viewer's own, another account's, or none
+			places:
+				row.places_user_id === null
+					? null
+					: Number(row.places_user_id) === viewer.id
+						? ('mine' as const)
+						: ('other' as const),
 			// null when the row predates raw-token storage (nothing copyable to show)
 			url: row.token ? `${base}/tripshare/${row.token}` : null
 		})),
@@ -117,7 +136,7 @@ export const actions: Actions = {
 	// Mint a new share link. The admin session is the authorization — no Traccar
 	// bearer (that gate is only for the machine API). ttlSeconds empty => eternal;
 	// viewTo empty => live (up to now).
-	create: async ({ request, locals, url }) => {
+	create: async ({ request, locals }) => {
 		const admin = requireAdmin(locals);
 		const form = await request.formData();
 
@@ -175,7 +194,9 @@ export const actions: Actions = {
 			viewTo,
 			ttlSeconds,
 			expiresAt: expiresAtArg,
-			secret
+			secret,
+			placesUserId: form.get('places') === 'on' ? admin.id : null,
+			createdBy: admin.id
 		});
 		await audit(admin, 'share.create', `device:${deviceId}`, {
 			serverId,
@@ -187,7 +208,7 @@ export const actions: Actions = {
 		});
 		return {
 			created: true,
-			createdUrl: `${shareBase(url)}/tripshare/${token}`,
+			createdUrl: `${shareBase()}/tripshare/${token}`,
 			createdExpiresAt: expiresAt ? expiresAt.toISOString() : null
 		};
 	},
@@ -207,6 +228,7 @@ export const actions: Actions = {
 		await audit(admin, 'share.revoke', `device:${r.rows[0].device_id}`, {
 			token_hash_prefix: tokenHash.slice(0, 12)
 		});
+		publishShareChange();
 		return { revoked: true };
 	},
 
@@ -253,7 +275,27 @@ export const actions: Actions = {
 			token_hash_prefix: tokenHash.slice(0, 12),
 			serverId: r.rows[0].server_id
 		});
+		publishShareChange();
 		return { deleted: true };
+	},
+
+	// "Show place names": on shows the names of whoever switches it on, never another's.
+	setPlaces: async ({ request, locals }) => {
+		const admin = requireAdmin(locals);
+		const form = await request.formData();
+		const tokenHash = String(form.get('tokenHash') ?? '').trim();
+		if (!tokenHash) return fail(400, { placesError: 'Missing token reference' });
+		const on = form.get('places') === 'on';
+		const r = await kmQuery<{ device_id: string }>(
+			`UPDATE km_share_tokens SET places_user_id = $2 WHERE token_hash = $1 RETURNING device_id`,
+			[tokenHash, on ? admin.id : null]
+		);
+		if (r.rowCount === 0) return fail(404, { placesError: 'Share link not found' });
+		await audit(admin, 'share.setplaces', `device:${r.rows[0].device_id}`, {
+			token_hash_prefix: tokenHash.slice(0, 12),
+			on
+		});
+		return { placesSet: true };
 	},
 
 	// Change an existing link's validity in place (same token/URL): a preset ttl
@@ -282,6 +324,7 @@ export const actions: Actions = {
 			token_hash_prefix: tokenHash.slice(0, 12),
 			expiresAt: expiresAt?.toISOString() ?? null
 		});
+		publishShareChange();
 		return { validitySet: true };
 	},
 
@@ -319,6 +362,7 @@ export const actions: Actions = {
 			viewFrom: viewFrom.toISOString(),
 			viewTo: viewTo?.toISOString() ?? null
 		});
+		publishShareChange();
 		return { windowSet: true };
 	},
 
@@ -330,7 +374,7 @@ export const actions: Actions = {
 		const tokenHash = String(form.get('tokenHash') ?? '').trim();
 		if (!tokenHash) return fail(400, { secretError: 'Missing token reference' });
 		const secret = String(form.get('secret') ?? '');
-		if (!secret) return fail(400, { secretError: 'Enter a secret.' });
+		if (!secret) return fail(400, { secretError: 'Enter a password.' });
 		if (!(await setShareTokenSecret(tokenHash, secret)))
 			return fail(404, { secretError: 'Share link not found' });
 		await audit(admin, 'share.setsecret', 'share-link', {

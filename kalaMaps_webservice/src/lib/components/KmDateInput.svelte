@@ -125,11 +125,16 @@
 </div>
 
 <style>
-	/* Date inputs dark background */
-	.km-date :global(.date-picker-svelte-input) {
-		background-color: var(--km-surface-blue); /* gray-800 */
-		color: var(--km-text-strong); /* gray-100 */
-		border-color: var(--km-divider); /* gray-700 */
+	/* The library takes its colours from these variables and is light where one is
+	   unset. A page sets --km-date-* where the fields beside the date differ. */
+	.km-date {
+		--date-picker-background: var(--km-date-background, var(--km-surface-sunk));
+		--date-picker-foreground: var(--km-text-strong);
+		--date-picker-highlight-border: var(--km-accent);
+		--date-picker-highlight-shadow: var(--km-accent-40);
+		--date-picker-today-border: var(--km-border-loud);
+		--date-picker-selected-background: var(--km-accent-20);
+		--date-picker-selected-color: var(--km-text-strong);
 	}
 
 	/* The library paints a disabled field light; here it goes dark and muted. */
@@ -138,11 +143,32 @@
 		--date-picker-foreground: var(--km-text-cool-dim);
 	}
 
-	.km-date :global(.date-picker-calendar-container) {
-		z-index: 1000 !important;
-		position: fixed !important;
-		width: auto !important;
-		max-width: none !important;
+	/* The shape of the app's text fields. */
+	.km-date :global(.date-time-field input) {
+		padding: var(--km-date-padding, 0.5rem);
+		font-size: var(--km-date-font, 0.875rem);
+		border-radius: var(--km-date-radius, 0.25rem);
+		/* Room for date and time, so a narrow table column does not cut it off. */
+		min-width: calc(16ch + 1.25rem);
+	}
+	.km-date.is-disabled :global(.date-time-field input) {
+		opacity: 1;
+	}
+	.km-date :global(.date-time-field input::placeholder) {
+		color: var(--km-text-muted);
+	}
+	/* A text the library cannot read keeps its own red border. */
+	.km-date :global(.date-time-field input:not(.invalid)) {
+		border-color: var(--km-border);
+	}
+	.km-date :global(.date-time-field input:not(.invalid):focus) {
+		border-color: var(--km-accent);
+		box-shadow: none;
+	}
+	/* The month and year popups do not inherit the control's colours. */
+	.km-date :global(.date-time-picker option) {
+		background: var(--km-surface-sunk);
+		color: var(--km-text);
 	}
 
 	/* Placed by the script above (--km-pick-*), in viewport coordinates. */

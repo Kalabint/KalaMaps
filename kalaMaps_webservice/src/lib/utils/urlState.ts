@@ -31,7 +31,7 @@ export const URL_KEYS = {
 	 * neither key; the value is the deviceRefKey token everywhere.
 	 */
 	trip: ['device', 'from', 'to'],
-	/** A page's date range, `start/end` as ISO times: route analysis. */
+	/** A page's date range, `start/end` as ISO times: route analysis; /map reads it. */
 	range: ['period'],
 	/** Route-analysis's source: device or route. */
 	analysis: ['src'],
@@ -89,6 +89,20 @@ export function tripHref(
 		to: new Date(trip.to).toISOString()
 	});
 	return `${path}?${q}`;
+}
+
+/**
+ * `path` for the device `ref`: its selected drive while one is (the pages that
+ * take a drive), else the device alone, which they follow live.
+ */
+export function deviceHref(
+	path: string,
+	ref: string,
+	drive: Parameters<typeof tripHref>[1] | null
+): string {
+	return drive && deviceRefKey(drive) === ref
+		? tripHref(path, drive)
+		: `${path}?${new URLSearchParams({ device: ref })}`;
 }
 
 /**

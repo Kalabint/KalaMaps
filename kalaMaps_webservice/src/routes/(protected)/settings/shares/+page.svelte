@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { shareHref } from '$lib/share/labels';
 	import type { ActionData, PageData } from './$types';
 	import { onMount } from 'svelte';
 	import { enhance } from '$app/forms';
@@ -72,7 +73,14 @@
 		d.setHours(0, 0, 0, 0);
 		return d;
 	};
-	onMount(() => setFrom(new Date()));
+	// "Show place names" for the next link: off at first, then as last chosen.
+	const PLACES_KEY = 'km_share_places';
+	let showPlaces = false;
+	onMount(() => {
+		setFrom(new Date());
+		showPlaces = localStorage.getItem(PLACES_KEY) === '1';
+	});
+	const rememberPlaces = () => localStorage.setItem(PLACES_KEY, showPlaces ? '1' : '0');
 
 	// Validity mode of the create form: '' = unlimited, a number = preset ttl (s),
 	// 'date' = a specific expiry date (reveals the datetime field).
@@ -138,7 +146,8 @@
 			copied = key;
 			setTimeout(() => (copied = copied === key ? null : copied), 1500);
 		} catch {
-			/* clipboard blocked — the link stays clickable/selectable anyway */
+			// Plain http has no clipboard: the link is there to select.
+			window.prompt('Copy the link', text);
 		}
 	}
 </script>
@@ -167,12 +176,12 @@
 						: 'valid indefinitely'}:
 				</span>
 				<a href={created.createdUrl} target="_blank" rel="noopener noreferrer" class="share-url"
-					>{created.createdUrl}</a
+					>{shareHref(created.createdUrl)}</a
 				>
 				<button
 					type="button"
 					class="copy-btn"
-					on:click={() => copyText(created?.createdUrl, 'new')}
+					on:click={() => copyText(created && shareHref(created.createdUrl), 'new')}
 				>
 					{copied === 'new' ? 'Copied' : 'Copy'}
 				</button>
@@ -185,7 +194,9 @@
 			use:enhance={() => {
 				return async ({ result, update }) => {
 					if (lostSubmit(result)) return;
+					// The form is reset by update; the switch keeps its choice.
 					await update();
+					showPlaces = localStorage.getItem(PLACES_KEY) === '1';
 					setFrom(new Date());
 					if (result.type === 'success') {
 						picked = null;
@@ -276,8 +287,17 @@
 					</label>
 				{/if}
 				<label class="fld">
-					<span>Secret <em>(optional)</em></span>
+					<span>Password <em>(optional)</em></span>
 					<input name="secret" type="text" autocomplete="off" placeholder="open link" />
+				</label>
+				<label class="fld places-fld">
+					<span>Show place names</span>
+					<input
+						type="checkbox"
+						name="places"
+						bind:checked={showPlaces}
+						on:change={rememberPlaces}
+					/>
 				</label>
 				<button type="submit" class="create-btn">Create</button>
 			</div>
@@ -325,10 +345,13 @@
 		<p class="form-error">{form.secretError}</p>
 	{/if}
 	{#if form && 'secretSet' in form && form.secretSet}
-		<p class="form-ok">Secret set. Viewers of that link have to enter it again.</p>
+		<p class="form-ok">Password set. Viewers of that link have to enter it again.</p>
+	{/if}
+	{#if form && 'placesError' in form && form.placesError}
+		<p class="form-error">{form.placesError}</p>
 	{/if}
 	{#if form && 'secretCleared' in form && form.secretCleared}
-		<p class="form-ok">Secret removed.</p>
+		<p class="form-ok">Password removed.</p>
 	{/if}
 	{#if form && 'deleteError' in form && form.deleteError}
 		<p class="form-error">{form.deleteError}</p>
@@ -381,7 +404,8 @@
 								<span class="dev-name">{s.deviceName ?? 'Unknown device'}</span>
 								<span class="dev-id internal">#{s.deviceId}</span>
 								<span class="tag {statusOf(s)}">{statusOf(s)}</span>
-								{#if s.protected}<span class="tag protected">secret</span>{/if}
+								{#if s.protected}<span class="tag protected">password</span>{/if}
+								{#if s.madeBy}<span class="dev-id">by {s.madeBy}</span>{/if}
 								{#if data.multiServer && s.serverId}
 									<span class="dev-server">{serverLabel(s.serverId)}</span>
 								{/if}
@@ -487,12 +511,29 @@
 								<!-- Flex lives on this wrapper, not the <td>: display:flex on a table cell
 								     drops its table-cell box and the row borders stop lining up. -->
 								<div class="actions">
+									<form method="POST" action="?/setPlaces" use:enhance={keepPage}>
+										<input type="hidden" name="tokenHash" value={s.tokenHash} />
+										<label
+											class="places-switch"
+											title={s.places === 'other'
+												? "Another account's place names are shown"
+												: 'Show your place names on this link'}
+										>
+											<input
+												type="checkbox"
+												name="places"
+												checked={s.places !== null}
+												on:change={(e) => e.currentTarget.form?.requestSubmit()}
+											/>
+											Show place names
+										</label>
+									</form>
 									{#if s.url}
 										<a href={s.url} target="_blank" rel="noopener noreferrer" class="abtn">Open</a>
 										<button
 											type="button"
 											class="abtn"
-											on:click={() => copyText(s.url, s.tokenHash)}
+											on:click={() => copyText(s.url && shareHref(s.url), s.tokenHash)}
 										>
 											{copied === s.tokenHash ? 'Copied' : 'Copy'}
 										</button>
@@ -513,8 +554,8 @@
 												type="text"
 												name="secret"
 												autocomplete="off"
-												placeholder="New secret"
-												aria-label="New secret"
+												placeholder="New password"
+												aria-label="New password"
 												required
 											/>
 											<button type="submit" class="setvalidity">Set</button>
@@ -525,12 +566,12 @@
 										{#if s.protected}
 											<form method="POST" action="?/clearSecret" use:enhance={keepPage}>
 												<input type="hidden" name="tokenHash" value={s.tokenHash} />
-												<button type="submit" class="setvalidity">Remove secret</button>
+												<button type="submit" class="setvalidity">Remove password</button>
 											</form>
 										{/if}
 									{:else}
 										<button type="button" class="abtn" on:click={() => (editSecret = s.tokenHash)}>
-											Secret
+											Password
 										</button>
 									{/if}
 									{#if s.revoked}
@@ -983,14 +1024,6 @@
 		font-style: normal;
 		color: var(--km-text-muted);
 	}
-	.window-edit input {
-		padding: 0.2rem 0.3rem;
-		font-size: 0.72rem;
-		border: 1px solid var(--km-border);
-		border-radius: 6px;
-		color: var(--km-text-strong);
-		background: var(--km-surface-sunk);
-	}
 	.window-actions {
 		display: flex;
 		gap: 0.3rem;
@@ -1124,5 +1157,18 @@
 		.create-btn {
 			min-height: 34px;
 		}
+	}
+	.places-fld input {
+		width: 20px;
+		height: 20px;
+		accent-color: var(--km-accent);
+	}
+	.places-switch {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		font-size: 12px;
+		white-space: nowrap;
+		cursor: pointer;
 	}
 </style>

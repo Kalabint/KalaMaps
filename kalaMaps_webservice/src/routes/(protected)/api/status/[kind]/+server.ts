@@ -23,13 +23,8 @@ import {
 export async function GET(event: RequestEvent) {
 	if (event.params.kind === 'progress') {
 		const user = event.locals.user!;
-		// backfillProgress is server-blind (filters by device_id only); collapse the
-		// granted pairs to ids here. A cross-server device shows merged progress — a
-		// known limitation.
-		const deviceIds = user.isAdmin
-			? null
-			: (await getUserDeviceRefs(user.id)).map((r) => r.deviceId);
-		return json(await withDevicePoints(await backfillProgress(deviceIds)));
+		const granted = user.isAdmin ? null : await getUserDeviceRefs(user.id);
+		return json(await withDevicePoints(await backfillProgress(granted)));
 	}
 	switch (event.params.kind) {
 		case 'health':

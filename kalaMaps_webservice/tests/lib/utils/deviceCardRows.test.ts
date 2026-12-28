@@ -1,3 +1,4 @@
+import { parsePositionItems } from '$lib/userPrefs';
 import { describe, it, expect } from 'vitest';
 import {
 	buildCardRows,
@@ -47,6 +48,7 @@ describe('buildCardRows', () => {
 		expect(r.batteryLevel).toBe('87 %');
 		expect(r.power).toBe('12.6 V');
 		expect(r.battery).toBe('4.0 V');
+		expect(KNOWN_POSITION_ITEMS.find((k) => k.key === 'battery')?.label).toBe('Tracker battery');
 		expect(r.ignition).toBe('Off');
 		expect(r.motion).toBe('Yes');
 		expect(r.sat).toBe('9');
@@ -112,4 +114,19 @@ describe('compass', () => {
 		[359, '359° N'],
 		[-90, '270° W']
 	])('%d', (d, out) => expect(compass(d)).toBe(out));
+});
+
+describe('parkedSince', () => {
+	it('shows the arrival as the other times, after the speed by default', () => {
+		const keys = parsePositionItems(null);
+		expect(keys.indexOf('parkedSince')).toBe(keys.indexOf('speed') + 1);
+		const [row] = buildCardRows(['parkedSince'], { ...base, parkedSince: NOW - 7200_000 });
+		expect(row.label).toBe('Parked since');
+		expect(row.age).toBe('2h ago');
+	});
+
+	it('has no row while the device moves', () => {
+		expect(buildCardRows(['parkedSince'], { ...base, parkedSince: null })).toEqual([]);
+		expect(buildCardRows(['parkedSince'], base)).toEqual([]);
+	});
 });

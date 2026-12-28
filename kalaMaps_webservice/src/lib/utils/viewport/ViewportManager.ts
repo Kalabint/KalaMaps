@@ -9,6 +9,7 @@ import { HeadingSpring } from '$lib/utils/viewport/headingSpring';
 import { CameraRecenter, isOffLeash } from '$lib/utils/viewport/cameraRecenter';
 import { FollowEngine, type FollowFix, type FollowSample } from '$lib/utils/follow/followEngine';
 import { browser } from '$app/environment';
+import { FOLLOW_BAND_PX } from '$lib/utils/cardPlacement';
 
 const TRANSITION_DURATION = {
 	NORMAL: 800
@@ -494,9 +495,8 @@ export class ViewportManager {
 	private followY(area: FreeArea, focus: number, resuming: boolean, ease: number): void {
 		const { height, under } = area;
 		const bottom = under < height ? under : 0;
-		// Covers that overlap, or leave little room, fall back to the bottom one alone.
-		const top =
-			area.above > 0 && height - bottom - area.above >= 2 * FOLLOW_MARGIN_PX ? area.above : 0;
+		// Covers that overlap, or leave too little room, fall back to the bottom one alone.
+		const top = area.above > 0 && height - bottom - area.above >= FOLLOW_BAND_PX ? area.above : 0;
 		const free = height - bottom - top;
 		const at = top > 0 ? UNDER_TOP_CARD_Y : focus;
 		if (free > 0) {
@@ -642,8 +642,12 @@ export class ViewportManager {
 		bounds: [[number, number], [number, number]],
 		opts: { padding?: number; maxZoom?: number; pitch?: number } = {}
 	): void {
-		const pad = opts.padding ?? 60;
 		const room = this.freeArea();
+		// A short or narrow map takes less: cameraForBounds answers nothing when the
+		// paddings leave no room, and the camera would stay where it was.
+		const side = Math.min(room.height, room.width - room.covered);
+		const wanted = opts.padding ?? 60;
+		const pad = side > 0 ? Math.min(wanted, Math.round(side / 5)) : wanted;
 		if (room.above + 2 * pad >= room.height) room.above = 0;
 		const cam = this.map.cameraForBounds(bounds, {
 			padding: { top: pad + room.above, bottom: pad, right: pad, left: pad + room.covered },

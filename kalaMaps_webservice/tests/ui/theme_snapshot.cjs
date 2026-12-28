@@ -314,13 +314,10 @@ both('map-device-card', (c) => `/map${car(c)}`, {
 	steps: seq(devices, (s) => s.follow(), (s) => s.wait('.dc'), (s) => s.feed()),
 	phoneSteps: seq(devices, (s) => s.follow(), click('[aria-label="Toggle devices"]'), (s) => s.feed())
 });
-/** Speed statistics for the device's place: fixed, so they are there on every run. */
-const speeds = answer('/api/fuposta', { stats: { p05: 10, p25: 30, p50: 50, p75: 70, p95: 90, n: 200 } });
-state('map-fuposta', (c) => `/map${car(c)}`, {
+state('map-strip', (c) => `/map${car(c)}`, {
 	map: true,
 	live: true,
-	steps: seq(devices, (s) => s.feed(), (s) => s.follow(), (s) => s.wait('.api-data')),
-	mocks: [speeds]
+	steps: seq(devices, (s) => s.feed(), (s) => s.follow(), (s) => s.wait('[data-testid="route-strip"]'))
 });
 both('map-layers', '/map', { map: true, steps: click('[aria-label="Toggle layers"]') });
 for (const l of ['fog', 'heat', 'traffic', 'travel'])
@@ -532,10 +529,9 @@ state('replay-trip-controls', (c) => `/trip-replay${trip(c)}`, {
 	ready: '.dock .play-btn',
 	steps: seq((s) => s.pause(1500), click('.play-btn[title$="follow"]'), click('.gap-toggle input'), (s) => s.hover('.play-btn[title="Rewind"]'))
 });
-state('replay-fuposta', (c) => `/trip-replay${trip(c)}`, {
+state('replay-strip', (c) => `/trip-replay${trip(c)}`, {
 	ready: '.dock .play-btn',
-	mocks: [speeds],
-	steps: seq(click('.panel-btn[title="Speed statistics"]'), (s) => s.wait('.api-data'))
+	steps: seq(click('.panel-btn[title="Speed statistics"]'), (s) => s.wait('[data-testid="route-strip"]'))
 });
 state('replay-devices-open', (c) => `/trip-replay${trip(c)}`, {
 	ready: '.dock .play-btn',
@@ -566,6 +562,7 @@ state('settings-devices-hover', '/settings/devices', { ready: '.dtable', steps: 
 state('settings-devices-no-match', '/settings/devices', { ready: '.dtable', steps: (s) => s.type('[aria-label="Search devices"]', 'zzzz') });
 both('settings-devices-delete', '/settings/devices', { ready: '.dtable', steps: seq(click('.dev-delete'), (s) => s.wait('dialog[open]')) });
 state('settings-devices-phone-edit', '/settings/devices', { ready: '.dtable', steps: seq(click('.dev-edit'), (s) => s.wait('.phone-card')), optional: true });
+state('settings-devices-phone-setup', '/settings/devices', { ready: '.dtable', steps: seq(click('[aria-label^="Set up"]'), (s) => s.wait('.phone-card')), optional: true });
 both('settings-connections', '/settings/connections', { tall: true, ready: '#phone' });
 both('settings-connections-edit', '/settings/connections', {
 	tall: true,
@@ -604,18 +601,6 @@ const guide3 = seq(guide2, click('.guide .acts .btn-accent'), (s) => s.type('.gu
 state('settings-connections-guide-3', '/settings/connections?guide=1', { ready: '.guide', action: guideOk, steps: guide3 });
 state('settings-connections-guide-4', '/settings/connections?guide=1', { ready: '.guide', action: guideOk, steps: seq(guide3, click('.guide .acts .btn-accent'), (s) => s.pause(500)) });
 both('settings-phone-add', '/settings/connections?guide=phone', { tall: true, ready: '.phone-card' });
-state('settings-phone-setup', '/settings/connections', {
-	tall: true,
-	ready: '#phone',
-	steps: seq((s) => s.text('.phones .abtn', 'Set'), (s) => s.wait('.phone-card'), (s) => s.all('details.manual:not([open]) > summary', 2)),
-	optional: true
-});
-state('settings-phone-edit', '/settings/connections', {
-	tall: true,
-	ready: '#phone',
-	steps: seq((s) => s.text('.phones .abtn', 'Edit'), (s) => s.wait('.phone-card')),
-	optional: true
-});
 state('settings-qr', '/settings/connections', {
 	tall: true,
 	ready: '#phone',

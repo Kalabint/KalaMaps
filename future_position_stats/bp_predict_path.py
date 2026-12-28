@@ -81,6 +81,7 @@ def predict_path():
 
     return jsonify(
         {
+            "source": "statistics",
             "segments": segments,
             "horizon_s": segments[-1]["t_s"] if segments else 0.0,
             "requested_horizon_s": horizon,

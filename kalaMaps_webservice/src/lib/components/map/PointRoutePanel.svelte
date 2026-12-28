@@ -7,16 +7,36 @@
 		pointRouteStats,
 		pointRouteLoading,
 		pointRouteError,
+		pointRoutePath,
+		pointRouteLateQuality,
 		clearPointRoute
 	} from '$lib/stores/pointRoute';
 	import { qualityWarnings } from '$lib/utils/tripQuality';
 	import TripLinks from '$lib/components/TripLinks.svelte';
+	import PlaceEnds from '$lib/components/PlaceEnds.svelte';
 
 	/** The surface's device list. Matched on serverId AND id: ids repeat across servers. */
 	export let devices: { serverId: string; id?: number; deviceId?: number; name?: string }[] = [];
+	/** On a phone the card starts as its header line alone, which then says which drive. */
+	export let foldable = false;
+
 	/** Full grid on a desktop, one line on a phone; the header's button toggles. */
-	let detail = browser && window.matchMedia('(min-width: 1024px)').matches;
+	const wide = browser && window.matchMedia('(min-width: 1024px)').matches;
+	let detail = wide;
 	$: short = !detail;
+	// A foldable card's button folds and opens it; its full grid is behind "Details".
+	const folds = foldable && !wide;
+	let folded = folds;
+	$: toggleLabel = folds ? (folded ? 'Open' : 'Fold') : detail ? 'Fewer details' : 'All details';
+
+	function toggle(): void {
+		if (!folds) {
+			detail = !detail;
+			return;
+		}
+		folded = !folded;
+		detail = false;
+	}
 
 	/** h:mm:ss of a measured span — never a forecast. */
 	function hms(seconds: number): string {
@@ -66,27 +86,65 @@
 				?.name ?? `Device ${stats.deviceId}`)
 		: '';
 	$: stoppedS = view ? Math.max(0, view.durationS - view.movingS) : 0;
-	$: warnings = qualityWarnings(stats?.quality);
+	// Warnings that come after the card are counted in its header, where nothing
+	// moves for them; the tap there lists them.
+	$: late = qualityWarnings($pointRouteLateQuality);
+	let lateOpen = false;
+	$: if (stats) lateOpen = false;
+	$: warnings = lateOpen ? late : qualityWarnings(stats?.quality);
+	$: lateCount = shell || lateOpen ? 0 : late.length;
+
+	function openLate(): void {
+		lateOpen = true;
+		folded = false;
+		detail = true;
+	}
+	$: first = $pointRoutePath[0];
+	$: last = $pointRoutePath[$pointRoutePath.length - 1];
 </script>
 
 {#if $pointRouteLoading || $pointRouteError || stats}
 	<div
 		transition:fade={{ duration: FADE.ms }}
 		class="pr-panel"
+		class:capped={folds && detail}
 		bind:clientHeight={h}
 		style:min-height={(shell || $pointRouteError) && held ? `${held}px` : undefined}
 	>
-		<div class="pr-head">
+		<div class="pr-head" class:folded>
 			<span class="material-icons">route</span>
-			<span class="pr-title" class:sk={shell}>{shell ? 'Device name' : deviceName}</span>
+			{#if shell}
+				<span class="pr-title sk">Device name</span>
+			{:else if folded && stats}
+				<button class="pr-title pr-open" on:click={toggle}>
+					{deviceName}<span class="pr-sum"
+						>&nbsp;· {clock(stats.from)} · {stats.distanceKm.toFixed(1)} km</span
+					>
+				</button>
+			{:else}
+				<span class="pr-title">{deviceName}</span>
+			{/if}
+			{#if stats && lateCount}
+				<button
+					class="pr-act pr-late"
+					title={late.join('\n')}
+					aria-label="{lateCount} data-quality warning{lateCount === 1 ? '' : 's'}"
+					on:click={openLate}
+				>
+					<span class="material-icons">warning_amber</span>{lateCount}
+				</button>
+			{/if}
 			{#if stats}
 				<button
 					class="pr-act"
-					title={detail ? 'Fewer details' : 'All details'}
-					aria-label={detail ? 'Fewer details' : 'All details'}
-					on:click={() => (detail = !detail)}
+					title={toggleLabel}
+					aria-label={toggleLabel}
+					aria-expanded={folds ? !folded : detail}
+					on:click={toggle}
 				>
-					<span class="material-icons">{detail ? 'expand_less' : 'expand_more'}</span>
+					<span class="material-icons"
+						>{(folds ? !folded : detail) ? 'expand_less' : 'expand_more'}</span
+					>
 				</button>
 			{/if}
 			<button class="pr-close" aria-label="Clear route" on:click={clearPointRoute}>
@@ -96,12 +154,20 @@
 
 		{#if $pointRouteError}
 			<p class="pr-error">{$pointRouteError}</p>
-		{:else if view}
+		{:else if view && !folded}
 			<TripLinks trip={shell ? undefined : view} />
+			{#if !shell && first && last}
+				<PlaceEnds
+					ends={{ startLat: first.lat, startLon: first.lng, endLat: last.lat, endLon: last.lng }}
+				/>
+			{/if}
 			{#if short}
 				<div class="pr-line" class:sk={shell}>
 					{clock(view.from)} · {view.distanceKm.toFixed(1)} km · {hms(view.durationS)} · max
 					{view.maxKmh.toFixed(0)} km/h
+					{#if folds && !shell}
+						· <button class="pr-more" on:click={() => (detail = true)}>Details</button>
+					{/if}
 				</div>
 			{:else}
 				<div class="pr-when" class:sk={shell}>{clock(view.from)} → {clock(view.to)}</div>
@@ -176,16 +242,50 @@
 		font-size: 13px;
 	}
 
+	/* The full grid beside a chart: it scrolls in the card, so that chart and map stay. */
+	.pr-panel.capped {
+		max-height: 24dvh;
+		overflow-y: auto;
+	}
 	.pr-head {
 		display: flex;
 		align-items: center;
 		gap: 6px;
 		margin-bottom: 6px;
 	}
+	.pr-head.folded {
+		margin-bottom: 0;
+	}
+	.pr-panel:has(.folded) {
+		padding-bottom: 10px;
+	}
+	.pr-open {
+		min-width: 0;
+		padding: 0;
+		background: none;
+		border: none;
+		color: inherit;
+		font: inherit;
+		font-weight: 600;
+		text-align: left;
+		cursor: pointer;
+	}
+	.pr-sum {
+		font-weight: 400;
+		color: var(--km-text-2);
+	}
+	.pr-more {
+		padding: 0;
+		background: none;
+		border: none;
+		color: var(--km-accent);
+		font: inherit;
+		cursor: pointer;
+	}
 
 	.pr-head .material-icons {
 		font-size: 18px;
-		color: var(--km-blue-cyan);
+		color: var(--km-accent);
 	}
 
 	.pr-title.sk {
@@ -215,6 +315,16 @@
 	}
 	.pr-act:hover {
 		color: var(--km-accent);
+	}
+	.pr-late,
+	.pr-late:hover {
+		align-items: center;
+		gap: 2px;
+		color: var(--km-warn-text);
+		font-size: 12px;
+	}
+	.pr-head .pr-late .material-icons {
+		color: inherit;
 	}
 
 	.pr-close:hover {

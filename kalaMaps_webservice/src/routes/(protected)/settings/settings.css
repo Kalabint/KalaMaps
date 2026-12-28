@@ -234,7 +234,7 @@
 	gap: 8px;
 }
 .set-ctl .state .override {
-	color: var(--km-focus);
+	color: var(--km-accent);
 }
 .set-ctl .state .revert {
 	color: var(--km-text-muted);
@@ -458,11 +458,11 @@
 	background: var(--km-text-muted);
 }
 .pill-running {
-	color: var(--km-focus);
-	background: var(--km-wash-blue-15);
+	color: var(--km-accent);
+	background: var(--km-accent-15);
 }
 .pill-running .dot {
-	background: var(--km-focus);
+	background: var(--km-accent);
 	animation: km-pulse 1.5s infinite;
 }
 .pill-done {
@@ -495,13 +495,13 @@
 }
 @keyframes km-pulse {
 	0% {
-		box-shadow: 0 0 0 0 var(--km-wash-pulse-50);
+		box-shadow: 0 0 0 0 var(--km-accent-50);
 	}
 	70% {
-		box-shadow: 0 0 0 5px var(--km-wash-pulse-00);
+		box-shadow: 0 0 0 5px transparent;
 	}
 	100% {
-		box-shadow: 0 0 0 0 var(--km-wash-pulse-00);
+		box-shadow: 0 0 0 0 transparent;
 	}
 }
 
@@ -658,9 +658,12 @@
 	font-size: 11.5px;
 	color: var(--km-text-muted);
 }
-.act-params .pdate .paramctl {
-	flex: none;
-	width: 150px;
+/* The date fields take the shape of the other job inputs (.paramctl). */
+.act-params .pdate {
+	--km-date-background: var(--km-surface);
+	--km-date-padding: 7px 10px;
+	--km-date-font: 12px;
+	--km-date-radius: var(--km-r-sm);
 }
 .act-params .pdevices {
 	flex: 1 1 240px;
@@ -705,7 +708,7 @@
 	align-items: center;
 	gap: 7px;
 	font-size: 11.5px;
-	color: var(--km-link);
+	color: var(--km-accent);
 	font-family: ui-monospace, Menlo, monospace;
 }
 .run-now .dot {
@@ -1021,31 +1024,8 @@
 	background: var(--km-surface-raised);
 }
 .mini-badge.opt {
-	color: var(--km-link);
-	background: var(--km-wash-blue-15);
-}
-.gate-th {
-	text-align: center;
-}
-.gate-th .gname {
-	display: block;
-	font-size: 11px;
-	color: var(--km-text-strong);
-}
-.gate-th .gdef {
-	display: block;
-	font-size: 9.5px;
-	color: var(--km-text-muted);
-	font-weight: 400;
-	text-transform: none;
-	letter-spacing: 0;
-	margin-top: 2px;
-}
-.gate-th .lockbtn {
-	margin-top: 4px;
-}
-.pol-cell {
-	text-align: center;
+	color: var(--km-accent);
+	background: var(--km-accent-15);
 }
 .lockbtn {
 	background: transparent;
@@ -1185,6 +1165,9 @@
 	}
 	.paramctl {
 		padding: 9px 10px;
+	}
+	.act-params .pdate {
+		--km-date-padding: 9px 10px;
 	}
 	.settings-shell .toggle.sm {
 		transform: none;

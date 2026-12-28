@@ -5,7 +5,9 @@
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import DriveList, { type Drive } from '$lib/components/stats/DriveList.svelte';
 	import DriveChart, { driveSeries } from '$lib/components/stats/DriveChart.svelte';
+	import type { DriveSeries } from '$lib/shared/engineAttrs';
 	import TripLinks from '$lib/components/TripLinks.svelte';
+	import PlaceEnds from '$lib/components/PlaceEnds.svelte';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { statsAccess } from '$lib/stores/statsAccess';
@@ -21,6 +23,7 @@
 		data: {
 			serverNames?: Record<string, string>;
 			user?: { prefs?: { mainDevice?: string | null } };
+			speedMarks?: number[];
 		};
 	} = $props();
 
@@ -75,7 +78,7 @@
 
 	let openDrive = $state<Drive | null>(null);
 	const open = $derived(openDrive?.startedAt ?? null);
-	let series = $state(new Map<number, Partial<Record<string, (number | null)[]>>>());
+	let series = $state(new Map<number, DriveSeries>());
 	interface Compare {
 		n: number;
 		thisMin: number;
@@ -154,7 +157,9 @@
 	}
 
 	function onKeydown(e: KeyboardEvent): void {
-		if (e.key === 'Escape' && marks.length) resetMarks();
+		if (e.key !== 'Escape' || !marks.length) return;
+		e.preventDefault();
+		resetMarks();
 	}
 
 	/** Opens `d` (null: closes the open row), fetching its series and earlier passes once. */
@@ -163,9 +168,15 @@
 		setOpen(d);
 		if (!d || series.has(d.startedAt) || !selectedRef) return;
 		const t = { ...selectedRef, from: d.startedAt, to: d.endedAt };
-		const [s, cmp] = await Promise.all([driveSeries(t), fetch(tripHref('/api/drives/compare', t))]);
-		if (s) series = new Map(series).set(d.startedAt, s);
-		if (cmp.ok) compare = new Map(compare).set(d.startedAt, await cmp.json());
+		// Each as it arrives: the chart does not wait for the earlier passes.
+		await Promise.all([
+			driveSeries(t).then((s) => {
+				if (s) series = new Map(series).set(d.startedAt, s);
+			}),
+			fetch(tripHref('/api/drives/compare', t)).then(async (cmp) => {
+				if (cmp.ok) compare = new Map(compare).set(d.startedAt, await cmp.json());
+			})
+		]);
 	}
 
 	/** A row's tap, as on Replay: see tapMarks. Clicking the open row again closes it. */
@@ -283,13 +294,14 @@
 				<div class="detail">
 					<div class="chart">
 						{#if series.has(d.startedAt)}
-							<DriveChart series={series.get(d.startedAt)!} />
+							<DriveChart series={series.get(d.startedAt)!} trip={t} speedMarks={data.speedMarks} />
 						{:else}
 							<p class="muted">Loading…</p>
 						{/if}
 					</div>
 					{#if t}
 						<TripLinks trip={t} />
+						<PlaceEnds ends={d} />
 						{#if compare.has(d.startedAt)}
 							{@const c = compare.get(d.startedAt)}
 							<p class="cmp">
@@ -357,7 +369,7 @@
 	.sel {
 		padding: 10px 14px;
 		background: var(--km-surface-blue);
-		border: 1px solid var(--km-blue-border);
+		border: 1px solid var(--km-accent-30);
 		border-radius: 10px;
 	}
 	.sel-head {
@@ -386,7 +398,7 @@
 	}
 	.sel-head button:hover {
 		color: var(--km-text);
-		border-color: var(--km-focus);
+		border-color: var(--km-accent);
 	}
 	.sel-stats {
 		margin: 6px 0 0;
@@ -416,11 +428,12 @@
 		text-underline-offset: 3px;
 	}
 	.cmp a:hover {
-		color: var(--km-focus);
-		text-decoration-color: var(--km-focus);
+		color: var(--km-accent);
+		text-decoration-color: var(--km-accent);
 	}
 	@media (max-width: 600px) {
 		.wrap {
+			--drive-bleed: 10px;
 			padding: 10px 10px 24px;
 		}
 		select {

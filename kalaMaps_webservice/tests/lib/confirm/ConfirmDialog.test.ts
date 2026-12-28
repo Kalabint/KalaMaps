@@ -30,17 +30,30 @@ describe('ConfirmDialog', () => {
 			confirm: 'Delete',
 			danger: true,
 			holdSeconds: 5,
-			links: [
-				{ label: 'Download GPX', href: '/api/devices/1/export?serverId=tc&format=gpx' },
-				{ label: 'Download CSV', href: '/api/devices/1/export?serverId=tc&format=csv' }
-			]
+			links: [{ label: 'Export', href: '/api/devices/1/export?serverId=tc' }]
 		});
 		const { container } = render(ConfirmDialog);
 		const links = [...container.querySelectorAll('.links a')];
-		expect(links.map((a) => a.textContent)).toEqual(['Download GPX', 'Download CSV']);
-		expect(links[0].getAttribute('href')).toBe('/api/devices/1/export?serverId=tc&format=gpx');
+		expect(links.map((a) => a.textContent)).toEqual(['Export']);
+		expect(links[0].getAttribute('href')).toBe('/api/devices/1/export?serverId=tc');
 		// the dialog stays open when a link is taken: it is a plain navigation
 		expect(container.querySelector('dialog')).not.toBeNull();
+		get(openQuestion)?.answer(false);
+		await pending;
+	});
+
+	it('lists what the question is about, each with its own link', async () => {
+		const pending = askConfirm({
+			title: 'Delete 2 devices?',
+			body: 'Gone for good.',
+			confirm: 'Delete',
+			items: [{ label: 'Car', link: { label: 'Export', href: '/e/1' } }, { label: 'Bike' }]
+		});
+		const { container } = render(ConfirmDialog);
+		const rows = [...container.querySelectorAll('li')];
+		expect(rows.map((r) => r.querySelector('span')?.textContent)).toEqual(['Car', 'Bike']);
+		expect(rows[0].querySelector('a')?.getAttribute('href')).toBe('/e/1');
+		expect(rows[1].querySelector('a')).toBeNull();
 		get(openQuestion)?.answer(false);
 		await pending;
 	});

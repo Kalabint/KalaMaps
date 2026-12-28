@@ -2,22 +2,13 @@
  * Queries behind the Pulse "about you" tiles (lib/utils/pulseRoutine.ts has the
  * maths). Two reads: the device's hour rows from km_device_hour_cells (the
  * rollup that makes months affordable; km_pruned would not) and its trips from
- * PULSE_TRIPS_SQL, the one definition of a trip, over the range plus the 56-day
- * baseline before it.
+ * keptTrips.ts over the range plus the 56-day baseline before it.
  */
 
 import { kmQueryLong } from './kalamapsDb';
-import {
-	PULSE_JIT_ABOVE_COST,
-	PULSE_TRIPS_SQL,
-	SPEED_ACC_M,
-	TRIP_GAP_S,
-	isoDate,
-	pulseWindowBounds,
-	zonedMidnight
-} from './pulse';
+import { isoDate, pulseWindowBounds, zonedMidnight } from './pulse';
+import { queryTripRows } from './keptTrips';
 import { shiftDay } from '$lib/utils/pulseWindow';
-import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 import {
 	computeRoutine,
 	DAY_MS,
@@ -53,41 +44,21 @@ export async function queryRoutineHours(
 		.filter((row) => row.t >= f && row.t < e);
 }
 
-/** Trips in [from, to) with their start and end points. */
+/** Trips in [from, to) with their start and end points (keptTrips.ts). */
 export async function queryRoutineTrips(
 	serverId: string,
 	deviceId: number,
 	from: Date,
 	to: Date
 ): Promise<RoutineTrip[]> {
-	const r = await kmQueryLong<{
-		started_at: number;
-		distance_m: number;
-		start_lon: number;
-		start_lat: number;
-		end_lon: number;
-		end_lat: number;
-	}>(
-		PULSE_TRIPS_SQL,
-		[
-			'UTC',
-			serverId,
-			[deviceId],
-			from.toISOString(),
-			to.toISOString(),
-			TRIP_GAP_S,
-			MIN_TRIP_EXTENT_M,
-			SPEED_ACC_M
-		],
-		{ jitAboveCost: PULSE_JIT_ABOVE_COST }
-	);
-	return r.rows.map((row) => ({
-		startedAt: Number(row.started_at),
-		distanceM: Number(row.distance_m),
-		startLon: Number(row.start_lon),
-		startLat: Number(row.start_lat),
-		endLon: Number(row.end_lon),
-		endLat: Number(row.end_lat)
+	const rows = await queryTripRows(serverId, deviceId, from, to);
+	return rows.map((row) => ({
+		startedAt: row.started_at,
+		distanceM: row.distance_m,
+		startLon: row.start_lon,
+		startLat: row.start_lat,
+		endLon: row.end_lon,
+		endLat: row.end_lat
 	}));
 }
 

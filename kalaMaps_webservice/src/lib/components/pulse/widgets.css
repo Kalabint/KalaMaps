@@ -52,7 +52,7 @@
 	cursor: pointer;
 }
 .pulse .row:hover {
-	border-color: var(--km-primary);
+	border-color: var(--km-accent);
 }
 .pulse .stat {
 	display: flex;
@@ -146,9 +146,4 @@
 	margin-top: 8px;
 	background: var(--km-surface);
 	overflow: hidden;
-}
-.pulse .chart-cap {
-	margin-top: 8px;
-	color: var(--km-text-faint-2);
-	font-size: 10.5px;
 }

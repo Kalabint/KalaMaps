@@ -114,6 +114,15 @@
 			max-width: 100%;
 		}
 	}
+	/* A low window: the column takes the margins too. */
+	@media (min-width: 1024px) and (max-height: 500px) {
+		.sidebar {
+			top: 8px;
+			bottom: 8px;
+			height: calc(100vh - 16px);
+			height: calc(100dvh - 16px);
+		}
+	}
 
 	.sidebar-header {
 		padding: 0;

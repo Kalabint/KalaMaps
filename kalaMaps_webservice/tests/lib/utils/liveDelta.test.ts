@@ -16,6 +16,7 @@ import {
 	ledgerTotals,
 	meanKmh,
 	movingPercentile,
+	openPath,
 	paceRatio,
 	piecesAlong,
 	projectAhead,
@@ -213,6 +214,18 @@ describe('delta ledger', () => {
 		expect(led.pieces.length).toBe(20);
 		for (let i = 1; i < led.pieces.length; i++)
 			expect(led.pieces[i].t0).toBeCloseTo(led.pieces[i - 1].t1, 6);
+	});
+
+	it('the open path runs from the last piece to the newest fix', () => {
+		const tr = drive(49, 120); // 1.63 km: the priced 0.5 km leaves the rest open
+		const led = advanceLedger(emptyLedger(), cells, tr, undefined, 0.5);
+		const path = openPath(led, tr);
+		expect(path[0]).toEqual(led.pieces[4].path.at(-1));
+		expect(path.at(-1)).toEqual([tr.at(-1)!.lon, tr.at(-1)!.lat]);
+		expect(openPath(emptyLedger(), tr)).toEqual([]);
+		// Trimmed past the ledger's end: no chord from the last piece to the trail.
+		const trimmed = tr.slice(80);
+		expect(openPath(led, trimmed)[0]).toEqual([trimmed[0].lon, trimmed[0].lat]);
 	});
 
 	it('pieces past the priced end wait for the next rebuild instead of banking unpriced', () => {

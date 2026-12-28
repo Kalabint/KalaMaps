@@ -18,7 +18,12 @@ describe('hasStatsAccess', () => {
 describe('visibleStatsTools', () => {
 	it('keeps the per-device tools and drops the fleet-wide ones without access', () => {
 		const without = visibleStatsTools(false).map((t) => t.href);
-		expect(without).toEqual(['/statistics', '/statistics/drives']);
+		expect(without).toEqual([
+			'/statistics',
+			'/statistics/drives',
+			'/statistics/review',
+			'/statistics/places'
+		]);
 		expect(visibleStatsTools(true)).toEqual(STATS_TOOLS);
 	});
 });

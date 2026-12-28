@@ -12,23 +12,27 @@
  *
  * The filters are the h3HeatmapStore stores, which outlive the overlay.
  */
-import type maplibregl from 'maplibre-gl';
 import { derived, get, type Unsubscriber } from 'svelte/store';
 import { turboColor } from '$lib/utils/colormap';
 import { PrefetchManager, buildTileUrls, cellsQuery } from '$lib/utils/h3Prefetch';
 import { currentDeckTiles } from '$lib/utils/tileCache';
+import { sameSizeRefinement } from '$lib/utils/sameSizeRefinement';
 import { mapClickHeld } from '$lib/stores/ui';
 import {
 	accelThresh,
 	collapseMode,
 	colorMode,
 	extruded,
+	flowPaused,
 	selectedTimeBin,
 	speedCeil,
 	speedFloor,
+	trafficShow,
 	type CollapseMode,
-	type ColorMode
+	type ColorMode,
+	type TrafficShow
 } from '$lib/stores/h3HeatmapStore';
+import { mountFlow, type Flow, type FlowMap, type FlowState } from '$lib/utils/flow/flowLayer';
 import { dirResolution, type CellScalars, type DirBin } from '$lib/components/stats/cellInspector';
 
 /** The layer's id in the deck overlay. */
@@ -46,6 +50,8 @@ export interface TrafficState {
 	hoverDir: DirState;
 	pinned: CellScalars | null;
 	pinnedDir: DirState;
+	/** The Flow view's state; null while the cells are shown. */
+	flow: FlowState | null;
 }
 
 export interface Traffic {
@@ -62,25 +68,36 @@ interface Filters {
 	floor: number;
 	ceil: number;
 	thresh: number;
+	show: TrafficShow;
+	paused: boolean;
 }
 
 const filters = derived(
-	[selectedTimeBin, collapseMode, colorMode, extruded, speedFloor, speedCeil, accelThresh],
-	([bin, collapse, color, ext, floor, ceil, thresh]): Filters => ({
+	[
+		selectedTimeBin,
+		collapseMode,
+		colorMode,
+		extruded,
+		speedFloor,
+		speedCeil,
+		accelThresh,
+		trafficShow,
+		flowPaused
+	],
+	([bin, collapse, color, ext, floor, ceil, thresh, show, paused]): Filters => ({
 		bin,
 		collapse,
 		color,
 		extruded: ext,
 		floor,
 		ceil,
-		thresh
+		thresh,
+		show,
+		paused
 	})
 );
 
 /** The colour scale's top label for a colour mode. */
-/** The turbo ramp the Traffic map and Travel-time cells are drawn with, as a CSS gradient. */
-export const TURBO_GRADIENT = `linear-gradient(to right, rgb(48, 18, 59), rgb(49, 151, 223), rgb(89, 231, 121), rgb(248, 197, 38), rgb(237, 60, 15), rgb(122, 4, 3))`;
-
 /** What the active colour mode measures, with its unit: the legend's second title. */
 export function legendMeasure(color: ColorMode): string {
 	if (color === 'density') return 'Density (fixes per cell)';
@@ -150,7 +167,7 @@ function fillOf(color: ColorMode): (d: CellScalars) => number[] {
 	};
 }
 
-type MapEvents = Pick<maplibregl.Map, 'on' | 'off'>;
+type MapEvents = FlowMap;
 
 /**
  * Puts the Traffic map on a map. `onlayers` gets the deck layer config each
@@ -171,7 +188,8 @@ export function mountTraffic(
 		hover: null,
 		hoverDir: null,
 		pinned: null,
-		pinnedDir: null
+		pinnedDir: null,
+		flow: null
 	};
 	let frame: number | null = null;
 	const emit = () => {
@@ -247,6 +265,7 @@ export function mountTraffic(
 	function restartWarm(force = false): void {
 		if (gone) return;
 		const f = get(filters);
+		if (f.show === 'flow') return;
 		const key = f.collapse;
 		if (!force && key === warmKey) return;
 		warmKey = key;
@@ -270,7 +289,7 @@ export function mountTraffic(
 	}
 
 	function prefetchTimeBins(f: Filters): void {
-		if (f.collapse === 'all') return;
+		if (f.collapse === 'all' || f.show === 'flow') return;
 		const maxBin = f.collapse === 'day' ? 23 : 167;
 		const wrap = (b: number) => ((b % (maxBin + 1)) + maxBin + 1) % (maxBin + 1);
 		const fetchAt = (offsets: number[], signal: AbortSignal) => {
@@ -297,7 +316,7 @@ export function mountTraffic(
 	// getTileData; only the OTHER bins need warming again after the move settles.
 	let viewportTimer: ReturnType<typeof setTimeout> | null = null;
 	const onViewportMoved = () => {
-		if (get(collapseMode) === 'all') return;
+		if (get(collapseMode) === 'all' || get(trafficShow) === 'flow') return;
 		if (viewportTimer) clearTimeout(viewportTimer);
 		viewportTimer = setTimeout(() => {
 			viewportTimer = null;
@@ -402,6 +421,8 @@ export function mountTraffic(
 	};
 
 	// ── The layer ───────────────────────────────────────────────────────────
+	const refinement = sameSizeRefinement();
+
 	function layerConfig(f: Filters) {
 		return {
 			id: TRAFFIC_LAYER,
@@ -411,6 +432,7 @@ export function mountTraffic(
 			props: {
 				data: `/api/h3-cells/{z}/{x}/{y}${cellsQuery(f.bin, f.collapse, f.floor, f.ceil, f.thresh)}`,
 				onViewportLoad,
+				refinementStrategy: refinement,
 				onHover,
 				onClick,
 				getFillColor: fillOf(f.color),
@@ -433,6 +455,37 @@ export function mountTraffic(
 		};
 	}
 
+	// ── Flow ────────────────────────────────────────────────────────────────
+	let flow: Flow | null = null;
+
+	/** The streams in place of the cells; the player and the inspector belong to the cells. */
+	function showFlow(f: Filters): void {
+		if (!flow) {
+			stopPlay();
+			clearHover();
+			unpin();
+			if (warmRetry) clearTimeout(warmRetry);
+			prefetcher.cancel();
+			warmKey = null;
+			flow = mountFlow(m, onlayers, (s) => {
+				state.flow = s;
+				emit();
+			});
+		}
+		flow.setHour(f.collapse === 'all' ? null : f.bin % 24);
+		flow.setPaused(f.paused);
+	}
+
+	/** Returns whether there was a flow to end. */
+	function endFlow(): boolean {
+		if (!flow) return false;
+		flow.destroy();
+		flow = null;
+		state.flow = null;
+		emit();
+		return true;
+	}
+
 	let prev: Filters | null = null;
 	const unsubs: Unsubscriber[] = [
 		filters.subscribe((f) => {
@@ -440,8 +493,15 @@ export function mountTraffic(
 			// outlive the overlay, so snap a Week left over from heavy to 24h avg.
 			if (h3Mode !== 'heavy' && f.collapse === 'none') return collapseMode.set('day');
 			if (f.collapse === 'day' && f.bin > 23) return selectedTimeBin.set(f.bin % 24);
+			if (f.show === 'flow') {
+				showFlow(f);
+				prev = f;
+				return;
+			}
+			const back = endFlow();
 			onlayers([layerConfig(f)]);
-			if (prev) {
+			if (back) restartWarm(true);
+			else if (prev) {
 				if (f.collapse !== prev.collapse) stopPlay();
 				if (f.collapse !== prev.collapse) restartWarm();
 				if (f.bin !== prev.bin || f.collapse !== prev.collapse) prefetchTimeBins(f);
@@ -461,6 +521,7 @@ export function mountTraffic(
 		unpin,
 		destroy() {
 			stopPlay();
+			endFlow();
 			gone = true;
 			for (const u of unsubs) u();
 			m.off('moveend', onViewportMoved);

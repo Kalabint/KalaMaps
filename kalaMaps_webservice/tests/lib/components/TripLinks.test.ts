@@ -10,6 +10,8 @@ vi.mock('$app/stores', async () => {
 
 import { page as pageStore } from '$app/stores';
 import TripLinks from '$lib/components/TripLinks.svelte';
+import { shareTarget } from '$lib/share/open';
+import { get } from 'svelte/store';
 import { tripHref } from '$lib/utils/urlState';
 
 const page = pageStore as unknown as Writable<{ url: URL; data?: object }>;
@@ -64,5 +66,27 @@ describe('TripLinks', () => {
 		expect(e.getAttribute('href')).toBeNull();
 		expect(e.getAttribute('title')).toBe('Route analysis is not available for this account');
 		expect(container.querySelector('[data-view="/trip-replay"]')?.tagName).toBe('A');
+	});
+
+	it('one Share button stands beside the strip and opens the sheet for this drive', () => {
+		page.set({ url: new URL('http://km.test/map'), data: {} });
+		const { container, getAllByRole } = render(TripLinks, { trip: TRIP });
+		const [button, ...more] = getAllByRole('button');
+		expect(more).toEqual([]);
+		expect(button.textContent).toContain('Share');
+		expect(container.querySelector('nav')!.contains(button)).toBe(false);
+		button.click();
+		const { serverId, deviceId, from, to } = TRIP;
+		expect(get(shareTarget)).toEqual({ serverId, deviceId, drive: { from, to } });
+		shareTarget.set(null);
+	});
+
+	it.each([
+		['more than one drive', { trip: TRIP, routeAnalysis: false }],
+		['a drive still loading', { trip: undefined }]
+	])('Share is off for %s', (_, props) => {
+		page.set({ url: new URL('http://km.test/trip-replay'), data: {} });
+		const { getByRole } = render(TripLinks, props);
+		expect(getByRole('button', { name: /Share/ })).toBeDisabled();
 	});
 });

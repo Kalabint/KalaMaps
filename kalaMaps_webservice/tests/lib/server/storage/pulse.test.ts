@@ -17,18 +17,12 @@ import {
 	pulseDayLabels,
 	queryPulseCellDiscovery,
 	pulseWindowBounds,
-	queryPulseDays,
-	queryPulseTrips,
-	queryPulseSeries,
-	queryPulseSpeedBands,
-	queryPulseFleet,
-	splitFleet,
 	PULSE_FLEET_SQL,
 	PULSE_JIT_ABOVE_COST,
 	SEQ_CTE,
-	PULSE_DAYS_SQL,
 	PULSE_TRIPS_SQL,
-	PULSE_SERIES_SQL
+	PULSE_SERIES_SQL,
+	PULSE_SLOTS_SQL
 } from '$lib/server/storage/pulse';
 
 const kmQueryLongMock = vi.mocked(kmQueryLong);
@@ -166,9 +160,7 @@ describe('pulseDayLabels', () => {
 // Postgres binds and type-checks the parameter list across the WHOLE statement,
 // so a gap in the numbering is a RUNTIME failure, not a compile one: the page
 // 500s with "could not determine data type of parameter $n" and only for the
-// query with the gap. Both statements embed the same SEQ_CTE and share $1-$6,
-// so each tail must continue the run without skipping. This is the one that
-// actually broke: queryPulseTrips passed MOVING_KMH as $7 while using $8/$9.
+// query with the gap.
 describe('pulse SQL parameter numbering', () => {
 	/** Every $n referenced, as integers. */
 	function params(sql: string): number[] {
@@ -180,34 +172,32 @@ describe('pulse SQL parameter numbering', () => {
 	});
 
 	it.each([
-		// PULSE_DAYS_SQL now folds a trip count in (the `trips` field pulse.ts
-		// declares must actually be populated), so it shares MIN_TRIP_EXTENT_M with
-		// PULSE_TRIPS_SQL's own gate: $8 here, $7 there. PULSE_TRIPS_SQL also takes
-		// SPEED_ACC_M as $8.
-		['PULSE_DAYS_SQL', PULSE_DAYS_SQL, 8],
 		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 8],
-		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 7],
-		['PULSE_FLEET_SQL', PULSE_FLEET_SQL, 5]
+		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 9],
+		['PULSE_SLOTS_SQL', PULSE_SLOTS_SQL, 7],
+		['PULSE_FLEET_SQL', PULSE_FLEET_SQL, 7]
 	])('%s has a contiguous parameter list with no gap', (_name, sql, expectedMax) => {
 		const used = [...new Set(params(sql))].sort((a, b) => a - b);
 		// Contiguous from 1: a missing $n is exactly the 500 above.
 		expect(used).toEqual(Array.from({ length: expectedMax }, (_, i) => i + 1));
 	});
 
-	it('leaves the shared CTE intact in both statements, byte for byte', () => {
-		// The tails must not re-derive the CTE: a second, edited copy is how
-		// the two queries would drift apart silently.
-		for (const sql of [PULSE_DAYS_SQL, PULSE_TRIPS_SQL, PULSE_SERIES_SQL]) {
-			expect(sql.replace(/\s+/g, ' ').trim().startsWith(SEQ_CTE.replace(/\s+/g, ' ').trim())).toBe(true);
+	it('takes every distance from the one definition of a drive', () => {
+		// The series and the all-devices list must not count what no drive holds,
+		// such as the chord across a silence.
+		const rule = /HAVING CASE WHEN piece = '-infinity' THEN max\(reach_m\)[^$]* >= \$\d/;
+		for (const sql of [PULSE_TRIPS_SQL, PULSE_SERIES_SQL, PULSE_FLEET_SQL]) {
+			expect(sql).toMatch(rule);
 		}
+		expect(PULSE_SERIES_SQL).toMatch(/IN \(SELECT [^)]* FROM drives\)/);
 	});
 
-	it('returns the trip\'s start and end points from the non-bead fixes', () => {
+	it('returns the trip\'s start and end points from the fixes that are not of a stand', () => {
 		// The routine tiles reuse this SQL; a second trip definition would drift.
 		for (const col of ['start_lon', 'start_lat', 'end_lon', 'end_lat']) {
 			expect(PULSE_TRIPS_SQL).toContain(col);
 		}
-		expect(PULSE_TRIPS_SQL).toMatch(/ORDER BY t_log2 IS NOT NULL, fixtime DESC\) AS g1/);
+		expect(PULSE_TRIPS_SQL).toMatch(/array_agg\(end_lat ORDER BY aside\)/);
 	});
 
 	it('returns each trip\'s own end instant, not a duration the client re-adds', () => {
@@ -301,94 +291,8 @@ describe('queryPulseCellDiscovery', () => {
 	});
 });
 
-describe('pulse queries keep JIT off below PULSE_JIT_ABOVE_COST', () => {
-	const from = new Date('2026-09-01T00:00:00Z');
-	const to = new Date('2026-09-08T00:00:00Z');
-	beforeEach(() => {
-		kmQueryLongMock.mockReset();
-		kmQueryLongMock.mockResolvedValue({ rows: [], rowCount: 0 } as never);
-	});
-
+describe('PULSE_JIT_ABOVE_COST', () => {
 	it('is 30M, the 90 d fleet plan', () => {
 		expect(PULSE_JIT_ABOVE_COST).toBe(30_000_000);
-	});
-
-	it.each([
-		['queryPulseDays', () => queryPulseDays('UTC', 's', [1], from, to)],
-		['queryPulseFleet', () => queryPulseFleet('UTC', 's', [1], from, to)],
-		['queryPulseTrips', () => queryPulseTrips('UTC', 's', 1, from, to)],
-		['queryPulseSeries', () => queryPulseSeries('UTC', 's', 1, from, to)],
-		['queryPulseSpeedBands', () => queryPulseSpeedBands('UTC', 's', 1, from, to)]
-	])('%s passes jitAboveCost', async (_n, run) => {
-		await run();
-		expect(kmQueryLongMock.mock.calls[0][2]).toEqual({ jitAboveCost: PULSE_JIT_ABOVE_COST });
-	});
-});
-
-describe('the all-devices read', () => {
-	const from = new Date('2026-09-01T00:00:00Z');
-	const to = new Date('2026-09-08T00:00:00Z');
-	const ids = (n: number) => Array.from({ length: n }, (_, i) => 1000 + i);
-	beforeEach(() => {
-		kmQueryLongMock.mockReset();
-		kmQueryLongMock.mockResolvedValue({ rows: [], rowCount: 0 } as never);
-	});
-
-	it.each([
-		[0, 0],
-		[1, 1],
-		[25, 1],
-		[26, 1],
-		[49, 1],
-		[50, 2],
-		[100, 4],
-		[189, 4],
-		[400, 4]
-	])('%i devices run %i statements, every id exactly once', async (n, statements) => {
-		await queryPulseFleet('UTC', 's', ids(n), from, to);
-		expect(kmQueryLongMock).toHaveBeenCalledTimes(statements);
-		const sent = kmQueryLongMock.mock.calls.flatMap((c) => c[1]![2] as number[]);
-		expect(sent.sort((a, b) => a - b)).toEqual(ids(n));
-		for (const part of splitFleet(ids(n))) expect(part.length).toBeGreaterThanOrEqual(Math.min(n, 25));
-	});
-
-	it('passes zone, server, ids and bounds as $1-$5', async () => {
-		await queryPulseFleet(ZRH, 's', [7], from, to);
-		expect(kmQueryLongMock.mock.calls[0][0]).toBe(PULSE_FLEET_SQL);
-		expect(kmQueryLongMock.mock.calls[0][1]).toEqual([
-			ZRH,
-			's',
-			[7],
-			from.toISOString(),
-			to.toISOString()
-		]);
-	});
-
-	it('joins the statements and has no movingS or trips', async () => {
-		kmQueryLongMock.mockImplementation(
-			async (_sql, params) =>
-				({
-					rows: [
-						{
-							server_id: 's',
-							deviceid: String((params![2] as number[])[0]),
-							day: '2026-09-02',
-							distance_m: null,
-							rows: 1,
-							last_fix_ms: 5
-						}
-					]
-				}) as never
-		);
-		const r = await queryPulseFleet('UTC', 's', ids(100), from, to);
-		expect(r.map((c) => c.deviceId)).toEqual([1000, 1001, 1002, 1003]);
-		expect(r[0]).toEqual({
-			serverId: 's',
-			deviceId: 1000,
-			day: '2026-09-02',
-			distanceM: 0,
-			rows: 1,
-			lastFixMs: 5
-		});
 	});
 });

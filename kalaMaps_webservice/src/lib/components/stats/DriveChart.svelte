@@ -1,26 +1,29 @@
 <!--
-  One drive as stacked rows on a shared time axis: speed, then each engine
-  channel the device sent. Every pruned row is drawn (no averaging); a fix gap
-  longer than GAP_MS (a stop's dwell beads, or no data) breaks the line.
+  One drive as stacked rows on a shared time axis: speed, then each value of
+  DRIVE_ROWS the device sent, and on request every other number. Every pruned row
+  is drawn (no averaging); a silence that ends a trip breaks the line.
   Hovering reads all rows at that instant; `cursor` marks an instant while the
   pointer is elsewhere. `onhover` hears each fix the pointer moves onto, `onpick`
   a press and the drag after it, as FlyByPanel's.
 -->
 <script module lang="ts">
+	import { droveOn, TRIP_GAP_S } from '$lib/shared/trips';
+	import { DRIVE_ROWS, type DriveSeries } from '$lib/shared/engineAttrs';
 	import { tripHref } from '$lib/utils/urlState';
 	import type { PointRouteStats } from '$lib/stores/pointRoute';
 
 	type Col = (number | null)[];
 
-	/** A fix gap longer than this breaks a row's line: no data in between. */
-	const GAP_MS = 120_000;
-
 	/**
 	 * Index of the time in `times` (ascending, epoch ms) nearest `ms`, the later
-	 * one on a tie; -1 when none is within `within` ms (by default the chart's own
-	 * gap, beyond which there is no data at `ms`).
+	 * one on a tie; -1 when none is within `within` ms (by default a trip's gap,
+	 * beyond which there is no data at `ms`).
 	 */
-	export function nearestIndex(times: readonly number[], ms: number, within = GAP_MS): number {
+	export function nearestIndex(
+		times: readonly number[],
+		ms: number,
+		within = TRIP_GAP_S * 1000
+	): number {
 		if (!times.length) return -1;
 		let lo = 0;
 		let hi = times.length - 1;
@@ -33,34 +36,43 @@
 		return Math.abs(times[i] - ms) <= within ? i : -1;
 	}
 
-	/** The channels a row is drawn for besides speed: what a car's OBD/CAN feed sends. */
-	const ENGINE_KEYS = ['rpm', 'coolant', 'throttle', 'load', 'fuelRate', 'volts'];
+	/** The rows drawn besides speed. */
+	const VALUE_KEYS = DRIVE_ROWS.flatMap((r) => ('label' in r && r.key !== 'kmh' ? [r.key] : []));
 
-	/** Whether a series carries at least one engine channel with a value; speed alone is no drive view. */
-	export function hasEngineRows(series: Partial<Record<string, Col>> | null | undefined): boolean {
-		return !!series && ENGINE_KEYS.some((k) => series[k]?.some((v) => v !== null));
+	/** Whether a series carries at least one of them with a value; speed alone is no drive view. */
+	export function hasDriveRows(series: DriveSeries | null | undefined): boolean {
+		return !!series && VALUE_KEYS.some((k) => series[k]?.some((v) => v !== null));
 	}
 
 	/** One drive's columns (/api/drives/series, at most 24 h); null when the request fails. */
 	export async function driveSeries(
 		trip: Pick<PointRouteStats, 'serverId' | 'deviceId' | 'from' | 'to'>,
-		signal?: AbortSignal
-	): Promise<Partial<Record<string, Col>> | null> {
-		const res = await fetch(tripHref('/api/drives/series', trip), { signal });
+		signal?: AbortSignal,
+		more = false
+	): Promise<DriveSeries | null> {
+		const href = tripHref('/api/drives/series', trip) + (more ? '&more=1' : '');
+		const res = await fetch(href, { signal });
 		return res.ok ? res.json() : null;
 	}
 </script>
 
 <script lang="ts">
 	import { clockAt } from '$lib/utils/dateLabels';
+	import { SPEED_MARK_STYLE, speedMarkLines } from '$lib/shared/speedMarks';
 
 	let {
 		series,
+		trip,
+		speedMarks = [],
 		cursor = null,
 		onhover,
 		onpick
 	}: {
-		series: Partial<Record<string, Col>>;
+		series: DriveSeries;
+		/** The drive of `series`; without it the other values are not offered. */
+		trip?: Parameters<typeof driveSeries>[0] | null;
+		/** Speeds (km/h) marked across the speed row. */
+		speedMarks?: number[];
 		/** An instant (epoch ms) marked while the pointer is not over the chart. */
 		cursor?: number | null;
 		/** The fix time under the pointer, each time it moves onto another fix; null as it leaves. */
@@ -69,27 +81,35 @@
 		onpick?: (ms: number, start: boolean) => void;
 	} = $props();
 
-	const ROWS: { key: string; label: string; unit: string; color: string }[] = [
-		{ key: 'kmh', label: 'Speed', unit: 'km/h', color: 'var(--km-primary)' },
-		{ key: 'rpm', label: 'RPM', unit: 'rpm', color: 'var(--km-series-amber)' },
-		{ key: 'coolant', label: 'Coolant', unit: '°C', color: 'var(--km-series-red)' },
-		{ key: 'throttle', label: 'Throttle', unit: '%', color: 'var(--km-series-purple)' },
-		{ key: 'load', label: 'Engine load', unit: '%', color: 'var(--km-series-teal)' },
-		{ key: 'fuelRate', label: 'Fuel rate', unit: 'L/h', color: 'var(--km-series-green)' },
-		{ key: 'volts', label: '12 V', unit: 'V', color: 'var(--km-series-gold)' }
-	];
 	const ROW_H = 58;
+	/** The speed row with marks in it: taller, so that neighbouring marks keep apart. */
+	const MARKED_ROW_H = 76;
 	const ML = 6;
-	const MR = 6;
 
 	let W = $state(600);
 	let hover = $state<number | null>(null);
 	let scrubbing = false;
 
+	/** The same drive with its other values, while they are asked for. */
+	let loaded = $state.raw<{ of: DriveSeries; data: DriveSeries } | null>(null);
+	const shown = $derived(loaded?.of === series ? loaded.data : series);
+
+	async function toggleMore(): Promise<void> {
+		if (loaded?.of === series) {
+			loaded = null;
+			return;
+		}
+		const of = series;
+		const data = await driveSeries(trip!, undefined, true).catch(() => null);
+		if (data) loaded = { of, data };
+	}
+
 	/** Fix times are never null (queryDriveSeries). */
-	const t = $derived((series.t ?? []) as number[]);
+	const t = $derived((shown.t ?? []) as number[]);
 	const t0 = $derived(t[0] ?? 0);
 	const span = $derived(Math.max(1, (t[t.length - 1] ?? 0) - t0));
+	/** Every row keeps the marks' right margin, as they share the time axis. */
+	const MR = $derived(speedMarks.length ? SPEED_MARK_STYLE.margin : 6);
 	const x = (ms: number) => ML + ((ms - t0) / span) * (W - ML - MR);
 	/** The fix read out and marked: the pointer's, else the cursor's. Not read by `rows`. */
 	const at = $derived.by(() => {
@@ -103,38 +123,59 @@
 	const nearStart = $derived(at !== null && x(t[at]) - ML < LABEL_PX);
 	const nearEnd = $derived(at !== null && W - MR - x(t[at]) < LABEL_PX);
 
-	const rows = $derived(
-		ROWS.flatMap((r) => {
-			const col = series[r.key];
+	const rows = $derived.by(() => {
+		let top = 0;
+		const listed = DRIVE_ROWS.flatMap((r) => ('label' in r ? [{ ...r, col: shown[r.key] }] : []));
+		const others = Object.entries(shown.more ?? {}).map(([name, col]) => ({
+			key: `more:${name}`,
+			label: name,
+			unit: '',
+			color: 'var(--km-series-violet)',
+			col
+		}));
+		return [...listed, ...others].flatMap((r) => {
+			const col = r.col;
 			if (!col) return [];
 			const vals = col.filter((v): v is number => v !== null);
 			if (!vals.length) return [];
 			const lo = Math.min(...vals);
 			const hi = Math.max(...vals);
-			return [{ ...r, col, lo, hi, d: path(col, lo, hi) }];
-		})
-	);
+			const marked = r.key === 'kmh' && speedMarks.length > 0;
+			const h = marked ? MARKED_ROW_H : ROW_H;
+			const y = yScale(lo, hi, h);
+			const marks = marked ? speedMarkLines(speedMarks, lo, hi, y) : [];
+			const row = { ...r, col, lo, hi, h, top, marks, d: path(col, y) };
+			top += h;
+			return [row];
+		});
+	});
+	const chartH = $derived(rows.reduce((h, r) => h + r.h, 0));
 
-	function path(col: Col, lo: number, hi: number): string {
+	/** A row's plot: from 4 px under its top to 18 px above its bottom, `lo` to `hi`. */
+	function yScale(lo: number, hi: number, h: number): (v: number) => number {
 		const range = hi - lo || 1;
+		return (v) => 4 + (1 - (v - lo) / range) * (h - 22);
+	}
+
+	function path(col: Col, y: (v: number) => number): string {
 		let d = '';
-		let prevT: number | null = null;
+		let open = false;
 		for (let i = 0; i < col.length; i++) {
 			const v = col[i];
 			if (v === null) {
-				prevT = null;
+				open = false;
 				continue;
 			}
-			const y = 4 + (1 - (v - lo) / range) * (ROW_H - 22);
-			const cmd = prevT === null || t[i] - prevT > GAP_MS ? 'M' : 'L';
-			d += `${cmd}${x(t[i]).toFixed(1)},${y.toFixed(1)}`;
-			prevT = t[i];
+			const cmd = !open || !droveOn((t[i] - t[i - 1]) / 1000) ? 'M' : 'L';
+			d += `${cmd}${x(t[i]).toFixed(1)},${y(v).toFixed(1)}`;
+			open = true;
 		}
 		return d;
 	}
 
 	function fmt(v: number | null | undefined, unit: string): string {
 		if (v === null || v === undefined) return '–';
+		if (!unit) return String(Number(v.toFixed(2)));
 		const n = unit === 'V' ? v.toFixed(1) : Math.round(v).toString();
 		return `${n} ${unit}`;
 	}
@@ -183,7 +224,7 @@
 	{:else}
 		<svg
 			width={W}
-			height={rows.length * ROW_H + 16}
+			height={chartH + 16}
 			role="img"
 			aria-label="Drive chart"
 			onpointermove={onMove}
@@ -195,35 +236,55 @@
 			onselectstart={(e) => e.preventDefault()}
 			onpointerleave={onLeave}
 		>
-			{#each rows as r, ri (r.key)}
-				<g transform="translate(0 {ri * ROW_H})">
-					<line class="base" x1={ML} x2={W - MR} y1={ROW_H - 18} y2={ROW_H - 18} />
+			{#each rows as r (r.key)}
+				<g transform="translate(0 {r.top})">
+					{#each r.marks as m (m.kmh)}
+						<line
+							class="mark"
+							data-mark={m.kmh}
+							x1={ML}
+							x2={W - MR + SPEED_MARK_STYLE.overshoot}
+							y1={m.y}
+							y2={m.y}
+							style:stroke="var({SPEED_MARK_STYLE.line})"
+						/>
+						{#if m.numbered}
+							<text
+								class="mark-label"
+								x={W - MR + SPEED_MARK_STYLE.textX}
+								y={m.y}
+								style:fill="var({SPEED_MARK_STYLE.text})"
+								style:font-size="{SPEED_MARK_STYLE.fontPx}px">{m.kmh}</text
+							>
+						{/if}
+					{/each}
+					<line class="base" x1={ML} x2={W - MR} y1={r.h - 18} y2={r.h - 18} />
 					<path d={r.d} stroke={r.color} />
-					<text class="lab" x={ML} y={ROW_H - 5}>
+					<text class="lab" x={ML} y={r.h - 5}>
 						{r.label}
 						<tspan class="val">{at === null ? '' : fmt(r.col[at], r.unit)}</tspan>
 					</text>
-					<text class="rng" x={W - MR} y={ROW_H - 5}>{fmt(r.lo, r.unit)} – {fmt(r.hi, r.unit)}</text
-					>
+					<text class="rng" x={W - MR} y={r.h - 5}>{fmt(r.lo, r.unit)} – {fmt(r.hi, r.unit)}</text>
 				</g>
 			{/each}
 			{#if at !== null}
-				<line class="cursor" x1={x(t[at])} x2={x(t[at])} y1="0" y2={rows.length * ROW_H} />
+				<line class="cursor" x1={x(t[at])} x2={x(t[at])} y1="0" y2={chartH} />
 			{/if}
 			{#if !nearStart}
-				<text class="axis" x={ML} y={rows.length * ROW_H + 12}>{clockAt(t0)}</text>
+				<text class="axis" x={ML} y={chartH + 12}>{clockAt(t0)}</text>
 			{/if}
 			{#if at !== null}
-				<text class="axis" x={x(t[at])} y={rows.length * ROW_H + 12} text-anchor="middle"
-					>{clockAt(t[at])}</text
-				>
+				<text class="axis" x={x(t[at])} y={chartH + 12} text-anchor="middle">{clockAt(t[at])}</text>
 			{/if}
 			{#if !nearEnd}
-				<text class="axis" x={W - MR} y={rows.length * ROW_H + 12} text-anchor="end"
-					>{clockAt(t0 + span)}</text
-				>
+				<text class="axis" x={W - MR} y={chartH + 12} text-anchor="end">{clockAt(t0 + span)}</text>
 			{/if}
 		</svg>
+		{#if trip && series.others?.length}
+			<button type="button" class="more" onclick={toggleMore}>
+				{loaded?.of === series ? 'Fewer values' : `More values (${series.others.length})`}
+			</button>
+		{/if}
 	{/if}
 </div>
 
@@ -239,6 +300,9 @@
 	path {
 		fill: none;
 		stroke-width: 1.4;
+	}
+	.mark-label {
+		dominant-baseline: central;
 	}
 	.base {
 		stroke: var(--km-bg);
@@ -263,6 +327,17 @@
 	.axis {
 		fill: var(--km-text-faint-2);
 		font-size: 10px;
+	}
+	.more {
+		display: block;
+		min-height: 36px;
+		padding: 0 6px;
+		background: none;
+		border: none;
+		color: var(--km-text-muted);
+		font-size: 12px;
+		text-decoration: underline;
+		cursor: pointer;
 	}
 	.muted {
 		color: var(--km-text-faint-2);

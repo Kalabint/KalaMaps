@@ -13,6 +13,7 @@
 	import { isMobile } from '$lib/stores/ui';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
+	import { escStopsFollow } from '$lib/utils/follow/escStopsFollow';
 	import { CoarseHold } from '$lib/utils/follow/coarseHold';
 	import { trackPoint, trackSample } from '$lib/utils/follow/trackMotion';
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
@@ -28,14 +29,17 @@
 		buildTrackSegments,
 		chordGated,
 		trackSegment,
-		nearestEndpointIndex,
+		clickedFixTs,
 		type TrackSegment
 	} from '$lib/utils/follow/pathClick';
+	import { chevronConfig } from '$lib/utils/chevronLayer';
+	import { segmentProps } from '$lib/utils/trackLine';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { linkedTrip, urlSlice } from '$lib/utils/urlState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
-	import { turboColor } from '$lib/utils/colormap';
+	import { speedColorKmh } from '$lib/utils/colormap';
+	import LegendBar from '$lib/components/map/LegendBar.svelte';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import FoldLine from '$lib/components/stats/FoldLine.svelte';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
@@ -56,7 +60,10 @@
 	import { driveSeries, nearestIndex } from '$lib/components/stats/DriveChart.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import { RPM_HOLD_MS } from '$lib/utils/rpmDial';
-	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
+	import ReplayRouteStrip from '$lib/components/map/ReplayRouteStrip.svelte';
+	import { STATS_TOOLS } from '$lib/components/stats/tools';
+	import { statsAccess } from '$lib/stores/statsAccess';
+	import { tripHref } from '$lib/utils/urlState';
 	import type { SessionUser } from '$lib/types';
 
 	type Position = TrackPoint;
@@ -78,33 +85,8 @@
 	let panelOpen = true;
 	/** The sidebar column: on desktop it floats over the left of the map. */
 	let sidebarEl: HTMLDivElement | undefined;
-	let fupostaOpen = false;
-
-	let fupostaPos: { lat: number; lon: number; course: number; speed: number } | null = null;
-	let fupostaInterval: ReturnType<typeof setInterval> | null = null;
-
-	$: {
-		if (fupostaOpen && positions.length > 0) {
-			if (!fupostaInterval) {
-				fupostaInterval = setInterval(() => {
-					if (currentPos)
-						// eslint-disable-next-line svelte/infinite-reactive-loop -- async timer update; fupostaPos is read only as a child prop, not a $: dependency
-						fupostaPos = {
-							lat: currentPos.lat,
-							lon: currentPos.lng,
-							course: currentPos.course,
-							speed: currentPos.speed
-						};
-				}, 3000);
-			}
-		} else {
-			if (fupostaInterval) {
-				clearInterval(fupostaInterval);
-				fupostaInterval = null;
-			}
-			if (!fupostaOpen) fupostaPos = null;
-		}
-	}
+	/** The route strip, for the drive at the playhead. */
+	let stripOpen = false;
 
 	// ── Linked trip ───────────────────────────────────────────────────────────
 	/**
@@ -151,6 +133,19 @@
 	/** Each step folds to its line once done, and a tap on the line opens it again. */
 	let devicesOpen = true;
 	let drivesOpen = true;
+	/**
+	 * A window too low for the steps and the playback under them (a phone held
+	 * sideways): the playback then scrolls with the steps.
+	 */
+	const LOW_WINDOW = '(max-height: 750px)';
+	let low = false;
+	onMount(() => {
+		const mq = window.matchMedia(LOW_WINDOW);
+		const update = () => (low = mq.matches);
+		update();
+		mq.addEventListener('change', update);
+		return () => mq.removeEventListener('change', update);
+	});
 	/** Several devices' drives: one list in time order, or one list per device. This visit only. */
 	let byDevice = false;
 	/** Each ticked device's list as it reports itself; the merged list reads them. */
@@ -213,7 +208,6 @@
 	let serverDistanceKm: number | null = null;
 	let loading = false;
 	let loadError = '';
-	let maxSpeed = 1;
 	let detail = '';
 	/**
 	 * The window on screen, for TripLinks (the pickers may have moved on since
@@ -223,12 +217,6 @@
 
 	let scrubDebounce: ReturnType<typeof setTimeout> | null = null;
 	let map: maplibregl.Map | null = null;
-
-	function maxSpeedOf(list: Position[]): number {
-		let m = 1;
-		for (const p of list) if (p.speed > m) m = p.speed;
-		return m;
-	}
 
 	/**
 	 * One track window of `ref` from the endpoint. distanceKm is the window's
@@ -263,10 +251,7 @@
 			// Only when the skeleton actually changed (structural emit) — a viewport/
 			// playhead patch emit reuses the same `base` reference, and re-assigning it
 			// would re-trigger the O(N) summary reactives (totalDistanceKm/avgSpeed).
-			if (base !== basePositions) {
-				basePositions = base;
-				maxSpeed = maxSpeedOf(base);
-			}
+			if (base !== basePositions) basePositions = base;
 			if (pos.length) {
 				playheadTs = Math.min(Math.max(playheadTs, pos[0].ts), pos[pos.length - 1].ts);
 				clock.seek(playheadTs);
@@ -522,6 +507,9 @@
 			tripUrl.write({ device: deviceRefKey(ref), from: from.toISOString(), to: to.toISOString() });
 			loaded = { ...ref, from: from.getTime(), to: to.getTime(), range };
 			devicesOpen = false;
+			// Low: the playback follows the list, so the list makes way for it. Not
+			// while several drives are being marked.
+			if (low && marks.length <= 1) drivesOpen = false;
 			tripN++;
 			if (!range) void loadEngine(ref, ws, ctl.signal);
 			extras = ex;
@@ -567,6 +555,35 @@
 	$: loadedDrives = loaded
 		? drivesInWindow(feeds[deviceRefKey(loaded)], loaded.from, loaded.to)
 		: null;
+
+	/** Route analysis takes the loaded window where it is one drive. */
+	$: oneDrive =
+		!!loaded &&
+		routeAnalysisLinked({
+			range: loaded.range,
+			playWindows: playWindows.length,
+			drives: loadedDrives
+		});
+
+	// ── Route strip ───────────────────────────────────────────────────────────
+	// The drive at the playhead: the marked drive it is in, else the loaded window.
+	// The skeleton, not the refined track: its distances hold while the map moves.
+	$: driveI = Math.max(
+		0,
+		playWindows.findIndex((w) => playheadTs <= w.to)
+	);
+	$: stripDrive =
+		playWindows.length > 1
+			? basePositions.filter(
+					(p) => p.ts >= playWindows[driveI].from && p.ts <= playWindows[driveI].to
+				)
+			: basePositions;
+	// Live delta is live only, so Replay leads to Route analysis alone.
+	const routeTool = STATS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
+	$: stripLinks =
+		loaded && oneDrive && $statsAccess
+			? [{ name: routeTool.name, icon: routeTool.icon, href: tripHref(routeTool.href, loaded) }]
+			: [];
 
 	/** A row of a device's drive list: its window, loaded as a link to it is. */
 	const pickDrive = (ref: DeviceRef, d: Drive) =>
@@ -687,6 +704,8 @@
 		viewportManager?.endFollow();
 	}
 
+	onMount(() => escStopsFollow(() => followMode, disableFollow));
+
 	$: viewportManager?.lookAhead(playing);
 
 	// ── Reactive stats ────────────────────────────────────────────────────────
@@ -749,8 +768,6 @@
 	$: pathSegments = buildTrackSegments(positions, maxSegLenDeg).filter(
 		(sg) => !crossesDrives(positions[sg.idx], positions[sg.idx + 1])
 	);
-	/** One speed scale for the loaded drive and the other marked ones. */
-	$: legendMax = Math.max(maxSpeed, ...extras.map((e) => maxSpeedOf(e.pos)));
 	// The segment under the playhead, drawn even when the chord gate drops it.
 	$: gatedCurrent =
 		currentIndex + 1 < positions.length &&
@@ -769,18 +786,16 @@
 
 	// isPast read live from currentIndex here (not baked into the segment), re-run
 	// by the getColor updateTrigger without a rebuild. Ahead dims only once engaged.
-	const routeProps = {
-		getPath: (d: TrackSegment) => d.path,
-		getColor: (d: TrackSegment) => {
-			const [r, g, b] = turboColor(d.speed / legendMax);
-			return !engaged || d.idx < currentIndex ? [r, g, b, 180] : [r, g, b, 50];
-		},
-		getWidth: 3,
-		widthMinPixels: 2,
-		widthMaxPixels: 24,
-		capRounded: true,
-		jointRounded: true
-	};
+	const routeProps = segmentProps(
+		(d) => speedColorKmh(d.speed, !engaged || d.idx < currentIndex ? 180 : 50),
+		3,
+		2,
+		24
+	);
+
+	// The dark map's edge under the route: which of it is still ahead (trackLine.ts).
+	// Read on each recolouring (the layers' updateTriggers).
+	const aheadOfPlayhead = (d: TrackSegment) => engaged && d.idx >= currentIndex;
 
 	$: deckLayerConfigs =
 		positions.length < 2
@@ -789,45 +804,45 @@
 					{
 						id: `full-route-${tripN}`,
 						type: 'PathLayer',
+						darkEdge: aheadOfPlayhead,
 						visible: true,
 						props: { ...routeProps, data: pathSegments },
-						updateTriggers: { getColor: [currentIndex, legendMax, engaged] }
+						updateTriggers: { getColor: [currentIndex, engaged] }
 					},
 					{
 						id: `current-segment-${tripN}`,
 						type: 'PathLayer',
+						darkEdge: aheadOfPlayhead,
 						visible: gatedCurrent.length > 0,
 						props: { ...routeProps, data: gatedCurrent },
-						updateTriggers: { getColor: [currentIndex, legendMax, engaged] }
+						updateTriggers: { getColor: [currentIndex, engaged] }
 					},
 					{
 						id: `trail-${tripN}`,
 						type: 'PathLayer',
+						darkEdge: true,
 						visible: true,
 						props: {
 							// By idx, not a plain slice: the chord gate drops segments, so array
 							// position no longer equals the fix index trailStart/currentIndex are in.
 							data: pathSegments.filter((s) => s.idx >= trailStart && s.idx < currentIndex),
-							getPath: (d: TrackSegment) => d.path,
-							getColor: (d: TrackSegment) => {
-								const [r, g, b] = turboColor(d.speed / legendMax);
-								return [r, g, b, 255];
-							},
-							getWidth: 5,
-							widthMinPixels: 3,
-							widthMaxPixels: 36,
-							capRounded: true,
-							jointRounded: true
+							...segmentProps((d) => speedColorKmh(d.speed), 5, 3, 36)
 						},
-						updateTriggers: { getColor: [currentIndex, legendMax], data: [currentIndex] }
+						updateTriggers: { getColor: [currentIndex], data: [currentIndex] }
 					},
+					chevronConfig(`chevrons-${tripN}`, {
+						data: pathSegments,
+						positions,
+						base: basePositions,
+						behind: engaged ? currentIndex : null
+					}),
 					// The other marked drives, whole and at rest; each fades in and out on its own id.
 					...extras.map((e) => ({
 						id: `marked-${e.key}`,
 						type: 'PathLayer',
+						darkEdge: true,
 						visible: true,
-						props: { ...routeProps, data: buildTrackSegments(e.pos, maxSegLenDeg) },
-						updateTriggers: { getColor: [legendMax] }
+						props: { ...routeProps, data: buildTrackSegments(e.pos, maxSegLenDeg) }
 					})),
 					...(currentPos
 						? [
@@ -899,21 +914,7 @@
 	// points all sit outside a tight zoom still refine.
 	const refineScheduler = createBurstDebounce(refineVisible);
 	function refineVisible(): void {
-		if (!map || !loader.hasOverview) return;
-		const b = map.getBounds();
-		// Chord gate threshold: 2× the viewport diagonal. Only reassigned when it
-		// changes by >15% (a zoom, not a pan) — a pan reassigning the same value still
-		// invalidates `$: pathSegments` and re-tessellates the WHOLE PathLayer (the
-		// A lag trace: 44 of 45 full rebuilds were pan-settles reassigning an
-		// unchanged threshold over the whole-track segment set).
-		const diag = 2 * Math.hypot(b.getEast() - b.getWest(), b.getNorth() - b.getSouth());
-		if (!Number.isFinite(maxSegLenDeg) || Math.abs(diag - maxSegLenDeg) > maxSegLenDeg * 0.15) {
-			maxSegLenDeg = diag;
-		}
-		loader.requestVisible(
-			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
-			mapZoom()
-		);
+		if (map) maxSegLenDeg = loader.refineView(map.getBounds(), mapZoom(), maxSegLenDeg);
 	}
 
 	// Quiesce the map BEFORE SvelteKit tears it down on client-side navigation. While
@@ -930,21 +931,13 @@
 		stopPlay();
 		loader.destroy();
 		if (scrubDebounce) clearTimeout(scrubDebounce);
-		if (fupostaInterval) {
-			clearInterval(fupostaInterval);
-			fupostaInterval = null;
-		}
 	});
 
 	function onPathClick(e: CustomEvent) {
-		const { feature, coordinate, layer } = e.detail;
-		if (layer?.id !== `full-route-${tripN}` && layer?.id !== `trail-${tripN}`) return;
-		if (feature?.idx === undefined || !coordinate) return;
-
-		const targetIdx = nearestEndpointIndex(positions, feature.idx as number, coordinate);
-		if (targetIdx === null) return;
+		const ts = clickedFixTs(positions, e.detail, [`full-route-${tripN}`, `trail-${tripN}`]);
+		if (ts === null) return;
 		engaged = true;
-		playheadTs = positions[targetIdx].ts;
+		playheadTs = ts;
 		snapToTimestamp(playheadTs);
 		// Load fine detail around the clicked spot when it falls outside the loaded
 		// window — the same idiom the timeline slider uses.
@@ -971,18 +964,135 @@
 	<title>KalaMaps - Trip Replay</title>
 </svelte:head>
 
+{#snippet playback()}
+	<!-- The loaded drive and its playback: one fixed block above the menu. -->
+	<!-- While a drive loads this is a shell of the loaded block's size (.sk, app.css). -->
+	{#if panelOpen && (loading || (loaded && positions.length > 0))}
+		<div class="trip">
+			<TripLinks trip={loading ? undefined : (loaded ?? undefined)} routeAnalysis={oneDrive} />
+		</div>
+	{/if}
+	{#if panelOpen && (loading || positions.length > 0)}
+		<div class="dock" class:sk={loading}>
+			{#if currentPos}
+				<div class="pos-info">
+					<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
+					<div class="pos-speed">
+						{currentPos.speed.toFixed(0)} <span class="unit">km/h</span>
+					</div>
+				</div>
+			{:else}
+				<div class="pos-info">
+					<div class="pos-time">&nbsp;</div>
+					<div class="pos-speed">0 <span class="unit">km/h</span></div>
+				</div>
+			{/if}
+
+			<input
+				type="range"
+				min="0"
+				max="1"
+				step="0.0001"
+				value={barEndTs > barStartTs ? (playheadTs - barStartTs) / (barEndTs - barStartTs) : 0}
+				class="slider"
+				on:input={(e) => {
+					stopPlay();
+					const t0 = barStartTs;
+					const t1 = barEndTs;
+					playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
+					if (scrubDebounce) clearTimeout(scrubDebounce);
+					scrubDebounce = setTimeout(() => {
+						snapToTimestamp(playheadTs);
+						if (loader.isOutsideInner(playheadTs)) {
+							loader.requestInner(playheadTs, mapZoom());
+						}
+					}, 200);
+				}}
+			/>
+
+			<div class="playback-row">
+				<button class="play-btn" class:playing on:click={togglePlay} title="Play">
+					<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
+				</button>
+
+				<button
+					class="play-btn"
+					on:click={() => {
+						stopPlay();
+						playheadTs = positions[0]?.ts ?? 0;
+						snapToTimestamp(playheadTs);
+					}}
+					title="Rewind"
+				>
+					<span class="material-icons">skip_previous</span>
+				</button>
+
+				<button
+					class="play-btn"
+					class:active={followMode}
+					on:click={() => (followMode ? disableFollow() : enableFollow())}
+					title={followMode ? 'Stop following (Esc)' : 'Enable follow'}
+				>
+					<span class="material-icons">navigation</span>
+				</button>
+
+				<div class="speed-group">
+					<span class="speed-label"
+						>{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span
+					>
+					<input
+						type="range"
+						min="0.5"
+						max="60"
+						step="0.5"
+						bind:value={speedMult}
+						class="speed-slider"
+					/>
+				</div>
+			</div>
+
+			<div class="stats-row">
+				<span class="stat"
+					><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span
+				>
+				<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span>
+				<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
+				{#if detail}<span class="stat detail-chip"><span class="stat-val">{detail}</span></span
+					>{/if}
+			</div>
+			<div class="scale">
+				<LegendBar />
+			</div>
+
+			<div class="gap-row">
+				<label class="gap-toggle">
+					<input type="checkbox" bind:checked={skipGaps} />
+					<span>Skip data gaps (max 15s)</span>
+				</label>
+				<span class="progress-text">{currentIndex + 1} / {positions.length}</span>
+			</div>
+		</div>
+	{/if}
+{/snippet}
+
 <MapShell {initialViewState} onmapready={setupMap}>
 	{#snippet overlay(map)}
 		{#if map}
 			<DeckGLOverlay {map} layerConfigs={deckLayerConfigs} on:featureClick={onPathClick} />
 		{/if}
 		<VehicleGauges speed={gaugeSpeed} time={gaugeTime} rpm={gaugeRpm} ignition={gaugeIgnition} />
-		{#if fupostaOpen}
-			<FuturePositionStats replayPos={fupostaPos} on:hide={() => (fupostaOpen = false)} />
+		{#if stripOpen && positions.length > 1}
+			<ReplayRouteStrip
+				positions={stripDrive}
+				ts={playheadTs}
+				kmh={currentPos?.ts === playheadTs ? currentPos.speed : undefined}
+				links={stripLinks}
+				on:hide={() => (stripOpen = false)}
+			/>
 		{/if}
 	{/snippet}
 
-	<SidebarLayout {panelOpen} bind:el={sidebarEl}>
+	<SidebarLayout {panelOpen} bind:el={sidebarEl} dock={low ? undefined : playback}>
 		{#snippet header()}
 			<div class="replay-header">
 				<button
@@ -998,8 +1108,8 @@
 				<span class="sidebar-title">Trip Replay</span>
 				<button
 					class="panel-btn"
-					class:active={fupostaOpen}
-					on:click={() => (fupostaOpen = !fupostaOpen)}
+					class:active={stripOpen}
+					on:click={() => (stripOpen = !stripOpen)}
 					title="Speed statistics"
 				>
 					<span class="material-icons">query_stats</span>
@@ -1095,6 +1205,7 @@
 							</div>
 						</div>
 					{/if}
+					{#if low}{@render playback()}{/if}
 					{#if drivesBelow}
 						<!-- The drives step is out of view below: its count stays here, a tap brings it in. -->
 						<div class="peek">
@@ -1109,132 +1220,6 @@
 					{/if}
 				</div>
 			</div>
-		{/snippet}
-
-		{#snippet dock()}
-			<!-- The loaded drive and its playback: one fixed block above the menu. -->
-			<!-- While a drive loads this is a shell of the loaded block's size (.sk, app.css). -->
-			{#if panelOpen && (loading || (loaded && positions.length > 0))}
-				<div class="trip">
-					<TripLinks
-						trip={loading ? undefined : (loaded ?? undefined)}
-						routeAnalysis={!!loaded &&
-							routeAnalysisLinked({
-								range: loaded.range,
-								playWindows: playWindows.length,
-								drives: loadedDrives
-							})}
-					/>
-				</div>
-			{/if}
-			{#if panelOpen && (loading || positions.length > 0)}
-				<div class="dock" class:sk={loading}>
-					{#if currentPos}
-						<div class="pos-info">
-							<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
-							<div class="pos-speed">
-								{currentPos.speed.toFixed(0)} <span class="unit">km/h</span>
-							</div>
-						</div>
-					{:else}
-						<div class="pos-info">
-							<div class="pos-time">&nbsp;</div>
-							<div class="pos-speed">0 <span class="unit">km/h</span></div>
-						</div>
-					{/if}
-
-					<input
-						type="range"
-						min="0"
-						max="1"
-						step="0.0001"
-						value={barEndTs > barStartTs ? (playheadTs - barStartTs) / (barEndTs - barStartTs) : 0}
-						class="slider"
-						on:input={(e) => {
-							stopPlay();
-							const t0 = barStartTs;
-							const t1 = barEndTs;
-							playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
-							if (scrubDebounce) clearTimeout(scrubDebounce);
-							scrubDebounce = setTimeout(() => {
-								snapToTimestamp(playheadTs);
-								if (loader.isOutsideInner(playheadTs)) {
-									loader.requestInner(playheadTs, mapZoom());
-								}
-							}, 200);
-						}}
-					/>
-
-					<div class="playback-row">
-						<button class="play-btn" class:playing on:click={togglePlay} title="Play">
-							<span class="material-icons">{playing ? 'pause' : 'play_arrow'}</span>
-						</button>
-
-						<button
-							class="play-btn"
-							on:click={() => {
-								stopPlay();
-								playheadTs = positions[0]?.ts ?? 0;
-								snapToTimestamp(playheadTs);
-							}}
-							title="Rewind"
-						>
-							<span class="material-icons">skip_previous</span>
-						</button>
-
-						<button
-							class="play-btn"
-							class:active={followMode}
-							on:click={() => (followMode ? disableFollow() : enableFollow())}
-							title="{followMode ? 'Disable' : 'Enable'} follow"
-						>
-							<span class="material-icons">navigation</span>
-						</button>
-
-						<div class="speed-group">
-							<span class="speed-label"
-								>{speedMult % 1 === 0 ? speedMult.toFixed(0) : speedMult.toFixed(1)}×</span
-							>
-							<input
-								type="range"
-								min="0.5"
-								max="60"
-								step="0.5"
-								bind:value={speedMult}
-								class="speed-slider"
-							/>
-						</div>
-					</div>
-
-					<div class="stats-row">
-						<span class="stat"
-							><span class="stat-val">{positions.length.toLocaleString()}</span> pts</span
-						>
-						<span class="stat"><span class="stat-val">{totalDistanceKm.toFixed(1)}</span> km</span>
-						<span class="stat"><span class="stat-val">{avgSpeed.toFixed(0)}</span> avg km/h</span>
-						{#if detail}<span class="stat detail-chip"><span class="stat-val">{detail}</span></span
-							>{/if}
-					</div>
-					<!-- theme-lint: data colour (speed scale) -->
-					<div
-						class="legend-bar"
-						style="background: linear-gradient(to right,
-						rgb(48,18,59), rgb(49,151,223), rgb(89,231,121),
-						rgb(248,197,38), rgb(237,60,15), rgb(122,4,3))"
-					></div>
-					<div class="legend-labels">
-						<span>0</span><span>{legendMax.toFixed(0)} km/h</span>
-					</div>
-
-					<div class="gap-row">
-						<label class="gap-toggle">
-							<input type="checkbox" bind:checked={skipGaps} />
-							<span>Skip data gaps (max 15s)</span>
-						</label>
-						<span class="progress-text">{currentIndex + 1} / {positions.length}</span>
-					</div>
-				</div>
-			{/if}
 		{/snippet}
 
 		{#snippet bottom()}
@@ -1277,7 +1262,7 @@
 		color: var(--km-text);
 	}
 	.panel-btn.active {
-		color: var(--km-text-strong);
+		color: var(--km-accent);
 	}
 	.panel-btn .material-icons {
 		font-size: 24px;
@@ -1498,18 +1483,8 @@
 		cursor: pointer;
 	}
 
-	.legend-bar {
-		margin-top: 8px;
-		height: 5px;
-		border-radius: 3px;
-		width: 100%;
-	}
-	.legend-labels {
-		display: flex;
-		justify-content: space-between;
-		font-size: 10px;
-		color: var(--km-text-faint);
-		margin-top: 1px;
+	.scale {
+		margin-top: 5px;
 	}
 
 	:global(.maplibregl-canvas) {

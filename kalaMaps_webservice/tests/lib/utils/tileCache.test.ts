@@ -70,7 +70,7 @@ describe('loadTile', () => {
 		gone.abort();
 		await f.drain();
 		await Promise.all(busy);
-		expect(await a).toEqual([]);
+		expect(await a).toBeNull();
 		expect(await b).toEqual([{ url: kept }]);
 		expect(f.state.asked).not.toContain(left);
 		expect(f.state.asked).toContain(kept);
@@ -89,12 +89,12 @@ describe('loadTile', () => {
 		expect(f.state.asked.slice(before)).toEqual([waiting[2], fresh, waiting[0], waiting[1]]);
 	});
 
-	it('answers [] for a failed request and does not cache it', async () => {
+	it('answers null for a failed request and does not cache it', async () => {
 		const f = heldFetch();
 		const [u] = urls(1);
 		const a = loadTile(u);
 		f.held.shift()!.answer(false);
-		expect(await a).toEqual([]);
+		expect(await a).toBeNull();
 		void loadTile(u);
 		expect(f.state.asked).toEqual([u, u]);
 		await f.drain();

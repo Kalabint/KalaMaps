@@ -1,0 +1,866 @@
+<!--
+  Review: a month or a year of one device. The ways as a picture fill the first
+  screen, under them the figures against the period before, the days, the places
+  and the hours. The address holds device and period.
+-->
+<script lang="ts">
+	import { onMount, untrack } from 'svelte';
+	import { browser } from '$app/environment';
+	import { page } from '$app/stores';
+	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
+	import PlaceTimes from '$lib/components/stats/PlaceTimes.svelte';
+	import ReviewMap from '$lib/components/stats/ReviewMap.svelte';
+	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { places } from '$lib/stores/places';
+	import {
+		dayAfter,
+		daysBetween,
+		parseReviewPeriod,
+		periodKey,
+		periodTitle,
+		shiftPeriod,
+		weekday,
+		type ReviewData,
+		type ReviewDrive,
+		type ReviewTrack
+	} from '$lib/shared/review';
+	import { calendarShade } from '$lib/picture/calendar';
+	import { openShare } from '$lib/share/open';
+	import {
+		MOSTLY_TRIM,
+		boundsOf,
+		decodeTrack,
+		reachesFurther,
+		type Way
+	} from '$lib/picture/reviewTrack';
+	import { turboColor } from '$lib/utils/colormap';
+	import { placeAt } from '$lib/utils/places';
+	import { fmtKm } from '$lib/utils/pulseCurves';
+	import { fmtDuration } from '$lib/utils/route_eta.js';
+	import type { FrontendDevice } from '../../layout-helpers';
+	import { tripHref, urlSlice } from '$lib/utils/urlState';
+
+	let {
+		data
+	}: {
+		data: {
+			user?: { prefs?: { mainDevice?: string | null } };
+			authorizedDevices?: FrontendDevice[];
+		};
+	} = $props();
+
+	const HREF = '/statistics/review';
+	const TOOL = STATS_TOOLS.find((t) => t.href === HREF)!;
+	const tripUrl = urlSlice('trip');
+	// The `period` key of the range slice, here a month or a year (parseReviewPeriod).
+	const periodUrl = urlSlice('range');
+	const tz = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
+	const now = new Date();
+	const thisMonth = { kind: 'month' as const, year: now.getFullYear(), month: now.getMonth() + 1 };
+
+	let menuOpen = $state(false);
+	let isMobile = $state(false);
+	let insetLeft = $state(0);
+	let insetBottom = $state(0);
+	if (browser) rememberStatsTool(TOOL.href);
+	$effect(() => {
+		if (browser && $statsMenuRequest > 0) {
+			menuOpen = !menuOpen;
+			statsMenuRequest.set(0);
+		}
+	});
+
+	let devices = $state<{ key: string; name: string }[]>([]);
+	let selected = $state<string | null>(null);
+	let noDevices = $state(false);
+	let period = $state(parseReviewPeriod(periodUrl.read($page.url).period) ?? thisMonth);
+	let review = $state.raw<ReviewData | null>(null);
+	let ways = $state.raw<Way[] | null>(null);
+	let failed = $state(false);
+	let all = $state(false);
+	let headH = $state(0);
+	let footH = $state(0);
+
+	/** Fills the picker and names the device the page opens on. */
+	function takeDevices(list: readonly FrontendDevice[]): string | null {
+		const linked = tripUrl.read($page.url).device;
+		const rows = list
+			.map((d) => ({ ...d, key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }) }))
+			.filter((d) => !d.disabled || d.key === linked);
+		devices = rows
+			.map(({ key, name }) => ({ key, name }))
+			.sort((a, b) => a.name.localeCompare(b.name));
+		const main = data.user?.prefs?.mainDevice ?? null;
+		const newest = [...rows].sort((a, b) =>
+			(b.lastFixtime ?? '').localeCompare(a.lastFixtime ?? '')
+		)[0];
+		return [linked, main].find((k) => k && rows.some((d) => d.key === k)) ?? newest?.key ?? null;
+	}
+
+	onMount(async () => {
+		// The page's load has listed the devices: the review is asked for beside the
+		// fresh list, not after it.
+		const early = takeDevices(data.authorizedDevices ?? []);
+		selected = early;
+		const res = await fetch('/api/devices');
+		if (!res.ok && early) return;
+		const fresh = takeDevices(res.ok ? await res.json() : []);
+		// A device picked in between stays.
+		if (selected === early) selected = fresh;
+		noDevices = !selected;
+	});
+
+	$effect(() => {
+		const device = selected;
+		const key = periodKey(period);
+		if (!device) return;
+		untrack(() => {
+			tripUrl.write({ device, from: null, to: null });
+			periodUrl.write({ period: key });
+		});
+		const ctl = new AbortController();
+		const q = new URLSearchParams({ device, period: key, tz });
+		const get = async (path: string) => {
+			const res = await fetch(`${path}?${q}`, { signal: ctl.signal });
+			if (!res.ok) throw new Error(`${path} ${res.status}`);
+			return res.json();
+		};
+		review = null;
+		ways = null;
+		failed = false;
+		all = false;
+		const fail = () => {
+			if (!ctl.signal.aborted) failed = true;
+		};
+		get('/api/review').then((r: ReviewData) => {
+			if (!ctl.signal.aborted) review = r;
+		}, fail);
+		get('/api/review/track').then((t: ReviewTrack) => {
+			if (!ctl.signal.aborted) ways = decodeTrack(t);
+		}, fail);
+		return () => ctl.abort();
+	});
+
+	const mostly = $derived(ways && boundsOf(ways, MOSTLY_TRIM));
+	const everywhere = $derived(ways && boundsOf(ways));
+	const further = $derived(!!mostly && !!everywhere && reachesFurther(mostly, everywhere));
+	// Where the whole track is hardly larger, show it whole: nothing to tap for.
+	const bounds = $derived(all || !further ? everywhere : mostly);
+	const padding = $derived({ top: headH, bottom: footH });
+
+	const f = $derived(review?.figures ?? null);
+	const before = $derived(review?.before ?? null);
+	// The user's own name for the place the review measures from.
+	const usualName = $derived.by(() => {
+		const at = review?.usualPlace;
+		return at ? placeAt($places, at[1], at[0])?.name : undefined;
+	});
+	const title = $derived(periodTitle(period));
+	const beforeTitle = $derived(
+		periodTitle(shiftPeriod(period, -1)).replace(
+			period.kind === 'month' && period.month > 1 ? ` ${period.year}` : '',
+			''
+		)
+	);
+	const isLast = $derived(
+		period.year > thisMonth.year ||
+			(period.year === thisMonth.year &&
+				(period.kind === 'year' || period.month >= thisMonth.month))
+	);
+	const isFirst = $derived.by(() => {
+		const since = review?.since;
+		return !!since && periodKey(period) <= since.slice(0, period.kind === 'year' ? 4 : 7);
+	});
+
+	function setKind(kind: 'month' | 'year') {
+		if (kind === period.kind) return;
+		// A year opens on its newest month that is not in the future.
+		const month = period.year >= thisMonth.year ? thisMonth.month : 12;
+		period = { kind, year: period.year, month: kind === 'year' ? 1 : month };
+	}
+
+	const date = (day: string, opts: Intl.DateTimeFormatOptions) =>
+		new Date(`${day}T12:00:00Z`).toLocaleDateString(undefined, { ...opts, timeZone: 'UTC' });
+	const dayName = (day: string) => date(day, { weekday: 'short', day: 'numeric', month: 'short' });
+	const driveDay = (d: ReviewDrive) =>
+		new Date(d.startedAt).toLocaleDateString(undefined, {
+			weekday: 'short',
+			day: 'numeric',
+			month: 'short'
+		});
+	const km = (m: number) => `${fmtKm(m / 1000)} km`;
+	const driveHref = (d: ReviewDrive) => {
+		const ref = parseDeviceRefKey(selected ?? '');
+		return ref ? tripHref('/statistics/drives', { ...ref, from: d.startedAt, to: d.endedAt }) : '';
+	};
+
+	/** "▲ 12 km" against the period before; nothing where either side is missing. */
+	function change(
+		now: number | null | undefined,
+		then: number | null | undefined,
+		fmt: (v: number) => string
+	): string | null {
+		if (now === null || now === undefined || then === null || then === undefined) return null;
+		const d = now - then;
+		if (fmt(Math.abs(d)) === fmt(0)) return `same as ${beforeTitle}`;
+		return `${d > 0 ? '▲' : '▼'} ${fmt(Math.abs(d))} on ${beforeTitle}`;
+	}
+
+	interface Tile {
+		label: string;
+		value: string;
+		note?: string;
+		href?: string;
+		diff: string | null;
+	}
+	const tiles = $derived.by((): Tile[] => {
+		if (!f) return [];
+		const count = (v: number) => String(v);
+		const out: (Tile | false | null)[] = [
+			{
+				label: 'Distance',
+				value: km(f.distanceM),
+				diff: change(f.distanceM, before?.distanceM, km)
+			},
+			{ label: 'Drives', value: count(f.drives), diff: change(f.drives, before?.drives, count) },
+			{
+				label: 'At the wheel',
+				value: fmtDuration(f.drivingS),
+				diff: change(f.drivingS, before?.drivingS, fmtDuration)
+			},
+			{
+				label: 'Days driven',
+				value: count(f.daysDriven),
+				diff: change(f.daysDriven, before?.daysDriven, count)
+			},
+			f.longest && {
+				label: 'Longest drive',
+				value: km(f.longest.distanceM),
+				note: driveDay(f.longest),
+				href: driveHref(f.longest),
+				diff: change(f.longest.distanceM, before?.longest?.distanceM, km)
+			},
+			f.farthestM !== null && {
+				label: 'Furthest away',
+				value: km(f.farthestM),
+				note: `from ${usualName ?? 'the usual place'}`,
+				diff: change(f.farthestM, before?.farthestM, km)
+			},
+			f.newCells !== null && {
+				label: 'New ground',
+				value: f.newCells.toLocaleString(),
+				note: f.newCells === 1 ? 'new cell' : 'new cells',
+				diff: change(f.newCells, before?.newCells, (v) => v.toLocaleString())
+			},
+			f.busiest && {
+				label: 'Busiest day',
+				value: km(f.busiest.distanceM),
+				note: dayName(f.busiest.day),
+				href: driveHref(f.busiest.first),
+				diff: change(f.busiest.distanceM, before?.busiest?.distanceM, km)
+			}
+		];
+		return out.filter((t): t is Tile => !!t);
+	});
+
+	// A period without a fix or a drive still has a device standing somewhere.
+	const filled = $derived(!!f && (!!f.drives || !!review?.days.length || !!review?.stays.length));
+
+	// ── Days ─────────────────────────────────────────────────────────────────
+
+	const calendar = $derived.by(() => {
+		if (!review) return null;
+		const days = daysBetween(review.from, dayAfter(review.to));
+		const on = new Map(review.days.map(([day, m, first]) => [day, { m, first }]));
+		const max = Math.max(1, ...review.days.map((d) => d[1]));
+		const cells = days.map((day) => {
+			const d = on.get(day);
+			const t = d?.first ? calendarShade(d.m / max) : null;
+			return {
+				day,
+				n: Number(day.slice(8)),
+				rec: !!d,
+				future: day > review!.today,
+				rgb: t === null ? null : turboColor(t).slice(0, 3).join(' '),
+				// Turbo is dark at both ends and light in the middle.
+				light: t !== null && t > 0.28 && t < 0.72,
+				href: d?.first ? driveHref(d.first) : null,
+				title: `${dayName(day)}: ${!d ? 'no data' : d.first ? km(d.m) : 'no drive'}`
+			};
+		});
+		const lead = weekday(days[0]);
+		const months =
+			period.kind === 'year'
+				? days.flatMap((day, i) =>
+						day.endsWith('-01')
+							? [{ col: Math.floor((lead + i) / 7) + 1, label: date(day, { month: 'short' }) }]
+							: []
+					)
+				: [];
+		return { cells, lead, months, max };
+	});
+	const WEEKDAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+
+	/** A year's strip opens on its newest weeks. */
+	function toNewest(node: HTMLElement) {
+		const at = node.querySelector<HTMLElement>('[data-today]');
+		node.scrollLeft = at ? at.offsetLeft - node.clientWidth + 40 : node.scrollWidth;
+	}
+
+	// ── Hours ────────────────────────────────────────────────────────────────
+
+	const hours = $derived.by(() => {
+		if (!review) return null;
+		const rows = (['weekday', 'weekend'] as const).map((k) => {
+			const h = review!.hours[k];
+			return {
+				label: k === 'weekday' ? 'Weekdays' : 'Weekends',
+				per: h.s.map((s) => (h.days ? s / h.days / 60 : 0))
+			};
+		});
+		const max = Math.max(1 / 60, ...rows.flatMap((r) => r.per));
+		return { rows, max };
+	});
+
+	function openPictureSheet() {
+		const ref = parseDeviceRefKey(selected ?? '');
+		if (ref && review && ways) openShare({ ...ref, period: { ...ref, review, ways, all } });
+	}
+</script>
+
+<svelte:head>
+	<title>KalaMaps - Statistics · Review</title>
+</svelte:head>
+
+<StatsFrame current={TOOL.href} bind:menuOpen bind:isMobile bind:insetLeft bind:insetBottom />
+
+<main
+	class="review km-scroll"
+	class:more={!noDevices && !failed && (!review || filled)}
+	style:left="{insetLeft}px"
+	style:bottom="{insetBottom}px"
+>
+	<section class="hero">
+		<ReviewMap ways={ways ?? []} {bounds} {padding} />
+		<div class="head" bind:clientHeight={headH}>
+			<div class="row">
+				<select class="km-select" bind:value={selected} aria-label="Device">
+					{#each devices as d (d.key)}
+						<option value={d.key}>{d.name}</option>
+					{/each}
+				</select>
+				<div class="km-bar kind" role="group" aria-label="Month or year">
+					<button
+						type="button"
+						aria-pressed={period.kind === 'month'}
+						onclick={() => setKind('month')}>Month</button
+					>
+					<button
+						type="button"
+						aria-pressed={period.kind === 'year'}
+						onclick={() => setKind('year')}>Year</button
+					>
+				</div>
+			</div>
+			<div class="when">
+				<button
+					type="button"
+					aria-label="The {period.kind} before"
+					disabled={isFirst}
+					onclick={() => (period = shiftPeriod(period, -1))}
+				>
+					<span class="material-icons">chevron_left</span>
+				</button>
+				<h1>{title}</h1>
+				<button
+					type="button"
+					aria-label="The {period.kind} after"
+					disabled={isLast}
+					onclick={() => (period = shiftPeriod(period, 1))}
+				>
+					<span class="material-icons">chevron_right</span>
+				</button>
+			</div>
+		</div>
+		<div class="foot" bind:clientHeight={footH}>
+			{#if failed}
+				<p class="quiet" role="alert">The review could not be loaded.</p>
+			{:else if noDevices}
+				<p class="quiet">No device to show.</p>
+			{:else if !review || !f}
+				<p class="quiet">Loading…</p>
+			{:else if !f.drives}
+				<p class="quiet">
+					{review.days.length ? 'No drives' : 'Nothing recorded'} in {title}.
+				</p>
+			{:else}
+				<div class="big">
+					{fmtKm(f.distanceM / 1000)}<span>km{review.running ? ' so far' : ''}</span>
+				</div>
+				<p class="sum">
+					{f.drives}
+					{f.drives === 1 ? 'drive' : 'drives'} · {fmtDuration(f.drivingS)} at the wheel ·
+					{f.daysDriven}
+					{f.daysDriven === 1 ? 'day' : 'days'}
+				</p>
+			{/if}
+			<div class="acts">
+				{#if further}
+					<button type="button" aria-pressed={all} onclick={() => (all = !all)}>
+						<span class="material-icons">{all ? 'zoom_in_map' : 'zoom_out_map'}</span>All
+					</button>
+				{/if}
+				<button type="button" class="go" disabled={!f?.drives || !ways} onclick={openPictureSheet}>
+					<span class="material-icons">photo_camera</span>Picture
+				</button>
+			</div>
+		</div>
+	</section>
+
+	{#if review && f && filled}
+		<div class="wrap">
+			<section class="tiles">
+				{#each tiles as t (t.label)}
+					<svelte:element this={t.href ? 'a' : 'div'} class="tile" href={t.href}>
+						<span class="label">{t.label}</span>
+						<b>{t.value}</b>
+						{#if t.note}<span class="note">{t.note}</span>{/if}
+						{#if t.diff}<span class="diff">{t.diff}</span>{/if}
+					</svelte:element>
+				{/each}
+			</section>
+			{#if before && review.running}
+				<p class="quiet">Compared with the first {before.days} days of {beforeTitle}.</p>
+			{/if}
+			{#if review.since && review.since > review.from}
+				<p class="quiet">
+					Records begin {date(review.since, { day: 'numeric', month: 'long', year: 'numeric' })}.
+				</p>
+			{/if}
+
+			{#if calendar}
+				<section class="card">
+					<h2>Days</h2>
+					{#if period.kind === 'month'}
+						<div class="month">
+							{#each WEEKDAYS as w (w)}<span class="dow">{w}</span>{/each}
+							{#each { length: calendar.lead }, i (i)}<span></span>{/each}
+							{#each calendar.cells as c (c.day)}
+								<svelte:element
+									this={c.href ? 'a' : 'span'}
+									class="day"
+									class:rec={c.rec}
+									class:light={c.light}
+									class:on={c.rgb}
+									class:future={c.future}
+									style:--c={c.rgb}
+									href={c.href}
+									title={c.title}
+									aria-label={c.title}>{c.n}</svelte:element
+								>
+							{/each}
+						</div>
+					{:else}
+						<div class="year km-scroll" use:toNewest>
+							<div class="months">
+								{#each calendar.months as m (m.col)}
+									<span style:grid-column={m.col}>{m.label}</span>
+								{/each}
+							</div>
+							<div class="weeks">
+								{#each { length: calendar.lead }, i (i)}<span></span>{/each}
+								{#each calendar.cells as c (c.day)}
+									<svelte:element
+										this={c.href ? 'a' : 'span'}
+										class="day"
+										class:rec={c.rec}
+										class:on={c.rgb}
+										class:future={c.future}
+										style:--c={c.rgb}
+										data-today={c.day === review.today ? true : undefined}
+										href={c.href}
+										title={c.title}
+										aria-label={c.title}
+									></svelte:element>
+								{/each}
+							</div>
+						</div>
+					{/if}
+					<div class="scale" aria-hidden="true">
+						<span>short</span><i></i><span>{km(calendar.max)}</span>
+					</div>
+				</section>
+			{/if}
+
+			{#if review.stays.length}
+				{#key `${selected}|${review.period}`}
+					<PlaceTimes
+						stays={review.stays}
+						period={{ from: review.from, to: review.to, tz: review.tz }}
+						{title}
+						{driveHref}
+					/>
+				{/key}
+			{/if}
+
+			{#if hours && f.drives}
+				<section class="card">
+					<h2>Hours</h2>
+					{#each hours.rows as r (r.label)}
+						<div class="hours">
+							<span class="label">{r.label}</span>
+							<div class="bars">
+								{#each r.per as v, h (h)}
+									<i
+										style:height="{(v / hours.max) * 100}%"
+										class:zero={!v}
+										title="{h}:00, {Math.round(v)} min a day"
+									></i>
+								{/each}
+							</div>
+						</div>
+					{/each}
+					<div class="axis">
+						{#each [0, 6, 12, 18, 24] as h (h)}<span>{h}</span>{/each}
+					</div>
+					<p class="quiet">Time on the move per hour, on an average day of the kind.</p>
+				</section>
+			{/if}
+		</div>
+	{/if}
+</main>
+
+<style>
+	.review {
+		position: absolute;
+		top: 0;
+		right: 0;
+		overflow-y: auto;
+		background: var(--km-surface-deep);
+		color: var(--km-text);
+	}
+	.hero {
+		position: relative;
+		height: 100%;
+		min-height: 420px;
+		overflow: hidden;
+	}
+	/* The first figures show above the fold, so the page is seen to go on. */
+	.more .hero {
+		height: calc(100% - 54px);
+	}
+	.head,
+	.foot {
+		position: absolute;
+		left: 0;
+		right: 0;
+		z-index: 2;
+		padding: 10px 14px;
+		/* The map's own gestures reach through what is not a control. */
+		pointer-events: none;
+	}
+	.head :global(*) {
+		pointer-events: auto;
+	}
+	.head {
+		top: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		background: linear-gradient(var(--km-glass) 55%, transparent);
+		padding-bottom: 22px;
+	}
+	.row,
+	.when {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		width: 100%;
+		max-width: 560px;
+		margin: 0 auto;
+	}
+	select {
+		min-width: 0;
+		max-width: 55%;
+	}
+	.kind {
+		width: 140px;
+		flex: none;
+	}
+	h1 {
+		margin: 0;
+		font-size: 24px;
+		font-weight: 700;
+		color: var(--km-text-strong);
+	}
+	.when button {
+		display: flex;
+		padding: 8px 14px;
+		background: none;
+		border: none;
+		color: var(--km-text);
+		cursor: pointer;
+	}
+	.when button:disabled {
+		opacity: 0.25;
+		cursor: default;
+	}
+	.foot {
+		bottom: 0;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		padding-top: 44px;
+		padding-bottom: 16px;
+		background: linear-gradient(transparent, var(--km-glass) 40%);
+		text-align: center;
+	}
+	.big {
+		font-size: 54px;
+		font-weight: 700;
+		line-height: 1.05;
+		color: var(--km-text-strong);
+		font-variant-numeric: tabular-nums;
+	}
+	.big span {
+		margin-left: 6px;
+		font-size: 18px;
+		font-weight: 600;
+		color: var(--km-text-muted);
+	}
+	.sum {
+		margin: 2px 0 0;
+		font-size: 14px;
+		color: var(--km-text-2);
+	}
+	.quiet {
+		margin: 0;
+		font-size: 12px;
+		color: var(--km-text-muted);
+	}
+	.acts {
+		display: flex;
+		gap: 8px;
+		margin-top: 10px;
+		pointer-events: auto;
+	}
+	.acts button {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-height: 40px;
+		padding: 0 18px;
+		border: 1px solid var(--km-border-strong);
+		border-radius: 20px;
+		background: var(--km-surface-raised);
+		color: var(--km-text);
+		font: inherit;
+		font-size: 14px;
+		font-weight: 600;
+		cursor: pointer;
+	}
+	.acts button[aria-pressed='true'] {
+		border-color: var(--km-accent);
+		color: var(--km-accent);
+	}
+	.acts .go {
+		background: var(--km-accent);
+		border-color: var(--km-accent);
+		color: var(--km-on-accent);
+	}
+	.acts button:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+	.acts .material-icons {
+		font-size: 18px;
+	}
+	.wrap {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		max-width: 900px;
+		margin: 0 auto;
+		padding: 12px 12px 28px;
+	}
+	.tiles {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+		gap: 8px;
+	}
+	.tile {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		padding: 10px 12px;
+		border: 1px solid var(--km-divider-soft);
+		border-radius: 10px;
+		background: var(--km-surface);
+		color: var(--km-text);
+		text-decoration: none;
+	}
+	a.tile:hover {
+		border-color: var(--km-accent);
+	}
+	.label,
+	h2 {
+		margin: 0;
+		font-size: 11px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.6px;
+		color: var(--km-text-muted);
+	}
+	a.tile .label::after {
+		content: ' ›';
+	}
+	.tile b {
+		font-size: 22px;
+		color: var(--km-text-strong);
+		font-variant-numeric: tabular-nums;
+	}
+	.note {
+		font-size: 12px;
+		color: var(--km-text-3);
+	}
+	.diff {
+		margin-top: 2px;
+		font-size: 11px;
+		color: var(--km-text-muted);
+	}
+	.card {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 12px;
+		border: 1px solid var(--km-divider-soft);
+		border-radius: 10px;
+		background: var(--km-surface);
+	}
+	/* Empty outline: no data. Filled quiet: on record, not driven. Turbo: distance. */
+	.day {
+		box-sizing: border-box;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		border: 1px solid var(--km-divider);
+		border-radius: 22%;
+		color: var(--km-text-muted);
+		font-size: 12px;
+		text-decoration: none;
+	}
+	.day.rec {
+		background: var(--km-surface-raised);
+		border-color: var(--km-surface-raised);
+	}
+	/* theme-lint: data colour (Turbo distance scale) */
+	.day.on {
+		background: rgb(var(--c));
+		border-color: rgb(var(--c));
+		color: var(--km-day-ink-light);
+		font-weight: 600;
+	}
+	.day.light {
+		color: var(--km-day-ink-dark);
+	}
+	.day.future {
+		border-color: transparent;
+		opacity: 0.45;
+	}
+	a.day:hover {
+		outline: 2px solid var(--km-text);
+	}
+	.month {
+		display: grid;
+		grid-template-columns: repeat(7, 1fr);
+		gap: 5px;
+		max-width: 420px;
+		width: 100%;
+		margin: 0 auto;
+	}
+	.month .day {
+		aspect-ratio: 1;
+	}
+	.dow {
+		text-align: center;
+		font-size: 11px;
+		color: var(--km-text-faint);
+	}
+	.year {
+		position: relative;
+		overflow-x: auto;
+		padding: 2px 2px 8px;
+	}
+	.months,
+	.weeks {
+		display: grid;
+		grid-auto-columns: 13px;
+		column-gap: 2px;
+		width: max-content;
+		margin: 0 auto;
+	}
+	.months {
+		grid-template-columns: repeat(54, 13px);
+		font-size: 10px;
+		color: var(--km-text-faint);
+		white-space: nowrap;
+	}
+	.weeks {
+		grid-template-columns: repeat(54, 13px);
+		grid-template-rows: repeat(7, 13px);
+		grid-auto-flow: column;
+		row-gap: 2px;
+		margin-top: 3px;
+	}
+	.scale {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		font-size: 11px;
+		color: var(--km-text-muted);
+	}
+	.scale i {
+		width: 120px;
+		height: 7px;
+		border-radius: 4px;
+		/* theme-lint: data colour (Turbo distance scale) */
+		background: linear-gradient(to right, #4680d8, #1accb7, #59e779, #baf735, #fa8016, #d12a0d);
+	}
+	.hours {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+	}
+	.bars {
+		display: grid;
+		grid-template-columns: repeat(24, 1fr);
+		align-items: end;
+		gap: 2px;
+		height: 62px;
+		border-bottom: 1px solid var(--km-border);
+	}
+	.bars i {
+		min-height: 2px;
+		border-radius: 2px 2px 0 0;
+		background: var(--km-accent);
+	}
+	.bars i.zero {
+		min-height: 0;
+	}
+	.axis {
+		display: flex;
+		justify-content: space-between;
+		font-size: 10px;
+		color: var(--km-text-faint);
+	}
+	/* A desktop keeps the figures in reach under the map. */
+	@media (min-width: 1024px) {
+		.hero,
+		.more .hero {
+			height: min(78%, 760px);
+		}
+	}
+</style>

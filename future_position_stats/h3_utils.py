@@ -68,5 +68,20 @@ def next_cell(cell_str: str, course: float) -> str:
 
 
 def neighbor_ints(cell_str: str) -> list[int]:
-    """Integer h3_index values for ring-1 neighbors (excluding center)."""
-    return [int(n, 16) for n in (set(h3.grid_disk(cell_str, 1)) - {cell_str})]
+    """Integer h3_index values for ring-1 neighbors (excluding center), in ascending order: the
+    order a set of strings comes in differs between processes, and sums and merges follow it."""
+    return sorted(int(n, 16) for n in h3.grid_disk(cell_str, 1) if n != cell_str)
+
+
+def child_range(tile: str, res: int) -> tuple[int, int]:
+    """First and last h3 index at res under a tile. The child digits sit below the tile's
+    digits, so all children lie in this range; indexes in it that are not children (digit 7) do not
+    occur in km_h3_agg."""
+    v = h3.str_to_int(tile)
+    top = (v >> 52) & 0xF
+    lo = hi = (v & ~(0xF << 52)) | (res << 52)
+    for r in range(top + 1, res + 1):
+        sh = (15 - r) * 3
+        lo &= ~(7 << sh)
+        hi = (hi & ~(7 << sh)) | (6 << sh)
+    return lo, hi

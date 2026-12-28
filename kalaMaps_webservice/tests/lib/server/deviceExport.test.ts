@@ -2,9 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // The stream is driven over a fake transaction client (the osmand.test.ts pattern):
 // DECLARE, then FETCH batches answered from a script. The formatters are pure and
-// asserted directly: time order, GPX 1.1 shape, CSV header + rows.
+// asserted directly: time order and GPX 1.1 shape.
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmTransaction: vi.fn() }));
 
+import { readFileSync } from 'node:fs';
 import { kmTransaction } from '$lib/server/storage/kalamapsDb';
 import {
 	exportRow,
@@ -12,8 +13,7 @@ import {
 	gpxOpen,
 	gpxPoint,
 	gpxClose,
-	csvHead,
-	csvLine,
+	streamDriveGpx,
 	streamPrunedExport
 } from '../../../src/lib/server/deviceExport';
 
@@ -81,9 +81,9 @@ describe('row formatting', () => {
 		);
 	});
 
-	it('GPX: a valid 1.1 document, one trkpt per fix, speed in km/h', () => {
+	it('GPX: a valid 1.1 document, one trkpt per fix, speed in m/s', () => {
 		const gpx =
-			gpxOpen('srv', 7) +
+			gpxOpen('srv:7') +
 			gpxPoint(exportRow(row('2026-08-03 12:00:00.000'))) +
 			gpxPoint(exportRow(row('2026-08-03 12:01:00.000', { altitude: null }))) +
 			gpxClose();
@@ -91,8 +91,8 @@ describe('row formatting', () => {
 		expect(gpx).toContain('<gpx version="1.1"');
 		expect(gpx).toContain('<trkpt lat="47.37" lon="8.54">');
 		expect(gpx).toContain('<time>2026-08-03T12:00:00.000Z</time>');
-		// 5 knots -> 9.26 km/h, the unit the app shows
-		expect(gpx).toContain('<speed unit="km/h">9.26</speed>');
+		// 5 knots in m/s, what OsmAnd and Garmin's extension read
+		expect(gpx).toContain('<speed>2.5722</speed>');
 		expect(gpx).toContain('<course>90</course>');
 		expect(gpx).toContain('<ele>412.5</ele>');
 		// the row without altitude carries no <ele>
@@ -101,17 +101,70 @@ describe('row formatting', () => {
 	});
 
 	it('GPX: the track name is XML-escaped', () => {
-		expect(gpxOpen('a&b', 1)).toContain('<name>a&amp;b:1</name>');
+		expect(gpxOpen('a<&>"\u0001b')).toContain('<name>a&lt;&amp;&gt;&quot;b</name>');
+		expect(gpxOpen(null)).not.toContain('<name>');
 	});
 
-	it('CSV: header then one row per fix, empty fields for nulls', () => {
-		expect(csvHead()).toBe('fixtime,lat,lon,speed_kmh,course,altitude_m,accuracy_m\n');
-		expect(csvLine(exportRow(row('2026-08-03 12:00:00.000')))).toBe(
-			'2026-08-03T12:00:00.000Z,47.37,8.54,9.26,90,412.5,3'
+	it.each([
+		['times', '<time>'],
+		['speed', '<speed>'],
+		['speed', '<course>'],
+		['speed', '<accuracy'],
+		['height', '<ele>']
+	])('GPX: without %s there is no %s, the rest stays', (part, tag) => {
+		const all = { times: true, speed: true, height: true, other: false };
+		const r = exportRow(row('2026-08-03 12:00:00.000'));
+		const without = gpxPoint(r, { ...all, [part]: false });
+		expect(gpxPoint(r)).toContain(tag);
+		expect(without).not.toContain(tag);
+		expect(without).toContain('<trkpt lat="47.37" lon="8.54">');
+		expect(without.match(/<(time|speed|ele)>/g)).toHaveLength(2);
+	});
+
+	it('GPX: a missing value is left out, never written as 0', () => {
+		const bare = { speed: null, course: null, altitude: null, accuracy: null };
+		expect(gpxPoint(exportRow(row('2026-08-03 12:00:00.000', bare)))).toBe(
+			'<trkpt lat="47.37" lon="8.54"><time>2026-08-03T12:00:00.000Z</time></trkpt>\n'
 		);
-		expect(
-			csvLine(exportRow(row('2026-08-03 12:00:00.000', { speed: null, course: null })))
-		).toBe('2026-08-03T12:00:00.000Z,47.37,8.54,,,412.5,3');
+	});
+
+	const other = (attributes: string | null) =>
+		gpxPoint(
+			{ ...exportRow(row('2026-08-03 12:00:00.000')), attributes },
+			{ times: false, speed: false, height: false, other: true }
+		);
+	const BARE = '<trkpt lat="47.37" lon="8.54"></trkpt>\n';
+	const holding = (inner: string) =>
+		`<trkpt lat="47.37" lon="8.54"><extensions>${inner}</extensions></trkpt>\n`;
+
+	it('GPX: other values, the engine channels first and under one name each', () => {
+		expect(other('{"power":12.6,"rpm":900,"io36":1800,"coolantTemp":80,"io32":null}')).toBe(
+			holding('<rpm>1800</rpm><coolant>80</coolant><power>12.6</power>')
+		);
+	});
+
+	it('GPX: other values are made fit for XML, and take no element’s place', () => {
+		const stored = {
+			'a b:c': '<&>',
+			'1st': false,
+			speed: 1,
+			time: 2,
+			ele: 3,
+			trkpt: 4,
+			list: [1],
+			map: {},
+			gone: null
+		};
+		expect(other(JSON.stringify(stored))).toBe(
+			holding('<a_b_c>&lt;&amp;&gt;</a_b_c><_1st>false</_1st>')
+		);
+		expect(other('{"iButton":12345678901234567890}')).toBe(
+			holding('<iButton>12345678901234567890</iButton>')
+		);
+	});
+
+	it.each([null, '', '{"rpm":', '[1]', '7'])('GPX: attributes %s add nothing', (text) => {
+		expect(other(text)).toBe(BARE);
 	});
 });
 
@@ -132,7 +185,7 @@ describe('streamPrunedExport', () => {
 			}
 		);
 		const chunks: string[] = [];
-		await streamPrunedExport('srv', 7, 'gpx', (c) => {
+		await streamPrunedExport('srv', 7, 'A device', (c) => {
 			chunks.push(c);
 		});
 
@@ -152,18 +205,9 @@ describe('streamPrunedExport', () => {
 		expect(times.slice(-2)).toEqual(['2026-08-04T03:00:00.000Z', '2026-08-04T04:00:00.000Z']);
 		expect([...times].sort()).toEqual(times); // ascending: time order preserved
 		expect(chunks[0].startsWith('<?xml')).toBe(true);
+		expect(chunks[0]).toContain('<name>A device</name>');
 		expect(chunks[chunks.length - 1]).toBe(gpxClose());
 		expect(txMock).toHaveBeenCalledTimes(1);
-	});
-
-	it('CSV: header chunk, row chunks, no footer', async () => {
-		script({ rows: [], rowCount: 0 }, { rows: [row('2026-08-03 12:00:00.000')] });
-		const chunks: string[] = [];
-		await streamPrunedExport('srv', 7, 'csv', (c) => {
-			chunks.push(c);
-		});
-		expect(chunks[0]).toBe(csvHead());
-		expect(chunks[1]).toContain('2026-08-03T12:00:00.000Z,47.37,8.54,9.26,90,412.5,3');
 	});
 
 	it('streams in batches: never one chunk per row, and the loop stops at a short batch', async () => {
@@ -171,11 +215,70 @@ describe('streamPrunedExport', () => {
 		const big = Array.from({ length: 10000 }, (_, i) => row(`2026-08-03 12:00:${String(i).padStart(2, '0')}.000`));
 		script({ rows: [], rowCount: 0 }, { rows: big }, { rows: [row('2026-08-03 13:00:00.000')] });
 		const chunks: string[] = [];
-		await streamPrunedExport('srv', 7, 'csv', (c) => {
+		await streamPrunedExport('srv', 7, 'A device', (c) => {
 			chunks.push(c);
 		});
-		// header + full batch + short batch: 3 writes, no fourth FETCH after a short batch
-		expect(chunks).toHaveLength(3);
+		// head + full batch + short batch + foot: 4 writes, no third FETCH after a short batch
+		expect(chunks).toHaveLength(4);
 		expect(calls.filter((c) => c.sql.startsWith('FETCH'))).toHaveLength(2);
+	});
+});
+describe('streamDriveGpx', () => {
+	const ALL = { times: true, speed: true, height: true, other: true };
+	const from = new Date('2026-08-03T12:00:00Z');
+	const to = new Date('2026-08-03T13:00:00Z');
+
+	/** The file loader/tests/test_track_parse.py reads back; the two tests hold one contract. */
+	it('writes the file the import reads back', async () => {
+		script(
+			{ rows: [] },
+			{
+				rows: [
+					row('2026-08-03 12:00:00'),
+					row('2026-08-03 12:00:01.289', {
+						lat: '47.3712345',
+						lon: '8.5412345',
+						speed: '27.5',
+						course: '271.5',
+						altitude: '-3.25'
+					}),
+					row('2026-08-03 12:00:02.5', {
+						speed: null,
+						course: null,
+						altitude: null,
+						accuracy: null
+					}),
+					row('2026-08-03 12:00:03', { speed: '0', course: '0', altitude: '0' }),
+					row('2026-08-03 12:00:04', {
+						attributes: '{"io36":1800,"odometer":123456,"ignition":true,"speed":99,"time":1}'
+					})
+				]
+			}
+		);
+		let file = '';
+		await streamDriveGpx('srv', 7, from, to, 'Trial <cart> & co', ALL, (c) => {
+			file += c;
+		});
+		expect(file).toBe(readFileSync('tests/lib/server/drive.gpx', 'utf8'));
+	});
+
+	it('reads the window from both tables, without jumps and nothing twice', async () => {
+		script({ rows: [] }, { rows: [] });
+		let file = '';
+		await streamDriveGpx('srv', 7, from, to, null, ALL, (c) => {
+			file += c;
+		});
+		const { sql, params } = calls[0];
+		expect(params).toEqual(['srv', 7, from.toISOString(), to.toISOString()]);
+		expect(sql).toContain('FROM km_positions WHERE server_id = $1 AND deviceid = $2');
+		expect(sql).toContain('is_spike IS NOT TRUE');
+		// an archived row only where its raw row is gone
+		expect(sql).toContain('FROM km_pruned p');
+		expect(sql).toContain('NOT EXISTS (SELECT 1 FROM km_positions r');
+		expect(sql).toContain('ORDER BY w.fixtime');
+		// from both tables, and in smaller batches
+		expect(sql.match(/accuracy, attributes/g)).toHaveLength(3);
+		expect(calls[1].sql).toBe('FETCH 2000 FROM ex');
+		expect(file).toBe(gpxOpen(null) + gpxClose());
 	});
 });

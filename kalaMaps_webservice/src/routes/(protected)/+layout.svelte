@@ -10,6 +10,12 @@
 	import { LOST_SUBMIT_NOTICE } from '$lib/utils/forms';
 	import Banner from '$lib/notices/Banner.svelte';
 	import ConfirmDialog from '$lib/confirm/ConfirmDialog.svelte';
+	import { lazySheet } from '$lib/utils/lazySheet';
+	import { shareTarget } from '$lib/share/open';
+	import { placeSheet } from '$lib/stores/places';
+
+	const PlaceSheet = lazySheet(placeSheet, () => import('$lib/components/PlaceSheet.svelte'));
+	const ShareSheet = lazySheet(shareTarget, () => import('$lib/components/ShareSheet.svelte'));
 
 	// SvelteKit passes `data` to every layout; this one renders chrome only, so
 	// the prop is intentionally not declared.
@@ -41,6 +47,8 @@
 <div class="app-layout" class:panel-is-open={$isMobileSidebarOpen}>
 	<Banner />
 	<ConfirmDialog />
+	<svelte:component this={$PlaceSheet} />
+	<svelte:component this={$ShareSheet} />
 	<slot />
 </div>
 

@@ -40,18 +40,20 @@
 	import { LiveData } from '$lib/stores/shared';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
-	import { liveSeries, mergeSeries, type LiveFix } from '$lib/utils/pulseLive';
+	import { extendSeries, liveSeries, mergeSeries, type LiveFix } from '$lib/utils/pulseLive';
 	import { fmtDistance } from '$lib/utils/route_eta.js';
 	import { ago } from '$lib/utils/settingsPage';
 	import { urlSlice } from '$lib/utils/urlState';
 	import { defaultPulseDevice, fleetFigures, fleetLoadWanted } from '$lib/utils/pulseWindow';
 	import { fmtKm } from '$lib/utils/pulseCurves';
+	import type { FrontendDevice } from '../layout-helpers';
 
 	let {
 		data
 	}: {
 		data: {
 			serverNames?: Record<string, string>;
+			authorizedDevices?: FrontendDevice[];
 			user?: { prefs?: { mainDevice?: string | null; pulseWidgets?: string[] | null } };
 		};
 	} = $props();
@@ -200,7 +202,8 @@
 		if (!key) return;
 		const req = ++devReq;
 		devLoading = true;
-		liveFixes = [];
+		liveExtra = [];
+		liveLast = null;
 		devError = null;
 		if (wantsRoutine) void loadRoutine(key, range);
 		const parts = wantedParts;
@@ -213,7 +216,9 @@
 			const row = (body.devices ?? [])[0] as DeviceRow | undefined;
 			devRow = row ? { ...row, lastFixMs: lastFixOf(row.byDay) } : null;
 			detail = body.detail ?? null;
-			liveFixes = (detail?.tail ?? []).map(([t, lon, lat, kmh]) => ({ t, lon, lat, kmh }));
+			const tail = (detail?.tail ?? []).map(([t, lon, lat, kmh]) => ({ t, lon, lat, kmh }));
+			liveExtra = liveSeries(tail);
+			liveLast = tail[tail.length - 1] ?? null;
 			nowMs = Date.now();
 			if (!day || !devDays.includes(day)) day = todayLabel;
 		} catch (e) {
@@ -223,47 +228,68 @@
 		}
 	}
 
+	/** The picker's devices, from the page's own load or from a fresh read. */
+	function takeDevices(list: readonly FrontendDevice[]) {
+		devices = new Map(
+			list
+				.filter((d) => !d.disabled)
+				.map((d) => [
+					deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
+					{
+						name: d.name,
+						serverId: d.serverId,
+						serverName: data.serverNames?.[d.serverId] ?? d.serverId,
+						lastFixMs: d.lastFixtime ? Date.parse(d.lastFixtime) : null
+					}
+				])
+		);
+	}
+
+	/** The link's device, else the user's own main one, if the list has it. */
+	const namedDevice = () =>
+		[linked, mainDevice].find((key): key is string => !!key && devices.has(key)) ?? null;
+
 	onMount(async () => {
 		openTRCWebSocket();
+		mainDevice = data.user?.prefs?.mainDevice ?? null;
+		// The page's load has listed the devices: the figures are asked for beside the
+		// fresh list, not after it.
+		takeDevices(data.authorizedDevices ?? []);
+		const early = namedDevice();
+		let fleetRead: Promise<void> | null = null;
+		if (early) {
+			selected = early;
+			deviceChecked = true;
+			void loadDevice();
+		} else {
+			fleetRead = loadFleet();
+		}
 		try {
 			const res = await fetch('/api/devices');
-			const list: {
-				serverId: string;
-				id: number;
-				name: string;
-				disabled?: boolean;
-				lastFixtime?: string | null;
-			}[] = res.ok ? await res.json() : [];
-			devices = new Map(
-				list
-					.filter((d) => !d.disabled)
-					.map((d) => [
-						deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
-						{
-							name: d.name,
-							serverId: d.serverId,
-							serverName: data.serverNames?.[d.serverId] ?? d.serverId,
-							lastFixMs: d.lastFixtime ? Date.parse(d.lastFixtime) : null
-						}
-					])
-			);
+			if (res.ok) takeDevices(await res.json());
 		} catch {
-			/* ids still arrive from /api/pulse */
+			/* the list of the page's load stays */
 		}
 		deviceChecked = true;
-		mainDevice = data.user?.prefs?.mainDevice ?? null;
-		if (linked && devices.has(linked)) selected = linked;
-		else if (mainDevice && devices.has(mainDevice)) selected = mainDevice;
+		// Changed by the user in between, or the named device is still there: done.
+		if (early && (selected !== early || devices.has(early))) {
+			if (fleetLoadWanted(selected, tab === 'general', fleetLoaded)) void loadFleet();
+			return;
+		}
+		const named = namedDevice();
+		if (named) {
+			selected = named;
+			void loadDevice();
+		}
 		// The fleet read waits for the moment it is read: with no device selected it
 		// picks the default, and the All devices tab lists it. A Device tab load with
 		// a selected device does not pay for it (fleetLoadWanted).
-		if (selected) {
-			if (fleetLoadWanted(selected, tab === 'general', fleetLoaded)) void loadFleet();
-			void loadDevice();
-		} else {
-			await loadFleet();
+		if (!named) {
+			await (fleetRead ?? loadFleet());
 			selected = defaultPulseDevice(ranked)?.key ?? null;
 			if (selected) void loadDevice();
+		} else if (fleetLoadWanted(selected, tab === 'general', fleetLoaded)) {
+			void loadFleet();
 		}
 	});
 
@@ -367,29 +393,30 @@
 	// Live: the tail from the last pruned row, then every relay fix for the
 	// selected device. LiveData is keyed by deviceRefKey, so the selected
 	// (server, device) reads its own entry.
-	let liveFixes = $state<LiveFix[]>([]);
+	// Of those fixes only the newest and the series they sum to are kept.
+	let liveLast = $state.raw<LiveFix | null>(null);
+	let liveExtra = $state.raw<[number, number][]>([]);
 	$effect(() => {
 		const ref = selected ? parseDeviceRefKey(selected) : null;
 		const p = ref ? $LiveData.positions?.[deviceRefKey(ref)] : undefined;
 		const t = p?.fixTime ? Date.parse(p.fixTime) : NaN;
 		if (!p || !Number.isFinite(t) || devLoading) return;
-		const last = untrack(() => liveFixes[liveFixes.length - 1]?.t ?? devRow?.lastFixMs ?? 0);
-		if (t <= last) return;
-		liveFixes.push({
-			t,
-			lon: p.longitude,
-			lat: p.latitude,
-			kmh: (p.speed ?? 0) * KNOTS_TO_KMH
-		});
+		const prev = untrack(() => liveLast);
+		if (t <= (prev?.t ?? untrack(() => devRow?.lastFixMs) ?? 0)) return;
+		const fix = { t, lon: p.longitude, lat: p.latitude, kmh: (p.speed ?? 0) * KNOTS_TO_KMH };
+		if (prev)
+			liveExtra = extendSeries(
+				untrack(() => liveExtra),
+				prev,
+				fix
+			);
+		liveLast = fix;
 		nowMs = Date.now();
 	});
-	const liveExtra = $derived(liveSeries(liveFixes));
 	const series = $derived(mergeSeries(detail?.series ?? [], liveExtra));
 	const lastFix = $derived(
-		Math.max(
-			devRow?.lastFixMs ?? devices.get(selected ?? '')?.lastFixMs ?? 0,
-			liveFixes[liveFixes.length - 1]?.t ?? 0
-		) || null
+		Math.max(devRow?.lastFixMs ?? devices.get(selected ?? '')?.lastFixMs ?? 0, liveLast?.t ?? 0) ||
+			null
 	);
 
 	/** The one prop every widget gets. */
@@ -618,7 +645,9 @@
 		const lost = () => finish(false);
 		const blur = () => finish(false);
 		const key = (ev: KeyboardEvent) => {
-			if (ev.key === 'Escape') finish(false);
+			if (ev.key !== 'Escape') return;
+			ev.preventDefault();
+			finish(false);
 		};
 		const finish = (commit: boolean) => {
 			cancelAnimationFrame(raf);
@@ -1219,7 +1248,7 @@
 		width: 14px;
 		height: 14px;
 		border: 2px solid var(--km-border-strong);
-		border-top-color: var(--km-primary);
+		border-top-color: var(--km-accent);
 		border-radius: 50%;
 		animation: spin 0.7s linear infinite;
 	}
@@ -1279,12 +1308,11 @@
 	}
 	.spark i {
 		flex: 1;
-		background: var(--km-primary);
+		background: var(--km-accent);
 		border-radius: 1px 1px 0 0;
 		opacity: 0.75;
 	}
 	.spark i.today {
-		background: var(--km-primary-hi);
 		opacity: 1;
 	}
 	.num {
@@ -1317,7 +1345,7 @@
 		font-size: 16px;
 	}
 	.edit-panel {
-		border-color: var(--km-primary);
+		border-color: var(--km-accent);
 	}
 	.edit-panel .seg button:disabled,
 	.edit-bar .seg button:disabled {
@@ -1337,7 +1365,7 @@
 		text-transform: uppercase;
 	}
 	.row.add .material-icons {
-		color: var(--km-link);
+		color: var(--km-accent);
 		font-size: 18px;
 	}
 	.row.add .rl {
@@ -1354,14 +1382,14 @@
 		padding: 0;
 		background: none;
 		border: none;
-		color: var(--km-link);
+		color: var(--km-accent);
 		font: inherit;
 		cursor: pointer;
 	}
 	.slot.editing {
 		padding-top: 14px; /* room for the controls: a column clips what pokes out above its top card */
 		margin-bottom: 20px;
-		outline: 1px dashed var(--km-blue-line);
+		outline: 1px dashed var(--km-accent-50);
 		outline-offset: 4px;
 		border-radius: 10px;
 	}
@@ -1371,8 +1399,8 @@
 	@keyframes moved-fade {
 		from {
 			box-shadow:
-				0 0 0 3px var(--km-primary),
-				0 0 22px var(--km-primary);
+				0 0 0 3px var(--km-accent),
+				0 0 22px var(--km-accent);
 		}
 		to {
 			box-shadow:
@@ -1383,16 +1411,16 @@
 	.slot.dragging {
 		z-index: 40;
 		opacity: 0.92;
-		outline-color: var(--km-primary);
+		outline-color: var(--km-accent);
 		box-shadow: 0 10px 30px var(--km-shadow-60);
 	}
 	.drop-line {
 		position: fixed;
 		z-index: 60;
 		height: 4px;
-		background: var(--km-primary);
+		background: var(--km-accent);
 		border-radius: 2px;
-		box-shadow: 0 0 8px var(--km-primary);
+		box-shadow: 0 0 8px var(--km-accent);
 		pointer-events: none;
 	}
 	/* The controls sit on the card's top edge, half over its border (the slot's padding holds the top half). */

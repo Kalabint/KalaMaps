@@ -45,6 +45,16 @@
 >
 	{#if q}
 		<h4 id="km-confirm-title">{q.title}</h4>
+		{#if q.items}
+			<ul class="km-scroll">
+				{#each q.items as item, i (i)}
+					<li>
+						<span>{item.label}</span>
+						{#if item.link}<a href={item.link.href}>{item.link.label}</a>{/if}
+					</li>
+				{/each}
+			</ul>
+		{/if}
 		<p>{q.body}</p>
 		{#if q.links?.length}
 			<div class="links">
@@ -94,6 +104,34 @@
 		line-height: 1.45;
 		color: var(--km-text-3);
 		white-space: pre-line;
+	}
+	ul {
+		max-height: min(40vh, 280px);
+		overflow-y: auto;
+		margin: 0 0 12px;
+		padding: 0 10px;
+		list-style: none;
+		font-size: 13px;
+		border: 1px solid var(--km-border);
+		border-radius: 6px;
+	}
+	li {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		min-height: 30px;
+		overflow-wrap: anywhere;
+	}
+	li + li {
+		border-top: 1px solid var(--km-divider-soft);
+	}
+	li a {
+		display: inline-flex;
+		align-items: center;
+		align-self: stretch;
+		padding: 0 6px;
+		color: var(--km-accent);
 	}
 	/* The question's own links (e.g. the export downloads of a delete), above the buttons. */
 	.links {
@@ -149,5 +187,14 @@
 	.ok:disabled {
 		opacity: 0.5;
 		cursor: not-allowed;
+	}
+	@media (max-width: 1023px) {
+		li {
+			/* the line between two is part of the box */
+			min-height: 45px;
+		}
+		.actions button {
+			min-height: 44px;
+		}
 	}
 </style>

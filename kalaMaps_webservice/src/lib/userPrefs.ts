@@ -9,6 +9,7 @@
  */
 
 import { parseDeviceRefKey } from '$lib/deviceRef';
+import { isSpeedMarks } from '$lib/shared/speedMarks';
 
 /**
  * The field shown on the SECOND line of a map sidebar device row, before the
@@ -35,9 +36,20 @@ export const THEMES = [
 
 export type Theme = (typeof THEMES)[number]['value'];
 
+/** The base map's mode; `app` follows the interface's. */
+export const MAP_LOOKS = [
+	{ value: 'app', label: 'Like the app' },
+	{ value: 'bright', label: 'Bright' },
+	{ value: 'dark', label: 'Dark' }
+] as const;
+
+export type MapLook = (typeof MAP_LOOKS)[number]['value'];
+
 export interface UserPrefs {
 	/** Written by the server as `<html data-theme>` (hooks.server.ts). */
 	theme: Theme;
+	/** Written by the server as `<html data-map>`, beside data-theme. */
+	mapLook: MapLook;
 	deviceSecondary: DeviceSecondaryField;
 	/** Whether the numeric charge (percent, or volts on a vehicle) sits under the battery icon. */
 	deviceBatteryText: boolean;
@@ -59,6 +71,8 @@ export interface UserPrefs {
 	/** Home map view, copied from the user's Traccar record on OIDC login and on
 	 * connection Sync (Traccar wins); null = the KalaMaps-wide map default. */
 	mapDefault: MapView | null;
+	/** Speeds (km/h) marked in the speed charts; null = the server's, empty = none. */
+	speedMarks: number[] | null;
 	/**
 	 * Ordered entries of the Pulse Device tab, `id` or `id:full` / `id:col`; null = the
 	 * default layout (the widgets' own defaultOn, order and width). See docs/design/pulse-widgets.md.
@@ -86,8 +100,8 @@ function isMapView(v: unknown): v is MapView {
 	);
 }
 
-/** Traccar's own default for positionItems. */
-export const DEFAULT_POSITION_ITEMS = 'fixTime,address,speed,totalDistance';
+/** Traccar's own default for positionItems, plus this app's parkedSince after the speed. */
+export const DEFAULT_POSITION_ITEMS = 'fixTime,address,speed,parkedSince,totalDistance';
 
 /**
  * positionItems -> the keys, in order, trimmed and de-duplicated. Empty (or
@@ -131,6 +145,7 @@ function isPulseWidgets(v: unknown): v is string[] | null {
 export const USER_PREFS_DEFAULTS: UserPrefs = {
 	// Also what a page without a user gets: the look stays until the user chooses.
 	theme: 'dark',
+	mapLook: 'app',
 	// The identifier is what the sidebar row showed before the row became
 	// configurable — as the default it leaves every existing view unchanged.
 	deviceSecondary: 'uniqueId',
@@ -142,12 +157,18 @@ export const USER_PREFS_DEFAULTS: UserPrefs = {
 	positionItems: DEFAULT_POSITION_ITEMS,
 	mainDevice: null,
 	mapDefault: null,
+	speedMarks: null,
 	pulseWidgets: null
 };
 
 /** True for a value this build still knows. */
 export function isDeviceSecondaryField(v: unknown): v is DeviceSecondaryField {
 	return DEVICE_SECONDARY_FIELDS.some((f) => f.value === v);
+}
+
+/** True for a value this build still knows. */
+export function isMapLook(v: unknown): v is MapLook {
+	return MAP_LOOKS.some((m) => m.value === v);
 }
 
 /** True for a value this build still knows. */
@@ -163,6 +184,7 @@ export function isTheme(v: unknown): v is Theme {
  */
 export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is UserPrefs[K] } = {
 	theme: isTheme,
+	mapLook: isMapLook,
 	deviceSecondary: isDeviceSecondaryField,
 	deviceBatteryText: (v): v is boolean => typeof v === 'boolean',
 	hideDisabledDevices: (v): v is boolean => typeof v === 'boolean',
@@ -171,6 +193,7 @@ export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is U
 	mainDevice: (v): v is string | null =>
 		v === null || (typeof v === 'string' && parseDeviceRefKey(v) !== null),
 	mapDefault: (v): v is MapView | null => v === null || isMapView(v),
+	speedMarks: (v): v is number[] | null => v === null || isSpeedMarks(v),
 	pulseWidgets: isPulseWidgets
 };
 

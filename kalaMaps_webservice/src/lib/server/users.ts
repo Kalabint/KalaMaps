@@ -3,6 +3,9 @@ import { importDevicesForUser } from './devices';
 import { setUserPrefs } from './userPrefs';
 import { prefsFromTraccarUser } from '$lib/userPrefs';
 import type { SessionUser } from '$lib/types';
+import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
+import { endSharesWithoutRight } from '$lib/server/security/shareToken';
+import { publishShareChange } from '$lib/shared/shareBus';
 
 // The admin user list is identity + access only; UI prefs are the user's own
 // business (read via the session, written from /settings/preferences).
@@ -13,7 +16,8 @@ export interface KmUserRecord extends Omit<SessionUser, 'prefs'> {
 	readonly: boolean;
 	hasPassword: boolean;
 	oidcIssuer: string | null;
-	deviceIds: number[];
+	/** The granted devices (the allow set) as deviceRefKey tokens. */
+	deviceKeys: string[];
 	createdAt: string;
 }
 
@@ -30,7 +34,7 @@ interface UserRow {
 	oidc_issuer: string | null;
 	oidc_sub: string | null;
 	created_at: Date;
-	device_ids?: string[];
+	devices?: DeviceRef[];
 }
 
 function rowToRecord(row: UserRow): KmUserRecord {
@@ -46,16 +50,18 @@ function rowToRecord(row: UserRow): KmUserRecord {
 		hasPassword: row.password_hash !== null,
 		oidcIssuer: row.oidc_issuer,
 		oidcSub: row.oidc_sub,
-		deviceIds: (row.device_ids ?? []).map((id) => parseInt(id)),
+		deviceKeys: (row.devices ?? []).map(deviceRefKey),
 		createdAt: row.created_at.toISOString()
 	};
 }
 
 export async function listUsers(): Promise<KmUserRecord[]> {
 	const r = await kmQuery<UserRow>(
-		`SELECT u.*, COALESCE(array_agg(a.device_id) FILTER (WHERE a.device_id IS NOT NULL), '{}') AS device_ids
+		`SELECT u.*, json_agg(json_build_object('serverId', a.server_id, 'deviceId', a.device_id)
+		                     ORDER BY a.server_id, a.device_id)
+		             FILTER (WHERE a.device_id IS NOT NULL) AS devices
 		 FROM km_users u
-		 LEFT JOIN km_device_access a ON a.user_id = u.id
+		 LEFT JOIN km_device_access a ON a.user_id = u.id AND a.kind = 'allow'
 		 WHERE NOT u.service
 		 GROUP BY u.id
 		 ORDER BY u.id`
@@ -215,12 +221,27 @@ export async function updateUser(
 			r.rows[0]?.was_blocked
 		) {
 			await c.query('DELETE FROM km_sessions WHERE user_id = $1', [id]);
+			// The same for access keys: one made by whoever had the account must not
+			// outlive an administrator's reset.
+			await c.query('DELETE FROM km_api_keys WHERE user_id = $1', [id]);
+		}
+		// Share links end with a disable and a password reset. An expiry only pauses
+		// them (the lookup refuses them), so that a later date brings them back.
+		if (fields.passwordHash || fields.disabled) {
+			await c.query(
+				'UPDATE km_share_tokens SET revoked_at = now() WHERE created_by = $1 AND revoked_at IS NULL',
+				[id]
+			);
 		}
 	});
+	// Also ends those of an administrator who no longer is one.
+	await endSharesWithoutRight(id);
 }
 
 export async function deleteUser(id: number): Promise<void> {
 	await kmQuery('DELETE FROM km_users WHERE id = $1', [id]);
+	// The rows of their links went with the account.
+	publishShareChange();
 }
 
 /**

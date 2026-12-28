@@ -798,3 +798,17 @@ describe('maybeAdvance: detail ahead of the playhead', () => {
 		expect(calls).toHaveLength(2);
 	});
 });
+
+describe('refineView', () => {
+	const bounds = { getWest: () => 0, getSouth: () => 60, getEast: () => 3, getNorth: () => 64 };
+
+	it('asks for the view and gives its gate, once there is a track', async () => {
+		const { loader, calls } = makeLoader(() => [P(1), P(2)]);
+		expect(loader.refineView(bounds, 15, 7)).toBe(7);
+		await loader.loadOverview(new Date(0), new Date(1000));
+		expect(loader.refineView(bounds, 15, Infinity)).toBe(10);
+		await flush();
+		expect(calls).toHaveLength(2);
+		expect(calls[1].bbox).toBeDefined();
+	});
+});

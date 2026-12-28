@@ -40,7 +40,7 @@
 				label="before"
 				f={cd.prevRange / peak}
 				text={cd.prevRange}
-				tone="var(--km-primary-hi)"
+				tone="var(--km-accent)"
 				valueW={40}
 			/>
 		</div>

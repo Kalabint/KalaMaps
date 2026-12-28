@@ -22,7 +22,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # build tdigest extension from source (no Debian package available), at a fixed
-# commit so two builds of this image give the same extension
+# commit so two builds of this image give the same extension. Then once more with
+# tdigest-packed.patch, as extension version 2.0.0-dev-packed with a library of its own;
+# the first one stays for databases that have not been updated to that version.
+# A later TDIGEST_REF needs the patch redone, and an update script that starts at
+# 2.0.0-dev-packed: databases are at that version.
+COPY ./tdigest-packed.patch /tmp/
 ARG TDIGEST_REF=a3ea7ac17902f3c8e6fa1052d1850a58b621b34b
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git build-essential postgresql-server-dev-${PG_MAJOR} \
@@ -30,7 +35,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && git fetch -q --depth 1 https://github.com/tvondra/tdigest.git ${TDIGEST_REF} \
     && git checkout -q FETCH_HEAD \
     && make && make install \
-    && cd / && rm -rf /tmp/tdigest \
+    && git apply /tmp/tdigest-packed.patch && make clean && make && make install \
+    && cd / && rm -rf /tmp/tdigest /tmp/tdigest-packed.patch \
     && apt-get purge -y git build-essential postgresql-server-dev-${PG_MAJOR} \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*

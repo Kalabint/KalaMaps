@@ -24,24 +24,34 @@
 -->
 <script lang="ts">
 	import { LiveData, followDevice } from '$lib/stores/shared';
-	import { cardOpen } from '$lib/stores/cardDismissed';
+	import { cardNode, cardOpen, stripNode } from '$lib/stores/cardDismissed';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { deviceHref } from '$lib/utils/urlState';
+	import { pointRouteStats } from '$lib/stores/pointRoute';
 	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 	import { buildCardRows } from '$lib/utils/deviceCardRows';
-	import { clampOffset } from '$lib/utils/cardPlacement';
+	import { ParkedWatch, wayThereHref, type Parked } from '$lib/utils/parked';
+	import { cardCoverTop, clampOffset, FOLLOW_BAND_PX } from '$lib/utils/cardPlacement';
 	import { statsAccess } from '$lib/stores/statsAccess';
+	import { nameSpot, places } from '$lib/stores/places';
+	import { PLACE_ICONS, placeAt } from '$lib/utils/places';
 	import { STATS_TOOLS } from '$lib/components/stats/tools';
+	import { endShare, loadOwnShares, openShare, ownShares, shareTarget } from '$lib/share/open';
+	import { shareTime } from '$lib/share/labels';
 
 	let {
 		devices = [],
 		prefs = USER_PREFS_DEFAULTS,
 		bottomInset = 0,
+		leftInset = 0,
 		card: cardEl = $bindable()
 	}: {
 		devices?: { serverId: string; deviceId?: number; id?: number; name?: string }[];
 		prefs?: UserPrefs;
 		bottomInset?: number;
+		/** Px of the map's left a side panel floats over. */
+		leftInset?: number;
 		/** The card's element while it is open. */
 		card?: HTMLDivElement | null;
 	} = $props();
@@ -52,10 +62,10 @@
 	let now = $state(Date.now());
 	let wrapEl = $state<HTMLDivElement>();
 
-	// Each change of the follow is a fresh selection: the card starts at home
-	// (cardOpen closes itself on it, a click shows it; the drag offset starts at home on every mount).
+	// The card opens at home every time: a drag lasts as long as the card is up.
 	$effect(() => {
 		void $followDevice;
+		void $cardOpen;
 		off = { x: 0, y: 0 };
 	});
 
@@ -83,8 +93,61 @@
 	});
 	let position = $derived(id === null ? undefined : $LiveData.positions[id]);
 	let info = $derived(id === null ? null : ($deviceInfo.byDevice[id] ?? null));
+
+	// Since when it stands (ParkedWatch: asked as the card opens and as the device
+	// comes to rest, not per fix).
+	let parked = $state.raw<Parked | null>(null);
+	let watch: ParkedWatch | null = null;
+	$effect(() => {
+		parked = null;
+		if (!open || id === null) return;
+		const w = (watch = new ParkedWatch(id, (p) => (parked = p)));
+		w.ask();
+		return () => {
+			w.stop();
+			watch = null;
+		};
+	});
+	// After the effect above, so that the watch of a new selection sees its position.
+	$effect(() => {
+		const at = position;
+		watch?.see(at, now);
+	});
+
+	// The place it stands in, by the same answer.
+	let here = $derived(parked ? placeAt($places, parked.lat, parked.lon) : null);
+
+	// The caller's links, read as the card opens and as the sheet closes.
+	$effect(() => {
+		if (open && id !== null && !$shareTarget) void loadOwnShares();
+	});
+	let target = $derived(id === null ? null : parseDeviceRefKey(id));
+	// Links to where this device is now; `now` ticks, so an ended one leaves.
+	let shared = $derived(
+		$ownShares.filter(
+			(s) =>
+				!s.over &&
+				s.live &&
+				s.serverId === target?.serverId &&
+				s.deviceId === target?.deviceId &&
+				(s.to === null || s.to > now)
+		)
+	);
+	/** The one that ends last: one without an end before any with one. */
+	let last = $derived(
+		shared.toSorted((a, b) => (b.to ?? Infinity) - (a.to ?? Infinity))[0] ?? null
+	);
+	async function endAll(): Promise<void> {
+		for (const s of shared) await endShare(s.id);
+	}
+
 	let rows = $derived(
-		buildCardRows(parsePositionItems(prefs.positionItems), { position, info, now })
+		buildCardRows(parsePositionItems(prefs.positionItems), {
+			position,
+			info,
+			now,
+			parkedSince: parked?.since
+		})
 	);
 	// The follow is already a deviceRefKey, the form the pages take as ?device=.
 	let ref = $derived(id);
@@ -95,7 +158,11 @@
 	let actions = $derived([
 		...(ref
 			? [
-					{ icon: 'play_circle', label: 'Replay', href: `/trip-replay${device}` },
+					{
+						icon: 'play_circle',
+						label: 'Replay',
+						href: deviceHref('/trip-replay', ref, $pointRouteStats)
+					},
 					{ icon: 'directions_car', label: 'Drives', href: `/statistics/drives${device}` },
 					{ icon: pulse.icon, label: pulse.name, href: `${pulse.href}${device}` },
 					...($statsAccess
@@ -103,7 +170,7 @@
 								{
 									icon: 'route',
 									label: 'Route analysis',
-									href: `/statistics/route-analysis${device}`
+									href: deviceHref('/statistics/route-analysis', ref, $pointRouteStats)
 								}
 							]
 						: [])
@@ -111,6 +178,11 @@
 			: []),
 		{ icon: 'settings', label: 'Device settings', href: `/settings/devices${device}` }
 	]);
+
+	$effect(() => {
+		cardNode.set(cardEl ?? null);
+		return () => cardNode.set(null);
+	});
 
 	// The map's attribution strip lies along the container's bottom edge: the card
 	// clears it, wherever MapLibre puts it (it grows when expanded).
@@ -131,6 +203,24 @@
 		measure();
 		const ro = new ResizeObserver(measure);
 		ro.observe(attrib);
+		ro.observe(map);
+		return () => ro.disconnect();
+	});
+
+	// The speed strip across the top of a narrow map; it grows as its chart arrives.
+	let topCover = $state(0);
+	$effect(() => {
+		const strip = $stripNode;
+		const map = wrapEl?.parentElement;
+		if (!open || !map || !strip) {
+			topCover = 0;
+			return;
+		}
+		const measure = () =>
+			(topCover = cardCoverTop(map.getBoundingClientRect(), strip.getBoundingClientRect()));
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(strip);
 		ro.observe(map);
 		return () => ro.disconnect();
 	});
@@ -189,7 +279,13 @@
 </script>
 
 {#if open}
-	<div class="dc-wrap" bind:this={wrapEl} style:bottom="{Math.max(bottomInset, attribH)}px">
+	<div
+		class="dc-wrap"
+		bind:this={wrapEl}
+		style:left="{leftInset}px"
+		style:top="{topCover}px"
+		style:bottom="{Math.max(bottomInset, attribH)}px"
+	>
 		<div
 			class="dc"
 			data-testid="device-card"
@@ -197,6 +293,7 @@
 			aria-label="{name} details"
 			bind:this={cardEl}
 			style:transform="translate({off.x}px, {off.y}px)"
+			style:max-height="calc(100% - {FOLLOW_BAND_PX}px)"
 		>
 			<div
 				class="dc-head"
@@ -210,6 +307,15 @@
 				<button
 					type="button"
 					class="dc-close"
+					title="Stop following (Esc)"
+					aria-label="Stop following"
+					onclick={() => followDevice.set(null)}
+				>
+					<span class="material-icons">location_disabled</span>
+				</button>
+				<button
+					type="button"
+					class="dc-close"
 					title="Close the card (the map keeps following)"
 					aria-label="Close the card"
 					onclick={close}
@@ -217,7 +323,12 @@
 					<span class="material-icons">close</span>
 				</button>
 			</div>
-			<div class="dc-body km-scroll">
+			<div class="dc-mid km-scroll">
+				{#if here}
+					<p class="dc-here">
+						<span class="material-icons">{PLACE_ICONS[here.icon]}</span>At {here.name}
+					</p>
+				{/if}
 				{#if rows.length}
 					<table>
 						<tbody>
@@ -236,6 +347,43 @@
 				{:else}
 					<p class="dc-empty">No position data for this device yet.</p>
 				{/if}
+				{#if target}
+					<div class="dc-share">
+						{#if last}
+							<div class="dc-shared">
+								<button
+									type="button"
+									class="dc-link"
+									title="Show the link"
+									data-share="show"
+									onclick={() => target && openShare({ ...target, name, share: last })}
+								>
+									<span class="material-icons">sensors</span>
+									<span
+										>{last.to === null
+											? 'Shared until you stop'
+											: `Shared until ${shareTime(last.to, now)}`}</span
+									>
+								</button>
+								<button
+									type="button"
+									class="dc-stop"
+									title="Stop sharing"
+									data-share="stop"
+									onclick={() => void endAll()}>Stop</button
+								>
+							</div>
+						{/if}
+						<button
+							type="button"
+							class="dc-do"
+							data-share="new"
+							onclick={() => target && openShare({ ...target, name })}
+						>
+							<span class="material-icons">share</span>Share
+						</button>
+					</div>
+				{/if}
 			</div>
 			<div class="dc-foot">
 				{#each actions as a (a.label)}
@@ -243,14 +391,38 @@
 						<span class="material-icons">{a.icon}</span>
 					</a>
 				{/each}
+				{#if parked}
+					<button
+						type="button"
+						class="dc-place"
+						title={here ? 'Edit place' : 'Name this place'}
+						aria-label={here ? 'Edit place' : 'Name this place'}
+						data-action="Name this place"
+						onclick={() => parked && void nameSpot(parked.lat, parked.lon)}
+					>
+						<span class="material-icons">{here ? 'edit_location_alt' : 'add_location_alt'}</span>
+					</button>
+					<!-- Out of the app: the phone's own map app, or openstreetmap.org. -->
+					<a
+						class="dc-way"
+						href={wayThereHref(navigator.userAgent, parked.lat, parked.lon)}
+						target="_blank"
+						rel="noopener noreferrer"
+						title="Way there"
+						aria-label="Way there"
+						data-action="Way there"
+					>
+						<span class="material-icons">directions_walk</span>
+					</a>
+				{/if}
 			</div>
 		</div>
 	</div>
 {/if}
 
 <style>
-	/* The area the card may sit in: the map's, above the layout's bottom slot, and on
-	   desktop right of the sidebar column (40 px margin + 400 px + gap). */
+	/* The area the card may sit in: the map's, above the layout's bottom slot and
+	   beside the sidebar column. */
 	.dc-wrap {
 		position: absolute;
 		left: 0;
@@ -267,7 +439,6 @@
 	}
 	@media (min-width: 1024px) {
 		.dc-wrap {
-			left: 450px;
 			padding-bottom: 16px;
 		}
 	}
@@ -275,7 +446,6 @@
 		pointer-events: auto;
 		width: 100%;
 		max-width: 360px;
-		max-height: 100%;
 		display: flex;
 		flex-direction: column;
 		background: var(--km-surface-sunk);
@@ -308,7 +478,76 @@
 		font-size: 14px;
 		font-weight: 600;
 	}
+	.dc-here {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin: 0;
+		padding: 4px 12px;
+		font-size: 13px;
+		font-weight: 600;
+		overflow-wrap: anywhere;
+	}
+	.dc-here .material-icons {
+		font-size: 16px;
+		color: var(--km-text-muted);
+	}
+	.dc-share {
+		display: flex;
+		gap: 6px;
+		padding: 6px;
+		border-top: 1px solid var(--km-divider);
+	}
+	.dc-share button {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		min-height: 36px;
+		padding: 0 10px;
+		border: 1px solid var(--km-border-strong);
+		border-radius: 6px;
+		background: var(--km-surface-raised);
+		color: var(--km-text);
+		font: inherit;
+		font-size: 13px;
+		font-weight: 600;
+		cursor: pointer;
+	}
+	.dc-share .material-icons {
+		font-size: 18px;
+	}
+	.dc-share .dc-do {
+		flex: 1;
+	}
+	/* One frame, two targets: the text shows the link, only Stop ends it. */
+	.dc-shared {
+		display: flex;
+		flex: 3;
+		min-width: 0;
+		border: 1px solid var(--km-accent);
+		border-radius: 6px;
+		overflow: hidden;
+	}
+	.dc-share .dc-shared button {
+		border: 0;
+		border-radius: 0;
+	}
+	.dc-share .dc-link {
+		flex: 1;
+		justify-content: flex-start;
+		min-width: 0;
+		text-align: left;
+	}
+	.dc-share .dc-stop {
+		flex: none;
+		justify-content: center;
+		min-width: 56px;
+		border-left: 1px solid var(--km-divider);
+		color: var(--km-danger);
+	}
 	.dc-close,
+	.dc-foot button,
 	.dc-foot a {
 		display: inline-flex;
 		align-items: center;
@@ -322,7 +561,12 @@
 		cursor: pointer;
 		text-decoration: none;
 	}
+	/* Apart from the pages of this app, at the foot's other end. */
+	.dc-foot .dc-place {
+		margin-left: auto;
+	}
 	.dc-close:hover,
+	.dc-foot button:hover,
 	.dc-foot a:hover {
 		background: var(--km-tint-10);
 		color: var(--km-text-strong);
@@ -331,10 +575,10 @@
 	.dc-foot .material-icons {
 		font-size: 20px;
 	}
-	.dc-body {
+	.dc-mid {
 		overflow-y: auto;
 		min-height: 0;
-		padding: 4px 0;
+		padding-top: 4px;
 	}
 	table {
 		width: 100%;

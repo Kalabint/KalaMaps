@@ -5,6 +5,7 @@ import type { PipelineStatus } from '$lib/utils/pipelineFlow';
 import { h3LagS, stageLags, workerOf, type StageLags } from '$lib/utils/stageLag';
 import { DEVICE_POLL_S } from '$lib/server/devicePoller';
 import type { DevicePoints } from '$lib/utils/pointCount';
+import type { DeviceRef } from '$lib/deviceRef';
 
 export interface WorkerStatus {
 	name: string;
@@ -309,9 +310,7 @@ export function retentionCutoff(days: unknown, now = Date.now()): string | null 
 	return new Date(now - d * 86400_000).toISOString().replace('Z', '');
 }
 
-export async function backfillProgress(
-	deviceIds: number[] | null = null
-): Promise<BackfillProgress> {
+export async function backfillProgress(only: DeviceRef[] | null = null): Promise<BackfillProgress> {
 	// Catch-up model: a device's coverage is [floor, target].
 	//   floor  = now − coverage_window (now-window) or earliest_fixtime probe (now-all)
 	//   target = km_devices.last_fixtime (the device's last known point)
@@ -415,9 +414,10 @@ export async function backfillProgress(
 		 ) raw ON true
 		 LEFT JOIN system_cursors sc ON sc.worker_name = 'h3'
 		   AND sc.server_id = d.server_id AND sc.device_id = d.device_id
-		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
+		 WHERE ($1::text[] IS NULL OR (d.server_id, d.device_id) IN (
+		   SELECT s, n FROM unnest($1::text[], $3::bigint[]) AS pairs(s, n)))
 		 ORDER BY d.server_id, d.device_id`,
-				[deviceIds, cutoff]
+				[only?.map((d) => d.serverId) ?? null, cutoff, only?.map((d) => d.deviceId) ?? null]
 			)
 		]);
 	} catch (err) {

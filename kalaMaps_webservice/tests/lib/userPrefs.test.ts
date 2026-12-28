@@ -71,7 +71,7 @@ describe('prefsFromTraccarUser', () => {
 
 describe('positionItems pref', () => {
 	it('defaults to Traccar’s items and survives a stored blob', () => {
-		expect(normalizeUserPrefs({}).positionItems).toBe('fixTime,address,speed,totalDistance');
+		expect(normalizeUserPrefs({}).positionItems).toBe('fixTime,address,speed,parkedSince,totalDistance');
 		expect(normalizeUserPrefs({ positionItems: 'speed,sat' }).positionItems).toBe('speed,sat');
 	});
 	it('rejects anything that is not a plain list of keys', () => {
@@ -82,13 +82,13 @@ describe('positionItems pref', () => {
 		expect(ok('x'.repeat(301))).toBe(false);
 		expect(ok(['speed'])).toBe(false);
 		expect(normalizeUserPrefs({ positionItems: '<b>' }).positionItems).toBe(
-			'fixTime,address,speed,totalDistance'
+			'fixTime,address,speed,parkedSince,totalDistance'
 		);
 	});
 	it('parses to ordered unique keys, empty falling back to the default', () => {
 		expect(parsePositionItems(' speed, sat ,,speed')).toEqual(['speed', 'sat']);
-		expect(parsePositionItems('')).toEqual(['fixTime', 'address', 'speed', 'totalDistance']);
-		expect(parsePositionItems(null)).toEqual(['fixTime', 'address', 'speed', 'totalDistance']);
+		expect(parsePositionItems('')).toEqual(['fixTime', 'address', 'speed', 'parkedSince', 'totalDistance']);
+		expect(parsePositionItems(null)).toEqual(['fixTime', 'address', 'speed', 'parkedSince', 'totalDistance']);
 	});
 });
 
@@ -146,5 +146,14 @@ describe('theme pref', () => {
 		expect(normalizeUserPrefs({}).theme).toBe('dark');
 		expect(normalizeUserPrefs({ theme: 'light' }).theme).toBe('dark');
 		expect(normalizeUserPrefs({ theme: 'bright' }).theme).toBe('bright');
+	});
+});
+
+describe('map look pref', () => {
+	it('is one of three, like the app unless stored', () => {
+		for (const v of ['app', 'bright', 'dark']) expect(USER_PREFS_GUARDS.mapLook(v)).toBe(true);
+		expect(USER_PREFS_GUARDS.mapLook('auto')).toBe(false);
+		expect(normalizeUserPrefs({}).mapLook).toBe('app');
+		expect(normalizeUserPrefs({ mapLook: 'dark' }).mapLook).toBe('dark');
 	});
 });

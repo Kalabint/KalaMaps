@@ -116,6 +116,20 @@ CREATE TABLE IF NOT EXISTS km_h3_agg_all (
     a_digest_state  tdigest,                          -- signed accel, rolled up too
     PRIMARY KEY (resolution, cell)
 );
+--   km_h3_agg_by_hour — Σ over dir, keep the hour (res 2/4/6): the map's hour view zoomed far out,
+--                       with only what that tile reads. Its comment says whether it may be read:
+--                       'ready', or 'filling <res-6 cell>' while an existing database is filled.
+CREATE TABLE IF NOT EXISTS km_h3_agg_by_hour (
+    resolution      SMALLINT    NOT NULL,        -- 2,4,6
+    hour_of_day     SMALLINT    NOT NULL,        -- 0-23
+    cell            BIGINT      NOT NULL,
+    n               INT         NOT NULL DEFAULT 0,
+    t               FLOAT8      NOT NULL DEFAULT 0,
+    sum_speed       FLOAT8      NOT NULL DEFAULT 0,
+    t_digest_state  tdigest,
+    a_digest_state  tdigest,
+    PRIMARY KEY (resolution, hour_of_day, cell)
+);
 CREATE TABLE IF NOT EXISTS km_h3_agg_by_dir (
     resolution      SMALLINT    NOT NULL,        -- 10 for now
     direction_bin   SMALLINT    NOT NULL,
@@ -147,3 +161,19 @@ CREATE TABLE IF NOT EXISTS system_cursors (
     last_fixtime    TIMESTAMP,                        -- the cursor's time half, see ingestor.sql
     PRIMARY KEY (worker_name, server_id, device_id)
 );
+
+-- The stretches of a kilometre and more that a car drove on without positions (a tunnel): one
+-- row per pass, entry and exit as res-12 cells, the time and the distance between them. The
+-- cells book nothing for such a stretch; speed_lookup.py reads its time here. Written and
+-- removed per device by km_h3_jumps_set (ingestor.sql).
+CREATE TABLE IF NOT EXISTS km_h3_jumps (
+    server_id text             NOT NULL,
+    device_id bigint           NOT NULL,
+    t         timestamp        NOT NULL,  -- the entry fix
+    cell      bigint           NOT NULL,  -- the exit fix
+    from_cell bigint           NOT NULL,
+    seconds   double precision NOT NULL,
+    metres    double precision NOT NULL,
+    PRIMARY KEY (server_id, device_id, t)
+);
+CREATE INDEX IF NOT EXISTS km_h3_jumps_cell ON km_h3_jumps (cell);

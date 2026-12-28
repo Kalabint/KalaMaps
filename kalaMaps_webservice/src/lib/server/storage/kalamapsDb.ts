@@ -6,6 +6,7 @@ import { hashPassword } from '$lib/server/security/password';
 import { migrationsSql } from '$lib/server/storage/migrations';
 import { fetchTraccarWindow, type RelayTarget, type TraccarPosition } from '$lib/shared/relayDb';
 import { addWayPoints } from '$lib/server/storage/wayPoints';
+import { movingGap } from '$lib/server/storage/movingGap';
 
 /**
  * kalamaps_db — the KalaMaps-owned database, mixed contents
@@ -63,6 +64,21 @@ CREATE TABLE IF NOT EXISTS km_sessions (
 );
 CREATE INDEX IF NOT EXISTS km_sessions_expires_idx ON km_sessions (expires_at);
 
+-- Access keys for programs (security/apiKeys.ts): read only, acting as their owner.
+-- Only the sha256 of the key is stored; hint is its last 4 characters, to tell keys
+-- apart. expires_at NULL = never expires. Deleting a key deletes the row.
+CREATE TABLE IF NOT EXISTS km_api_keys (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
+	name text NOT NULL,
+	token_hash text NOT NULL UNIQUE,
+	hint text NOT NULL,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	expires_at timestamptz,
+	last_used_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS km_api_keys_user_idx ON km_api_keys (user_id);
+
 -- Read-only share tokens: a scoped grant to view ONE device's track, clamped to
 -- a fixed viewable window. Same sha256-hash-at-rest scheme as km_sessions (raw
 -- token never stored). The window (view_from..view_to) is the authority for what
@@ -93,9 +109,29 @@ CREATE TABLE IF NOT EXISTS km_share_tokens (
 	-- connection (resolveShareRelay)
 	server_id text,
 	-- optional per-link secret (scrypt hash); NULL = the link is open to anyone holding it
-	secret_hash text
+	secret_hash text,
+	-- whose place names the link shows; NULL = none
+	places_user_id bigint REFERENCES km_users(id) ON DELETE SET NULL,
+	-- who made the link; it works only while that account holds the device.
+	-- NULL = no account (a phone's Traccar token, or a link from before)
+	created_by bigint REFERENCES km_users(id) ON DELETE CASCADE,
+	-- the maker's switches (shared/shareRules.ts parseShows); NULL = none were made
+	shows jsonb
 );
 CREATE INDEX IF NOT EXISTS km_share_tokens_expires_idx ON km_share_tokens (expires_at);
+
+-- Places a user has named (storage/places.ts). Each is its namer's alone.
+CREATE TABLE IF NOT EXISTS km_user_places (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
+	name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 40),
+	icon text NOT NULL DEFAULT 'place',
+	lat double precision NOT NULL,
+	lon double precision NOT NULL,
+	radius_m integer NOT NULL DEFAULT 300 CHECK (radius_m BETWEEN 50 AND 1000),
+	created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS km_user_places_user_idx ON km_user_places (user_id);
 
 -- Device registry, keyed (server_id, device_id). server_id is the km_connections
 -- slug — the multi-server key.
@@ -149,6 +185,24 @@ CREATE TABLE IF NOT EXISTS km_deleted_devices (
 -- phone (allocation is GREATEST(max+1, nextval), under the register lock).
 CREATE SEQUENCE IF NOT EXISTS km_osmand_device_seq;
 
+-- What is drawn from finished days of km_pruned, so that it is computed once
+-- (storage/keptDays.ts; rebuilt by the next reader, so it may be emptied at any time).
+CREATE TABLE IF NOT EXISTS km_kept_days (
+	server_id text NOT NULL,
+	device_id bigint NOT NULL,
+	kind text NOT NULL,
+	-- the part that starts a window, whose start is the caller's
+	head boolean NOT NULL,
+	part_to timestamp NOT NULL,
+	part_from timestamp NOT NULL,
+	prev timestamp,
+	stamp text NOT NULL,
+	version text NOT NULL,
+	made_at timestamptz NOT NULL,
+	value json NOT NULL,
+	PRIMARY KEY (server_id, device_id, kind, head, part_to)
+);
+
 -- Per-user device authz. kind = allow | block; effective access = allow MINUS
 -- block (deny-overrides). Traccar grants land as allow rows (synced per login /
 -- on schedule); blocks are KalaMaps-owned and never clobbered by a sync.
@@ -195,6 +249,50 @@ CREATE TABLE IF NOT EXISTS km_connections (
 	-- set by the loader when Traccar rejects the service token (401); NULL = ok
 	last_auth_error timestamptz,
 	created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Track files to import, one row each, kept after the import: what takes it out and puts it
+-- in again, and what the list downloads. The webservice stores the file; the loader parses it
+-- and writes km_positions (loader/track_import.py, which owns the status values and
+-- content). Lists never read the file column.
+CREATE TABLE IF NOT EXISTS km_file_import (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	server_id text NOT NULL,
+	deviceid bigint NOT NULL,
+	name text NOT NULL,
+	-- 'gpx' or 'json' by its first bytes
+	kind text,
+	-- of the file as chosen, not of the gzip; NULL while the pieces arrive
+	sha256 text,
+	size bigint NOT NULL DEFAULT 0,
+	stored_size bigint NOT NULL DEFAULT 0,
+	file bytea NOT NULL DEFAULT '',
+	-- tracks, points, span, distance, bounds, new / there / left out and why, seams
+	content jsonb NOT NULL DEFAULT '{}',
+	status text NOT NULL DEFAULT 'uploading',
+	-- fixes worked through in the running step
+	progress bigint NOT NULL DEFAULT 0,
+	attempts integer NOT NULL DEFAULT 0,
+	error text,
+	-- the span of the file's rows in km_positions, once a load began
+	first_fix timestamp,
+	last_fix timestamp,
+	uploaded_by bigint REFERENCES km_users(id) ON DELETE SET NULL,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now(),
+	started_at timestamptz,
+	finished_at timestamptz,
+	UNIQUE (server_id, deviceid, sha256),
+	-- deleting a device drops its files with it
+	FOREIGN KEY (server_id, deviceid) REFERENCES km_devices(server_id, device_id) ON DELETE CASCADE
+);
+
+-- An upload in progress: the gzipped file in pieces, under the request size limit.
+CREATE TABLE IF NOT EXISTS km_file_import_pieces (
+	file_id bigint NOT NULL REFERENCES km_file_import(id) ON DELETE CASCADE,
+	at bigint NOT NULL,
+	data bytea NOT NULL,
+	PRIMARY KEY (file_id, at)
 );
 
 -- LOD pyramid (zoom -> tier + pruner D/T per tier). log2_m = log2(distance_m):
@@ -588,7 +686,7 @@ const WAY_ROWS_MAX = 50_000;
  * behind both trip-replay and the public tripshare track. A row shows at this
  * zoom when its distance axis qualifies (d_log2 >= level) — same predicate as
  * the map MVT. level is a validated integer, inlined to match the per-tier
- * partial indexes; the (deviceid, d_log2, fixtime) btree serves the range scan.
+ * partial indexes; the (server_id, deviceid, fixtime) btree serves the range scan.
  *
  * TWO modes on one query:
  *  - No bbox (overview / playhead loads): the range's true first/last fix are
@@ -878,8 +976,7 @@ export interface TripStats {
  * a 22.5 km trip reported avg 96 km/h against max 78. Totals answered here change
  * only when the trip changes, never when the camera moves.
  *
- * `movingS` sums the gap ENDING at each fix above MOVING_KMH, matching what the
- * client computed before, so the panel's Moving/Stopped split is unchanged.
+ * `movingS` sums the gap ENDING at each fix above MOVING_KMH (movingGap).
  */
 const MOVING_KMH = 3;
 
@@ -900,7 +997,7 @@ export async function queryTripStats(
 		WITH s AS (
 			SELECT fixtime, geom,
 			       COALESCE(speed, 0)::float * 1.852 AS kmh,
-			       lag(geom) OVER (ORDER BY fixtime)    AS prev_geom,
+			       ST_DistanceSphere(geom, lag(geom) OVER (ORDER BY fixtime)) AS chord,
 			       lag(fixtime) OVER (ORDER BY fixtime) AS prev_ft
 			FROM km_pruned
 			WHERE server_id = $1 AND deviceid = $2
@@ -908,10 +1005,10 @@ export async function queryTripStats(
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 		)
 		SELECT count(*)::int                                        AS points,
-		       sum(ST_DistanceSphere(geom, prev_geom))              AS distance_m,
-		       extract(epoch FROM max(fixtime) - min(fixtime))      AS duration_s,
-		       sum(CASE WHEN kmh >= ${MOVING_KMH}
-		                THEN extract(epoch FROM fixtime - prev_ft) END) AS moving_s,
+		       sum(chord)                                           AS distance_m,
+		       extract(epoch FROM max(fixtime) - min(fixtime))::float8 AS duration_s,
+		       (sum(CASE WHEN kmh >= ${MOVING_KMH}
+		                 THEN extract(epoch FROM ${movingGap('kmh', 'chord')}) END))::float8 AS moving_s,
 		       max(kmh)                                             AS max_kmh
 		FROM s`,
 		[serverId, deviceId, from.toISOString(), to.toISOString()]
@@ -1063,12 +1160,21 @@ export function projectTraccarTail(raw: TraccarPosition[], afterTs: number): Lod
 }
 
 /**
+ * Where the raw leg of the live tail starts: at the pruned front, but never before
+ * `afterTs`. A device whose front is older than the window of a share link would
+ * otherwise send the fixes from before it.
+ */
+export function rawTailFrom(afterTs: number, prunedFront: number | null, toMs: number): number {
+	return Math.max(afterTs, prunedFront ?? afterTs, toMs - LIVE_TAIL_MAX_MS);
+}
+
+/**
  * Live-edge filler for (afterTs, to], where afterTs is the LOD result's LAST
  * point — the fixes newer than what queryLodTrack already returned. TWO legs,
  * concatenated ascending then stride-downsampled (downsampleTail) to
  * LIVE_TAIL_MAX_POINTS:
  *
- *   Leg A — km_pruned, ALL depths, (afterTs, prunedFront]. The LOD result is
+ *   Leg A — km_pruned, ALL depths, (afterTs, min(prunedFront, to)]. The LOD result is
  *     anchored at the COARSE tier; a DWELLING device barely moves, so the pruner
  *     emits only fine-level keepalive beads and the coarse front can trail the
  *     true pruned front by days. Leg A closes that coarse-front → pruned-front
@@ -1127,7 +1233,12 @@ export async function queryLiveTail(
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 			ORDER BY fixtime DESC
 			LIMIT ${LIVE_TAIL_MAX_PRUNED}`,
-			[serverId, deviceId, new Date(afterTs).toISOString(), new Date(prunedFront).toISOString()]
+			[
+				serverId,
+				deviceId,
+				new Date(afterTs).toISOString(),
+				new Date(Math.min(prunedFront, to.getTime())).toISOString()
+			]
 		);
 		legA = rA.rows.reverse();
 	}
@@ -1135,7 +1246,7 @@ export async function queryLiveTail(
 	// Leg B — raw fixes fresher than the pruned front. When prunedFront is null
 	// (device has no pruned rows) fall back to afterTs; the 6 h clamp then bites
 	// as the outer bound, matching the old single-leg behaviour.
-	const legBFromMs = Math.max(prunedFront ?? afterTs, to.getTime() - LIVE_TAIL_MAX_MS);
+	const legBFromMs = rawTailFrom(afterTs, prunedFront, to.getTime());
 	let legB: LodTrackPoint[] = [];
 	if (legBFromMs < to.getTime()) {
 		const rB = await kmQuery<LodTrackPoint>(

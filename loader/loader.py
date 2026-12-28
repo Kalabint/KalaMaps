@@ -67,6 +67,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import psycopg2
 import psycopg2.extras
 import requests
+import track_import
 from despike import DespikeConfig, DPoint, despike
 
 logging.basicConfig(
@@ -764,8 +765,10 @@ def _despike_window(km, server_id, device, horizon):
     excursion (its verdict needs the next fix), bounded by DEFER_MAX_S."""
     with km.cursor() as cur:
         cur.execute(
+            # positive ids only: rows imported from a file have negative ones, which must
+            # never stand as the frontier (track_import despikes them by fixtime)
             "SELECT max(id) FROM km_positions "
-            "WHERE server_id=%s AND deviceid=%s AND is_spike IS NOT NULL",
+            "WHERE server_id=%s AND deviceid=%s AND is_spike IS NOT NULL AND id > 0",
             (server_id, device),
         )
         frontier = cur.fetchone()[0] or 0
@@ -781,7 +784,7 @@ def _despike_window(km, server_id, device, horizon):
         if anchor is None:
             cur.execute(
                 "SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM km_positions "
-                "WHERE server_id=%s AND deviceid=%s",
+                "WHERE server_id=%s AND deviceid=%s AND id > 0",
                 (server_id, device),
             )
             m = cur.fetchone()
@@ -950,13 +953,15 @@ def cache_earliest(km, server_id, device, earliest_naive):
 
 
 def position_extent(km, server_id, device):
-    """(min_fixtime, max_fixtime) of km_positions for the device — naive UTC, or (None, None)
-    for an empty buffer. The derived bottom/top edge; replaces the stored swept_floor cursor
-    (a stored cursor desyncs from manual deletes)."""
+    """(min_fixtime, max_fixtime) of the device's fetched km_positions in naive UTC, or
+    (None, None) for an empty buffer. The derived bottom/top edge; replaces the stored
+    swept_floor cursor (a stored cursor desyncs from manual deletes). Rows imported from a
+    file (negative ids) say nothing about what was fetched: counted, an old import would
+    hide the range below it from a widened coverage."""
     with km.cursor() as cur:
         cur.execute(
             "SELECT min(fixtime), max(fixtime) FROM km_positions "
-            "WHERE server_id=%s AND deviceid=%s",
+            "WHERE server_id=%s AND deviceid=%s AND id > 0",
             (server_id, device),
         )
         lo, hi = cur.fetchone()
@@ -1052,6 +1057,12 @@ def queue_late_recovery(km, server_id, device, lo_ts, hi_ts, recon=False):
     return True
 
 
+# (server_id, device) -> created_at of its newest recon job as last read. That only moves
+# forward (km_jobs rows are never deleted, and another loader can only add a later one), so
+# while it is younger than the interval the query cannot answer "due" and is not asked.
+_recon_seen: dict = {}
+
+
 def _maybe_queue_recon(km, conn, device, cursor_naive):
     """Periodic reconciliation — the guarantee behind the inline detector (see the
     late-arrival config block). Due when no recon job for this device was created
@@ -1067,6 +1078,16 @@ def _maybe_queue_recon(km, conn, device, cursor_naive):
     if RECON_INTERVAL_S <= 0:
         return False
     server_id = conn["server_id"]
+    key = (server_id, device)
+
+    def recent(created_at):
+        return (
+            created_at is not None
+            and (datetime.now(timezone.utc) - created_at).total_seconds() < RECON_INTERVAL_S
+        )
+
+    if recent(_recon_seen.get(key)):
+        return False
     with km.cursor() as cur:
         # per-(server, device) cadence: recon jobs carry server_id, and without the match
         # one server's sweep would suppress the other's forever on a shared device id
@@ -1079,7 +1100,8 @@ def _maybe_queue_recon(km, conn, device, cursor_naive):
         )
         last = cur.fetchone()[0]
     km.commit()
-    if last is not None and (datetime.now(timezone.utc) - last).total_seconds() < RECON_INTERVAL_S:
+    _recon_seen[key] = last
+    if recent(last):
         return False
     st = load_state(km, server_id, device)
     cached = st["earliest_fixtime"] if st else None
@@ -1521,11 +1543,50 @@ def _drain_in_flight(km):
         time.sleep(0.1)
 
 
+# Files the webservice stored (track_import): one at a time, in a pool of their own, so
+# live catch-up never waits for one and a file that ends its worker ends nothing else.
+_import_pool = None
+_import_task = None  # (AsyncResult, file id)
+
+
+def import_tick(km):
+    """Start the next waiting file, or end one whose worker has gone quiet."""
+    global _import_pool, _import_task
+    if _import_task is not None:
+        result, file_id = _import_task
+        if result.ready():
+            _import_task = None
+        else:
+            with km.cursor() as cur:
+                cur.execute(
+                    "SELECT now() - updated_at > make_interval(secs => %s) "
+                    "FROM km_file_import WHERE id = %s",
+                    (CHUNK_STALL_S, file_id),
+                )
+                row = cur.fetchone()
+            km.commit()
+            if row is None or row[0]:
+                # no word for this long, or the file was deleted: a lost worker
+                _import_pool.terminate()
+                _import_pool = _import_task = None
+                track_import.fail(km, file_id, "The loader stopped while working on this file.")
+            return
+    file_id = track_import.claim(km)
+    if file_id is None:
+        return
+    if _import_pool is None:
+        _import_pool = mp.get_context("spawn").Pool(1, initializer=_worker_init, maxtasksperchild=1)
+    _import_task = (_import_pool.apply_async(track_import.work, (file_id,)), file_id)
+
+
 def _shutdown_pool(grace_s=8.0):
     """Stop the pool inside the container's stop-grace window: give in-flight chunks a
     moment to finish (block commits are atomic — a kill only loses uncommitted work),
     then terminate. Safe only because workers run SIG_DFL (see _worker_init)."""
-    global _pool
+    global _pool, _import_pool
+    if _import_pool is not None:
+        _import_pool.terminate()  # the file goes back to waiting at the next start (recover)
+        _import_pool = None
     if _pool is None:
         return
     deadline = time.monotonic() + grace_s
@@ -2186,6 +2247,7 @@ def main():
         while not _stop:
             try:
                 if not reclaimed:
+                    track_import.recover(km)
                     reclaim_orphans(km)
                     reclaimed = True
                 now_ts = _tick()
@@ -2213,8 +2275,12 @@ def main():
                     # second burst arriving mid-chain goes stale (LATE_RECENT_S) before any tick
                     # re-scans it. One run_tick between claims keeps the inline detector live.
 
+                import_tick(km)
                 if not (srcs or pushed):
-                    time.sleep(settings["tick_s"])  # idle: no data source, no push unit
+                    # idle: no data source, no push unit. The rows of a deleted device still
+                    # have to go: it may have been the only one (an import, a phone).
+                    purging = reconcile_deleted(km)
+                    time.sleep(BACKFILL_BUSY_SLEEP_S if purging else settings["tick_s"])
                     continue
 
                 t0 = time.perf_counter()

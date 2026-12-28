@@ -28,7 +28,7 @@ export function sessionCookieOptions(event: CookieEvent) {
 	return cookieOptions(event, { maxAge: SESSION_TTL_MS / 1000 });
 }
 
-function hashToken(token: string): string {
+export function hashToken(token: string): string {
 	return createHash('sha256').update(token).digest('hex');
 }
 
@@ -59,7 +59,7 @@ export async function createSession(
 	return r.rowCount ? token : null;
 }
 
-interface SessionRow {
+export interface SessionRow {
 	id: string;
 	username: string;
 	name: string;
@@ -87,8 +87,10 @@ export async function validateSession(token: string): Promise<SessionUser | null
 		[hashToken(token)]
 	);
 	if (r.rowCount === 0) return null;
-	const row = r.rows[0];
+	return toSessionUser(r.rows[0]);
+}
 
+export function toSessionUser(row: SessionRow): SessionUser {
 	return {
 		id: parseInt(row.id),
 		username: row.username,

@@ -1,6 +1,9 @@
 import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { getEffectiveSetting } from '$lib/server/settings';
 import type { DeviceRef } from '$lib/deviceRef';
+import { isImportId } from '$lib/shared/trackImport';
+import { endSharesWithoutRight } from '$lib/server/security/shareToken';
+import { publishShareChange } from '$lib/shared/shareBus';
 
 export interface KmDevice {
 	// device_id is unique only WITHIN a server; the real identity is (serverId, id).
@@ -36,7 +39,7 @@ export interface KmDevicePolicy extends KmDevice {
 	coverageDays: number | null; // window length when coverage === 'window'
 	/** A pending OsmAnd device with no fix time: the Devices page offers Dismiss (the server re-checks for data). */
 	dismissable: boolean;
-	/** km_devices.source: 'osmand' phones have no Traccar behind them. */
+	/** km_devices.source: 'osmand' phones and 'import' (tracks from files) have no Traccar. */
 	source: string;
 }
 
@@ -59,7 +62,7 @@ function rowToDevice(row: DeviceRow): KmDevice {
 		id: parseInt(row.device_id),
 		name: row.name,
 		disabled: row.disabled,
-		...(row.unique_id ? { uniqueId: row.unique_id } : {}),
+		...(row.unique_id && !isImportId(row.unique_id) ? { uniqueId: row.unique_id } : {}),
 		lastFixtime:
 			row.last_fixtime === null || row.last_fixtime === undefined
 				? null
@@ -77,12 +80,12 @@ export async function listDevices(): Promise<KmDevice[]> {
 	return r.rows.map(rowToDevice);
 }
 
-/** The phones: devices that send over the OsmAnd protocol (Settings > Connections). */
-export async function listPhones(): Promise<KmDevice[]> {
-	const r = await kmQuery<DeviceRow>(
-		"SELECT server_id, device_id, name, disabled, last_fixtime, unique_id FROM km_devices WHERE source = 'osmand' ORDER BY server_id, device_id"
+/** How many phones there are: devices that send over the OsmAnd protocol. */
+export async function countPhones(): Promise<number> {
+	const r = await kmQuery<{ n: string }>(
+		"SELECT count(*) AS n FROM km_devices WHERE source = 'osmand'"
 	);
-	return r.rows.map(rowToDevice);
+	return parseInt(r.rows[0].n);
 }
 
 export async function listUserDevices(userId: number): Promise<KmDevice[]> {
@@ -127,41 +130,46 @@ export async function getAllDeviceRefs(): Promise<DeviceRef[]> {
 
 /**
  * Replaces a user's ALLOW set with the given devices (admin UI). Scoped to
- * kind='allow' so KalaMaps-owned blocks are preserved; server_id is taken from
- * each device's km_devices row.
+ * kind='allow' so KalaMaps-owned blocks are preserved; a pair without a km_devices
+ * row gets no grant.
  */
-export async function setUserDevices(userId: number, deviceIds: number[]): Promise<void> {
+export async function setUserDevices(userId: number, devices: DeviceRef[]): Promise<void> {
 	await kmQuery(`DELETE FROM km_device_access WHERE user_id = $1 AND kind = 'allow'`, [userId]);
-	if (deviceIds.length > 0) {
+	if (devices.length > 0) {
 		await kmQuery(
 			`INSERT INTO km_device_access (server_id, user_id, device_id, kind)
 			 SELECT d.server_id, $1, d.device_id, 'allow'
-			 FROM km_devices d WHERE d.device_id = ANY($2::bigint[])
+			 FROM km_devices d
+			 WHERE (d.server_id, d.device_id) IN (
+			 	SELECT s, n FROM unnest($2::text[], $3::bigint[]) AS pairs(s, n))
 			 ON CONFLICT DO NOTHING`,
-			[userId, deviceIds]
+			[userId, devices.map((d) => d.serverId), devices.map((d) => d.deviceId)]
 		);
 	}
+	await endSharesWithoutRight(userId);
 }
 
 /** Set or clear a per-user block on a device (deny-override; non-admin only). */
 export async function setUserDeviceBlock(
 	userId: number,
-	deviceId: number,
+	{ serverId, deviceId }: DeviceRef,
 	blocked: boolean
 ): Promise<void> {
 	if (blocked) {
 		await kmQuery(
 			`INSERT INTO km_device_access (server_id, user_id, device_id, kind)
 			 SELECT d.server_id, $1, d.device_id, 'block'
-			 FROM km_devices d WHERE d.device_id = $2 ON CONFLICT DO NOTHING`,
-			[userId, deviceId]
+			 FROM km_devices d WHERE d.server_id = $2 AND d.device_id = $3 ON CONFLICT DO NOTHING`,
+			[userId, serverId, deviceId]
 		);
 	} else {
 		await kmQuery(
-			`DELETE FROM km_device_access WHERE user_id = $1 AND device_id = $2 AND kind = 'block'`,
-			[userId, deviceId]
+			`DELETE FROM km_device_access
+			 WHERE user_id = $1 AND server_id = $2 AND device_id = $3 AND kind = 'block'`,
+			[userId, serverId, deviceId]
 		);
 	}
+	await endSharesWithoutRight(userId);
 }
 
 /**
@@ -267,13 +275,13 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 	const r =
 		userId === null
 			? await kmQuery<DeviceRow>(
-					`SELECT server_id, device_id, name, disabled, h3_enabled, unique_id,
+					`SELECT server_id, device_id, name, disabled, h3_enabled, unique_id, last_fixtime,
 					        (EXTRACT(EPOCH FROM coverage_window) / 86400)::int AS coverage_days,
 					        (source = 'osmand' AND disabled AND last_fixtime IS NULL) AS dismissable, source
 					 FROM km_devices ORDER BY server_id, device_id`
 				)
 			: await kmQuery<DeviceRow>(
-					`SELECT m.server_id, m.device_id, m.name, m.disabled, m.h3_enabled, m.unique_id,
+					`SELECT m.server_id, m.device_id, m.name, m.disabled, m.h3_enabled, m.unique_id, m.last_fixtime,
 					        (EXTRACT(EPOCH FROM m.coverage_window) / 86400)::int AS coverage_days, m.source
 					 FROM km_devices m
 					 JOIN km_device_access a
@@ -384,7 +392,7 @@ export interface DeleteDeviceCounts {
 
 export interface DeleteDeviceResult {
 	name: string;
-	/** km_devices.source at deletion: 'traccar' or 'osmand'. */
+	/** km_devices.source at deletion: 'traccar', 'osmand' or 'import'. */
 	source: string;
 	deleted: DeleteDeviceCounts;
 	/** The loader still owes the device's km_positions / km_pruned purge. */
@@ -421,7 +429,7 @@ export async function deleteDevice(
 	deviceId: number,
 	actor: { id: number | null }
 ): Promise<DeleteDeviceResult | null> {
-	return kmTransaction(async (db) => {
+	const done = await kmTransaction<DeleteDeviceResult | null>(async (db) => {
 		const dev = await db.query(
 			'SELECT name, source, unique_id FROM km_devices WHERE server_id = $1 AND device_id = $2 FOR UPDATE',
 			[serverId, deviceId]
@@ -452,6 +460,12 @@ export async function deleteDevice(
 		);
 		deleted.km_jobs_cancelled = jobs.rowCount ?? 0;
 
+		// Drawn from the device's positions; no reader is left for them.
+		await db.query('DELETE FROM km_kept_days WHERE server_id = $1 AND device_id = $2', [
+			serverId,
+			deviceId
+		]);
+
 		// The bounded rows: one statement each. km_share_tokens keys on device_id
 		// alone; only rows pinned to THIS server are removed — a legacy NULL-server
 		// row is ambiguous across servers and left alone (it 404s on its own once no
@@ -477,7 +491,7 @@ export async function deleteDevice(
 			 VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
 			[serverId, deviceId, uniqueId, actor.id]
 		);
-		if (source === 'osmand') {
+		if (source !== 'traccar') {
 			// the id must never come back: lift the allocation sequence to at least this id
 			await db.query(
 				`SELECT setval('km_osmand_device_seq', GREATEST($1::bigint, (SELECT last_value FROM km_osmand_device_seq)))`,
@@ -486,6 +500,8 @@ export async function deleteDevice(
 		}
 		return { name, source, deleted, purge: 'pending' };
 	});
+	publishShareChange();
+	return done;
 }
 
 /** A deleted-device marker row (why the sync skips this pair, and who deleted it). */

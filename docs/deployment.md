@@ -15,7 +15,7 @@ docker compose up -d
 
 ## Environment
 
-`NODE_ENV` no longer decides cookie flags. The session, OIDC state and OIDC redirect cookies are marked `Secure` per request: only when the peer is in `KM_TRUSTED_PROXIES` and sends `X-Forwarded-Proto: https` (see [Request identity behind a proxy](#request-identity-behind-a-proxy)). Direct LAN requests over plain http get non-`Secure` cookies, so both access paths work at once, whatever `NODE_ENV` is. A proxied deployment that leaves `KM_TRUSTED_PROXIES` empty still logs in, but its cookies are not `Secure`.
+`NODE_ENV` does not decide cookie flags. The session, OIDC state and OIDC redirect cookies are marked `Secure` per request: only when the peer is in `KM_TRUSTED_PROXIES` and sends `X-Forwarded-Proto: https` (see [Request identity behind a proxy](#request-identity-behind-a-proxy)). Direct LAN requests over plain http get non-`Secure` cookies, so both access paths work at once, whatever `NODE_ENV` is. A proxied deployment that leaves `KM_TRUSTED_PROXIES` empty still logs in, but its cookies are not `Secure`.
 
 ## Ports
 
@@ -41,14 +41,16 @@ network via the connections registered in `km_connections`.
 
 KalaMaps does not include a reverse proxy. Put your own (Traefik, nginx, Caddy) in front for HTTPS termination, pointing it at host port `27155` (container port `3000`).
 
+The proxy must pass `/ws/traccar` on as a WebSocket. The socket compares the browser's `Origin` with the addressed host, as pages do: either the proxy leaves `Host` unchanged, or it is listed in `KM_TRUSTED_PROXIES` and sends `X-Forwarded-Host` ([below](#request-identity-behind-a-proxy)). Otherwise the map has no live positions.
+
 ### Origin
 
-Absolute URLs the server generates, `/tripshare` links above all, come from the
+Absolute URLs the server generates come from the
 request origin. `adapter-node` builds that from the `Host` header and assumes
 `https` unless `PROTOCOL_HEADER` says otherwise, so a proxy that forwards `Host`
 unchanged needs no configuration for HTTPS.
 
-Set one of these when that assumption does not hold:
+Where that assumption does not hold and every request arrives the same way, set one of these. With direct plain http beside a proxy, leave `ORIGIN` and `PROTOCOL_HEADER` unset ([below](#request-identity-behind-a-proxy)).
 
 | Case | Setting |
 |------|---------|
@@ -56,9 +58,11 @@ Set one of these when that assumption does not hold:
 | Serving over plain HTTP | `PROTOCOL_HEADER=x-forwarded-proto`, or `ORIGIN=http://host` |
 | You want the origin pinned regardless of headers | `ORIGIN=https://maps.example.org` |
 
-`PUBLIC_SHARE_BASE` overrides the origin for share links only, for the case where
-the link must name a different public host than the one that minted it. It does
-not affect anything else the server emits.
+Share links made in the browser need none of this: the server answers a path and
+the browser adds the address it uses. A link a phone mints through
+`/api/share-tokens` takes the request origin. `PUBLIC_SHARE_BASE` fixes the host
+of every share link, for the case where it must differ from the one that minted
+it. It does not affect anything else the server emits.
 
 ### Host names and referrer policy
 
@@ -94,7 +98,7 @@ headers.
 
 ## Backups
 
-`backup_tool/backup_handler.sh` (host) drives `backup_script.sh` (in-container) to dump `kalamaps_db`. Only the derived `km_h3*` table **data** is excluded (the fuposta ingestor rebuilds it from `km_pruned`); `km_positions`, `km_pruned`, the cursors, and the control plane are all kept. Parameters, restore steps, and the restore contract: [Backups](backups.md).
+`backup_tool/backup_handler.sh` dumps `kalamaps_db` and restores it: [Backups](backups.md).
 
 ## Updating
 
@@ -105,10 +109,29 @@ docker compose up -d --build
 
 This rebuilds every image, Postgres included, and each service brings the database up to its code at start:
 
+An update that replaces indexes of `km_pruned` builds the new ones before it drops the old: it needs free disk for both (the five tile indexes: 3.4 GB at 29 million kept rows), and the pruner's writes wait while they build. The old ones go after that with `DROP INDEX CONCURRENTLY`, beside the running pruner: it waits for long reads without holding anybody up (a plain drop would queue every new read behind the longest one), and one that did not finish is taken up at the next start. A tile reads the index alone only on pages a vacuum has seen, so after the indexes the pruner vacuums `km_pruned` once, and `km_pruned` is set to be autovacuumed after 2 % inserts instead of 20 %.
+
 Each service keeps the steps that convert an older database in one file: `kalaMaps_webservice/src/lib/server/storage/migrations.ts`, `loader/migrations.sql`, `pruner/migrations.sql`, `future_position_stats/migrations.sql`. It runs before that service's schema, which describes only the current shape. A step is deleted once every deployment has started on a build that contains it and no backup older than that build is still to be restored.
 
 - Its tables, columns, indexes and functions. A column is added only when the catalog lacks it (a plain `ADD COLUMN IF NOT EXISTS` takes an `ACCESS EXCLUSIVE` lock even when the column exists, and every reader of the table queues behind it while it waits). In the loader, pruner and fuposta the schema step waits at most 5 s for a lock, rolls back and tries again, so a restart during a long read does not hold up the map.
 - The extensions: a rebuilt Postgres image brings new extension files, but the database keeps the version it was created with until `ALTER EXTENSION ... UPDATE`. fuposta updates `h3` and `tdigest`, the loader PostGIS (`postgis_extensions_upgrade()`), each a no-op when current. If the image is too old for the code, fuposta stops with `h3 x in the database, 4.2.3 needed: rebuild the postgis image` instead of a missing-function error.
+
+The image's `tdigest` 2.0.0-dev-packed stores the hexagon statistics in about a third of the space ([why and how](design/h3-light-heavy-mode.md#digest-storage-postgisbuildtdigest-packedpatch)). Nothing is converted at start: old rows stay readable, and each is packed when something is next counted into it, which does not shrink the file. To get the space back at once, rewrite the tables with fuposta stopped. Each statement locks its table until it is done (heatmap and forecasts wait), and needs free disk for the new copy beside the old one:
+
+```sql
+ALTER TABLE km_h3_agg
+  ALTER t_digest_state TYPE tdigest USING t_digest_state::text::tdigest,
+  ALTER a_digest_state TYPE tdigest USING a_digest_state::text::tdigest;
+-- the same for km_h3_agg_all, and for km_h3_stats in heavy mode
+```
+
+Merges are finer since the same version ([why](design/h3-light-heavy-mode.md#merging-digests)). Tiles and forecasts have that at once; what was stored merged keeps its coarse digests until it is made again. For the heatmap over all hours one statement does it, with fuposta stopped:
+
+```sql
+SELECT km_h3_build_prerolls();
+```
+
+An image from before that version cannot read packed rows. It does not misread them: every query on the digests stops with `could not access file "tdigest_packed"`, fuposta stops at start, and all other tables work. Put the newer image back; nothing is lost. To stay on the older one, dump the database with the newer image and restore it into the older: a dump carries digests as text, in the plain format.
 
 The webservice adds its own columns at start. `km_share_tokens.server_id` (the connection a share link belongs to) arrives this way; existing links get the connection filled in while exactly one connection is enabled. Otherwise they stay without one, are served only while a single connection is enabled, and Settings → Share links marks them; create such a link again to bind it to its device's server.
 
@@ -134,6 +157,31 @@ WHERE installed_version IS DISTINCT FROM default_version;
 A data volume created by a pre-2026-07 image may still have the `timescaledb` extension in its catalog; the current image ships no timescale `.so`, so that volume will crash-loop at boot (every worker's `CREATE TABLE IF NOT EXISTS` trips timescale's DDL event triggers, and even `DROP EXTENSION timescaledb` needs the event triggers dropped first). Migrate such a volume on the OLD image (`DROP EXTENSION timescaledb CASCADE`, same for `pg_cron`) before switching, or start from a fresh volume + backup restore.
 
 A full wipe is the last resort; the reset command lives in [Troubleshooting](troubleshooting.md#postgis-init-errors--missing-tables). Take a backup first (see [Backups](backups.md)): it keeps `km_positions` and `km_pruned`, whose history beyond Traccar's own retention cannot be refetched.
+
+## Rebuilding swollen indexes
+
+The btree indexes of `km_positions`, `km_pruned` and `km_h3_agg` can hold far more pages than their rows need. On an installation with 134 million raw positions the two large ones took 93 and 90 bytes a row, against 50 and 49 built afresh; the three of `km_h3_agg` 72 to 82, against 32. Measure yours first (bytes and estimated rows). `-f` names the checkout whose database is meant:
+
+```bash
+docker compose -f /path/to/kalamaps/docker-compose.yml exec kalamaps_postgis \
+  psql -U kalamaps_user -d kalamaps_db -c "
+  SELECT i.indexrelid::regclass AS index, pg_relation_size(i.indexrelid) AS bytes, t.reltuples::bigint AS rows
+  FROM pg_index i JOIN pg_class t ON t.oid = i.indrelid
+  WHERE t.relname IN ('km_positions', 'km_pruned', 'km_h3_agg') ORDER BY 2 DESC"
+```
+
+Rebuild them one by one. Reads and writes go on (`CONCURRENTLY`); do not restart or update the stack meanwhile, because a starting service waits for the table lock.
+
+```bash
+for i in km_positions_pending_idx km_positions_pkey km_positions_fix_idx \
+         km_pruned_pkey km_pruned_fix_idx km_pruned_d7_i \
+         km_h3_agg_pkey idx_km_h3_agg_hour_r8 idx_km_h3_agg_hour_r10; do
+  docker compose -f /path/to/kalamaps/docker-compose.yml exec kalamaps_postgis \
+    psql -U kalamaps_user -d kalamaps_db -c "REINDEX INDEX CONCURRENTLY $i"
+done
+```
+
+Free disk needed while one builds: about three times its new size (the new copy, sort files, WAL), so some 20 GB for a `km_positions` index at 134 million rows. An interrupted rebuild leaves an invalid index ending in `_ccnew`: drop it and run the line again. Measured on a 927 000 row copy with 2 CPUs and everything cached: about 800 000 rows/s; a table larger than memory reads slower.
 
 ## Service Health
 

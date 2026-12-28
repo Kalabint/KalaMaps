@@ -6,6 +6,9 @@ import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 import { SESSION_COOKIE, cookieOptions, validateSession } from '$lib/server/security/session';
 import { isCrossSiteForm } from '$lib/server/security/csrfGuard';
 import { redactToken } from '$lib/server/security/redactToken';
+import { bearerKey } from '$lib/server/security/apiKeys';
+import { keyAuth, keyRequired } from '$lib/server/security/apiKeyAuth';
+import { MCP_ROUTE } from '$lib/server/api/catalog';
 import { startDevicePoller } from '$lib/server/devicePoller';
 import { ensureSchema } from '$lib/server/storage/kalamapsDb';
 
@@ -20,6 +23,9 @@ startDevicePoller();
  * Identity lives in km_users / km_sessions (kalamaps_db) — Traccar is not involved
  * in authentication. No per-user Traccar credential is held: the live WS relay
  * authenticates upstream with the connection's service token and filters km-side.
+ *
+ * Programs authenticate with an access key instead (security/apiKeyAuth.ts), which
+ * replaces the session entirely: a request carrying one never falls back to the cookie.
  */
 
 // Public routes that don't require authentication
@@ -87,18 +93,25 @@ const csrf: Handle = async ({ event, resolve }) => {
 };
 
 /**
- * Fills app.html's `data-theme` from the user's preference. locals.user is read when
- * the page renders; without one (public routes) the default applies.
+ * Fills app.html's `data-theme` and `data-map` from the user's preferences. locals.user
+ * is read when the page renders; without one (public routes) the defaults apply.
  */
 function themed(event: RequestEvent): ResolveOptions {
 	return {
-		transformPageChunk: ({ html }) =>
-			html.replace('%km.theme%', event.locals.user?.prefs.theme ?? USER_PREFS_DEFAULTS.theme)
+		transformPageChunk: ({ html }) => {
+			const prefs = event.locals.user?.prefs ?? USER_PREFS_DEFAULTS;
+			return html.replace('%km.theme%', prefs.theme).replace('%km.map%', prefs.mapLook);
+		}
 	};
 }
 
 const auth: Handle = async ({ event, resolve }) => {
 	const { url, cookies } = event;
+
+	const key = bearerKey(event.request);
+	if (key !== null) return keyAuth(event, resolve, key);
+	// The MCP server takes a key and nothing else.
+	if (event.route?.id === MCP_ROUTE) return keyRequired();
 
 	if (isPublicRoute(url.pathname)) {
 		return resolve(event, themed(event));
@@ -106,7 +119,7 @@ const auth: Handle = async ({ event, resolve }) => {
 
 	const sessionToken = cookies.get(SESSION_COOKIE);
 	if (!sessionToken) {
-		logger.warn('No session', { path: url.pathname, data: isDataRequest(event) });
+		logger.warn('No session', { path: redactToken(url.pathname), data: isDataRequest(event) });
 		if (isDataRequest(event)) return unauthorized();
 		throw redirect(303, `/?redirect=${encodeURIComponent(url.pathname + url.search)}`);
 	}

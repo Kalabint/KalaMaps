@@ -2,14 +2,17 @@
 	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import MultiSelect, { type Item } from '$lib/components/MultiSelect.svelte';
+	import ThemeSwitch from '$lib/components/ThemeSwitch.svelte';
 	import {
 		DEFAULT_POSITION_ITEMS,
+		MAP_LOOKS,
 		parsePositionItems,
-		THEMES,
 		type DeviceSecondaryField,
+		type MapLook,
 		type Theme
 	} from '$lib/userPrefs';
 	import { KNOWN_POSITION_ITEMS } from '$lib/utils/deviceCardRows';
+	import { parseSpeedMarks, SPEED_MARKS_RULE } from '$lib/shared/speedMarks';
 
 	export let data;
 
@@ -32,13 +35,12 @@
 		}
 	}
 
-	let theme = data.prefs.theme as Theme;
+	let mapLook = data.prefs.mapLook as MapLook;
 
-	async function setTheme(t: Theme) {
-		const stored = theme;
-		theme = t;
-		// apiFetch refreshes the data, from which the root layout switches the page.
-		if (!(await save({ theme: t }))) theme = stored;
+	async function setMapLook(m: MapLook) {
+		const stored = mapLook;
+		mapLook = m;
+		if (!(await save({ mapLook: m }))) mapLook = stored;
 	}
 
 	// The stored value is one comma-separated string; the picker holds the keys in that
@@ -60,6 +62,20 @@
 	function onRowsChange(e: CustomEvent<(string | number)[]>) {
 		rowKeys = e.detail.map(String);
 		void save({ positionItems: rowKeys.join(',') });
+	}
+
+	// null = the server's list; an emptied field is an own list of no marks.
+	$: ownMarks = data.prefs.speedMarks as number[] | null;
+	$: marksText = (ownMarks ?? data.serverSpeedMarks).join(', ');
+	$: serverMarksText = data.serverSpeedMarks.join(', ') || 'none';
+	async function setMarks(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const marks = parseSpeedMarks(input.value);
+		if (marks === null) {
+			errorMsg = SPEED_MARKS_RULE;
+			return;
+		}
+		if (await save({ speedMarks: marks })) input.value = marks.join(', ');
 	}
 
 	const PASSWORD_MIN = 8;
@@ -117,22 +133,50 @@
 		<div class="set-row">
 			<div class="set-info">
 				<div class="keyline"><span class="kkey">Colours</span></div>
-				<div class="desc">Auto follows the system. Maps and data colours stay the same.</div>
+				<div class="desc">Auto follows the system. Data colours stay the same.</div>
 			</div>
 			<div class="set-ctl">
-				<div class="seg" role="group" aria-label="Colours">
-					{#each THEMES as t (t.value)}
+				<ThemeSwitch
+					value={data.prefs.theme as Theme}
+					disabled={busy}
+					onresult={(message) => (errorMsg = message)}
+				/>
+			</div>
+		</div>
+
+		<div class="set-row">
+			<div class="set-info">
+				<div class="keyline"><span class="kkey">Map</span></div>
+			</div>
+			<div class="set-ctl">
+				<div class="seg" role="group" aria-label="Map">
+					{#each MAP_LOOKS as m (m.value)}
 						<button
 							type="button"
-							class:on={theme === t.value}
-							aria-pressed={theme === t.value}
-							title={t.label}
+							class:on={mapLook === m.value}
+							aria-pressed={mapLook === m.value}
 							disabled={busy}
-							on:click={() => setTheme(t.value)}
+							on:click={() => setMapLook(m.value)}
 						>
-							{t.label.split(' ')[0]}
+							{m.label}
 						</button>
 					{/each}
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Places</h4>
+				<span class="src">km_user_places</span>
+			</div>
+		</div>
+		<div class="set-row">
+			<div class="set-info">
+				<div class="desc">
+					Your places and their names are on <a href="/statistics/places">Statistics, Places</a>.
 				</div>
 			</div>
 		</div>
@@ -228,6 +272,47 @@
 					placeholder={`Empty: default (${DEFAULT_LABEL})`}
 					on:change={onRowsChange}
 				/>
+			</div>
+		</div>
+	</div>
+
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Speed charts</h4>
+				<span class="src">km_users.prefs</span>
+			</div>
+		</div>
+
+		<div class="set-row">
+			<div class="set-info">
+				<div class="keyline"><span class="kkey">Speed marks</span></div>
+				<div class="desc">
+					Lines at these speeds (km/h) in Route analysis and the drive chart, up to five. Empty: no
+					lines.
+				</div>
+			</div>
+			<div class="set-ctl">
+				<input
+					class="pw-input"
+					type="text"
+					inputmode="text"
+					aria-label="Speed marks, km/h"
+					data-testid="speed-marks"
+					value={marksText}
+					disabled={busy}
+					on:change={setMarks}
+				/>
+				<span class="state">
+					{#if ownMarks !== null}
+						<span class="override">Your own</span> ·
+						<button type="button" class="revert" on:click={() => save({ speedMarks: null })}>
+							use the server's ({serverMarksText})
+						</button>
+					{:else}
+						The server's list
+					{/if}
+				</span>
 			</div>
 		</div>
 	</div>

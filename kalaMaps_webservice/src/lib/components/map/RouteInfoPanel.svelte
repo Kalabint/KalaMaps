@@ -440,11 +440,11 @@
 		position: relative;
 		display: flex;
 		align-items: center;
-		background: var(--km-wash-gblue-18);
-		border: 1px solid var(--km-wash-gblue-40);
+		background: var(--km-accent-18);
+		border: 1px solid var(--km-accent-40);
 		border-radius: 5px;
 		cursor: pointer;
-		color: var(--km-focus);
+		color: var(--km-accent);
 		padding: 3px 5px;
 		line-height: 1;
 		flex-shrink: 0;
@@ -461,7 +461,7 @@
 		width: 7px;
 		height: 7px;
 		border-radius: 50%;
-		background: var(--km-focus);
+		background: var(--km-accent);
 		border: 1px solid var(--km-glass);
 	}
 
@@ -544,7 +544,7 @@
 
 	.chip-icon {
 		font-size: 16px;
-		color: var(--km-focus);
+		color: var(--km-accent);
 	}
 
 	.chip-time {
@@ -614,9 +614,9 @@
 		color: var(--km-text-2);
 	}
 	.profile-btn.active {
-		background: var(--km-wash-gblue-25);
-		border-color: var(--km-wash-gblue-60);
-		color: var(--km-focus);
+		background: var(--km-accent-25);
+		border-color: var(--km-accent-60);
+		color: var(--km-accent);
 	}
 	.profile-btn:disabled {
 		opacity: 0.35;
@@ -648,7 +648,7 @@
 		flex-shrink: 0;
 	}
 	.toggle-btn.on {
-		background: var(--km-wash-gblue-70);
+		background: var(--km-accent);
 	}
 	.toggle-btn:disabled {
 		opacity: 0.35;
@@ -786,7 +786,7 @@
 		transition: background 0.15s;
 	}
 	.ep-row.editing {
-		background: var(--km-wash-gblue-135);
+		background: var(--km-accent-135);
 		padding: 3px 4px;
 		margin: 0 -4px;
 	}
@@ -844,7 +844,7 @@
 		color: var(--km-text-5);
 	}
 	.ep-edit-btn.active {
-		color: var(--km-focus);
+		color: var(--km-accent);
 	}
 
 	/* ── Map-click hint ─────────────────────────────────────────────────────── */
@@ -854,11 +854,11 @@
 		gap: 5px;
 		margin-top: 8px;
 		padding: 6px 8px;
-		background: var(--km-wash-gblue-135);
-		border: 1px solid var(--km-wash-gblue-30);
+		background: var(--km-accent-135);
+		border: 1px solid var(--km-accent-30);
 		border-radius: 6px;
 		font-size: 11px;
-		color: var(--km-focus);
+		color: var(--km-accent);
 		animation: pulse-border 1.5s ease-in-out infinite;
 	}
 
@@ -869,10 +869,10 @@
 	@keyframes pulse-border {
 		0%,
 		100% {
-			border-color: var(--km-wash-gblue-30);
+			border-color: var(--km-accent-30);
 		}
 		50% {
-			border-color: var(--km-wash-gblue-70);
+			border-color: var(--km-accent);
 		}
 	}
 </style>

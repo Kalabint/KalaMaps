@@ -1,24 +1,67 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { createHash } from 'node:crypto';
 import type { Actions, PageServerLoad } from './$types';
-import { shareGateOpen, unlockShare, validateShareToken } from '$lib/server/security/shareToken';
+import {
+	shareGateOpen,
+	shareTokenOver,
+	unlockShare,
+	validateShareToken
+} from '$lib/server/security/shareToken';
+import { shareWindow } from '$lib/server/shareView';
+import { isLiveWindow } from '$lib/shared/shareRules';
 import { sessionCookieOptions } from '$lib/server/security/session';
 import { beginPasswordAttempt, passwordAttemptOk } from '$lib/server/security/rateLimiter';
 import { clientAddress, clientKey } from '$lib/server/security/requestIdentity';
 import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
 import { audit } from '$lib/server/security/audit';
 import { getLayerConfig, kmQuery } from '$lib/server/storage/kalamapsDb';
+import { sharedPlaces } from '$lib/server/storage/places';
+import { resolveShareRelay } from '$lib/shared/relayDb';
+import type { ShareTokenScope } from '$lib/server/security/shareToken';
+import type { NamedPlace } from '$lib/utils/places';
+import { logger } from '$lib/logger';
+
+/** The names the link's switch shows; none when it is off or they cannot be read. */
+async function linkPlaces(scope: ShareTokenScope): Promise<NamedPlace[]> {
+	if (scope.placesUserId === null) return [];
+	try {
+		// Only a link from before links named their server needs the connection lookup:
+		// a push device has no connection, and its page must not depend on one.
+		const serverId = scope.serverId ?? (await resolveShareRelay(null))?.serverId;
+		if (!serverId) return [];
+		const { from, to, live } = shareWindow(scope);
+		return await sharedPlaces(scope.placesUserId, serverId, scope.deviceId, from, to, live);
+	} catch (e) {
+		logger.warn('share page: place names skipped', {
+			message: e instanceof Error ? e.message : String(e)
+		});
+		return [];
+	}
+}
+
+/** The device's name, only for a link that shows it. */
+async function linkName(scope: ShareTokenScope): Promise<string | null> {
+	if (!scope.shows.name || !scope.serverId) return null;
+	const r = await kmQuery<{ name: string }>(
+		'SELECT name FROM km_devices WHERE server_id = $1 AND device_id = $2',
+		[scope.serverId, scope.deviceId]
+	);
+	return r.rows[0]?.name ?? null;
+}
 
 /**
  * Token-gated view page (PUBLIC). Resolves the share token server-side and hands
  * the page only the scope it may show — the token itself stays in the URL and is
- * never re-emitted. An unknown/expired token is a 404 (indistinguishable from a
- * never-existent one).
+ * never re-emitted. An unknown token is a 404; a link that is over (expired, ended,
+ * or its maker without the device) is a 410 with nothing of it.
  */
 export const load: PageServerLoad = async (event) => {
 	const { params, request, cookies } = event;
 	const scope = await validateShareToken(params.token);
-	if (!scope) throw error(404, 'Not found');
+	if (!scope) {
+		if (await shareTokenOver(params.token)) throw error(410, 'This link is over');
+		throw error(404, 'Not found');
+	}
 
 	// A link with a secret serves nothing of the share (no device, window or track)
 	// until the unlock cookie is valid; the page then shows only the secret form.
@@ -50,8 +93,14 @@ export const load: PageServerLoad = async (event) => {
 		locked: false as const,
 		viewFrom: scope.viewFrom.toISOString(),
 		viewTo: scope.viewTo ? scope.viewTo.toISOString() : null,
+		live: isLiveWindow(scope.viewTo),
+		// The link stops working then: the page leaves the track at that moment.
+		endsAt: scope.endsAt ? scope.endsAt.getTime() : null,
+		name: await linkName(scope),
+		speed: scope.shows.speed,
 		// Zoom->LOD brackets for the client track loader (same pyramid as the map).
-		layerConfig: await getLayerConfig()
+		layerConfig: await getLayerConfig(),
+		places: await linkPlaces(scope)
 	};
 };
 
@@ -64,7 +113,7 @@ export const actions: Actions = {
 		const scope = await validateShareToken(params.token);
 		if (!scope) throw error(404, 'Not found');
 		const candidate = String((await request.formData()).get('secret') ?? '');
-		if (!candidate) return fail(400, { unlockError: 'Enter the secret.' });
+		if (!candidate) return fail(400, { unlockError: 'Enter the password.' });
 		const ip = clientKey(event);
 		const linkKey = `share:${createHash('sha256').update(params.token).digest('hex').slice(0, 16)}`;
 		// Counted as a failure in the same tick as the check, before the scrypt, so a
@@ -73,7 +122,7 @@ export const actions: Actions = {
 		if (beginPasswordAttempt(ip, linkKey) > 0)
 			return fail(429, { unlockError: 'Too many wrong attempts, try again later.' });
 		const value = await unlockShare(params.token, scope.secretHash, candidate);
-		if (!value) return fail(403, { unlockError: 'Wrong secret.' });
+		if (!value) return fail(403, { unlockError: 'Wrong password.' });
 		passwordAttemptOk(ip, linkKey);
 		cookies.set(shareUnlockCookieName(params.token), value, sessionCookieOptions(event));
 		throw redirect(303, `/tripshare/${encodeURIComponent(params.token)}`);

@@ -124,6 +124,27 @@ END $$;`
 		])
 	},
 	{
+		id: 'share-token-places',
+		since: '2026-12-27',
+		what: 'km_share_tokens without places_user_id → bigint, nullable, referencing km_users',
+		removeWhen: REMOVE_WHEN,
+		runs: 'before-schema',
+		sql: addColumnsIfMissing('km_share_tokens', [
+			['places_user_id', 'bigint REFERENCES km_users(id) ON DELETE SET NULL']
+		])
+	},
+	{
+		id: 'share-token-maker',
+		since: '2026-12-27',
+		what: 'km_share_tokens without created_by and shows → bigint referencing km_users and jsonb, both nullable',
+		removeWhen: REMOVE_WHEN,
+		runs: 'before-schema',
+		sql: addColumnsIfMissing('km_share_tokens', [
+			['created_by', 'bigint REFERENCES km_users(id) ON DELETE CASCADE'],
+			['shows', 'jsonb']
+		])
+	},
+	{
 		id: 'share-token-server-backfill',
 		since: '2026-12-02',
 		what: 'km_share_tokens.server_id NULL → the sole enabled data connection, only while exactly one exists (the only unambiguous case; otherwise the rows stay NULL)',
@@ -140,6 +161,23 @@ BEGIN
 	   AND (SELECT count(*) FROM km_connections c
 	         WHERE c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
 	           AND COALESCE(c.internal_base, c.api_url) IS NOT NULL) = 1;
+END $$;`
+	},
+	{
+		id: 'user-places-rename',
+		since: '2026-12-28',
+		what: 'km_places (the named places, told apart by its user_id column) → km_user_places; a km_places of another shape is not ours and stays',
+		removeWhen: REMOVE_WHEN,
+		runs: 'before-schema',
+		sql: `DO $$
+BEGIN
+	IF to_regclass('km_user_places') IS NOT NULL OR NOT EXISTS (
+		SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('km_places')
+		   AND attname = 'user_id' AND NOT attisdropped) THEN RETURN; END IF;
+	ALTER TABLE km_places RENAME TO km_user_places;
+	ALTER INDEX IF EXISTS km_places_pkey RENAME TO km_user_places_pkey;
+	ALTER INDEX IF EXISTS km_places_user_idx RENAME TO km_user_places_user_idx;
+	ALTER SEQUENCE IF EXISTS km_places_id_seq RENAME TO km_user_places_id_seq;
 END $$;`
 	}
 ];

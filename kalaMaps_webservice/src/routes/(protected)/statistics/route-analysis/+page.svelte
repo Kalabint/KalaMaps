@@ -42,11 +42,13 @@
 		type LayerTier
 	} from '$lib/utils/tripRefine';
 	import { drivenLineLayers, drivenSegments } from '$lib/utils/trackLine';
+	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import TrackProgress from '$lib/components/stats/TrackProgress.svelte';
 	import { NO_TRACK, NOT_MOVING, OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
-	import { deviceRefKey } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { ParkedWatch } from '$lib/utils/parked';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../../layout-helpers';
@@ -63,7 +65,7 @@
 		type FoldPositionRow
 	} from '$lib/components/stats/routeChart';
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
-	import DriveChart, { driveSeries, hasEngineRows } from '$lib/components/stats/DriveChart.svelte';
+	import DriveChart, { driveSeries, hasDriveRows } from '$lib/components/stats/DriveChart.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
 	import { dayLabel } from '$lib/utils/dayLabel';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
@@ -103,6 +105,7 @@
 	interface PageData {
 		user: SessionUser;
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
+		speedMarks: number[];
 		authorizedDevices?: FrontendDevice[];
 		serverNames?: Record<string, string>;
 		layerConfig: LayerTier[];
@@ -144,7 +147,7 @@
 	const CHART_MT = 6;
 	const CHART_MB = 30;
 
-	/** drive: the trip's own speed and engine rows over time (DriveChart), a recorded trip only. */
+	/** drive: the trip's own speed and value rows over time (DriveChart), a recorded trip only. */
 	let mode: 'speed' | 'fold' | 'drive' = 'speed';
 	let fold: FoldKind = 'hour';
 	// Folds on the local clock (day, week) ask in the browser's zone.
@@ -242,7 +245,9 @@
 	let linkPending = false;
 	function writeUrl(): void {
 		if (!mounted) return;
-		const t = src === 'device' ? get(pointRouteStats) : null;
+		// A standing device's last drive is not the link: reopened, it is followed.
+		const t = src === 'device' && !standing ? get(pointRouteStats) : null;
+		if (standing) tripUrl.write({ device: standing.key });
 		analysisUrl.write({ src });
 		rangeUrl.write({ period: formatPeriod(t_start, t_end) });
 		// A trip window, and the device it belongs to. The device is written
@@ -282,6 +287,58 @@
 
 	const fly = sharedFlyBy();
 	const flyStatus = fly.status;
+
+	// ── A standing device has no live track: its last drive until it sets off ────
+	let watch: { key: string; parked: ParkedWatch } | null = null;
+	let standing: { key: string; name: string; from: number } | null = null;
+	$: noTrack =
+		source === 'live' && !$fly.corridor && ($fly.error === NO_TRACK || $fly.error === NOT_MOVING);
+	$: if (mounted && noTrack && $followDevice !== null && watch?.key !== $followDevice)
+		watchStanding($followDevice);
+	$: watch?.parked.see($LiveData.positions?.[watch.key], clockMs);
+	$: standingShown =
+		src === 'device' && standing && $pointRouteStats?.from === standing.from ? standing : null;
+	// Something else was picked: nothing is waiting for this device any more.
+	$: if (
+		watch &&
+		(($followDevice !== null && $followDevice !== watch.key) || (standing && !standingShown))
+	)
+		stopStanding();
+
+	function watchStanding(key: string): void {
+		stopStanding();
+		const parked = new ParkedWatch(key, (p) => {
+			if (p && noTrack && get(followDevice) === key) void showLastDrive(key, p.since);
+			else if (!p && standing) {
+				// It set off: live again.
+				stopStanding();
+				clearPointRoute();
+				followDevice.set(key);
+			}
+		});
+		watch = { key, parked };
+		parked.see(get(LiveData).positions?.[key], Date.now());
+		void parked.ask();
+	}
+
+	function stopStanding(): void {
+		watch?.parked.stop();
+		watch = null;
+		standing = null;
+	}
+
+	/** The drive that arrived where the device stands. */
+	async function showLastDrive(key: string, arrived: number): Promise<void> {
+		const ref = parseDeviceRefKey(key);
+		if (!ref) return;
+		const name = liveLabel;
+		linkedOpen = true;
+		await selectPointRoute(ref.deviceId, ref.serverId, Math.round(arrived / 1000));
+		const drive = get(pointRouteStats);
+		if (watch?.key !== key || !drive || deviceRefKey(drive) !== key) return;
+		standing = { key, name, from: drive.from };
+		writeUrl();
+	}
 	// Window is the fly-by's own: Follow pins the device mid-chart, Section frames
 	// the stretch it is on. A source with no cursor can only be Whole.
 	let windowMode: 'section' | 'follow' | 'whole' = 'follow';
@@ -571,13 +628,15 @@
 	// The smoothing toggle applies to the corridor's grid, at the POC's sigmas.
 	// Columns here are DEFAULT_COL_M (20 m) rather than routeKm/600, so sigmaCol=1
 	// is a slightly tighter blur in metres than it was; the shape is unchanged.
-	// The live corridor arrives already baked, strip and all.
-	$: strip =
-		source === 'live'
-			? $fly.strip
-			: corridor
-				? bakeStrip(smooth ? gaussianSmoothMasked(corridor.grid, 0.5, 1.0) : corridor.grid)
-				: null;
+	// Baked once per corridor and setting: every live fix sets the corridor again.
+	let strip: HTMLCanvasElement | null = null;
+	let baked: unknown[] = [];
+	$: if (corridor !== baked[0] || smooth !== baked[1]) {
+		baked = [corridor, smooth];
+		strip = corridor
+			? bakeStrip(smooth ? gaussianSmoothMasked(corridor.grid, 0.5, 1.0) : corridor.grid)
+			: null;
+	}
 	$: sections =
 		source === 'live'
 			? $fly.sections
@@ -681,6 +740,13 @@
 				: source === 'planned'
 					? 'Planned route'
 					: '';
+	const driveStart = (ms: number) =>
+		new Date(ms).toLocaleString('en-GB', {
+			day: 'numeric',
+			month: 'short',
+			hour: '2-digit',
+			minute: '2-digit'
+		});
 	/** dd.mm.yyyy HH:MM–HH:MM, the end date written out only when it differs. */
 	function tripWhen(from: number, to: number): string {
 		const a = new Date(from);
@@ -712,12 +778,12 @@
 	let series: Awaited<ReturnType<typeof driveSeries>> | undefined;
 	let seriesTrip: PointRouteStats | null = null;
 	let seriesCtl: AbortController | null = null;
-	// Asked for once per recorded trip of 24 h or less as it loads: whether it has engine
+	// Asked for once per recorded trip of 24 h or less as it loads: whether it has value
 	// rows decides the Drive button, and the view reuses these columns.
 	$: loadSeries(driveTrip);
-	/** The Drive view exists only for a trip with an engine channel: speed alone repeats the speed chart. */
-	$: driveView = driveTrip && hasEngineRows(series) ? driveTrip : null;
-	// A planned route, a followed device, a trip over 24 h or one without engine rows has no drive view.
+	/** The Drive view exists only for a trip with a value besides speed: speed alone repeats the speed chart. */
+	$: driveView = driveTrip && hasDriveRows(series) ? driveTrip : null;
+	// A planned route, a followed device, a trip over 24 h or one with speed alone has no drive view.
 	$: noDriveView = source !== null && (!driveTrip || series !== undefined) && !driveView;
 	$: if (mode === 'drive' && noDriveView) mode = 'speed';
 
@@ -851,6 +917,7 @@
 	let restoreSelection = () => {};
 
 	onDestroy(() => {
+		stopStanding();
 		stopLinked();
 		restoreSelection();
 		if (clockTimer) clearInterval(clockTimer);
@@ -1085,10 +1152,16 @@
 		: markerKm != null
 			? markerAt(markerKm, markerTrip, drawnTrip, activeCoords, activeCum)
 			: null;
+	// Apart from the configs below, which every hover rebuilds.
+	$: flySegments = source === 'live' ? drivenSegments($fly.trail) : [];
 	$: deckLayerConfigs = [
 		// The live trail in the track line's own speed colours, from the device's own
 		// fixes, so it needs no corridor. The part ahead is the map's prediction layer.
-		...(source === 'live' ? drivenLineLayers('flyby-trail', drivenSegments($fly.trail)) : []),
+		...drivenLineLayers('flyby-trail', flySegments),
+		// No end marks: the drive is not over, and the device's own marker is at its end.
+		...(flySegments.length
+			? [chevronConfig('flyby-trail-chevrons', { data: flySegments, ends: false })]
+			: []),
 		...(cursorPoint ? [markerLayer('route-cursor-marker', cursorPoint, 'cursor')] : []),
 		...(hoverPoint ? [markerLayer('route-hover-marker', hoverPoint, 'hover')] : [])
 	];
@@ -1113,6 +1186,7 @@
 	bind:statsMenuOpen={menuOpen}
 	statsBusy={source !== null}
 	dock={source && !($isMobile && filtersOpen) ? chartDock : undefined}
+	foldDriveCard
 	filters={controlPanel}
 	statsPanel={controlPanel}
 	filterSummary={src === 'device' ? filterSummary : undefined}
@@ -1169,6 +1243,7 @@
 		     and no section lit. bind:hoverKm keeps the map marker linked to the chart. -->
 		<div class:dock-chart={inDock}>
 			<FlyByPanel
+				speedMarks={data.speedMarks}
 				{corridor}
 				{strip}
 				sections={hasCursor ? sections : []}
@@ -1234,7 +1309,9 @@
 		<div class="drive-rows km-scroll" class:dock-chart={inDock}>
 			{#if series}
 				<DriveChart
+					speedMarks={data.speedMarks}
 					{series}
+					trip={driveView}
 					cursor={driveAt}
 					onhover={(ms) => (hoverKm = ms === null ? null : kmAtMs(ms))}
 					onpick={drivePick}
@@ -1269,18 +1346,20 @@
 					class="btn"
 					class:active={mode === 'drive'}
 					on:click={() => (mode = 'drive')}
-					title="This trip over time: speed and each engine channel the device sent">Drive</button
+					title="This trip over time: speed and each value the device sent">Drive</button
 				>
 			{/if}
 		</div>
-		{#if mode === 'speed' && source !== 'live'}
+		{#if mode === 'speed'}
 			<!-- The live speed corridor is priced by the fly-by's own rebuild. -->
-			<select class="km-select" bind:value={hour} title="Hour filter">
-				<option value={null}>All hours</option>
-				{#each HOURS as h (h)}
-					<option value={h}>{String(h).padStart(2, '0')}:00</option>
-				{/each}
-			</select>
+			{#if source !== 'live'}
+				<select class="km-select" bind:value={hour} title="Hour filter">
+					<option value={null}>All hours</option>
+					{#each HOURS as h (h)}
+						<option value={h}>{String(h).padStart(2, '0')}:00</option>
+					{/each}
+				</select>
+			{/if}
 			<button
 				class="btn"
 				class:active={smooth}
@@ -1320,6 +1399,11 @@
 			</div>
 		{/if}
 		<div class="dock-status">
+			{#if standingShown}
+				<div class="status-row muted">
+					{standingShown.name} stands. Its last drive, {driveStart(standingShown.from)}.
+				</div>
+			{/if}
 			{#if source === 'live'}
 				{#if $fly.error === NOT_MOVING}
 					<div class="status-row"><span class="muted">{NOT_MOVING}</span></div>

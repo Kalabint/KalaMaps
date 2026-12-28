@@ -22,6 +22,8 @@ export interface ConfirmQuestion {
 	 * the dialog stays open.
 	 */
 	links?: { label: string; href: string }[];
+	/** What the question is about, one per line, each with a link of its own; scrolls when long. */
+	items?: { label: string; link?: { label: string; href: string } }[];
 }
 
 export interface OpenQuestion extends ConfirmQuestion {

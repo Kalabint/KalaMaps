@@ -54,9 +54,14 @@ const positions = Array.from({ length: 60 }, (_, i) => ({
 
 const data = {
 	locked: false as const,
+	live: false,
+	speed: true,
+	endsAt: null,
+	name: null,
 	viewFrom: new Date(START).toISOString(),
 	viewTo: new Date(positions[positions.length - 1].ts).toISOString(),
-	layerConfig: []
+	layerConfig: [],
+	places: []
 };
 
 const zoomAt = (speed: number) => Math.max(9, 15 - Math.log2(speed));
@@ -83,12 +88,12 @@ describe('Tripshare play zoom', () => {
 	/** The page, playing and following at 10×. */
 	async function playing() {
 		render(ShareViewer, { data: data as never });
-		const play = await waitFor(() => screen.getByRole('button', { name: 'Abspielen' }));
+		const play = await waitFor(() => screen.getByRole('button', { name: 'Play' }));
 		camera.gesture(); // the viewer moved the camera: play engages without the intro
 		await fireEvent.click(play);
 		return {
-			speed: screen.getByRole('button', { name: 'Wiedergabe-Tempo' }),
-			follow: screen.getByRole('button', { name: 'Kamera folgt dem Gerät' })
+			speed: screen.getByRole('button', { name: 'Playback speed' }),
+			follow: screen.getByRole('button', { name: 'Camera follows' })
 		};
 	}
 
@@ -157,7 +162,7 @@ describe('Tripshare play frames', () => {
 
 	it('moves the camera in the frame that moves the marker, while following only', async () => {
 		render(ShareViewer, { data: data as never });
-		const play = await waitFor(() => screen.getByRole('button', { name: 'Abspielen' }));
+		const play = await waitFor(() => screen.getByRole('button', { name: 'Play' }));
 		camera.gesture(); // play engages the follow without the intro
 		await fireEvent.click(play);
 
@@ -165,8 +170,21 @@ describe('Tripshare play frames', () => {
 		frame();
 		expect(camera.followNow).toBe(1);
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Kamera folgt dem Gerät' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Camera follows' }));
 		frame();
 		expect(camera.followNow).toBe(1);
+	});
+
+	it.each([
+		['Van', true, 'Van on KalaMaps', 'Live position on the map.'],
+		['Van', false, 'Van on KalaMaps', 'A shared position on the map.'],
+		[null, true, 'Shared on KalaMaps', 'A shared position on the map.']
+	])('name %s, live %s', async (name, live, title, text) => {
+		render(ShareViewer, { data: { ...data, name, live } as never });
+		const meta = (key: string) =>
+			document.head.querySelector(`meta[property="og:${key}"]`)?.getAttribute('content');
+		expect([document.title, meta('title'), meta('description')]).toEqual([title, title, text]);
+		// The socket opens after the first read, while it is still the stub.
+		await new Promise((r) => setTimeout(r, 20));
 	});
 });

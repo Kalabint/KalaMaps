@@ -5,7 +5,7 @@
 		id: 'places-map',
 		title: 'places',
 		description:
-			'Usual places and new ground on a map, and where trips start and end; tap a place for the drives from it.',
+			'Where the device has been and its new ground, and where trips start and end; tap a place for the drives from it.',
 		needs: [],
 		defaultOn: true,
 		order: 130,
@@ -20,11 +20,19 @@
 	import type maplibregl from 'maplibre-gl';
 	import { cellToBoundary } from 'h3-js';
 	import { turboHex } from '$lib/utils/colormap';
-	import { createKalaMap } from '$lib/utils/mapInit';
+	import { loadOnVisible } from '$lib/utils/loadOnVisible';
+	import { startReconnect } from '$lib/utils/reconnect';
 	import { rangeLabel } from '../helpers';
 	import { haversineM } from '$lib/utils/pulseRoutine';
 	import { placesHeader, type PulsePlaces } from '$lib/utils/pulsePlaces';
 	import type { PulseWidgetCtx } from '../types';
+	import { nameSpot, places } from '$lib/stores/places';
+	import { placeAt } from '$lib/utils/places';
+	import { mountPlaceLabels, type PlaceLabels } from '$lib/utils/placeLabels';
+	import { cssColour, mapDark, themeVersion } from '$lib/theme';
+	import { parseDeviceRefKey } from '$lib/deviceRef';
+	import { mountDarkening, type Darkening } from '$lib/utils/darkening';
+	import { FOG_DEFAULTS, mountFog, type Fog } from '$lib/utils/fogLayer';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
 
@@ -43,6 +51,21 @@
 	let mapEl = $state<HTMLDivElement>();
 	let map: maplibregl.Map | null = null;
 	let styleReady = $state(false);
+	// The card sits far down the page: MapLibre and the basemap are fetched as it comes near.
+	let near = $state(false);
+	let labels = $state.raw<PlaceLabels | null>(null);
+	$effect(() => labels?.set($places));
+	// Where the device has ever been, as Fog of war on /map draws it.
+	let fog = $state.raw<{ layer: Fog; tiles: typeof import('$lib/utils/trackPoints') } | null>(null);
+	let darkening = $state.raw<Darkening | null>(null);
+	$effect(() => darkening?.ground($mapDark));
+	const deviceKey = $derived(ctx.device.key);
+	$effect(() => {
+		const ref = parseDeviceRefKey(deviceKey);
+		if (!fog || !ref) return;
+		const { trackPointsUrl, DENSITY_FACTOR } = fog.tiles;
+		fog.layer.set(trackPointsUrl(location.origin, [ref], new Date(0), new Date(), DENSITY_FACTOR));
+	});
 
 	const keyOf = (p: { lon: number; lat: number }) => `${p.lon},${p.lat}`;
 	const sel = $derived(
@@ -109,97 +132,99 @@
 
 	$effect(() => {
 		const el = mapEl;
-		if (!el) return;
+		if (!el || !near) return;
 		let dead = false;
-		const m = createKalaMap(el, { longitude: 8.2, latitude: 46.8, zoom: 6 });
-		map = m;
-		setGestures(m, false);
-		m.on('load', () => {
+		let made: maplibregl.Map | null = null;
+		const build = ([{ createKalaMap }, tiles]: [
+			typeof import('$lib/utils/mapInit'),
+			typeof import('$lib/utils/trackPoints')
+		]) => {
 			if (dead) return;
-			m.addSource('pm-cells', { type: 'geojson', data: empty() });
-			m.addSource('pm-new', { type: 'geojson', data: empty() });
-			m.addSource('pm-links', { type: 'geojson', data: empty() });
-			m.addSource('pm-places', { type: 'geojson', data: empty() });
-			m.addLayer({
-				id: 'pm-cells',
-				type: 'fill',
-				source: 'pm-cells',
-				filter: ['get', 'visited'],
-				// theme-lint: data colour (places drawn on the base map)
-				paint: { 'fill-color': '#3b82f6', 'fill-opacity': ['get', 'op'] }
+			const m = createKalaMap(el, { longitude: 8.2, latitude: 46.8, zoom: 6 });
+			if (!m) return;
+			map = made = m;
+			// Already full screen if the module arrived after the tap.
+			setGestures(m, full);
+			m.on('load', () => {
+				if (dead) return;
+				// The veil lies under the base map's closing run of labels, so place names stay.
+				const layers = m.getStyle().layers;
+				const names = layers.findLastIndex((l) => l.type !== 'symbol') + 1;
+				const dark = mountDarkening(m, layers[names]?.id);
+				dark.set(FOG_DEFAULTS.veil);
+				darkening = dark;
+				fog = { layer: mountFog(m, FOG_DEFAULTS, dark), tiles };
+				const blue = cssColour('--km-accent');
+				m.addSource('pm-new', { type: 'geojson', data: empty() });
+				m.addSource('pm-links', { type: 'geojson', data: empty() });
+				m.addSource('pm-places', { type: 'geojson', data: empty() });
+				m.addLayer({
+					id: 'pm-new',
+					type: 'fill',
+					source: 'pm-new',
+					paint: { 'fill-color': NEW_FILL, 'fill-opacity': 1 }
+				});
+				m.addLayer({
+					id: 'pm-links',
+					type: 'line',
+					source: 'pm-links',
+					paint: { 'line-color': blue, 'line-width': ['get', 'w'] }
+				});
+				m.addLayer({
+					id: 'pm-places',
+					type: 'circle',
+					source: 'pm-places',
+					// theme-lint: data colour (the ring of the selected place)
+					paint: {
+						'circle-color': blue,
+						'circle-radius': ['min', 14, ['+', 3, ['*', 1.5, ['sqrt', ['get', 'ends']]]]],
+						'circle-stroke-color': '#fff',
+						'circle-stroke-width': ['case', ['get', 'sel'], 2, 0]
+					}
+				});
+				m.on('click', 'pm-places', (e) => {
+					const i = e.features?.[0]?.properties?.i;
+					if (typeof i === 'number' && data) selKey = keyOf(data.places[i]);
+				});
+				m.on('mouseenter', 'pm-places', () => (m.getCanvas().style.cursor = 'pointer'));
+				m.on('mouseleave', 'pm-places', () => (m.getCanvas().style.cursor = ''));
+				labels = mountPlaceLabels(m);
+				styleReady = true;
 			});
-			// Usual cells not visited in the range: outline only.
-			m.addLayer({
-				id: 'pm-cells-out',
-				type: 'line',
-				source: 'pm-cells',
-				filter: ['!', ['get', 'visited']],
-				// theme-lint: data colour (places drawn on the base map)
-				paint: { 'line-color': '#3b82f6', 'line-width': 1 }
-			});
-			m.addLayer({
-				id: 'pm-new',
-				type: 'fill',
-				source: 'pm-new',
-				paint: { 'fill-color': NEW_FILL, 'fill-opacity': 1 }
-			});
-			m.addLayer({
-				id: 'pm-links',
-				type: 'line',
-				source: 'pm-links',
-				// theme-lint: data colour (places drawn on the base map)
-				paint: { 'line-color': '#3b82f6', 'line-width': ['get', 'w'] }
-			});
-			m.addLayer({
-				id: 'pm-places',
-				type: 'circle',
-				source: 'pm-places',
-				// theme-lint: data colour (places drawn on the base map)
-				paint: {
-					'circle-color': ['case', ['get', 'sel'], '#93c5fd', '#2563eb'],
-					'circle-radius': ['min', 14, ['+', 3, ['*', 1.5, ['sqrt', ['get', 'ends']]]]],
-					'circle-stroke-color': '#fff',
-					'circle-stroke-width': ['case', ['get', 'sel'], 2, 0]
-				}
-			});
-			m.on('click', 'pm-places', (e) => {
-				const i = e.features?.[0]?.properties?.i;
-				if (typeof i === 'number' && data) selKey = keyOf(data.places[i]);
-			});
-			m.on('mouseenter', 'pm-places', () => (m.getCanvas().style.cursor = 'pointer'));
-			m.on('mouseleave', 'pm-places', () => (m.getCanvas().style.cursor = ''));
-			styleReady = true;
-		});
+		};
+		void Promise.all([import('$lib/utils/mapInit'), import('$lib/utils/trackPoints')]).then(
+			build,
+			() => startReconnect(location.href)
+		);
 		return () => {
 			dead = true;
 			styleReady = false;
-			m.remove();
+			labels?.destroy();
+			labels = null;
+			fog?.layer.destroy();
+			fog = null;
+			darkening?.destroy();
+			darkening = null;
+			made?.remove();
 			map = null;
 		};
 	});
 
 	const empty = (): GeoJSON.FeatureCollection => ({ type: 'FeatureCollection', features: [] });
 
-	// Cells and places follow the data; the camera only moves on a new load.
 	$effect(() => {
-		if (!map || !styleReady) return;
+		void $themeVersion;
+		if (!styleReady || !map) return;
+		const blue = cssColour('--km-accent');
+		map.setPaintProperty('pm-links', 'line-color', blue);
+		map.setPaintProperty('pm-places', 'circle-color', blue);
+	});
+
+	// New ground and places follow the data; the camera only moves on a new load.
+	$effect(() => {
+		// styleReady first: the map is not state, so this order keeps the effect subscribed.
+		if (!styleReady || !map) return;
 		const d = data;
-		const cellFeatures: GeoJSON.Feature[] = [];
-		if (d?.cells) {
-			const top = Math.max(...d.cells.map((c) => c.share));
-			for (const c of d.cells) {
-				const base = 0.1 + 0.5 * Math.sqrt(c.share / top);
-				cellFeatures.push({
-					type: 'Feature',
-					properties: { op: base, visited: c.visited },
-					geometry: { type: 'Polygon', coordinates: [cellToBoundary(c.id, true)] }
-				});
-			}
-		}
-		(map.getSource('pm-cells') as maplibregl.GeoJSONSource).setData({
-			type: 'FeatureCollection',
-			features: cellFeatures
-		});
 		(map.getSource('pm-new') as maplibregl.GeoJSONSource).setData({
 			type: 'FeatureCollection',
 			features: (d?.newCells ?? []).map((id) => ({
@@ -241,7 +266,7 @@
 		if (fit && d && place) {
 			fit = false;
 			// The selected place and its most frequent other destination: more places
-			// widen the view to a country and hide the 300 m places and the res-9 cells.
+			// widen the view to a country and hide the 300 m places and the new ground.
 			// Lines to the rest run off the edge and show their direction.
 			const top = place.to.find(([j]) => j !== sel);
 			const pts: [number, number][] = [[place.lon, place.lat]];
@@ -279,7 +304,9 @@
 	$effect(() => {
 		if (!full) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') full = false;
+			if (e.key !== 'Escape') return;
+			e.preventDefault();
+			full = false;
 		};
 		window.addEventListener('keydown', onKey);
 		return () => window.removeEventListener('keydown', onKey);
@@ -293,7 +320,7 @@
 		place && data
 			? haversineM(place.lat, place.lon, data.places[j].lat, data.places[j].lon) / 1000
 			: null;
-	const header = $derived(data ? placesHeader(data.cells, data.newCells, data.totalEver) : '');
+	const header = $derived(data ? placesHeader(data.newCells, data.totalEver) : '');
 	// The header's parts, so the new-ground one can be a button.
 	const headerParts = $derived(header ? header.split(' · ') : []);
 
@@ -322,7 +349,11 @@
 			{ padding: 30, maxZoom: 15, duration: 0 }
 		);
 	}
-	const label = (i: number) => `place ${i + 1}`;
+	/** The viewer's name for a place found here, else its rank. */
+	const label = (i: number) => {
+		const p = data?.places[i];
+		return (p && placeAt($places, p.lat, p.lon)?.name) ?? `place ${i + 1}`;
+	};
 
 	// Hour strip: W over B, scaled to the busiest hour.
 	const peak = $derived(place ? Math.max(1, ...place.w.map((v, h) => v + place.b[h])) : 1);
@@ -356,17 +387,27 @@
 			{/each}
 		</div>
 		<div class="chart-key">
-			<!-- theme-lint: data colour (legend of the map layer) -->
-			{#if data.cells}<span><i style="background:#3b82f6"></i>usual places</span>{/if}
 			{#if data.newCells.length}<span><i style:background={NEW_FILL}></i>new ground</span>{/if}
 		</div>
 	{/if}
-	<div class="map" bind:this={mapEl}></div>
+	<div
+		class="map"
+		bind:this={mapEl}
+		use:loadOnVisible={{
+			load: () => (near = true),
+			// Not before the data: until then the page is short and the card looks near.
+			allowed: !near && status !== 'loading',
+			ahead: 1
+		}}
+	></div>
 	{#if place && data}
 		<div class="detail">
 			<div class="kv two">
 				<span>{label(sel)}</span><b>{total} drives from here</b>
 			</div>
+			<button type="button" class="txt name-it" onclick={() => void nameSpot(place.lat, place.lon)}>
+				{placeAt($places, place.lat, place.lon) ? 'Edit place' : 'Name this place'}
+			</button>
 			<svg
 				class="strip"
 				viewBox="0 0 240 56"
@@ -381,7 +422,7 @@
 						y={56 - (b / peak) * 56}
 						width="8"
 						height={(b / peak) * 56}
-						fill="var(--km-primary-strong)"
+						fill="var(--km-accent)"
 						fill-opacity="0.35"><title>{h}:00, usual {b}</title></rect
 					>
 					<rect
@@ -389,7 +430,7 @@
 						y={56 - ((b + w) / peak) * 56}
 						width="8"
 						height={(w / peak) * 56}
-						fill="var(--km-primary-strong)"><title>{h}:00, range {w}</title></rect
+						fill="var(--km-accent)"><title>{h}:00, range {w}</title></rect
 					>
 				{/each}
 				<rect x="0" y="55" width="240" height="1" fill="var(--km-surface-strong)" />
@@ -442,17 +483,20 @@
 		background: none;
 		border: 0;
 		border-radius: 0;
-		color: var(--km-link);
+		color: var(--km-accent);
 		font: inherit;
 		font-size: 12px;
 		cursor: pointer;
+	}
+	.name-it {
+		min-height: 28px;
 	}
 	.link {
 		padding: 0;
 		background: none;
 		border: 0;
 		border-radius: 0;
-		color: var(--km-primary);
+		color: var(--km-accent);
 		font: inherit;
 		cursor: pointer;
 	}
@@ -500,7 +544,7 @@
 		display: inline-block;
 		width: 8px;
 		height: 8px;
-		background: var(--km-primary-strong);
+		background: var(--km-accent);
 	}
 	.sw.faint {
 		opacity: 0.35;

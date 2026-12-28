@@ -1,0 +1,56 @@
+---
+title: Sharing a position
+parent: Design
+---
+
+# Sharing a position
+
+A share link shows one device over one window to whoever holds it. It is made with the Share button (device card; on a drive the Link tab of the sheet, see [Drive picture](drive-picture.html)), on Settings → Share links (administrators; everyone else sees and ends their own links there), or by a phone through Traccar (`/api/share-tokens`).
+
+## Who is answered what
+
+The server cuts. A field, position or name that a link leaves out is in no answer, frame or page source. A link's socket carries the same frames for a signed-in viewer as for a stranger, and so do its page and track: no viewer's own rights widen or narrow a link.
+
+| Request | Link | Answer |
+| --- | --- | --- |
+| `GET /tripshare/{token}` | unknown token | 404, the same for every such token |
+| | over (expired, ended, maker without the right) | 410, "This link is over", nothing of the link |
+| | has a password, not entered | the password form only |
+| | open | window, whether it is live and until when, zoom brackets; device name, place names: only when switched on; whether speed is on |
+| `POST /tripshare/{token}?/unlock` | has a password | the cookie, or 403/429 |
+| `GET /tripshare/{token}/track` | unknown / over / locked | 404 / 410 / 403 |
+| | open | positions `ts, lat, lng, course, alt` inside the link's window, `speed` only when on; distance, top speed only when on; the way ahead and arrival only when on and the link is live |
+| socket `/ws/traccar?token=` | unknown, over, locked | refused (401) |
+| | open | `{positions}` only, each `fixTime, latitude, longitude, course, altitude`, `speed` only when on, inside the window; no device, no id, no name, no event |
+| | ends while open | closed with 1008 at once, nothing sent meanwhile; an end set, moved or removed while open (the link's own, or the maker's account expiry) counts from the next check, which every change starts |
+| `GET /api/shares` | session | the caller's own links, nobody else's |
+| `POST /api/shares` | session, device granted to the caller | a new link; 403 for any other device |
+| `DELETE /api/shares/{id}` | session | ends the caller's own link (removes it when already over); 404 for anyone else's |
+| Settings → Share links | administrator | all links, with who made them |
+
+Access keys reach none of these: they are read only, by the list in `api/catalog.ts`.
+
+The app's answers name a link by its path (`/tripshare/{token}`) unless `PUBLIC_SHARE_BASE` is set: the browser adds the address it uses, since the server takes itself for https.
+
+## The maker's right
+
+`km_share_tokens.created_by` is the account that made the link (NULL: a link from before, or made by a phone with its Traccar token). Such a link works only while that account is enabled, not expired, and holds the device (an administrator holds every device). This is part of the lookup every request does, so no path of taking a right away can miss it. Taking the device away (or administrator rights), disabling the account and a password reset also end that account's links for good (`revoked_at`), so that granting the device again does not bring an old link back. A lapsed expiry date only pauses them: a later date brings them back.
+
+An open socket is told at once (`shareBus.ts`, in process) and checks again before it sends anything more; the periodic re-check (`KM_WS_RECHECK_S`) covers changes made past this process.
+
+## What the switches mean
+
+Stored as `km_share_tokens.shows`. NULL, on every link made otherwise, is: no name, speed, whole window, no way ahead.
+
+- **Device name**: in the page, and in the link's preview in a chat ("Van on KalaMaps", and that it is live), so a forwarded link says who. Switched off, or behind a password not entered, the preview names nobody.
+- **Speed**: hides the figures, the colours and the gauge. A track with times still lets a reader work out how fast it went; only the figures are left out.
+- **Place names** (on at first): the maker's own places where the track starts, ends or rests (`km_share_tokens.places_user_id`, see [Places](places.html)).
+- **Nothing hides places in a share:** automatic hiding and a circle per user were both built and dropped, since the first can be worked out from two shares and the second goes stale with a move.
+- **Way ahead and arrival** (live only, off at first): the maker picks one of their places. The estimate is read from the device's own earlier drives that came past here in this direction and reached that place; the middle one gives the time and the line. No such drive, no estimate. Nothing is asked of an outside router. It shows where the place is. The estimate is kept per car and place, so it says when and where the car was that it was computed for, and a link gets it only if it may show that position.
+
+## Windows
+
+- **From now** starts at the position the device has at that moment, at its own fix time however old, so a parked car shows at once and says when it was last seen.
+- **Live**: from now or from the start of the running drive; until one hour on, a time today, or until ended. The link ends with the window.
+- **A drive**: the drive's window; the link lasts a week, a month or for ever.
+- A drive shared just after it ends is not archived yet: the track endpoint fills a finished window's own end from the raw fixes. Place names come from the archive alone.

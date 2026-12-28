@@ -1,0 +1,54 @@
+---
+title: Map look
+parent: Design
+nav_order: 16
+---
+
+# Map look (bright and dark base map)
+
+The base map follows the app's mode, or the `mapLook` preference where that is not `app`
+(`mapDark` in `src/lib/theme.ts`). `src/lib/utils/mapPalette.ts` owns what dark looks like;
+`createKalaMap` mounts it on every map.
+
+- **One style, two palettes.** The dark form is the tile host's style with other paint values,
+  not a second style: loading another one drops every source and layer the tools have added, and
+  moves labels and roads. A switch sets paint properties on the style's own layers only.
+- **Dark from the first frame:** the style is changed before the map gets it (`transformStyle`).
+  The bright map gets the style untouched.
+- **A table by layer id**, and for layers it does not know (the style is not ours and may grow) a
+  rule that turns lightness round. Images (sprite icons, patterns, relief) are dimmed, not
+  recoloured.
+- **Roads are nearly grey**, lighter than the ground, motorway first: the speed colours lie on
+  them.
+- **Track casings turn light.** On the dark ground the two ends of the Turbo scale have next to
+  no contrast (0 km/h 1.03, 200 km/h 1.40), and a black casing adds none. A deck layer config
+  marked `casing` changes colour in `DeckGLOverlay` (`onDarkMap`, `trackLine.ts`). Data colours
+  never change: the legend stays true.
+- **Lines without a casing get a grey edge** (contrast 4.9 to the ground, 5.1 to 0 km/h, 3.5 to
+  200 km/h): Replay and the shared page (`darkEdge`), with a core of at least 3 px. What is ahead
+  of the playhead has a fainter edge and core. A wide soft halo was louder for no gain; a near
+  white edge glares on a thin line.
+- **The forecast's casing takes the same grey**, each vertex keeping its alpha. A light one shows
+  through the translucent core and turns its colours pale.
+- **The point cloud gets no edge:** it is drawn as on the bright map.
+- **The points of all tiles have one order** (`pointOrder.ts`), on both maps: a depth per point,
+  scattered from its time, so it is the same in every tile and at every zoom. Drawn tile after
+  tile, one tile's pile lay over the next one's and showed the border as a straight edge. The
+  order must say nothing about speed: by the colour's brightness, 100 km/h lay in front of
+  everything and a motorway zoomed out read as that. The discs are opaque, as a see-through one
+  with depth hides what is behind it; a cap on their size does not remove the edge. Off while
+  extruded columns are on the map, which the points' depth would cut into.
+- **The place dots** of villages, towns and cities are a black image in the style; the dark map
+  names a light one of its own (contrast 7.4; black has 1.3).
+- **Darkening by tools** (`darkening.ts`) is chosen on the bright map; the dark one gets a share
+  of the level. Fog of war takes the whole level and lifts what has been seen, as a veil alone
+  does not part it from a dark ground. The Pulse places card lays the same veil under the base
+  map's labels (`mountDarkening`'s `before`): the card is small and its place names orient.
+- **A tool that draws light holds the map dark** while it is on, whatever the preference: Heatmap
+  and Flow ([Traffic flow](traffic-flow.html)). A washed bright map keeps black place names on dark
+  grey. `groundHold` in `darkening.ts` decides it for both. Fog of war keeps the preference: its
+  bright corridor against the veil is what says "explored", and the dark palette loses that contrast.
+- **Controls on the map follow the map**, not the app: zoom, scale, attribution and the address
+  search. The search is the app's own and takes its colours from the theme, so `theme.css` sets
+  its `color-scheme` from the map.
+- The drive picture draws its own map ([Drive picture](drive-picture.html)) and does not follow.

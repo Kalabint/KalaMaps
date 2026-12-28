@@ -45,6 +45,7 @@ import json
 import logging
 import multiprocessing as mp
 import os
+import re
 import signal
 import threading
 import time
@@ -351,14 +352,89 @@ def _apply_sql(conn, texts):
             time.sleep(5)
 
 
+def _vacuum_unset(km):
+    """Whether km_pruned lacks the insert-vacuum setting; None without the table."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT NOT coalesce(reloptions::text LIKE '%autovacuum_vacuum_insert%', false) "
+            "FROM pg_class WHERE oid = to_regclass('km_pruned')"
+        )
+        row = cur.fetchone()
+    km.commit()
+    return row and row[0]
+
+
+def _first_vacuum(km):
+    """Mark the pages of a converted database all-visible, so that its tiles read the index
+    alone from this start on. Autovacuum does it later where this one fails."""
+    log.info("Vacuuming km_pruned")
+    km.autocommit = True
+    try:
+        with km.cursor() as cur:
+            cur.execute("VACUUM km_pruned")
+    except psycopg2.Error as e:
+        log.warning(f"VACUUM km_pruned left to autovacuum: {e}")
+    finally:
+        km.autocommit = False
+
+
+# Indexes of km_pruned that steps 4 and 5 of migrations.sql have built replacements for.
+REPLACED_INDEXES = [
+    "km_pruned_d_idx",
+    "km_pruned_t_idx",
+    "km_pruned_d7_idx",
+    *(f"km_pruned_geom_d{n}" for n in range(6, 16)),
+    *(f"km_pruned_geom_d{n}_c" for n in (6, 7, 8, 10, 12)),
+]
+
+
+def _replaced_present(km):
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT n FROM unnest(%s) AS n WHERE to_regclass(n) IS NOT NULL", (REPLACED_INDEXES,)
+        )
+        names = [r[0] for r in cur.fetchall()]
+    km.commit()
+    return names
+
+
+def _drop_replaced(names):
+    """Drop them CONCURRENTLY, on a connection of its own: it waits for the transactions that
+    hold km_pruned while readers and writers go on. A plain DROP queues every later reader
+    behind that wait. One that fails stays, maybe marked invalid, until the next start."""
+    log.info(f"Dropping replaced indexes of km_pruned: {', '.join(names)}")
+    km = None
+    try:
+        km = connect()
+        km.autocommit = True
+        with km.cursor() as cur:
+            cur.execute("SET lock_timeout = 0")
+            # A pruner that is killed leaves no backend behind, waiting with the table's
+            # lock in the way of the next start's schema.
+            cur.execute("SET client_connection_check_interval = '10s'")
+            for name in names:
+                # migrations-lint: allow (CONCURRENTLY cannot run in the migration's transaction)
+                cur.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+        log.info("Replaced indexes of km_pruned dropped")
+    except psycopg2.Error as e:
+        log.warning(f"Replaced indexes of km_pruned left for the next start: {e}")
+    finally:
+        if km is not None:
+            km.close()
+
+
 def bootstrap(km):
     """Migrations first (an older database to the current shape), then the schema, in one
-    transaction under one lock timeout."""
+    transaction under one lock timeout. Returns the thread that drops replaced indexes,
+    None when there are none."""
     texts = []
     for path in (MIGRATIONS_FILE, SCHEMA_FILE):
         with open(path) as f:
             texts.append(f.read())
+    unset = _vacuum_unset(km)
     _apply_sql(km, texts)
+    if unset and _vacuum_unset(km) is False:
+        _first_vacuum(km)
     with km.cursor() as cur:
         cur.execute("SELECT count(*) FROM km_tiers")
         if cur.fetchone()[0] == 0:
@@ -369,7 +445,13 @@ def bootstrap(km):
             )
             log.info("Seeded km_tiers (13-tier pyramid)")
     km.commit()
+    drop = None
+    names = _replaced_present(km)
+    if names:
+        drop = threading.Thread(target=_drop_replaced, args=(names,), daemon=True)
+        drop.start()
     log.info("Bootstrap complete")
+    return drop
 
 
 def wait_for_source_table(km):
@@ -597,8 +679,13 @@ def _level_input(km, server_id, device, floor, after, raw, src_rows, kept):
     return lead + kept
 
 
+# a quote inside a string value is escaped, so only the key itself matches
+_IGNITION = re.compile(r'"ignition":\s*(true|false)')
+
+
 def _point(r):
     # algorithm needs km/h; speed is the only converted value, and only here
+    ign = _IGNITION.search(r[9] or "")
     return Point(
         r[0],
         float(r[1]),
@@ -606,6 +693,7 @@ def _point(r):
         float(r[3]),
         (r[5] or 0.0) * SPEED_FACTOR,
         float(r[8] or 0.0),
+        None if ign is None else ign[1] == "true",
     )
 
 
@@ -1154,19 +1242,52 @@ def _rows_before(km, server_id, device, epoch):
     return row is not None
 
 
+def _newest_row(km, server_id, device):
+    """Epoch of the device's newest source row, checked for jumps or not; None without rows."""
+    with km.cursor() as cur:
+        cur.execute(
+            f"SELECT EXTRACT(EPOCH FROM max(fixtime)) FROM {SRC_TABLE} "
+            "WHERE server_id = %s AND deviceid = %s",
+            (server_id, device),
+        )
+        row = cur.fetchone()
+    km.commit()
+    return float(row[0]) if row and row[0] is not None else None
+
+
+def _backfill_reach(km, server_id, device, from_ts, horizon, now_ts):
+    """(top, share) of one device's backfill. top: where its walk begins, the ceiling of the
+    incremental path (commit_ceiling), so the stored front never passes rows the loader has
+    still to check; from_ts when there is nothing to walk. share: how much of the device's
+    rows in the job's range the check has reached, the `frac` of a completed walk."""
+    despiked = loader_despiked(km, server_id, device)
+    top = from_ts
+    if despiked is not None:
+        _, state = load_state(km, server_id, device)
+        # the idle clock is read only: the incremental path owns it
+        top = max(from_ts, commit_ceiling(despiked, state, now_ts)[0])
+    newest = _newest_row(km, server_id, device)
+    end = from_ts if newest is None else min(horizon, newest)
+    if end <= from_ts:
+        return top, 1.0
+    checked = from_ts if despiked is None else max(from_ts, despiked)
+    return top, 1.0 - max(0.0, end - checked) / (end - from_ts)
+
+
 def _device_backfill(args):
     """Pool worker: one device, NEWEST-first chunks, own DB connections (never
     share the parent's across a fork). Newest-first so the recent data a user
     watches fills first. Every chunk: checks cancel, and writes the device's share of its
     range walked into the job's progress (job_progress, which also refreshes the shared
     worker heartbeat), so a long device shows progress before it completes. Returns
-    (unit, kept, finished): finished = walked down to from_ts, not stopped by a cancel."""
+    (unit, kept, frac): frac is None when a cancel stopped the walk above from_ts."""
     server_id, device, from_ts, horizon, chunk, tiers, job_id, now_ts = args
     km = connect()
     kept = 0
     key = f"{server_id}/{device}"
     try:
-        hi = horizon
+        top, share = _backfill_reach(km, server_id, device, from_ts, horizon, now_ts)
+        hi = top
         while hi > from_ts:
             with km.cursor() as cur:
                 cur.execute("SELECT status FROM km_jobs WHERE id = %s", (job_id,))
@@ -1188,18 +1309,20 @@ def _device_backfill(args):
             save_state(km, server_id, device, max_id, hi, {"last_run": now_ts, "backfill": True})
             kept += n
             hi = lo
-            walked = (horizon - lo) / (horizon - from_ts)
+            walked = share * (top - lo) / (top - from_ts)
             job_progress(km, job_id, {}, device=(key, {"frac": round(walked, 4), "kept": kept}))
     finally:
         km.close()
-    return (server_id, device), kept, hi <= from_ts
+    return (server_id, device), kept, round(share, 4) if hi <= from_ts else None
 
 
 def run_backfill(km, job_id, params, tiers, now_ts):
     """Parallel by device (devices are independent): a pool of PARALLELISM
     processes, each owning one device end-to-end, newest-first. All cores fill
     different devices' recent data at once instead of one device at a time on one
-    core. Each worker self-checks cancel + writes its device's progress per chunk;
+    core. Each device is walked from its own ceiling down (_backfill_reach): one with
+    nothing checked yet is left alone, its front unset. Each worker self-checks cancel +
+    writes its device's progress per chunk;
     the parent aggregates as devices complete and terminates the pool on cancel. A failed
     progress write ends the job with an error that names the devices already completed."""
     horizon = now_ts - HORIZON_S
@@ -1224,10 +1347,11 @@ def run_backfill(km, job_id, params, tiers, now_ts):
     # connections to corrupt — each worker opens its own in _device_backfill.
     # _worker_init so terminate() on cancel can actually kill workers.
     with mp.get_context("spawn").Pool(n_proc, initializer=_worker_init) as pool:
-        for unit, kept, finished in pool.imap_unordered(_device_backfill, tasks):
+        for unit, kept, frac in pool.imap_unordered(_device_backfill, tasks):
             total_kept += kept
             done += 1
-            entry = (f"{unit[0]}/{unit[1]}", {"frac": 1.0, "kept": kept}) if finished else None
+            key = f"{unit[0]}/{unit[1]}"
+            entry = None if frac is None else (key, {"frac": frac, "kept": kept})
             top = {"devices_done": done, "of": len(units), "kept": total_kept, "last_device": unit}
             try:
                 job_progress(km, job_id, top, device=entry)
@@ -1306,11 +1430,116 @@ def loader_sweeping_archive(km, server_id, device):
     return catching_up and newest is not None and newest >= cursor
 
 
+def _first_bead_after(km, server_id, device, after):
+    """The first bead (fixtime, id) past the epoch `after`, or None."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT fixtime, id FROM km_pruned WHERE server_id = %s AND deviceid = %s "
+            "AND fixtime > %s ORDER BY fixtime, id LIMIT 1",
+            (server_id, device, _ts(after)),
+        )
+        row = cur.fetchone()
+    km.commit()
+    return (row[0], row[1]) if row else None
+
+
+# Beads (alias b) whose input rows were taken out on purpose: an import's, while its file is
+# being or has been taken out, or is gone. Any other bead without an input row is all that
+# is left of that fix, an import's too (the loader reaps a history window).
+TAKEN_OUT = """(coalesce(b.attributes, '') LIKE '%%"import"%%' AND NOT EXISTS (
+    SELECT 1 FROM km_file_import f
+     WHERE f.id = substring(b.attributes FROM '"import":"f([0-9]+)"')::bigint
+       AND f.status NOT IN ('remove', 'removing', 'removed')))"""
+
+
+def _span_reaped(km, server_id, device, start, end):
+    """Whether a bead in [start, end] (None: unbounded) has only the archive left of it.
+    Re-pruning such a span would replace archive rows nothing can rebuild."""
+    with km.cursor() as cur:
+        cur.execute(
+            f"""SELECT EXISTS (SELECT 1 FROM km_pruned b
+                 WHERE b.server_id = %s AND b.deviceid = %s
+                   AND b.fixtime >= coalesce(%s, '-infinity'::timestamp)
+                   AND b.fixtime <= coalesce(%s, 'infinity'::timestamp)
+                   AND NOT {TAKEN_OUT}
+                   AND NOT EXISTS (SELECT 1 FROM {SRC_TABLE} p WHERE p.server_id = b.server_id
+                         AND p.deviceid = b.deviceid AND p.id = b.id))""",
+            (server_id, device, start and start[0], end and end[0]),
+        )
+        found = cur.fetchone()[0]
+    km.commit()
+    return found
+
+
+def reprune_span(km, server_id, device, tiers, frm, to, now_ts):
+    """Re-prune the archive between the beads around [frm, to] (epochs) from the input rows:
+    what an import added there is archived, what a taken out import left there is dropped.
+    The bounding beads stay; repair_gap does the work. Returns the beads written, or None
+    when part of the span has only its archive left."""
+    start = _last_bead_before(km, server_id, device, frm)
+    end = _first_bead_after(km, server_id, device, to)
+    if _span_reaped(km, server_id, device, start, end):
+        return None
+    with km.cursor() as cur:
+        cur.execute(
+            f"SELECT EXTRACT(EPOCH FROM min(fixtime)) FROM {SRC_TABLE} "
+            "WHERE server_id = %s AND deviceid = %s AND is_spike = false",
+            (server_id, device),
+        )
+        first = cur.fetchone()[0]
+        cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM km_pruned WHERE server_id = %s AND deviceid = %s)",
+            (server_id, device),
+        )
+        archived = cur.fetchone()[0]
+    km.commit()
+    if not archived:
+        return 0  # no archive yet: the incremental run and the archive check start it
+    if end is not None:
+        if start is None and (first is None or float(first) >= _epoch(end[0])):
+            # no rows left before the closing bead: only beads to drop
+            n, _max_id, _ = prune_band(
+                km, server_id, device, None, _epoch(end[0]), tiers, close_next=end
+            )
+            km.commit()
+            return n
+        return repair_gap(km, server_id, device, tiers, start, end, float("inf"))[0]
+    despiked = loader_despiked(km, server_id, device)
+    if despiked is None:
+        return 0
+    _, state = load_state(km, server_id, device)
+    ceiling = max(commit_ceiling(despiked, state, now_ts)[0], to + 1)
+    after, kept = start, 0
+    lo = _epoch(start[0]) if start else min(frm, frm if first is None else float(first))
+    while lo < ceiling:
+        step_end = min(ceiling, lo + BACKFILL_DAYS * 86400)
+        n, _max_id, _ = prune_band(km, server_id, device, lo, step_end, tiers, after=after)
+        km.commit()
+        kept += n
+        if n:
+            after = _last_bead_before(km, server_id, device, step_end)
+            lo = _epoch(after[0]) if _epoch(after[0]) > lo else step_end
+        else:
+            lo = step_end
+        _tick()
+    return kept
+
+
 def run_reprune(km, job_id, params, tiers, now_ts):
-    """pruner.reprune {server_id, device_id, from, to}: the loader's request to re-prune a
-    span it recovered. verify_archive finds such rows by itself now (a gap holding more rows
-    than its bead claims), so a queued job just completes."""
-    return "done", {"kept": 0, "note": "repaired by verify_archive"}
+    """pruner.reprune {server_id, device_id, from, to, import}: re-prune a span an import
+    added to or was taken out of (reprune_span). Without `import` the job is a late upload's,
+    which verify_archive finds by itself, and it just completes."""
+    if not params.get("import"):
+        return "done", {"kept": 0, "note": "repaired by verify_archive"}
+    server_id, device = params["server_id"], int(params["device_id"])
+    if loader_sweeping_archive(km, server_id, device):
+        return "failed", {"error": "the loader is still loading this device"}
+    kept = reprune_span(
+        km, server_id, device, tiers, float(params["from"]), float(params["to"]), now_ts
+    )
+    if kept is None:
+        return "failed", {"error": "only the archive holds part of this span: left as it is"}
+    return "done", {"kept": kept}
 
 
 def _save_verify(km, server_id, device, values):
@@ -1443,13 +1672,18 @@ chain AS (
 )
 SELECT c.sf, c.si, c.ef, c.ei, c.claim, coalesce(n.n, 0), c.idsum, coalesce(n.s, 0)::bigint
   FROM chain c LEFT JOIN cnt n ON n.ef = c.ef AND n.ei = c.ei
- WHERE c.inside ORDER BY c.ef, c.ei
+ WHERE c.inside
+   -- bad_only: just the gaps _check_window acts on, so a sound window hands back no row
+   AND (NOT %(bad_only)s OR coalesce(n.n, 0) > c.claim
+        OR (n.n > 0 AND (n.n < c.claim OR c.idsum <> n.s)))
+ ORDER BY c.ef, c.ei
 """
 
 
-def archive_gaps(km, server_id, device, frm, to):
+def archive_gaps(km, server_id, device, frm, to, bad_only=False):
     """[(start key or None, end key, claim, rows, claim idsum or None, rows idsum)] for the
-    beads whose fixtime is in [frm, to) (naive UTC datetimes); see _GAPS_SQL."""
+    beads whose fixtime is in [frm, to) (naive UTC datetimes); see _GAPS_SQL. bad_only: only
+    those whose rows do not bear out the claim."""
     lo = _last_bead_before(km, server_id, device, (frm, -1))
     with km.cursor() as cur:
         cur.execute(
@@ -1477,6 +1711,7 @@ def archive_gaps(km, server_id, device, frm, to):
                 "hi_i": hi[1],
                 "lo_t": lo[0] if lo else None,
                 "lo_i": lo[1] if lo else None,
+                "bad_only": bad_only,
             },
         )
         rows = cur.fetchall()
@@ -1494,7 +1729,8 @@ def _check_window(km, server_id, device, tiers, at, window, deadline):
     prev = _last_bead_before(km, server_id, device, at)
     frm = prev[0] if prev is not None else datetime.fromtimestamp(at, tz=timezone.utc)
     to = datetime.fromtimestamp(at + window, tz=timezone.utc).replace(tzinfo=None)
-    gaps = [list(g) for g in archive_gaps(km, server_id, device, frm.replace(tzinfo=None), to)]
+    frm = frm.replace(tzinfo=None)
+    gaps = [list(g) for g in archive_gaps(km, server_id, device, frm, to, bad_only=True)]
     with km.cursor() as cur:
         cur.execute(
             "SELECT EXTRACT(EPOCH FROM max(fixtime)) FROM km_pruned "

@@ -3,8 +3,8 @@
 // browser toolbars as page, so 100vh is taller than what is visible; headless
 // Chrome has no toolbars and hides that. This rewrites every vh length in the
 // page's CSS to TOOLBAR x its value (dvh/svh/lvh untouched), then fails if the
-// document can scroll or a menu sheet leaves the layout. Then, at two phone
-// sizes, every panel and sheet a phone user can open (PANELS below): scrolled to
+// document can scroll or a menu sheet leaves the layout, or the server's markup
+// shows a desktop part. Then, at two phone sizes and one held sideways, every panel and sheet a phone user can open (PANELS below): scrolled to
 // its end (every scrollable ancestor and descendant), its last visible content
 // must end at or above the bottom menu's top edge and the document must not
 // scroll. The menu is position: fixed on a phone and takes no space, so a column
@@ -25,6 +25,7 @@ const ROUTES = [
 	'/trip-replay',
 	'/statistics',
 	'/statistics/drives',
+	'/statistics/review',
 	'/statistics/vehicle',
 	'/statistics/route-analysis',
 	'/statistics/live-delta',
@@ -214,8 +215,10 @@ function panels(trip, name, live) {
 				await sleep(1500);
 				await click(page, '.dock .play-btn');
 				await sleep(1500);
-				if (!(await page.$('.drives-step .fold-line[aria-expanded="true"]')))
-					throw new Error('the drive list folded after a drive click');
+				// An upright phone keeps the list open; a low window folds it for the playback.
+				const open = !!(await page.$('.drives-step .fold-line[aria-expanded="true"]'));
+				if (open !== page.viewport().height > 750)
+					throw new Error(`the drive list is ${open ? 'open' : 'folded'} after a drive click`);
 			},
 			checks: (page) => ui.replayPanel(page, name)
 		},
@@ -298,6 +301,7 @@ function panels(trip, name, live) {
 	for (const [href, name] of [
 		['/statistics', 'Pulse'],
 		['/statistics/drives', 'Drives'],
+		['/statistics/review', 'Review'],
 		['/statistics/route-analysis', 'Route analysis'],
 		['/statistics/live-delta', 'Live delta']
 	])
@@ -313,6 +317,7 @@ function panels(trip, name, live) {
 	for (const href of [
 		'/settings/devices',
 		'/settings/preferences',
+		'/settings/access-keys',
 		'/settings/system',
 		'/settings/users',
 		'/settings/shares',
@@ -379,7 +384,20 @@ function panels(trip, name, live) {
 					(m.sheetOut === null ? '' : `, sheet above layout ${m.sheetOut} px`)
 			);
 		}
-		// Every panel and sheet, scrolled to its end, at two phone sizes.
+		// The first paint, before any script has read the window: none of the desktop's parts.
+		await page.setJavaScriptEnabled(false);
+		for (const route of ROUTES) {
+			await page.goto(BASE + route, { waitUntil: 'networkidle2', timeout: 60000 });
+			const shown = await page.evaluate(() =>
+				[...document.querySelectorAll('.sf-rail, .sf-panel, .sf-panel-handle')]
+					.filter((e) => e.getBoundingClientRect().width > 0)
+					.map((e) => e.className.split(' ')[0])
+			);
+			if (shown.length) failed++;
+			console.log(`${shown.length ? 'FAIL' : 'ok  '} ${route}  first paint: ${shown.join(', ') || 'no desktop part'}`);
+		}
+		await page.setJavaScriptEnabled(true);
+		// Every panel and sheet, scrolled to its end, at two phone sizes and one held sideways.
 		const drives = {};
 		for (const id of [1, 30]) drives[id] = await ui.newestDrive(page, id);
 		const d = drives[1] ?? drives[30];
@@ -395,7 +413,8 @@ function panels(trip, name, live) {
 			: null;
 		for (const [w, h] of [
 			[390, 844],
-			[412, 915]
+			[412, 915],
+			[844, 390]
 		]) {
 			await page.setViewport({ width: w, height: h, isMobile: true, hasTouch: true });
 			for (const panel of panels(trip, name, live).filter((p) => !process.env.KM_ONLY || new RegExp(process.env.KM_ONLY).test(p.name))) {
@@ -409,9 +428,16 @@ function panels(trip, name, live) {
 					await panel.open(page);
 					await sleep(1000);
 					await page.evaluate(inflateVh, TOOLBAR);
-					for (const [ok, label, detail] of panel.checks ? await panel.checks(page) : []) {
+					// Replay's "unscrolled" checks are for upright phones: a low window scrolls
+					// the playback with the steps.
+					for (const [ok, label, detail] of panel.checks && h > 750 ? await panel.checks(page) : []) {
 						if (!ok) failed++;
 						console.log(`${ok ? 'ok  ' : 'FAIL'} ${panel.name} ${w}x${h}: ${label}  (${detail})`);
+					}
+					if (h <= 750 && panel.url.startsWith('/trip-replay') && (await page.$('.dock'))) {
+						const inColumn = !!(await page.$('.steps .dock'));
+						if (!inColumn) failed++;
+						console.log(`${inColumn ? 'ok  ' : 'FAIL'} ${panel.name} ${w}x${h}: the playback scrolls with the steps`);
 					}
 					m = await page.evaluate(reachEnd, panel.root);
 					if (!m) why = `no ${panel.root} after opening`;

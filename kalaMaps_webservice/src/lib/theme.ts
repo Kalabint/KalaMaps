@@ -4,8 +4,8 @@
  * CSS does not reach, repaints on `themeVersion` and reads its colours with `cssColour`.
  */
 
-import { readable } from 'svelte/store';
-import type { Theme } from '$lib/userPrefs';
+import { derived, readable, writable } from 'svelte/store';
+import type { MapLook, Theme } from '$lib/userPrefs';
 
 const SYSTEM_DARK = '(prefers-color-scheme: dark)';
 
@@ -19,6 +19,46 @@ function resolvedMode(system: MediaQueryList): 'dark' | 'bright' {
 	if (t === 'auto') return system.matches ? 'dark' : 'bright';
 	return t === 'bright' ? 'bright' : 'dark';
 }
+
+export function applyMapLook(look: MapLook): void {
+	document.documentElement.dataset.map = look;
+}
+
+/** The `mapLook` preference, else the mode. */
+const preferredDark = readable(false, (set) => {
+	if (typeof document === 'undefined') return;
+	const system = window.matchMedia(SYSTEM_DARK);
+	const check = () => {
+		const look = document.documentElement.dataset.map;
+		set(look === 'dark' || (look !== 'bright' && resolvedMode(system) === 'dark'));
+	};
+	check();
+	const observer = new MutationObserver(check);
+	observer.observe(document.documentElement, { attributeFilter: ['data-theme', 'data-map'] });
+	system.addEventListener('change', check);
+	return () => {
+		observer.disconnect();
+		system.removeEventListener('change', check);
+	};
+});
+
+const darkHolds = writable(0);
+
+/** Draws the maps dark until the returned call, whatever the preference: for an overlay of light. */
+export function holdDarkMap(): () => void {
+	darkHolds.update((n) => n + 1);
+	let held = true;
+	return () => {
+		if (!held) return;
+		held = false;
+		darkHolds.update((n) => n - 1);
+	};
+}
+
+/** Whether the base map is drawn dark (mapPalette.ts): held so, else as preferred. */
+export const mapDark = derived([preferredDark, darkHolds], ([preferred, holds]) => {
+	return preferred || holds > 0;
+});
 
 let version = 0;
 

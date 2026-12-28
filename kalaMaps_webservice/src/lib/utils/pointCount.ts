@@ -31,21 +31,19 @@ const PREFIX = { estimate: '≈ ', exact: '', atLeast: '≥ ' };
 const amount = (c: PointCount) => `${PREFIX[c.kind]}${shortCount(c.n)}`;
 
 /**
- * The line under a device's progress bar and its tooltip; null without any position.
- * The line gives the raw count, or the kept one once the cache holds nothing.
+ * The two counts of a device's progress line and their tooltip; null while unknown.
  * `windowLabel` is the History choice ("Last 30 days") of a device that has one.
  */
 export function pointsLabel(
 	points: DevicePoints | undefined,
 	windowLabel: string | null = null
-): { text: string; title: string } | null {
+): { raw: string; kept: string; title: string } | null {
 	if (!points) return null;
 	const { raw, kept } = points;
-	const shown = raw.n > 0 ? raw : kept;
-	if (shown.n <= 0) return null;
 	const scope = windowLabel ? ` (covers only ${windowLabel.toLowerCase()})` : '';
 	return {
-		text: `${amount(shown)} ${shown.n === 1 ? 'point' : 'points'}`,
-		title: `Raw positions in the input cache: ${amount(raw)}${scope}\nPositions kept after pruning: ${amount(kept)}`
+		raw: shortCount(raw.n),
+		kept: shortCount(kept.n),
+		title: `Input cache: ${amount(raw)}${scope}\nThinned positions: ${amount(kept)}`
 	};
 }

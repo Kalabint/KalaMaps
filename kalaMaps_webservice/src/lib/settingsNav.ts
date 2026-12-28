@@ -19,6 +19,8 @@ export interface SettingsNavItem {
 	worker?: string;
 	/** A dynamic count badge the layout attaches (decoration only). */
 	badge?: 'disabledUsers' | 'deadWorkers';
+	/** The viewer's own page: the account popup lists it too. */
+	own?: boolean;
 }
 
 export interface SettingsNavGroup {
@@ -53,19 +55,21 @@ export function workerLabel(name: string): string {
 
 export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGroup[] {
 	// System is status-only and visible to everyone (its editor is admin-gated on the page);
-	// Devices and Preferences (the viewer's own UI settings) are everyone's.
+	// Devices, Preferences and Access keys (the viewer's own) are everyone's.
 	// Users / Connections / Services are admin-only. Connections sits with the pages a
 	// new admin needs first: nothing else has content before a Traccar is connected.
 	const main: SettingsNavItem[] = [
 		{ href: '/settings/system', label: 'System', icon: 'dvr', badge: 'deadWorkers' },
 		{ href: '/settings/devices', label: 'Devices', icon: 'dns' },
 		...(isAdmin ? [{ href: '/settings/connections', label: 'Connections', icon: 'hub' }] : []),
-		{ href: '/settings/preferences', label: 'Preferences', icon: 'tune' }
+		{ href: '/settings/preferences', label: 'Preferences', icon: 'tune', own: true },
+		{ href: '/settings/access-keys', label: 'Access keys', icon: 'vpn_key', own: true }
 	];
 	if (isAdmin) {
 		main.push({ href: '/settings/users', label: 'Users', icon: 'group', badge: 'disabledUsers' });
-		main.push({ href: '/settings/shares', label: 'Share links', icon: 'share' });
 	}
+	const shares = isAdmin ? '/settings/shares' : '/settings/shares/mine';
+	main.push({ href: shares, label: 'Share links', icon: 'share', own: true });
 
 	const groups: SettingsNavGroup[] = [{ items: main }];
 	if (!isAdmin) return groups;
@@ -80,4 +84,9 @@ export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGrou
 		}))
 	});
 	return groups;
+}
+
+/** The viewer's own pages, as the account popup lists them. */
+export function ownPages(input: SettingsNavInput): SettingsNavItem[] {
+	return buildSettingsNav(input)[0].items.filter((i) => i.own);
 }

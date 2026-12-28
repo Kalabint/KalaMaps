@@ -17,6 +17,8 @@ export interface PushLatestRow {
 	serverId: string;
 	deviceId: number;
 	name: string;
+	/** source 'import': tracks from a file */
+	imported?: boolean;
 	/** null = the device has no stored fix yet */
 	position: PushPosition | null;
 }
@@ -27,8 +29,6 @@ export const PUSH_ONLINE_MS = 5 * 60_000;
 export interface PushWindow {
 	viewToMs?: number;
 	viewFromMs?: number;
-	/** A share link narrowed this socket to one Traccar device: no push feed. */
-	shareScoped: boolean;
 }
 
 export interface PushRelayDeps {
@@ -96,9 +96,8 @@ function inWindow(p: PushPosition, w: PushWindow): boolean {
 export function pushEventFrame(
 	ev: PushEvent,
 	allowed: Set<number> | null,
-	w: PushWindow = { shareScoped: false }
+	w: PushWindow = {}
 ): string | null {
-	if (w.shareScoped) return null;
 	if (allowed !== null && !allowed.has(ev.deviceId)) return null;
 	const positions = ev.positions.filter((p) => inWindow(p, w));
 	if (!positions.length) return null;
@@ -115,14 +114,17 @@ function newestFix(positions: PushPosition[]): PushPosition {
 	return best;
 }
 
-/** The Traccar `devices` entry of a push device; online while the last fix is recent. */
+/**
+ * The Traccar `devices` entry of a push device; online while the last fix is recent.
+ * Tracks from a file are nobody's live device: neither online nor offline.
+ */
 export function pushDeviceEntry(row: PushLatestRow, nowMs: number) {
 	const fixMs = row.position ? Date.parse(row.position.fixTime) : NaN;
 	const online = Number.isFinite(fixMs) && nowMs - fixMs < PUSH_ONLINE_MS;
 	return {
 		id: row.deviceId,
 		name: row.name,
-		status: online ? 'online' : 'offline',
+		status: row.imported ? 'unknown' : online ? 'online' : 'offline',
 		lastUpdate: row.position ? row.position.fixTime : null
 	};
 }
@@ -132,9 +134,8 @@ export function pushInitialFrames(
 	rows: PushLatestRow[],
 	allowedBy: (serverId: string) => Set<number> | null,
 	nowMs: number,
-	w: PushWindow = { shareScoped: false }
+	w: PushWindow = {}
 ): string[] {
-	if (w.shareScoped) return [];
 	const byServer = new Map<string, PushLatestRow[]>();
 	for (const r of rows) {
 		const allowed = allowedBy(r.serverId);
@@ -207,7 +208,7 @@ export function createPushRelay(deps: PushRelayDeps): PushRelay {
 	const flush = () => {
 		if (disposed || !pending.size) return;
 		const w = deps.view();
-		const out = [...pending.values()].filter((e) => !w.shareScoped && inWindow(e.fix, w));
+		const out = [...pending.values()].filter((e) => inWindow(e.fix, w));
 		pending.clear();
 		sendPending(out);
 	};
@@ -282,7 +283,6 @@ export function createPushRelay(deps: PushRelayDeps): PushRelay {
 			}
 		},
 		async sendInitial() {
-			if (deps.view().shareScoped) return;
 			const rows = await deps.loadLatest();
 			const servers = [...new Set(rows.map((r) => r.serverId))];
 			const sets = new Map<string, Set<number> | null>();
@@ -297,6 +297,7 @@ export function createPushRelay(deps: PushRelayDeps): PushRelay {
 				const a = allowedBy(r.serverId);
 				if (
 					r.position &&
+					!r.imported &&
 					(a === null || a.has(r.deviceId)) &&
 					t - Date.parse(r.position.fixTime) < PUSH_ONLINE_MS
 				)

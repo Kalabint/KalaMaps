@@ -6,11 +6,27 @@
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
 	import KmDateInput from '$lib/components/KmDateInput.svelte';
 	import { DATE_CEILING, dateFromDayText } from '$lib/utils/dateField';
+	import { deviceRefKey } from '$lib/deviceRef';
 
 	export let data: PageData;
 	export let form: ActionData;
 
 	type User = PageData['users'][number];
+
+	// The server is named only where a number or a name alone does not say which device.
+	$: numbers = data.devices.map((d) => d.id);
+	$: names = data.devices.map((d) => d.name);
+	const twice = <T,>(all: T[], one: T) => all.indexOf(one) !== all.lastIndexOf(one);
+	$: choices = data.devices.map((d) => ({
+		id: deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
+		number: d.id,
+		name: d.name,
+		disabled: d.disabled,
+		server:
+			twice(numbers, d.id) || twice(names, d.name)
+				? data.serverNames[d.serverId] || d.serverId
+				: undefined
+	}));
 
 	// A row expands into ONE of two panes, never a mixed form: the pencil opens the
 	// attribute editor (written on Save), the Devices link opens access (written as you
@@ -271,7 +287,7 @@
 										class="link-button"
 										on:click={() => openPane(user.id, 'devices')}
 									>
-										Show ({user.deviceIds.length})
+										Show ({user.deviceKeys.length})
 									</button>
 								{/if}
 							</td>
@@ -392,8 +408,8 @@
 														</p>
 													{:else}
 														<DeviceMultiSelect
-															devices={data.devices}
-															selected={user.deviceIds}
+															devices={choices}
+															selected={user.deviceKeys}
 															on:change={onDevicesChange}
 														/>
 													{/if}
@@ -671,6 +687,11 @@
 		font-size: 0.875rem;
 		color: var(--km-text-strong);
 		background: var(--km-surface);
+	}
+
+	/* The expiry field, on the same ground as the inputs beside it. */
+	.edit-grid {
+		--km-date-background: var(--km-surface);
 	}
 
 	.flags {

@@ -16,7 +16,6 @@
  * none at all.
  */
 import {
-	bakeStrip,
 	buildCorridor,
 	DEFAULT_COL_M,
 	sectionsFromProfile,
@@ -114,7 +113,6 @@ export interface Fix {
 
 export interface FlyByState {
 	corridor: Corridor | null;
-	strip: HTMLCanvasElement | null;
 	sections: Section[];
 	/** The newest fix's x, km on the axis. */
 	positionKm: number;
@@ -149,7 +147,6 @@ export interface FlyByState {
 export function emptyState(): FlyByState {
 	return {
 		corridor: null,
-		strip: null,
 		sections: [],
 		positionKm: 0,
 		speedKmh: 0,
@@ -270,7 +267,7 @@ export function firstAhead(p: [number, number], path: [number, number][]): numbe
 }
 
 /** firstAhead's index, and the distance from `p` to the projection, metres. */
-function projectOnto(p: [number, number], path: [number, number][]) {
+export function projectOnto(p: [number, number], path: [number, number][]) {
 	if (path.length < 2) {
 		const offM = path.length ? haversineM(p[0], p[1], path[0][0], path[0][1]) : Infinity;
 		return { first: 0, offM };
@@ -387,7 +384,7 @@ export const NOT_MOVING = 'The device is not moving: no route to analyse yet.';
 export const NO_TRACK = 'not enough track yet';
 
 /**
- * Price an arbitrary polyline: coords → route-stats → corridor, strip, sections.
+ * Price an arbitrary polyline: coords → route-stats → corridor, sections.
  *
  * Nothing below this line knows where the geometry came from. The fly-by passes
  * trail ++ prediction, but a planned route and a replayed track are the same kind
@@ -471,7 +468,6 @@ export async function buildCorridorState(
 	);
 	corridor.originKm = origin;
 	state.corridor = corridor;
-	state.strip = bakeStrip(corridor.grid);
 	state.sections = sectionsFromProfile(corridor.stats.p50, corridor.stats.n, corridor.colM).map(
 		(sec) => ({ ...sec, km0: sec.km0 + origin, km1: sec.km1 + origin })
 	);

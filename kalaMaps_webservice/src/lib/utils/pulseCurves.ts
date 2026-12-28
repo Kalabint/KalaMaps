@@ -74,14 +74,21 @@ export function medianCurve(curves: Curve[], stepH = 0.25): Curve {
 	return out;
 }
 
+/** A day under this reads as 0.0 km: it is no day with distance. */
+const SHOWN_KM = 0.05;
+
 /**
- * The km the distance chart's scale has to hold: the chosen day and the median's
- * end. With no distance in either, the tallest other day, which would otherwise
- * be cut off on an empty scale.
+ * The km the distance chart's scale has to hold: the chosen day, the median's end
+ * and three quarters of the other days that have distance. The longest of four or
+ * more is left to be cut off, so that it does not flatten the rest.
  */
 export function scaleKm(dayKm: number, typicalKm: number, others: Curve[]): number {
-	const km = Math.max(dayKm, typicalKm);
-	return km > 0 ? km : Math.max(0, ...others.map((c) => cumAt(c, 24)));
+	const driven = others
+		.map((c) => cumAt(c, 24))
+		.filter((km) => km >= SHOWN_KM)
+		.sort((a, b) => a - b);
+	const most = driven.length ? driven[Math.ceil(driven.length * 0.75) - 1] : 0;
+	return Math.max(dayKm, typicalKm, most);
 }
 
 /** Days with distance, counted back from the last day; a still-empty last day is skipped. */

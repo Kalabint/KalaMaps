@@ -9,7 +9,7 @@
 		f,
 		text,
 		sub = '',
-		tone = 'var(--km-primary)',
+		tone = 'var(--km-accent)',
 		labelW = 44,
 		valueW = 52,
 		subW = 0

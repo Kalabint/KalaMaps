@@ -93,16 +93,62 @@
 	const MARGIN_PX = 150;
 	let followedId: string | null = null;
 
+	/** A mouse that moved this far dragged the map (MapLibre's clickTolerance). */
+	const CLICK_TOLERANCE_PX = 3;
+	/**
+	 * Markers with a finger on them. They stay on the map: a touch is sent to the
+	 * node it started on, so taking that node off ends the map's pan or pinch.
+	 */
+	const touched = new Set<HTMLElement>();
+
+	/**
+	 * A press goes through to the map, so a drag pans and a pinch zooms. A tap is
+	 * the marker's alone: no map click (a route pick) and no double-tap zoom.
+	 */
+	function onTap(root: HTMLElement, tap: () => void): void {
+		let down: MouseEvent | null = null;
+		root.addEventListener('mousedown', (ev) => (down = ev));
+		root.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			// A mouse drag takes the marker along and so ends in a click on it.
+			if (
+				down &&
+				Math.hypot(ev.clientX - down.clientX, ev.clientY - down.clientY) >= CLICK_TOLERANCE_PX
+			)
+				return;
+			tap();
+		});
+		root.addEventListener('dblclick', (ev) => ev.stopPropagation());
+		// MapLibre's double tap is made of touches, which the map has to see to pan.
+		root.addEventListener(
+			'touchstart',
+			() => {
+				touched.add(root);
+				map?.doubleClickZoom.disable();
+			},
+			{ passive: true }
+		);
+		const lift = (ev: TouchEvent) => {
+			if (ev.targetTouches.length) return;
+			touched.delete(root);
+			// After the map's own handling of this event.
+			setTimeout(() => {
+				if (touched.size || !map) return;
+				map.doubleClickZoom.enable();
+				layout(map);
+			});
+		};
+		root.addEventListener('touchend', lift);
+		root.addEventListener('touchcancel', lift);
+	}
+
 	function groupMarker(key: string): Placed {
 		const root = document.createElement('div');
 		root.className = 'ldm ldm-group';
 		const dot = document.createElement('span');
 		dot.className = 'ldm-dot';
 		root.append(dot);
-		for (const type of ['mousedown', 'touchstart', 'pointerdown', 'dblclick'])
-			root.addEventListener(type, (ev) => ev.stopPropagation());
-		root.addEventListener('click', (ev) => {
-			ev.stopPropagation();
+		onTap(root, () => {
 			const b = new maplibregl.LngLatBounds();
 			for (const id of key.split(',')) {
 				const s = shown.get(id);
@@ -156,7 +202,7 @@
 			write(g.root, 'title', ids.map((id) => shown.get(id)!.name.textContent).join('\n'));
 		}
 		for (const [key, p] of placed) {
-			if (want.get(key) === p) continue;
+			if (want.get(key) === p || touched.has(p.root)) continue;
 			p.marker.remove();
 			placed.delete(key);
 		}
@@ -198,11 +244,7 @@
 		icon.className = 'material-icons ldm-icon';
 		dot.append(icon);
 		root.append(name, dot);
-		// The map would read these as a pan or a routing click.
-		for (const type of ['mousedown', 'touchstart', 'pointerdown', 'dblclick'])
-			root.addEventListener(type, (ev) => ev.stopPropagation());
-		root.addEventListener('click', (ev) => {
-			ev.stopPropagation();
+		onTap(root, () => {
 			const key = deviceRefKey({ serverId: e.serverId, deviceId: e.deviceId });
 			selectDevice(key, window.location.pathname);
 		});
@@ -238,7 +280,11 @@
 			const color = STATUS[status?.[key]?.status ?? ''] ?? NEUTRAL;
 			if (s.color !== color) s.icon.style.color = s.color = color;
 			s.root.classList.toggle('followed', followed === key);
-			write(s.root, 'title', followed === key ? `${label}: stop following` : `${label}: follow`);
+			write(
+				s.root,
+				'title',
+				followed === key ? `${label}: stop following (Esc)` : `${label}: follow`
+			);
 		}
 		for (const id of shown.keys()) if (!seen.has(id)) shown.delete(id);
 		layout(m);
@@ -273,9 +319,8 @@
 	}
 	:global(.ldm.followed .ldm-dot) {
 		box-shadow:
-			/* theme-lint: data colour (device markers on the map) */
-			0 0 0 3px #3b82f6,
-			0 1px 3px rgba(0, 0, 0, 0.45);
+			0 0 0 3px var(--km-accent),
+			/* theme-lint: data colour (device markers on the map) */ 0 1px 3px rgba(0, 0, 0, 0.45);
 	}
 	:global(.ldm-group .ldm-dot) {
 		width: 34px;

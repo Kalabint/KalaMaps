@@ -15,6 +15,14 @@ const OFFSET_SAMPLES = 200;
 const OFFSET_RADIUS_DEG = 0.00025;
 /** Other traversals' points a corridor needs before an offset is read from it. */
 const OFFSET_MIN_POINTS = 10;
+/**
+ * The most points a corridor is read from. A much used road has thousands within
+ * 25 m; the index hands out any 150 of them, which moves the median offset of a
+ * drive by 2 cm in the median of 213 real drives (docs/design/drives.md).
+ */
+const OFFSET_MAX_POINTS = 150;
+/** Metres per degree of latitude on the sphere ST_DistanceSphere measures on. */
+const DEG_M = 111_195;
 
 export async function queryTripQuality(
 	serverId: string,
@@ -51,22 +59,34 @@ function queryGaps(serverId: string, deviceId: number, from: Date, to: Date) {
 		longest_s: number | null;
 		scatter_p90: number | null;
 	}>(
+		// Scatter is measured on the plane at the fix's latitude (x, y in degrees, u the
+		// chord, v the fix from its start). `med` is materialised: inlined, the planner,
+		// which expects one row of a window, sorts all of them again for every row.
 		`
-		WITH s AS (
-			SELECT fixtime, geom AS g,
-			       lag(geom)  OVER w AS pg, lead(geom) OVER w AS ng,
-			       extract(epoch FROM fixtime - lag(fixtime) OVER w)::float8  AS dt,
-			       extract(epoch FROM lead(fixtime) OVER w - fixtime)::float8 AS dt_next
+		WITH f AS (
+			SELECT fixtime, geom AS g, ST_X(geom) AS x, ST_Y(geom) AS y
 			FROM km_pruned
 			WHERE server_id = $1 AND deviceid = $2
 			  AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
+		),
+		s AS (
+			SELECT x, y, ST_DistanceSphere(g, lag(g) OVER w) AS dm,
+			       lag(x) OVER w AS px, lag(y) OVER w AS py, lead(x) OVER w AS nx, lead(y) OVER w AS ny,
+			       extract(epoch FROM fixtime - lag(fixtime) OVER w)::float8  AS dt,
+			       extract(epoch FROM lead(fixtime) OVER w - fixtime)::float8 AS dt_next
+			FROM f
 			WINDOW w AS (ORDER BY fixtime)
 		),
-		d AS (
-			SELECT *, ST_DistanceSphere(g, pg) AS dm, ST_DistanceSphere(g, ng) AS dm_next FROM s
+		d AS (SELECT *, lead(dm) OVER () AS dm_next, ${DEG_M} * cosd(y) AS k FROM s),
+		med AS MATERIALIZED (
+			SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY dt) AS m FROM d WHERE dt > 0
 		),
-		med AS (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY dt) AS m FROM d WHERE dt > 0)
+		v AS (
+			SELECT *, (nx - px) * k AS ux, (ny - py) * ${DEG_M} AS uy,
+			       (x - px) * k AS vx, (y - py) * ${DEG_M} AS vy
+			FROM d
+		)
 		SELECT
 			count(*)::int                                                     AS fixes,
 			count(*) FILTER (WHERE dt >= greatest(${GAP_MIN_S}, 10 * med.m) AND dm >= ${GAP_MIN_M})::int AS gaps,
@@ -74,10 +94,12 @@ function queryGaps(serverId: string, deviceId: number, from: Date, to: Date) {
 			sum(dm)  FILTER (WHERE dt >= greatest(${GAP_MIN_S}, 10 * med.m) AND dm >= ${GAP_MIN_M}) AS gap_m,
 			sum(dm)                                                           AS total_m,
 			max(dt)  FILTER (WHERE dt >= greatest(${GAP_MIN_S}, 10 * med.m) AND dm >= ${GAP_MIN_M}) AS longest_s,
+			-- Distance from the fix to the segment between its neighbours.
 			percentile_cont(0.9) WITHIN GROUP (ORDER BY
-				ST_Distance(g::geography, ST_MakeLine(pg, ng)::geography))
+				|/ ((vx - ux * least(greatest(coalesce((vx * ux + vy * uy) / nullif(ux * ux + uy * uy, 0), 0), 0), 1)) ^ 2
+				  + (vy - uy * least(greatest(coalesce((vx * ux + vy * uy) / nullif(ux * ux + uy * uy, 0), 0), 0), 1)) ^ 2))
 				FILTER (WHERE dt <= 5 AND dt_next <= 5 AND dm >= 3 AND dm_next >= 3) AS scatter_p90
-		FROM d, med
+		FROM v, med
 		GROUP BY med.m`,
 		[serverId, deviceId, from.toISOString(), to.toISOString()]
 	);
@@ -105,12 +127,16 @@ function queryOffset(serverId: string, deviceId: number, from: Date, to: Date) {
 			SELECT abs((c.cx - p.lon) * 111320 * cos(radians(p.lat)) * cos(p.crs)
 			         - (c.cy - p.lat) * 110540 * sin(p.crs)) AS d
 			FROM p CROSS JOIN LATERAL (
-				SELECT count(*) AS n, avg(ST_X(q.geom)) AS cx, avg(ST_Y(q.geom)) AS cy
-				FROM km_pruned q
-				WHERE ST_DWithin(q.geom, p.g, ${OFFSET_RADIUS_DEG})
-				  AND NOT (q.server_id = $1 AND q.deviceid = $2
-				           AND q.fixtime >= $3::timestamptz AND q.fixtime <= $4::timestamptz)
-				  AND abs(((q.course - degrees(p.crs))::numeric + 540) % 360 - 180) < 30
+				SELECT count(*) AS n, avg(ST_X(near.geom)) AS cx, avg(ST_Y(near.geom)) AS cy
+				FROM (
+					SELECT q.geom
+					FROM km_pruned q
+					WHERE ST_DWithin(q.geom, p.g, ${OFFSET_RADIUS_DEG})
+					  AND NOT (q.server_id = $1 AND q.deviceid = $2
+					           AND q.fixtime >= $3::timestamptz AND q.fixtime <= $4::timestamptz)
+					  AND abs(((q.course - degrees(p.crs))::numeric + 540) % 360 - 180) < 30
+					LIMIT ${OFFSET_MAX_POINTS}
+				) near
 			) c
 			WHERE p.rn % greatest(1, ceil(p.tot / ${OFFSET_SAMPLES}.0)::int) = 0
 			  AND c.n >= ${OFFSET_MIN_POINTS}

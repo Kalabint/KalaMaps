@@ -1,15 +1,18 @@
 import { error, json, type RequestEvent } from '@sveltejs/kit';
-import { resolveShareRelay } from '$lib/shared/relayDb';
-import { shareGateOpen, validateShareToken } from '$lib/server/security/shareToken';
+import { shareGateOpen, shareTokenOver, validateShareToken } from '$lib/server/security/shareToken';
+import { shareSource, shareWindow } from '$lib/server/shareView';
+import { aheadTo, type Ahead } from '$lib/server/shareAhead';
 import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
+import { queryLastFix } from '$lib/server/storage/lastFix';
 import {
 	queryLodTrack,
 	queryLiveTail,
-	queryTripStats,
+	kmQuery,
 	projectTraccarTail,
 	prefillDevice,
 	reachesLiveEdge
 } from '$lib/server/storage/kalamapsDb';
+import { queryWindowStats } from '$lib/server/storage/drives';
 import { FIT_ZOOM } from '$lib/utils/tripReplayApi';
 import { logger } from '$lib/logger';
 import { clientGone } from '$lib/server/clientGone';
@@ -97,14 +100,29 @@ export async function GET(event: RequestEvent) {
 	}
 
 	const scope = await validateShareToken(event.params.token!);
-	if (!scope) throw error(404, 'Not found');
+	if (!scope) {
+		if (await shareTokenOver(event.params.token!)) throw error(410, 'This link is over');
+		throw error(404, 'Not found');
+	}
 	// Gate: a link with a secret serves no track without its unlock cookie.
 	const unlock = event.cookies.get(shareUnlockCookieName(event.params.token!));
 	if (!shareGateOpen(event.params.token!, scope, unlock)) throw error(403, 'Locked');
 
-	// Authoritative window from the token row. viewTo null = up to now (live).
-	const windowFrom = scope.viewFrom.getTime();
-	const windowTo = (scope.viewTo ?? new Date()).getTime();
+	// The link's own connection, or none for a device that sends straight here:
+	// then everything but the Traccar prefill of the last minutes is in our tables.
+	const source = await shareSource(scope);
+	if (!source) {
+		logger.error('share track: no Traccar connection for this link', {
+			serverId: scope.serverId
+		});
+		throw error(503, 'Upstream unavailable');
+	}
+	const { serverId, relay } = source;
+
+	// Authoritative window from the token row.
+	const seen = shareWindow(scope);
+	const windowFrom = seen.from.getTime();
+	const windowTo = seen.to.getTime();
 
 	// Requested sub-window (inner LOD loads); absent → the full share window.
 	const url = event.url;
@@ -125,22 +143,12 @@ export async function GET(event: RequestEvent) {
 	// skipped (the live edge belongs to overview/playhead/topUpTail). The token
 	// window still clamps from/to above — a bbox does not widen the reachable
 	// window.
-	const bbox = parseBbox(url.searchParams.get('bbox'));
+	const bbox = parseBbox(event.url.searchParams.get('bbox'));
 	if (bbox) {
 		// A viewport of span S degrees needs no tier finer than the zoom whose tiles show
 		// it in MAX_VIEW_PX; finer asks for far more rows than a screen can draw.
 		const span = Math.max(bbox.east - bbox.west, bbox.north - bbox.south, 1e-9);
 		zoom = Math.max(0, Math.min(zoom, Math.floor(Math.log2((360 * MAX_VIEW_PX) / (256 * span)))));
-	}
-
-	// The link's own connection; a link without one is served by the sole enabled
-	// connection (same rule as the share WS relay, resolveShareRelay).
-	const relay = await resolveShareRelay(scope.serverId);
-	if (!relay) {
-		logger.error('share track: no Traccar connection for this link', {
-			serverId: scope.serverId
-		});
-		throw error(503, 'Upstream unavailable');
 	}
 
 	const overview = !bbox && zoom <= 6;
@@ -149,7 +157,7 @@ export async function GET(event: RequestEvent) {
 	const gone = clientGone(event);
 	try {
 		const { positions, level, detail } = await queryLodTrack(
-			relay.serverId,
+			serverId,
 			scope.deviceId,
 			from,
 			to,
@@ -161,12 +169,15 @@ export async function GET(event: RequestEvent) {
 		// Live tail: only when the (clamped) request actually reaches the present.
 		// queryLiveTail fills (lodLastTs, now] as two legs — pruned beads up to the
 		// true pruned front, then raw beyond it — so a coarse-anchored LOD end can
-		// never leave the live edge stale.
+		// never leave the live edge stale. A finished window asked up to its own end gets
+		// the same legs: the drive just shared is not in the archive yet.
 		const wantsLiveTail =
-			!bbox && scope.viewTo === null && reachesLiveEdge(to.getTime(), Date.now());
+			!bbox && (seen.live ? reachesLiveEdge(to.getTime(), Date.now()) : to.getTime() === windowTo);
 		if (wantsLiveTail) {
-			const lodLastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
-			const tail = await queryLiveTail(relay.serverId, scope.deviceId, lodLastTs, to);
+			// The tail reads after this: with nothing from the archive, from just before the
+			// window's start, so that a fix at that very instant is not left out.
+			const lodLastTs = positions.length ? positions[positions.length - 1].ts : from.getTime() - 1;
+			const tail = await queryLiveTail(serverId, scope.deviceId, lodLastTs, to);
 			positions.push(...tail);
 
 			// Leg C — Traccar prefill (avoids the straight-line tail). Legs A/B are
@@ -178,19 +189,60 @@ export async function GET(event: RequestEvent) {
 			// Wrapped in try/catch AND fed by projectTraccarTail (which drops
 			// re-adds): any failure degrades silently to the DB-only tail — a stale
 			// edge beats a 500.
-			try {
-				// LAZY: synchronous last-known window; a stale entry refreshes in the
-				// background and lands on the NEXT poll — this response never waits.
-				const raw = prefillDevice(relay, scope.deviceId);
-				const lastTs = positions.length ? positions[positions.length - 1].ts : from.getTime();
-				// afterTs = lastTs already ≥ view_from, so > lastTs stays inside the
-				// share; also clamp the upper edge to the token's viewable window.
-				for (const p of projectTraccarTail(raw, lastTs)) {
-					if (p.ts <= windowTo) positions.push(p);
+			if (relay && seen.live)
+				try {
+					// LAZY: synchronous last-known window; a stale entry refreshes in the
+					// background and lands on the NEXT poll — this response never waits.
+					const raw = prefillDevice(relay, scope.deviceId);
+					const lastTs = positions.length ? positions[positions.length - 1].ts : from.getTime() - 1;
+					// afterTs = lastTs already ≥ view_from, so > lastTs stays inside the
+					// share; also clamp the upper edge to the token's viewable window.
+					for (const p of projectTraccarTail(raw, lastTs)) {
+						if (p.ts <= windowTo) positions.push(p);
+					}
+				} catch (e) {
+					logger.warn('share track: Leg C prefill skipped', {
+						deviceId: scope.deviceId,
+						message: e instanceof Error ? e.message : String(e)
+					});
 				}
+		}
+
+		// A parked car's one fix can be too old for the live tail's raw leg.
+		if (!bbox && seen.live && !positions.length) {
+			const fix = await queryLastFix(serverId, scope.deviceId);
+			if (fix && fix.ts >= from.getTime() && fix.ts <= to.getTime())
+				positions.push({
+					ts: fix.ts,
+					lat: fix.lat,
+					lng: fix.lon,
+					speed: fix.speedKmh ?? 0,
+					course: fix.courseDeg ?? 0,
+					alt: fix.altitudeM ?? 0
+				});
+		}
+
+		const { speed } = scope.shows;
+		let ahead: Omit<Ahead, 'at'> | null = null;
+		if (event.url.searchParams.has('ahead') && seen.live && scope.shows.to !== null) {
+			try {
+				// The maker's place as it is now; deleted = no way ahead.
+				const place = await kmQuery<{ lat: number; lon: number; radiusM: number }>(
+					`SELECT lat, lon, radius_m AS "radiusM" FROM km_user_places WHERE id = $1 AND user_id = $2`,
+					[scope.shows.to, scope.createdBy]
+				);
+				const to = place.rows[0];
+				const found = to && (await aheadTo(serverId, scope.deviceId, to));
+				// Computed for the car's newest position, perhaps for another link of the car:
+				// sent only when this one may show that position.
+				if (
+					found &&
+					found.at.ts >= windowFrom &&
+					(!scope.viewTo || found.at.ts <= scope.viewTo.getTime())
+				)
+					ahead = { arrivesAt: found.arrivesAt, line: found.line };
 			} catch (e) {
-				logger.warn('share track: Leg C prefill skipped', {
-					deviceId: scope.deviceId,
+				logger.warn('share track: way ahead failed', {
 					message: e instanceof Error ? e.message : String(e)
 				});
 			}
@@ -210,14 +262,14 @@ export async function GET(event: RequestEvent) {
 		let maxKmh: number | null = null;
 		if (overview) {
 			try {
-				const totals = await queryTripStats(
-					relay.serverId,
+				const totals = await queryWindowStats(
+					serverId,
 					scope.deviceId,
 					new Date(windowFrom),
 					new Date(windowTo)
 				);
 				distanceKm = totals?.distanceKm ?? null;
-				maxKmh = totals?.maxKmh ?? null;
+				maxKmh = speed ? (totals?.maxKmh ?? null) : null;
 			} catch (e) {
 				logger.warn('share track: window totals failed', {
 					message: e instanceof Error ? e.message : String(e)
@@ -228,7 +280,8 @@ export async function GET(event: RequestEvent) {
 		return json(
 			{
 				metadata: { detail, pointCount: positions.length, distanceKm, maxKmh },
-				positions
+				positions: speed ? positions : positions.map(({ speed: _, ...rest }) => rest),
+				...(ahead ? { ahead } : {})
 			},
 			{ headers: { 'Cache-Control': 'no-store' } }
 		);

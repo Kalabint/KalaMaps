@@ -28,6 +28,8 @@ export interface SourceSwapOptions {
 	opacity: string;
 	minzoom?: number;
 	maxzoom?: number;
+	/** The layer each one goes under; undefined: on top. */
+	before?: string;
 	/** Called when a layer starts or stops being shown. */
 	onshown?: (shown: boolean) => void;
 }
@@ -66,15 +68,18 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 			minzoom: o.minzoom ?? 0,
 			maxzoom: o.maxzoom ?? 22
 		});
-		map.addLayer({
-			...o.layer,
-			id: s.id,
-			source: s.id,
-			paint: {
-				...paint,
-				...fadePaint(o.opacity, 0)
-			}
-		} as maplibregl.LayerSpecification);
+		map.addLayer(
+			{
+				...o.layer,
+				id: s.id,
+				source: s.id,
+				paint: {
+					...paint,
+					...fadePaint(o.opacity, 0)
+				}
+			} as maplibregl.LayerSpecification,
+			o.before
+		);
 		return s;
 	}
 

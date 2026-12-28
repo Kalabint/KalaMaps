@@ -1,3 +1,4 @@
+import { get } from 'svelte/store';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
@@ -10,6 +11,7 @@ vi.mock('$app/stores', async () => {
 });
 
 import { page as pageStore } from '$app/stores';
+import { shareTarget } from '$lib/share/open';
 import DeviceCard from '$lib/components/map/DeviceCard.svelte';
 import { LiveData, followDevice } from '$lib/stores/shared';
 import { cardOpen } from '$lib/stores/cardDismissed';
@@ -44,6 +46,40 @@ beforeEach(() => {
 });
 
 describe('DeviceCard', () => {
+	it('a standing device gets "Parked since" and the way there', async () => {
+		const fetchSpy = vi.fn(async (url: string) =>
+			Response.json(
+				url === '/api/places'
+					? { places: [{ id: 1, name: 'Home', icon: 'home', lat: 46, lon: 7, radiusM: 100 }] }
+					: { parked: { since: Date.now() - 3_600_000, lat: 46, lon: 7 } }
+			)
+		);
+		vi.stubGlobal('fetch', fetchSpy);
+		try {
+			const { getByTestId, queryByLabelText } = render(DeviceCard, {
+				devices,
+				prefs: { ...prefs, positionItems: 'speed,parkedSince' }
+			});
+			pick('a1b2:7');
+			await vi.waitFor(() => expect(queryByLabelText('Way there')).not.toBeNull());
+			const card = getByTestId('device-card');
+			expect(card.querySelector('[data-row=parkedSince] td')?.textContent).toContain('(1h ago)');
+			await vi.waitFor(() => expect(card.textContent).toContain('At Home'));
+			// Moving off takes both away.
+			LiveData.update((d) => ({
+				...d,
+				positions: { ...d.positions, 'a1b2:7': { ...d.positions['a1b2:7'], latitude: 46.01 } }
+			}));
+			await tick();
+			expect(queryByLabelText('Way there')).toBeNull();
+			expect(card.querySelector('[data-row=parkedSince]')).toBeNull();
+			expect(card.textContent).not.toContain('At Home');
+			expect(fetchSpy.mock.calls.filter(([u]) => u.includes('/parked'))).toHaveLength(1);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it('the fix age counts up every second, like the route strip lag', async () => {
 		vi.useFakeTimers();
 		try {
@@ -82,6 +118,15 @@ describe('DeviceCard', () => {
 		LiveData.update((d) => ({ ...d, positions: { ...d.positions, 'a1b2:7': { ...d.positions['a1b2:7'], speed: 20 } } }));
 		await tick();
 		expect(card.querySelector('[data-row=speed] td')?.textContent).toBe('37 km/h');
+	});
+
+	it('Stop following ends the follow and the card', async () => {
+		const { queryByTestId, getByLabelText } = render(DeviceCard, { devices, prefs });
+		pick('a1b2:7');
+		await tick();
+		await fireEvent.click(getByLabelText('Stop following'));
+		expect(queryByTestId('device-card')).toBeNull();
+		expect(get(followDevice)).toBeNull();
 	});
 
 	it('close hides the card only; the follow stays, and a new selection shows it again', async () => {
@@ -140,6 +185,44 @@ describe('DeviceCard', () => {
 		followDevice.set(null);
 		await tick();
 		expect(queryByTestId('device-card')).toBeNull();
+	});
+
+	it('says until when the device is shared, and a tap ends it', async () => {
+		const end = Date.now() + 3_600_000;
+		const fetches = vi.fn(async (url: string, init?: RequestInit) =>
+			Response.json(
+				init?.method === 'DELETE'
+					? { done: 'ended' }
+					: {
+							shares: fetches.mock.calls.some((c) => c[1]?.method === 'DELETE')
+								? []
+								: [
+										{ id: 'short', to: end - 1_800_000, url: 'https://x/tripshare/short' },
+										{ id: 'x', to: end, url: 'https://x/tripshare/long' }
+									].map((s) => ({ ...s, serverId: 'a1b2', deviceId: 7, live: true, over: false }))
+						}
+			)
+		);
+		vi.stubGlobal('fetch', fetches);
+		const { getByTestId } = render(DeviceCard, { devices, prefs });
+		pick('a1b2:7');
+		await tick();
+		const card = getByTestId('device-card');
+		const stop = await vi.waitFor(() => {
+			const b = card.querySelector('[data-share=stop]');
+			expect(card.querySelector('[data-share=show]')).toHaveTextContent('Shared until');
+			return b!;
+		});
+		// A tap on the text shows the link that ends last and ends nothing.
+		await fireEvent.click(card.querySelector('[data-share=show]')!);
+		expect(get(shareTarget)?.share?.url).toBe('https://x/tripshare/long');
+		expect(fetches.mock.calls.some((c) => c[1]?.method === 'DELETE')).toBe(false);
+		shareTarget.set(null);
+		await fireEvent.click(stop);
+		await vi.waitFor(() => expect(card.querySelector('[data-share=stop]')).toBeNull());
+		expect(fetches).toHaveBeenCalledWith('/api/shares/x', { method: 'DELETE' });
+		expect(fetches).toHaveBeenCalledWith('/api/shares/short', { method: 'DELETE' });
+		vi.unstubAllGlobals();
 	});
 
 	it('offers the pages of the followed ref, and Device settings', async () => {

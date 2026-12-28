@@ -12,6 +12,7 @@ import { cacheableRange } from '$lib/utils/cacheRange';
 import { turboColor } from '$lib/utils/colormap';
 import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
 import { deviceRgb } from '$lib/utils/deviceColor';
+import { PointOrderExtension } from '$lib/utils/pointOrder';
 import { FadeMVTLayer, TileFadeExtension } from '$lib/utils/tileFade';
 
 /** Minimal shape of an MVT vector-tile feature as seen by deck.gl accessors. */
@@ -108,9 +109,11 @@ export function buildTrackPointsConfig(opts: {
 	keys: Set<string>;
 	visible: boolean;
 	color?: TrackColor;
+	/** Extruded layers share the map: the points write no depth, or they would cut into them. */
+	under3d?: boolean;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 }): any {
-	const { url, keys, visible, color = 'speed' } = opts;
+	const { url, keys, visible, color = 'speed', under3d = false } = opts;
 	// Deck calls each accessor once per point; selection and device colour are
 	// per device, so they are computed once per (server_id, deviceid) here.
 	const devices = new Map<string | undefined, Map<number | undefined, DeviceStyle>>();
@@ -138,6 +141,8 @@ export function buildTrackPointsConfig(opts: {
 		layerClass: FadeMVTLayer,
 		// The points lie on each other: DeckGLOverlay fades the layer on stackedAlpha.
 		stacked: true,
+		// One order across the tiles (pointOrder.ts).
+		depthTest: !under3d,
 		visible: visible && !!url,
 		props: {
 			data: url,
@@ -153,7 +158,12 @@ export function buildTrackPointsConfig(opts: {
 			filterRange: [1, 1],
 			pointRadiusMinPixels: 2
 		},
-		extensions: [new DataFilterExtension({ filterSize: 1 }), new TileFadeExtension()],
+		extensions: [
+			new DataFilterExtension({ filterSize: 1 }),
+			new TileFadeExtension(),
+			// After the fade: it reads the drawn alpha.
+			...(under3d ? [] : [new PointOrderExtension()])
+		],
 		updateTriggers: {
 			getFillColor: [keys, color],
 			getLineColor: [keys, color],

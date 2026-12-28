@@ -112,7 +112,10 @@
 	/* Glass card, same family as RouteInfoPanel */
 	.cell-card {
 		pointer-events: auto;
-		width: 200px;
+		/* Wider than 200 px where a row's figures and label need it. */
+		width: max-content;
+		min-width: 200px;
+		box-sizing: content-box;
 		background: var(--km-glass);
 		backdrop-filter: blur(6px);
 		border-radius: 10px;
@@ -135,7 +138,7 @@
 		font-size: 11px;
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
-		color: var(--km-link);
+		color: var(--km-accent);
 	}
 	.pinned .card-title {
 		color: var(--km-warn-gold);
@@ -168,6 +171,11 @@
 		display: grid;
 		grid-template-columns: auto 1fr;
 		gap: 2px 8px;
+	}
+	/* A value never wraps away from its unit. */
+	.k,
+	.v {
+		white-space: nowrap;
 	}
 	.k {
 		color: var(--km-text-muted);

@@ -1,0 +1,88 @@
+# The demo stack, laid over the main compose file. Start it as demo/README.md says.
+#
+# It must never touch a real installation: its own database volume, web port and
+# networks, and every setting spelled out so that no .env of a real one reaches it
+# (values under `environment` win over `env_file`, which is emptied too).
+
+x-demo-db: &demo-db
+  POSTGRES_HOST: kalamaps_postgis
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: kalamaps_demo
+  POSTGRES_PASSWORD: kalamaps-demo-database
+  POSTGRES_DB: kalamaps_db
+  KM_DB: kalamaps_db
+
+services:
+  kalamaps_postgis:
+    # The statistics' aggregation is one large function per batch of the history: compiling
+    # it costs more than it saves (measured 24.5 s with JIT, 14.7 s without).
+    command: ["postgres", "-c", "jit=off"]
+    env_file: !reset []
+    environment: !override
+      <<: *demo-db
+    volumes: !override
+      - kalamaps_demo_db:/var/lib/postgresql/data
+    ports: !reset []
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "localhost", "-U", "kalamaps_demo", "-d", "kalamaps_db", "--quiet"]
+
+  kalamaps_webservice:
+    env_file: !reset []
+    environment: !override
+      <<: *demo-db
+      NODE_ENV: production
+      UV_THREADPOOL_SIZE: "8"
+      # There is no Traccar in the demo, and this name never resolves.
+      TRACCAR_URL: http://traccar.invalid:8082
+    ports: !override
+      - "${DEMO_PORT:-27195}:3000"
+
+  kalamaps_fuposta:
+    env_file: !reset []
+    environment: !override
+      <<: *demo-db
+
+  kalamaps_pruner:
+    env_file: !reset []
+    environment: !override
+      <<: *demo-db
+
+  kalamaps_loader:
+    env_file: !reset []
+    environment: !override
+      <<: *demo-db
+
+  kalamaps_demo_cars:
+    build: ./demo
+    environment:
+      KALAMAPS_URL: http://kalamaps_webservice:3000
+      # Public on purpose: the demo holds made-up data only.
+      DEMO_USER: demo
+      DEMO_PASSWORD: kalamaps-demo
+      DEMO_DAYS: ${DEMO_DAYS:-182}
+    networks:
+      - kalamaps_network
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    depends_on:
+      kalamaps_webservice:
+        condition: service_healthy
+
+# Fixed subnets, because some hosts have no free Docker address range left. Change
+# them here if these two are taken.
+networks:
+  kalamaps_network:
+    ipam:
+      config:
+        - subnet: 10.77.244.0/24
+  kalamaps_backend:
+    ipam:
+      config:
+        - subnet: 10.77.245.0/24
+
+volumes:
+  kalamaps_demo_db:

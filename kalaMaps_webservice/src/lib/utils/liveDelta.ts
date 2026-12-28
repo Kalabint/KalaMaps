@@ -23,7 +23,7 @@
 import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
 import { M_PER_CELL } from '$lib/utils/routeStatsChunked';
 import { haversineM, mergeByTime } from '$lib/utils/flybyCorridor';
-import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
+import { MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';
 
 /** km/h below which history counts as standing: the ingestor's dwell chord speed. */
 export const MOVING_KMH = 5;
@@ -33,11 +33,7 @@ export const MIN_TRAVERSAL_KMH = 5;
 export const PIECE_M = 100;
 /** Share of a piece that must have history before it is priced. */
 export const MIN_PIECE_COVER = 0.5;
-/**
- * A device that has stayed within MIN_TRIP_EXTENT_M of where it is for this long
- * is standing, not driving: the delta stops, and starts over when it moves off.
- */
-export const STOP_S = 300;
+export { STOP_S };
 /** Recent travelled distance the pace ratio is fitted on, km. */
 export const RATIO_WINDOW_KM = 2;
 /** Usual seconds that weigh as much as the prior ratio of 1. */
@@ -496,6 +492,19 @@ export function advanceLedger(
 	const fresh = piecesAlong(cells, trail, fromKm, nowKm, undefined, next.endT!);
 	if (!fresh.length) return next;
 	return { ...next, endT: fresh[fresh.length - 1].t1, pieces: [...next.pieces, ...fresh] };
+}
+
+/**
+ * The drive past the last banked piece, from that piece's end to the newest
+ * fix: what the line of the drive still lacks to reach the device.
+ */
+export function openPath(led: Ledger, trail: readonly TrailFix[]): [number, number][] {
+	const { endT, pieces } = led;
+	if (endT === null) return [];
+	const fixes = trail.filter((f) => f.t > endT).map((f): [number, number] => [f.lon, f.lat]);
+	// A trail trimmed past the ledger's end does not join it: a chord is no road.
+	const from = trail.length && trail[0].t <= endT ? pieces.at(-1)?.path.at(-1) : undefined;
+	return from ? [from, ...fixes] : fixes;
 }
 
 /**

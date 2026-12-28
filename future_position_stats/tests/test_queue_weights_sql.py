@@ -388,6 +388,51 @@ def test_the_step_that_finds_the_queue_empty_resets_the_episode(db):
     )
 
 
+def test_an_idle_step_takes_exactly_the_hour_rows_of_the_devices_that_left(db):
+    cur = db.cursor()
+    cell = _scalar(cur, "SELECT h3_cell_to_parent(%s::h3index, 9)::bigint", (CLAIM_CELL,))
+    _clear_queue(cur)
+    cur.execute("DELETE FROM km_device_hour_cells")
+    # (server, device): enabled; cursor only; neither; h3 off; the same id on two servers
+    desired, cursor, gone, off = (SERVER, 1), (SERVER, 2), (SERVER, 3), (SERVER, 4)
+    twin_gone, twin_kept = ("__other__", 1), ("__other__", 3)
+    for server, device in (desired, cursor, gone, off, twin_gone, twin_kept):
+        for hod in (0, 1, 2):
+            cur.execute(
+                "INSERT INTO km_device_hour_cells (server_id, deviceid, day, hod, n_cells, cells)"
+                " VALUES (%s, %s, '2026-01-02', %s, 1, ARRAY[%s::bigint])",
+                (server, device, hod, cell),
+            )
+    for (server, device), on in ((desired, True), (off, False), (twin_kept, True)):
+        cur.execute(
+            "INSERT INTO km_devices (server_id, device_id, h3_enabled) VALUES (%s, %s, %s)",
+            (server, device, on),
+        )
+    cur.execute(
+        "INSERT INTO system_cursors (worker_name, server_id, device_id, last_pos_id,"
+        " last_fixtime) VALUES ('h3', %s, %s, 1, '2026-01-02')",
+        cursor,
+    )
+
+    def holding():
+        cur.execute("SELECT DISTINCT server_id, deviceid FROM km_device_hour_cells ORDER BY 1, 2")
+        return cur.fetchall()
+
+    # queued work: the hour rows are what the queue is made from again, so they stay
+    cur.execute("INSERT INTO km_h3_todo (cell9, hod, w) VALUES (%s, -1, 1)", (cell,))
+    cur.execute("SELECT remade FROM km_h3_todo_step(343, 'light')")
+    assert len(holding()) == 6
+
+    cur.execute("SELECT remade FROM km_h3_todo_step(343, 'light')")
+    assert holding() == sorted([desired, cursor, twin_kept])
+    assert _scalar(cur, "SELECT count(*) FROM km_device_hour_cells") == 9
+
+    # a device leaving later is due at the next idle step, with nothing queued in between
+    cur.execute("DELETE FROM system_cursors WHERE server_id = %s AND device_id = %s", cursor)
+    cur.execute("SELECT remade FROM km_h3_todo_step(343, 'light')")
+    assert holding() == sorted([desired, twin_kept])
+
+
 # ── the claim's guard on the region ──────────────────────────────────────────
 
 

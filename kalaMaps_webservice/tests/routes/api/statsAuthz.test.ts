@@ -10,6 +10,7 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 
 import { kmQuery, kmQueryLong } from '$lib/server/storage/kalamapsDb';
 import { GET as h3Cells } from '../../../src/routes/(protected)/api/h3-cells/[z]/[x]/[y]/+server';
+import { GET as h3Flow } from '../../../src/routes/(protected)/api/h3-flow/[z]/[x]/[y]/+server';
 import { GET as h3CellDir } from '../../../src/routes/(protected)/api/h3-cell-dir/+server';
 import { GET as fuposta } from '../../../src/routes/(protected)/api/fuposta/+server';
 import { GET as predictPath } from '../../../src/routes/(protected)/api/predict-path/+server';
@@ -44,6 +45,7 @@ function event(path: string, user: { id: number; isAdmin: boolean }, body?: unkn
 
 const handlers: [string, (e: any) => Promise<Response> | Response, string, unknown?][] = [
 	['h3-cells', h3Cells, '/api/h3-cells/14/8580/5738?collapse=all'],
+	['h3-flow', h3Flow, '/api/h3-flow/14/8580/5738?hour=8'],
 	['h3-cell-dir', h3CellDir, '/api/h3-cell-dir?h3=8a1fb46622dffff&resolution=10'],
 	['fuposta', fuposta, '/api/fuposta?lat=47.3&lon=8.5'],
 	['predict-path', predictPath, '/api/predict-path?lat=47.3&lon=8.5'],
