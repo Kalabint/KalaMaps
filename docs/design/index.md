@@ -25,6 +25,7 @@ says what comes next; these say how and why.
 - [LOD tier ladder](lod-tier-ladder.html): `km_tiers` keyed by `log2(distance_m)`, one tier per zoom, what inserting a tier costs, why a tier row must hold rows
 - [Path prediction](path-prediction.html): `/predict-path` reads the way ahead off earlier drives through the spot, with a share for each way, and walks the `km_h3_agg` flow field only where nobody drove: the measured comparison, matching, shares, limits of the read; the walk's fixed-distance steps, mode scoring, dwell-speed gate, tile cache
 - [Path prediction](path-prediction.html): `/predict-path` as a walk over the `km_h3_agg` flow field: fixed-distance steps, mode scoring, the dwell-speed gate, tile cache
+- [Drives](drives.html): where one drive ends and the next begins, and the measured error against ignition
 - [Places](places.html): the user's named places: whose they are, the one rule for which place a point is in, what sharing shows
 - [Messages](messages.html): arrives, leaves, silent, battery: where the rules are evaluated and why, when they fire, what is sent
 - [Sharing a position](sharing.html): who may make a share link, who is answered what, what the switches leave out

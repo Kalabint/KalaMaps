@@ -18,7 +18,7 @@ nav_order: 18
 
 ## Time at places
 
-- **A stay is the time between two of Pulse's drives**, from the end of one to the start of the next, so a stop shorter than the trip gap is none. It is taken from the month digests: no other read of `km_pruned`, and no rollup or table, which would be a second copy of what a drive is, to rebuild on every reprune.
+- **A stay is the time between two of Pulse's drives**, from the end of one to the start of the next, so a stop that cuts no drive ([Drives](drives.html)) is none. It is taken from the month digests: no other read of `km_pruned`, and no rollup or table, which would be a second copy of what a drive is, to rebuild on every reprune.
 - **Both ends must be one spot** (300 m). Where the next drive starts elsewhere the device was moved without a record: an arrival with no end and a departure with no arrival, both listed and in no total or average. The first drive on record has no arrival either. A silence with the device still at the spot counts as standing.
 - **A stay crosses months.** The month after the period is read with it, and further months both ways until one holds a drive. The answer of a period that is over is kept only once a later drive has ended its last stay.
 - **A total is the part inside the period**, a single stay shows its real times. The last one counts to now, and only from a trip gap after the drive on: sooner it may still be going on.

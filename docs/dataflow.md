@@ -368,7 +368,7 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 |-------|---------|
 | `distanceM` | Chord sum over **every** `km_pruned` row, all tiers (decimation-independent, same figure as trip stats). Includes the chord across a silence; `movingS` does not |
 | `movingS` | Seconds of fix gaps shorter than 15 min that end at a fix of ≥ 3 km/h |
-| `trips` | Runs split at gaps over 15 min, counted on their **start** day. A run counts only if one of its fixes lies ≥ 200 m from its first fix that is not a dwell bead (`MIN_TRIP_EXTENT_M`, `src/lib/shared/trips.ts`); path length and speed both fail at a fixed place, where an indoor phone drifts and wakes with speed spikes |
+| `trips` | Drives ([cut as here](design/drives.html)), counted on their **start** day. A run counts only if one of its fixes lies ≥ 200 m from its first fix that is not a dwell bead (`MIN_TRIP_EXTENT_M`, `src/lib/shared/trips.ts`); path length and speed both fail at a fixed place, where an indoor phone drifts and wakes with speed spikes |
 | `rows` | `km_pruned` rows behind the day |
 | `lastFixMs` | Epoch ms of the day's newest fix |
 
