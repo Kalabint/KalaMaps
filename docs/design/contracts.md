@@ -377,14 +377,20 @@ the device's own speed account for the way between two fixes? The passes are des
 | P0: an accuracy above 100 m drops a fix, unless its own speed bears out a step to a neighbour | some phones claim 150 to 350 m on every fix of a train ride; without the exception the whole ride goes |
 | P1: only a jump aside **and back** is dropped, single or a cached place sent again | network fixes of a ride say 0 km/h; dropped for their speed alone, real progress goes |
 | P2: an excursion with a median speed near 0 is drift only if it was not travelled | a short drive and the parking after it has a median of 0 and is a real drive |
-| P2: a jump over the edge of the stay ends the benefit of the doubt, a jump further out does not | receivers catch up with a car by a few dozen metres after a tunnel |
+| P2: a jump over the edge of the stay drops a way out that came back, a jump further out does not | receivers catch up with a car by a few dozen metres after a tunnel |
+| P2: a way out still going after 900 s is judged without its jumps and without a step across a silence over 900 s: those count only as far as the own speed bears them out | a phone's place freezes and catches up by hundreds of metres in the middle of a walk; the first fix after a flight says nothing of the drive before it |
+| P2: such a way out is real once its own speed took it more than 128 m, also when it has turned back since | real walks of a quarter of an hour turn back; night drift of that shape stays with them (3 evenings in 235) |
 
 Left out, measured on the same labelled cases: dropping every short excursion that comes
 back to the stay (it takes short errands with it), dropping runs of 0 km/h fixes by speed
 alone (most lie along the way), carrying ignition or motion through the filter (what is
-still lost of the cars' driving, 0.5 %, is short slow manoeuvres). Not solved: a night drift
-the phone smooths itself, with a matching speed and no jump, looks like a short trip and
-stays.
+still lost of the cars' driving, 0.5 %, is short slow manoeuvres), a looser test for a way
+home with a jump in it (it saves two walks that stay within 170 m and lets seven evenings of
+night drift through). Not solved: moves of 120 to 150 m between two stays, whose jitter
+outweighs the walk; and a night drift the phone smooths itself, with a matching speed and no
+jump, looks like a short trip and stays. Over 180 days of real data such drift makes 0.5 to
+0.9 % of the phones' drives and 0.1 % of their hexagons: not worth a rule that could cost
+walks.
 
 **Current state:** despike lives in `loader/despike.py` and runs in the loader; the
 pruner reads already-clean rows (`is_spike = false`) and no longer vendors or runs a
