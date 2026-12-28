@@ -6,7 +6,7 @@ nav_order: 15
 
 # Drive picture
 
-The Picture button beside a drive's links (`TripLinks`) makes an image or a short video of that drive to send. Code: `src/lib/picture/` (`track.ts` breaks, thinning; `model.ts` layout; `draw.ts` canvas; `basemap.ts` the map; `timeline.ts`, `film.ts`, `record.ts` the video) and `DrivePictureSheet.svelte`.
+The Picture button beside a drive's links (`TripLinks`) makes an image or a short video of that drive to send, or saves it as a GPX file. Code: `src/lib/picture/` (`track.ts` breaks, thinning; `model.ts` layout; `draw.ts` canvas; `basemap.ts` the map; `timeline.ts`, `film.ts`, `record.ts` the video) and `DrivePictureSheet.svelte`.
 
 ## Decisions
 
@@ -34,3 +34,8 @@ The Picture button beside a drive's links (`TripLinks`) makes an image or a shor
 - **720 px across.** With the CPU slowed fourfold in a desktop Chrome, 1080 recorded about 13 frames a second, 720 24 to 27.
 - **No video with a hole:** a page sent to the background or a wait over 1 s between frames discards the recording, which starts over.
 - **The file carries no name or place** in its metadata; the browser writes a recording time.
+
+## GPX
+
+- **The third kind is the drive's record, not its picture:** whoever may see the device saves one drive as a file other tools read. It takes the stored positions (`/api/drives/export`, [Data flow](../dataflow.html)), not the drawn ones: those are thinned for the screen. The line art stays as the preview, to show which drive it is.
+- **Its switches say what the file carries:** times, speed and height are on, the device's name is off as on the picture, and that one choice is shared with it. Off, the name is in neither the track nor the file name.

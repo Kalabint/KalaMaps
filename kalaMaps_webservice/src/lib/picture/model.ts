@@ -12,6 +12,8 @@ import { cellFor, countWays, type Bounds, type Way } from './reviewTrack';
 export type PictureFormat = 'story' | 'square' | 'sticker';
 export type PictureGround = 'night' | 'day';
 
+export type PictureKind = 'picture' | 'video' | 'gpx';
+
 export interface PictureChoices {
 	format: PictureFormat;
 	ground: PictureGround;
@@ -21,8 +23,12 @@ export interface PictureChoices {
 	coordinates: boolean;
 	/** The map behind the line; a sticker is transparent and has none. */
 	map: boolean;
-	/** A drive as a video in place of the still picture. */
-	video: boolean;
+	/** A drive can also be sent as a video or as a GPX file. */
+	kind: PictureKind;
+	/** What the GPX file carries besides the positions and the device name. */
+	times: boolean;
+	speed: boolean;
+	height: boolean;
 }
 
 /** The map's pixels to one of its own units: labels and roads at twice their screen size. */

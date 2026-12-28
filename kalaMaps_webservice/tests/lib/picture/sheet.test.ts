@@ -141,7 +141,10 @@ describe('DrivePictureSheet', () => {
 			placeNames: false,
 			coordinates: false,
 			map: false,
-			video: false
+			kind: 'picture',
+			times: true,
+			speed: true,
+			height: true
 		};
 		const first = { format: 'story', ground: 'night', ...off };
 		expect(loadChoices()).toEqual(first);
@@ -266,6 +269,71 @@ describe('DrivePictureSheet', () => {
 	const canRecord = () => vi.mocked(recordableType).mockReturnValue('video/mp4;codecs=avc1');
 	const signalOf = (i: number) => vi.mocked(recordVideo).mock.calls[i][3];
 
+	it.each([
+		['{"video":true}', 'video'],
+		['{"video":false}', 'picture'],
+		['{"video":true,"kind":"gpx"}', 'gpx'],
+		['{"kind":"kml"}', 'picture']
+	])('reads the kept kind of %s as %s', (kept, kind) => {
+		localStorage.setItem('km-picture', kept);
+		expect(loadChoices().kind).toBe(kind);
+	});
+
+	const GPX = '<gpx><trk><trkseg><trkpt a></trkpt><trkpt b></trkpt></trkseg></trk></gpx>';
+	const asked = () =>
+		vi
+			.mocked(fetch)
+			.mock.calls.map(([url]) => String(url))
+			.filter((url) => url.startsWith('/api/drives/export'));
+	function exports(ok = true) {
+		const other = vi.mocked(fetch).getMockImplementation()!;
+		vi.mocked(fetch).mockImplementation(async (url, init) =>
+			String(url).startsWith('/api/drives/export')
+				? ({ ok, status: ok ? 200 : 500, text: async () => GPX } as Response)
+				: other(url, init)
+		);
+	}
+
+	it('saves the drive as GPX with what is switched on, and names the device only then', async () => {
+		exports();
+		localStorage.setItem('km-picture', '{"kind":"gpx","map":true,"placeNames":true}');
+		const { getByRole, queryByRole, save } = await open();
+		await waitFor(() => expect(getByRole('status').textContent).toBe('2 positions, 1 kB'));
+		// the picture's choices are gone, and its map and places are not asked for
+		expect(queryByRole('group', { name: 'Format' })).toBeNull();
+		expect(queryByRole('checkbox', { name: 'Map' })).toBeNull();
+		expect(renderBasemap).not.toHaveBeenCalled();
+		expect(lookupPlaces).not.toHaveBeenCalled();
+		expect(asked().at(-1)).toContain('device=a1b2%3A30');
+		expect(asked().at(-1)).toContain('&times=1&speed=1&height=1&name=0');
+		await fireEvent.click(save);
+		await fireEvent.click(getByRole('checkbox', { name: 'Height' }));
+		await fireEvent.click(getByRole('checkbox', { name: 'Device name' }));
+		await waitFor(() => expect(asked().at(-1)).toContain('&height=0&name=1'));
+		await waitFor(() => expect(save).not.toBeDisabled());
+		await fireEvent.click(save);
+		expect(saved).toEqual([
+			'kalamaps-drive-2026-11-14.gpx',
+			'kalamaps-drive-2026-11-14-Van-2.gpx'
+		]);
+		await fireEvent.click(getByRole('button', { name: 'Picture' }));
+		await waitFor(() => expect(save).not.toBeDisabled());
+		await fireEvent.click(save);
+		expect(saved.at(-1)).toMatch(/story\.png$/);
+	});
+
+	it('has nothing to save when the export fails', async () => {
+		exports(false);
+		const view = render(DrivePictureSheet);
+		localStorage.setItem('km-picture', '{"kind":"picture"}');
+		openPicture(DRIVE);
+		await fireEvent.click(await view.findByRole('button', { name: 'GPX' }));
+		await waitFor(() =>
+			expect(view.getByRole('status').textContent).toBe('The GPX file could not be made.')
+		);
+		expect(view.getByRole('button', { name: /Save/ })).toBeDisabled();
+	});
+
 	it('offers no video where the browser records none', async () => {
 		localStorage.setItem('km-picture', '{"video":true,"format":"sticker"}');
 		const { queryByRole, getByRole, save } = await open();
@@ -296,7 +364,7 @@ describe('DrivePictureSheet', () => {
 		await fireEvent.click(save);
 		expect(saved).toEqual(['kalamaps-drive-2026-11-14-story.mp4']);
 		// The sticker is still the picture's choice.
-		expect(loadChoices()).toMatchObject({ video: true, format: 'sticker' });
+		expect(loadChoices()).toMatchObject({ kind: 'video', format: 'sticker' });
 		await fireEvent.click(getByRole('button', { name: 'Picture' }));
 		await waitFor(() => expect(container.querySelector('video')).toBeNull());
 		expect(getByRole('button', { name: 'Sticker' })).toHaveAttribute('aria-pressed', 'true');

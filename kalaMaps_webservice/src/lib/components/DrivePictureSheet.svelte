@@ -1,11 +1,11 @@
 <!--
   A drive (openPicture) or a review of a month or year (openReviewPicture) as a
-  picture to send, a drive also as a short video: a large preview, format, ground and
-  switches for what it carries, then Share and Save. Drawn here on a canvas at output
-  size and only scaled for the preview; the video is recorded from that canvas. Only "Place names" and "Map" ask another
-  server (lib/picture/places, basemap). A modal
-  <dialog>, so Esc and focus are the browser's; the phone's back button closes it
-  through a history entry of its own. Mounted once in the protected layout.
+  picture to send, a drive also as a short video or a GPX file: a large preview, format,
+  ground and switches for what it carries, then Share and Save. Pictures are drawn here
+  on a canvas at output size and only scaled for the preview; the video is recorded from
+  that canvas. Only "Place names" and "Map" ask another server (lib/picture/places,
+  basemap). A modal <dialog>, so Esc and focus are the browser's; the phone's back button
+  closes it through a history entry of its own. Mounted once in the protected layout.
 -->
 <script lang="ts">
 	import { pushState } from '$app/navigation';
@@ -14,6 +14,7 @@
 	import { tripHref } from '$lib/utils/urlState';
 	import {
 		FORMATS,
+		GPX_SWITCHES,
 		GROUNDS,
 		KINDS,
 		REVIEW_SWITCHES,
@@ -39,6 +40,7 @@
 	import { placeAt } from '$lib/utils/places';
 	import {
 		canShareFile,
+		gpxFileName,
 		pictureFileName,
 		reviewFileName,
 		saveFile,
@@ -77,11 +79,78 @@
 	let entry = false;
 
 	const subject = $derived($pictureDrive);
-	const offersVideo = $derived(!!videoMime && !!subject && !('review' in subject));
-	const video = $derived(offersVideo && choices.video);
+	/** Only a drive is more than a picture. */
+	const drive = $derived(subject && !('review' in subject) ? subject : null);
+	const kinds = KINDS.filter(([k]) => k !== 'video' || videoMime);
+	const kind = $derived(
+		drive && kinds.some(([k]) => k === choices.kind) ? choices.kind : 'picture'
+	);
+	const video = $derived(kind === 'video');
+	const gpx = $derived(kind === 'gpx');
 	/** A video cannot be see-through on every phone: no sticker, the choice kept for pictures. */
-	const format = $derived(video && choices.format === 'sticker' ? 'story' : choices.format);
-	const shareable = $derived(!!file && canShareFile(file));
+	const format = $derived(
+		gpx || (video && choices.format === 'sticker') ? 'story' : choices.format
+	);
+	/** What is drawn. Beside a GPX file, the line art that says which drive it is. */
+	const drawing = $derived<PictureChoices>({
+		...choices,
+		format,
+		...(gpx && { placeNames: false, coordinates: false, map: false })
+	});
+
+	const gpxUrl = $derived(
+		gpx && drive
+			? `${tripHref('/api/drives/export', drive)}&times=${+choices.times}&speed=${+choices.speed}&height=${+choices.height}&name=${+choices.deviceName}`
+			: null
+	);
+	/** The server's answer for `url`; no blob where it failed. */
+	let read = $state.raw<{ url: string; blob: Blob | null; positions: number } | null>(null);
+	const got = $derived(read && read.url === gpxUrl ? read : null);
+	/** Ready before the tap, as the picture is. */
+	const gpxFile = $derived.by(() => {
+		if (!got?.blob || !got.positions || !loaded || loaded.review) return null;
+		const named = [(choices.deviceName && loaded.device) || ''];
+		return new File([got.blob], gpxFileName(loaded.drive.from, named), { type: got.blob.type });
+	});
+	const ready = $derived(gpx ? gpxFile : file);
+	const shareable = $derived(!!ready && canShareFile(ready));
+
+	$effect(() => {
+		const url = gpxUrl;
+		if (!url) return;
+		const ctl = new AbortController();
+		void (async () => {
+			try {
+				const res = await fetch(url, { signal: ctl.signal, cache: 'no-store' });
+				if (!res.ok) throw new Error(`drive export ${res.status}`);
+				const text = await res.text();
+				const blob = new Blob([text], { type: 'application/gpx+xml' });
+				const positions = text.split('<trkpt ').length - 1;
+				if (!ctl.signal.aborted) read = { url, blob, positions };
+			} catch {
+				if (!ctl.signal.aborted) read = { url, blob: null, positions: 0 };
+			}
+		})();
+		return () => {
+			ctl.abort();
+			read = null;
+		};
+	});
+
+	const fileSize = (bytes: number) =>
+		bytes < 100_000
+			? `${Math.max(1, Math.round(bytes / 1000))} kB`
+			: `${(bytes / 1e6).toFixed(1)} MB`;
+
+	const gpxNote = $derived(
+		!got
+			? 'Reading positions…'
+			: !got.blob
+				? 'The GPX file could not be made.'
+				: !got.positions
+					? 'No positions stored.'
+					: `${got.positions.toLocaleString('en-GB')} ${got.positions === 1 ? 'position' : 'positions'}, ${fileSize(got.blob.size)}`
+	);
 
 	async function loadLogo(): Promise<HTMLImageElement | null> {
 		const img = new Image();
@@ -168,7 +237,7 @@
 	});
 
 	// An answer counts only for the ends it was asked for.
-	const wantPlaces = $derived(choices.placeNames);
+	const wantPlaces = $derived(drawing.placeNames);
 	/** A review's ways as they are drawn, and what the line art is fitted to. */
 	const review = $derived.by(() => {
 		const r = loaded?.review;
@@ -194,31 +263,30 @@
 	const looking = $derived(wantPlaces && !!ends && !answered);
 	const model = $derived.by(() => {
 		if (!loaded) return null;
-		const places = choices.placeNames ? (answered?.names ?? null) : null;
+		const places = drawing.placeNames ? (answered?.names ?? null) : null;
 		if (review) {
 			const said = places
 				? places[0] === places[1]
 					? `Around ${places[0]}`
 					: `From ${places[0]} as far as ${places[1]}`
 				: null;
-			return buildReview(review, choices, { device: loaded.device, places: said });
+			return buildReview(review, drawing, { device: loaded.device, places: said });
 		}
 		if (loaded.review) return null;
 		const names = { device: loaded.device, places };
-		const as = { ...choices, format };
-		return buildPicture(loaded.points, loaded.stats, loaded.drive.from, as, names);
+		return buildPicture(loaded.points, loaded.stats, loaded.drive.from, drawing, names);
 	});
 
 	// The map is drawn for one camera, ground and labelling. It waits for the place
 	// names, whose lines move the camera.
 	const wanted: BasemapRequest | null = $derived(
-		choices.map && model?.view && !looking
+		drawing.map && model?.view && !looking
 			? {
 					view: model.view,
 					width: model.width,
 					height: model.height,
 					ground: model.ground,
-					placeNames: choices.placeNames
+					placeNames: drawing.placeNames
 				}
 			: null
 	);
@@ -240,21 +308,23 @@
 	const note = $derived(
 		!loaded
 			? ''
-			: looking
-				? 'Looking up place names…'
-				: mapping
-					? 'Drawing the map…'
-					: drawnMap && !drawnMap.image
-						? 'No map available.'
-						: videoFailed
-							? 'The video could not be made.'
-							: video && !file && !empty
-								? `${interrupted ? 'Keep this page open. Started over. ' : ''}Making the video… ${Math.round(progress * 100)} %`
-								: wantPlaces && !answered?.names
-									? 'No place names found.'
-									: choices.deviceName && !loaded.device
-										? 'No device name found.'
-										: ''
+			: gpx
+				? gpxNote
+				: looking
+					? 'Looking up place names…'
+					: mapping
+						? 'Drawing the map…'
+						: drawnMap && !drawnMap.image
+							? 'No map available.'
+							: videoFailed
+								? 'The video could not be made.'
+								: video && !file && !empty
+									? `${interrupted ? 'Keep this page open. Started over. ' : ''}Making the video… ${Math.round(progress * 100)} %`
+									: wantPlaces && !answered?.names
+										? 'No place names found.'
+										: choices.deviceName && !loaded.device
+											? 'No device name found.'
+											: ''
 	);
 
 	/** The finished video, to play in the sheet. */
@@ -290,7 +360,7 @@
 	$effect(() => {
 		const l = loaded;
 		const m = model;
-		const c: PictureChoices = { ...choices, format };
+		const c = drawing;
 		const places = c.placeNames ? (answered?.names ?? null) : null;
 		const map = drawnMap?.image ?? null;
 		const wait = looking || mapping;
@@ -313,8 +383,8 @@
 		file = null;
 		progress = 0;
 		videoFailed = false;
-		// Not to be saved while a line or the map is still on its way.
-		if (empty || wait) return;
+		// Not to be saved while a line or the map is still on its way. A GPX file is not drawn.
+		if (empty || wait || gpx) return;
 		const named = [(c.deviceName && l.device) || '', ...new Set(places ?? [])];
 		const nameOf = (extension?: string) =>
 			l.review
@@ -409,14 +479,14 @@
 	{#if subject}
 		<div class="sheet">
 			<header>
-				<h4 id="km-picture-title" class:unseen={offersVideo}>Picture</h4>
-				{#if offersVideo}
+				<h4 id="km-picture-title" class:unseen={!!drive}>Picture</h4>
+				{#if drive}
 					<div class="km-bar kind" role="group" aria-label="Kind">
-						{#each KINDS as [value, label] (label)}
+						{#each kinds as [value, label] (value)}
 							<button
 								type="button"
-								aria-pressed={choices.video === value}
-								onclick={() => choose({ video: value })}>{label}</button
+								aria-pressed={kind === value}
+								onclick={() => choose({ kind: value })}>{label}</button
 							>
 						{/each}
 					</div>
@@ -449,28 +519,30 @@
 			</div>
 
 			<div class="controls">
-				<div class="km-bar" role="group" aria-label="Format">
-					{#each FORMATS.filter(([f]) => !video || f !== 'sticker') as [value, label] (value)}
-						<button
-							type="button"
-							aria-pressed={format === value}
-							onclick={() => choose({ format: value })}>{label}</button
-						>
-					{/each}
-				</div>
-				<div class="km-bar" role="group" aria-label="Ground">
-					{#each GROUNDS as [value, label] (value)}
-						<!-- A sticker has no ground. -->
-						<button
-							type="button"
-							disabled={format === 'sticker'}
-							aria-pressed={format !== 'sticker' && choices.ground === value}
-							onclick={() => choose({ ground: value })}>{label}</button
-						>
-					{/each}
-				</div>
+				{#if !gpx}
+					<div class="km-bar" role="group" aria-label="Format">
+						{#each FORMATS.filter(([f]) => !video || f !== 'sticker') as [value, label] (value)}
+							<button
+								type="button"
+								aria-pressed={format === value}
+								onclick={() => choose({ format: value })}>{label}</button
+							>
+						{/each}
+					</div>
+					<div class="km-bar" role="group" aria-label="Ground">
+						{#each GROUNDS as [value, label] (value)}
+							<!-- A sticker has no ground. -->
+							<button
+								type="button"
+								disabled={format === 'sticker'}
+								aria-pressed={format !== 'sticker' && choices.ground === value}
+								onclick={() => choose({ ground: value })}>{label}</button
+							>
+						{/each}
+					</div>
+				{/if}
 				<div class="switches">
-					{#each subject && 'review' in subject ? REVIEW_SWITCHES : SWITCHES as [key, label] (key)}
+					{#each gpx ? GPX_SWITCHES : drive ? SWITCHES : REVIEW_SWITCHES as [key, label] (key)}
 						<label>
 							<input
 								type="checkbox"
@@ -484,15 +556,15 @@
 				</div>
 				<div class="actions">
 					{#if shareable}
-						<button type="button" class="go" onclick={() => file && shareFile(file)}>
+						<button type="button" class="go" onclick={() => ready && shareFile(ready)}>
 							<span class="material-icons">share</span>Share
 						</button>
 					{/if}
 					<button
 						type="button"
 						class:go={!shareable}
-						disabled={!file}
-						onclick={() => file && saveFile(file)}
+						disabled={!ready}
+						onclick={() => ready && saveFile(ready)}
 					>
 						<span class="material-icons">download</span>Save
 					</button>
