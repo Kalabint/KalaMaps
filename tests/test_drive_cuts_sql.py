@@ -26,12 +26,14 @@ M_PER_DEG = 111_195
 STATEMENTS_JS = r"""
 const [pulse, trips] = process.argv.slice(1).map((f) => require('fs').readFileSync(f, 'utf8'));
 const part = pulse.slice(pulse.indexOf('const RESTART_S'), pulse.indexOf('export const FLEET_PARTS'));
-const js = (trips + part)
+// The speed bands are the page's, and their statement is not run here.
+const bands = 'const SPEED_BANDS = [];';
+const js = (bands + trips + part)
 	.replace(/export interface [\s\S]*?\n}\n/g, '')
 	.replace(/^export /gm, '')
 	.replace('minExtent: string,', 'minExtent,')
 	.replace(/ as string\[\]/g, '');
-const names = '{ PULSE_TRIPS_SQL, PULSE_DAYS_SQL, PULSE_SERIES_SQL, PULSE_FLEET_SQL }';
+const names = '{ PULSE_TRIPS_SQL, PULSE_SERIES_SQL, PULSE_FLEET_SQL }';
 console.log(JSON.stringify(new Function(js + 'return ' + names)()));
 """
 
@@ -60,13 +62,13 @@ def cur(statements):
         pytest.skip(f"postgis not reachable: {e}")
     conn.set_session(readonly=True, autocommit=True)
     cursor = conn.cursor()
-    yield lambda name, values, args: _run(cursor, statements[name], values, args)
+    yield lambda name, values, args, **kw: _run(cursor, statements[name], values, args, **kw)
     conn.close()
 
 
-def _run(cursor, sql, rows, own):
+def _run(cursor, sql, rows, own, first="'UTC'"):
     """rows: (seconds, metres north, speed km/h, attributes text) of one device; own: the
-    statement's own parameters from $7 on."""
+    statement's own parameters from $7 on; first: its $1."""
     values = ",".join(
         cursor.mogrify(
             "('s', 1, %s::timestamp, ST_SetSRID(ST_MakePoint(8.0, %s), 4326),"
@@ -79,7 +81,7 @@ def _run(cursor, sql, rows, own):
         "WITH km_pruned(server_id, deviceid, fixtime, geom, speed, accuracy, t_log2, attributes)"
         f" AS (VALUES {values}), base AS"
     )
-    args = ["'UTC'", "'s'", "'{1}'", "'2030-01-01'", "'2031-01-01'", "900", *own]
+    args = [first, "'s'", "'{1}'", "'2030-01-01'", "'2031-01-01'", "900", *own]
     sql = sql.replace("WITH base AS", table, 1)
     cursor.execute(re.sub(r"\$(\d)(?!\d)", lambda m: args[int(m.group(1)) - 1], sql))
     return cursor.fetchall()
@@ -172,14 +174,15 @@ def test_a_tracker_that_knows_its_ignition_is_left_to_it(cur):
     assert drives(cur, rows) == [(0, 3790)]
 
 
-def test_days_series_and_list_count_the_drives_metres(cur):
+def test_series_and_list_count_the_drives_metres(cur):
     # out before midnight, half an hour there over it, and back
     rows = leg(56_000, 0, None) + lying(56_090, 900, 30) + leg(57_910, 900, None)
-    metres = sum(r[4] for r in cur("PULSE_TRIPS_SQL", rows, ["200", "20"]))
+    found = cur("PULSE_TRIPS_SQL", rows, ["200", "20"])
+    metres = sum(r[4] for r in found)
     assert 1800 <= metres <= 1900
-    for name, own, column in (
-        ("PULSE_DAYS_SQL", ["3", "200"], 3),
-        ("PULSE_SERIES_SQL", ["900", "200"], 1),
-        ("PULSE_FLEET_SQL", ["200"], 3),
+    whole = "'{2030-01-01}'"
+    for name, own, kw in (
+        ("PULSE_SERIES_SQL", ["900", "200", whole], {}),
+        ("PULSE_FLEET_SQL", ["200"], {"first": whole}),
     ):
-        assert sum(r[column] for r in cur(name, rows, own)) == pytest.approx(metres)
+        assert sum(r[-1] or 0 for r in cur(name, rows, own, **kw)) == pytest.approx(metres)

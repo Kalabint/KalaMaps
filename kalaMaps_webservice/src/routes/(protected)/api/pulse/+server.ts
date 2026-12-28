@@ -3,17 +3,12 @@ import { logger, genReqId } from '$lib/logger';
 import { resolvePulseScope } from '$lib/server/pulseScope';
 import { deviceRefKey } from '$lib/deviceRef';
 import {
-	queryPulseDays,
-	queryPulseFleet,
-	queryPulseTrips,
-	queryPulseSeries,
 	queryPulseTail,
 	queryPulseCellDiscovery,
-	queryPulseSpeedBands,
 	pulseDayLabels,
-	pulseWindowBounds,
-	type PulseFleetDay
+	pulseWindowBounds
 } from '$lib/server/storage/pulse';
+import { queryKeptFleet, queryKeptPulse } from '$lib/server/storage/keptTrips';
 import { clampDays, groupByDeviceKey, sanitiseZone } from '$lib/utils/pulseWindow';
 
 const DETAIL_PARTS = ['speedBands', 'cellDiscovery'] as const;
@@ -39,7 +34,7 @@ function parseParts(raw: string | null): Set<string> {
  *             device_id does not identify a device across servers.
  *   device    narrow to one device. Omitted ⇒ every authorized device, which
  *             is what the page's per-device list needs; its byDay rows carry no
- *             movingS and trips (queryPulseFleet).
+ *             movingS and trips (queryKeptFleet).
  *   days      window length, default 7, capped at 31.
  *   parts     comma list of the optional detail parts to read: speedBands,
  *             cellDiscovery. Absent = both; empty = neither; an unknown name is
@@ -88,8 +83,8 @@ export async function GET(event: RequestEvent) {
 
 	// Per-device detail only for a single requested device.
 	const primary = deviceParam ? scope[0] : null;
-	// Speed bands, new cells and the live tail fail on their own: null, and the
-	// page leaves that card out. Trips and series are the page, so they fail it.
+	// New cells and the live tail fail on their own: null, and the page leaves
+	// that card out. The kept figures are the page, so they fail it.
 	const part = <T>(name: string, p: Promise<T>): Promise<T | null> =>
 		p.catch((e) => {
 			logger.warn(`API /api/pulse [${reqId}] ${name} failed`, { error: String(e) });
@@ -97,14 +92,7 @@ export async function GET(event: RequestEvent) {
 		});
 	const detailP = primary
 		? Promise.all([
-				queryPulseTrips(timeZone, primary.serverId, primary.deviceId, from, to),
-				queryPulseSeries(timeZone, primary.serverId, primary.deviceId, from, to),
-				parts.has('speedBands')
-					? part(
-							'speedBands',
-							queryPulseSpeedBands(timeZone, primary.serverId, primary.deviceId, from, to)
-						)
-					: Promise.resolve(null),
+				queryKeptPulse(timeZone, primary.serverId, primary.deviceId, from, to),
 				parts.has('cellDiscovery')
 					? part(
 							'cellDiscovery',
@@ -118,26 +106,27 @@ export async function GET(event: RequestEvent) {
 						)
 					: Promise.resolve(null),
 				part('tail', queryPulseTail(primary.serverId, primary.deviceId))
-			]).then(([trips, series, speedBands, cellDiscovery, tail]) => ({
-				trips,
-				series,
-				speedBands,
-				cellDiscovery,
-				tail
-			}))
+			])
 		: Promise.resolve(null);
 
 	// The list over every device shows no trips or moving time, so it reads without them.
-	const readDays = deviceParam ? queryPulseDays : queryPulseFleet;
-	const [results, detail] = await Promise.all([
-		Promise.all(
-			[...byServer].map(
-				([serverId, ids]): Promise<PulseFleetDay[]> => readDays(timeZone, serverId, ids, from, to)
-			)
-		),
+	const [fleet, read] = await Promise.all([
+		primary
+			? []
+			: Promise.all(
+					[...byServer].map(([serverId, ids]) => queryKeptFleet(timeZone, serverId, ids, from, to))
+				),
 		detailP
 	]);
-	const deviceDays = results.flat();
+	const [kept, cellDiscovery, tail] = read ?? [null, null, null];
+	const detail = kept && {
+		trips: kept.trips,
+		series: kept.series,
+		speedBands: parts.has('speedBands') ? kept.speedBands : null,
+		cellDiscovery,
+		tail
+	};
+	const deviceDays = kept ? kept.byDay : fleet.flat();
 
 	// Re-key the per-device rows onto the COMPOSITE identity before handing them
 	// out — groupByDeviceKey's docstring is the explanation for why this join

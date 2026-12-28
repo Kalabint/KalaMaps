@@ -3,8 +3,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const { long, plain } = vi.hoisted(() => ({ long: vi.fn(), plain: vi.fn() }));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQueryLong: long, kmQuery: plain }));
 
-import { queryKeptTrips, queryTripRows } from '$lib/server/storage/keptTrips';
-import { PULSE_TRIPS_SQL } from '$lib/server/storage/pulse';
+import { queryKeptFleet, queryKeptPulse, queryKeptTrips, queryTripRows } from '$lib/server/storage/keptTrips';
+import {
+	PULSE_FLEET_SQL,
+	PULSE_SERIES_SQL,
+	PULSE_SLOTS_SQL,
+	PULSE_TRIPS_SQL
+} from '$lib/server/storage/pulse';
 import { KEEP_BYTES, forgetKept, keep } from '$lib/server/cache/closedHistory';
 
 const at = (iso: string) => Date.parse(iso);
@@ -50,6 +55,45 @@ const reads = () =>
 		.map(([, p]) => [p[3], p[4]] as [string, string]);
 const starts = async () => (await queryTripRows('s', 1, FROM, TO)).map((t) => t.started_at);
 
+/** A row a fix: each drive's start and end, with a minute moving and 500 m at its start. */
+const FIXES = DRIVES.flatMap((d) => [
+	{ t: d.started_at, us: 60e6, m: 500 },
+	{ t: d.ended_at, us: 0, m: null }
+]);
+const QUARTER = 15 * 60_000;
+/** The part of `starts` an instant lies in, from 1; 0 before the first. */
+const partOf = (starts: unknown, t: number) => (starts as string[]).filter((s) => ms(s) <= t).length;
+const inRead = (p: unknown[]) => (t: number) => t >= ms(p[3] as string) && t < ms(p[4] as string);
+const slotRows = (p: unknown[]) =>
+	FIXES.filter((f) => inRead(p)(f.t) && partOf(p[6], f.t)).map((f) => ({
+		part: partOf(p[6], f.t),
+		t: Math.floor(f.t / QUARTER) * QUARTER,
+		rows: 1,
+		moving_us: f.us,
+		band_0: f.us,
+		last_fix_ms: f.t
+	}));
+const seriesRows = (p: unknown[]) =>
+	FIXES.filter((f) => f.m !== null && inRead(p)(f.t) && partOf(p[8], f.t)).map((f) => ({
+		part: partOf(p[8], f.t),
+		t: Math.floor(f.t / 300_000) * 300_000,
+		m: f.m
+	}));
+const fleetRows = (p: unknown[]) => [
+	...FIXES.filter((f) => inRead(p)(f.t) && partOf(p[0], f.t)).map((f) => ({
+		part: partOf(p[0], f.t),
+		t: Math.floor(f.t / QUARTER) * QUARTER,
+		rows: 1,
+		last_fix_ms: f.t,
+		m: null
+	})),
+	...DRIVES.filter((d) => inRead(p)(d.started_at)).map((d) => ({
+		part: null,
+		t: d.started_at,
+		m: d.distance_m
+	}))
+];
+
 beforeEach(() => {
 	forgetKept();
 	vi.useFakeTimers({ toFake: ['Date'] });
@@ -57,8 +101,15 @@ beforeEach(() => {
 	plain.mockReset().mockResolvedValue({ rows: [] });
 	counts = [10, 10, 0];
 	long.mockReset().mockImplementation(async (sql: string, p: unknown[]) => {
+		if (sql === PULSE_SLOTS_SQL) return { rows: slotRows(p) };
+		if (sql === PULSE_SERIES_SQL) return { rows: seriesRows(p) };
+		if (sql === PULSE_FLEET_SQL) return { rows: fleetRows(p) };
 		if (sql !== PULSE_TRIPS_SQL)
-			return { rows: PARTS.map((part, i) => ({ ...part, n: String(counts[i]), h: '1' })) };
+			return {
+				rows: (p[1] as number[]).flatMap((id) =>
+					PARTS.map((part, i) => ({ ...part, id: String(id), n: String(counts[i]), h: '1' }))
+				)
+			};
 		return {
 			rows: DRIVES.filter(
 				(t) => t.started_at >= ms(p[3] as string) && t.started_at < ms(p[4] as string)
@@ -95,6 +146,17 @@ describe('queryTripRows', () => {
 		expect(reads()).toEqual([[CUTS[0].prev, TO.toISOString()]]);
 	});
 
+	it('does not read back past the start of the window', async () => {
+		await starts();
+		long.mockClear();
+		// The row before the first cut lies before this window.
+		await queryTripRows('s', 1, new Date('2026-03-02T01:00:00Z'), TO);
+		expect(reads()).toEqual([['2026-03-02T01:00:00.000Z', TO.toISOString()]]);
+		long.mockClear();
+		await queryTripRows('s', 1, new Date('2026-03-02T01:00:00Z'), TO);
+		expect(reads()).toEqual([[CUTS[1].prev, TO.toISOString()]]);
+	});
+
 	it('drops the parts a job rewrote and keeps the others', async () => {
 		await starts();
 		vi.setSystemTime(Date.now() + 20_000);
@@ -119,9 +181,13 @@ describe('queryTripRows', () => {
 		]);
 	});
 
-	it('reads again after an hour', async () => {
+	it('holds a stamped value for a day', async () => {
 		await starts();
 		vi.setSystemTime(Date.now() + 61 * 60_000);
+		long.mockClear();
+		await starts();
+		expect(reads()).toEqual([[CUTS[1].prev, TO.toISOString()]]);
+		vi.setSystemTime(Date.now() + 24 * 3_600_000);
 		long.mockClear();
 		await starts();
 		expect(reads()).toEqual([[FROM.toISOString(), TO.toISOString()]]);
@@ -141,6 +207,135 @@ describe('queryTripRows', () => {
 		long.mockClear();
 		expect((await days('Pacific/Auckland'))[1]).toBe('2026-03-02');
 		expect(reads()).toHaveLength(1);
+	});
+});
+
+describe('the figures of Pulse', () => {
+	const pulse = (tz = 'UTC') => queryKeptPulse(tz, 's', 1, FROM, TO);
+
+	it('adds up the parts to days, series and bands, cutting the drives once', async () => {
+		const figures = await pulse();
+		expect(figures.byDay.map((d) => [d.day, d.trips, d.distanceM, d.rows, d.movingS])).toEqual([
+			['2026-03-01', 2, 2000, 3, 120],
+			['2026-03-02', 1, 1000, 3, 60],
+			['2026-03-03', 1, 1000, 2, 60]
+		]);
+		expect(figures.series.map(([, m]) => m)).toEqual([500, 500, 500, 500]);
+		expect(figures.speedBands[0].seconds).toBe(240);
+		expect(reads()).toHaveLength(1);
+	});
+
+	it('reads only the open part again, and no drives that are kept', async () => {
+		const first = await pulse();
+		long.mockClear();
+		expect(await pulse()).toEqual(first);
+		expect(reads()).toEqual([[CUTS[1].prev, TO.toISOString()]]);
+		// Trips another view has read are not cut a second time.
+		forgetKept();
+		await queryTripRows('s', 1, FROM, TO);
+		long.mockClear();
+		await pulse();
+		expect(reads()).toEqual([[CUTS[1].prev, TO.toISOString()]]);
+	});
+
+	it('names the days in the zone of who looks, from the same kept parts', async () => {
+		await pulse();
+		long.mockClear();
+		const east = await pulse('Pacific/Auckland');
+		expect(east.byDay.find((d) => d.day === '2026-03-02')!.trips).toBe(2);
+		expect(reads()).toHaveLength(1);
+	});
+
+	it('reads nothing for a device whose parts hold no row', async () => {
+		const answer = long.getMockImplementation()!;
+		long.mockImplementation(async (sql: string, p: unknown[]) => {
+			const r = await answer(sql, p);
+			if (sql.includes('WITH device'))
+				for (const row of r.rows) row.empty = row.id === '2';
+			return r;
+		});
+		const list = await queryKeptFleet('UTC', 's', [1, 2], FROM, TO);
+		expect(new Set(list.map((d) => d.deviceId))).toEqual(new Set([1]));
+		const read = long.mock.calls.filter(([sql]) => sql === PULSE_FLEET_SQL);
+		expect(read.map(([, p]) => p[2])).toEqual([[1]]);
+	});
+
+	it('gives the list of all devices from one cut statement, then only open parts', async () => {
+		const list = () => queryKeptFleet('UTC', 's', [1, 2], FROM, TO);
+		const first = await list();
+		expect(first.map((d) => [d.deviceId, d.day, d.distanceM, d.rows])).toEqual(
+			[1, 2].flatMap((id) => [
+				[id, '2026-03-01', 2000, 3],
+				[id, '2026-03-02', 1000, 3],
+				[id, '2026-03-03', 1000, 2]
+			])
+		);
+		long.mockClear();
+		expect(await list()).toEqual(first);
+		const sqls = long.mock.calls.map(([sql]) => sql);
+		expect(sqls.filter((sql) => sql !== PULSE_FLEET_SQL)).toHaveLength(1);
+		expect(long.mock.calls.filter(([sql]) => sql === PULSE_FLEET_SQL).map(([, p]) => p[3])).toEqual([
+			CUTS[1].prev,
+			CUTS[1].prev
+		]);
+	});
+});
+
+describe('a long read', () => {
+	const DAY = 86_400_000;
+	const first = Date.parse('2025-01-01T00:00:00Z');
+	const from = new Date(first);
+	const to = new Date('2026-01-01T00:00:00Z');
+	const stamped = (ms: number) => new Date(ms).toISOString();
+	/** A cut every 30 days, each with the row an hour before it. */
+	const cuts = Array.from({ length: 12 }, (_, i) => {
+		const t = first + i * 30 * DAY;
+		return {
+			id: '1',
+			at: stamped(t),
+			ms: t,
+			prev: i ? stamped(t - 3_600_000) : null,
+			prev_ms: i ? t - 3_600_000 : null,
+			n: '1',
+			h: '1'
+		};
+	});
+	let running: number;
+	let most: number;
+	let failing: string | null;
+
+	beforeEach(() => {
+		running = most = 0;
+		failing = null;
+		long.mockReset().mockImplementation(async (sql: string, p: unknown[]) => {
+			if (sql !== PULSE_TRIPS_SQL) return { rows: cuts };
+			most = Math.max(most, ++running);
+			await new Promise((done) => setTimeout(done, 1));
+			running--;
+			if (p[4] === failing) throw new Error('timeout');
+			return { rows: [] };
+		});
+	});
+
+	it('goes in pieces of at most PIECE_DAYS, two at a time', async () => {
+		await queryTripRows('s', 1, from, to);
+		for (const [a, b] of reads())
+			expect(Date.parse(b as string) - Date.parse(a as string)).toBeLessThanOrEqual(91 * DAY);
+		expect(reads().length).toBeGreaterThan(4);
+		expect(most).toBe(2);
+	});
+
+	it('keeps the pieces that arrived, so that a retry reads only the rest', async () => {
+		failing = cuts[6].at;
+		await expect(queryTripRows('s', 1, from, to)).rejects.toThrow('timeout');
+		await new Promise((done) => setTimeout(done, 30));
+		const before = reads();
+		failing = null;
+		long.mockClear();
+		await queryTripRows('s', 1, from, to);
+		// The piece that failed, and the open part.
+		expect(reads()).toHaveLength(2);
+		expect(before).toContainEqual(reads()[0]);
 	});
 });
 

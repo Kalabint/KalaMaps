@@ -6,8 +6,10 @@
  */
 import { FINAL_AFTER_MS, historyChecked, onHistoryChange, touches } from './historyChanges';
 
-/** A value is read again after this, for what no job reports (a deletion, a late backlog). */
+/** A value without a stamp is read again after this: a deletion or a late backlog, no job reports. */
 const KEEP_MS = 60 * 60_000;
+/** A stamped value is checked on every use: only a rewrite that keeps every time gets past. */
+const KEEP_STAMPED_MS = 24 * KEEP_MS;
 /** Estimated memory of all kept values; the longest unused go first. */
 export const KEEP_BYTES = 64 * 1024 * 1024;
 /** What an entry costs beside its value. */
@@ -47,7 +49,8 @@ onHistoryChange((changes) => {
 /** Is `key` held, young enough and of this stamp? Ask after historyChecked(). */
 export function isKept(key: string, stamp?: string): boolean {
 	const hit = kept.get(key);
-	return !!hit && hit.stamp === stamp && Date.now() - hit.at < KEEP_MS;
+	const life = stamp === undefined ? KEEP_MS : KEEP_STAMPED_MS;
+	return !!hit && hit.stamp === stamp && Date.now() - hit.at < life;
 }
 
 export interface KeepOptions<T> {
