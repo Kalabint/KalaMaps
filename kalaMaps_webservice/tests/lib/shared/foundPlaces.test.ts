@@ -22,9 +22,9 @@ const stay = (north: number, from: number, to: number, device = 's:1'): PlaceSta
 	arrived: from,
 	left: to,
 	insideS: (to - from) / 1000,
+	until: to,
 	drive: from - 600_000
 });
-const now = at(60, 12);
 
 /** Three weeks: nights at `home`, weekdays 8 to 17 at `work`. */
 const weeks = (home: number, work: number, device = 's:1') =>
@@ -76,7 +76,12 @@ describe('findPlaces', () => {
 	});
 
 	it('adds up visits and time, leaving an unknown length out', () => {
-		const half: PlaceStay = { ...stay(0, at(2, 1), at(2, 2)), left: null, insideS: null };
+		const half: PlaceStay = {
+			...stay(0, at(2, 1), at(2, 2)),
+			left: null,
+			until: null,
+			insideS: null
+		};
 		expect(figuresOf([stay(0, at(0, 1), at(0, 3)), half])).toEqual({
 			visits: 2,
 			totalS: 7200,
@@ -92,7 +97,7 @@ describe('a dismissed spot', () => {
 	const names = new Map([['s:1', 'Van']]);
 	const shown = (stays: PlaceStay[]) => findPlaces(stays, [], [gone]).filter((p) => !p.dismissed);
 	const words = (places: ReturnType<typeof findPlaces>) =>
-		[...homeAndWork(places, now, names).values()].map((w) => w.name);
+		[...homeAndWork(places, names).values()].map((w) => w.name);
 
 	it('takes later stays 60 m off its middle, whatever a period’s own middle is', () => {
 		const later = [60, 60, -60, 55].map((m, i) => stay(m, at(i, 1), at(i, 2)));
@@ -135,7 +140,7 @@ describe('homeAndWork', () => {
 	]);
 	const words = (stays: PlaceStay[], named: NamedPlace[] = []) => {
 		const places = findPlaces(stays, named);
-		return [...homeAndWork(places, now, names)]
+		return [...homeAndWork(places, names)]
 			.map(([key, word]): [string, number] => [
 				word.name,
 				Math.round((places.find((p) => p.key === key)!.lat - 10) * M)
@@ -187,7 +192,7 @@ describe('homeAndWork', () => {
 		const long = new Map([['s:1', 'x'.repeat(60)]]);
 		const places = findPlaces(weeks(0, 3000), [mine(20_000, 'home')]);
 		expect(
-			[...homeAndWork(places, now, long).values()].map((w) => [...w.name].length)
+			[...homeAndWork(places, long).values()].map((w) => [...w.name].length)
 		).toContain(40);
 	});
 
@@ -225,9 +230,19 @@ describe('homeAndWork', () => {
 		expect(words(idle)).toEqual([['Home', 8000]]);
 	});
 
+	it('counts a running stay’s nights to its newest position: one is no Home', () => {
+		const arrived = at(0, 18);
+		const silent = (nights: number): PlaceStay => ({
+			...stay(0, arrived, at(nights, 7)),
+			left: null
+		});
+		expect(words([silent(1)])).toEqual([]);
+		expect(words([silent(3)])).toEqual([['Home', 0]]);
+	});
+
 	it('knows a spot that is slept at', () => {
-		expect(sleptAt(weeks(0, 3000).filter((s) => s.at[1] === lat(0)), now)).toBe(true);
-		expect(sleptAt(weeks(0, 3000).filter((s) => s.at[1] === lat(3000)), now)).toBe(false);
+		expect(sleptAt(weeks(0, 3000).filter((s) => s.at[1] === lat(0)))).toBe(true);
+		expect(sleptAt(weeks(0, 3000).filter((s) => s.at[1] === lat(3000)))).toBe(false);
 	});
 });
 

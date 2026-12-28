@@ -430,7 +430,11 @@ const DEFINITIONS: Tool[] = [
 							usual_weekdays: times(usual.weekday),
 							usual_weekends: times(usual.weekend)
 						}),
-						...(now && { there_since: isoIn(tz, now.arrived!) }),
+						...(now && {
+							there_since: isoIn(tz, now.arrived!),
+							// Still there only as far as the device was heard from.
+							last_position_there: isoIn(tz, now.until ?? now.arrived!)
+						}),
 						// Arrived or left without a record: in no total or average.
 						...(unknown && { stays_with_an_end_unknown: unknown })
 					};

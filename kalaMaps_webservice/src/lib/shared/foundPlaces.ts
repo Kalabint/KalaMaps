@@ -24,7 +24,7 @@ import type { Stay } from './stays';
 export const JOIN_M = 75;
 
 /** A stay of one device (serverId:deviceId), as far as places need it. */
-export type PlaceStay = Pick<Stay, 'at' | 'arrived' | 'left' | 'insideS' | 'drive'> & {
+export type PlaceStay = Pick<Stay, 'at' | 'arrived' | 'left' | 'insideS' | 'drive' | 'until'> & {
 	device: string;
 };
 
@@ -224,13 +224,13 @@ export const WORK_MIN_WEEKS = 3;
 const NIGHT_H = 3;
 
 /** Local days the stays cover at night, and the hours of their working days. */
-function habitsOf(stays: readonly PlaceStay[], now: number) {
+function habitsOf(stays: readonly PlaceStay[]) {
 	const nights = new Set<number>();
 	const hours = new Map<number, number>();
 	for (const s of stays) {
 		if (s.insideS === null) continue;
 		const from = s.arrived!;
-		const to = s.left ?? now;
+		const to = s.until!;
 		const day = new Date(from);
 		day.setHours(0, 0, 0, 0);
 		// setDate keeps midnight over a clock change.
@@ -258,12 +258,12 @@ function habitsOf(stays: readonly PlaceStay[], now: number) {
 }
 
 /** Somebody sleeps there: its name is a street's, not a neighbour's. */
-export const sleptAt = (stays: readonly PlaceStay[], now: number): boolean =>
-	habitsOf(stays, now).nights >= HOME_MIN_NIGHTS;
+export const sleptAt = (stays: readonly PlaceStay[]): boolean =>
+	habitsOf(stays).nights >= HOME_MIN_NIGHTS;
 
 /** What one device's stays offer: at most one spot as Home and one as Work. */
-function habitualOf(places: readonly FoundPlace[], now: number) {
-	const seen = places.map((p) => ({ p, ...habitsOf(p.stays, now) }));
+function habitualOf(places: readonly FoundPlace[]) {
+	const seen = places.map((p) => ({ p, ...habitsOf(p.stays) }));
 	const has = (icon: PlaceIcon, at: (s: (typeof seen)[number]) => boolean) =>
 		seen.some((s) => s.p.place?.icon === icon && at(s));
 	const slept = (s: (typeof seen)[number]) => s.nights >= HOME_MIN_NIGHTS;
@@ -313,7 +313,6 @@ export interface OfferedWord {
  */
 export function homeAndWork(
 	places: readonly FoundPlace[],
-	now: number,
 	deviceNames: ReadonlyMap<string, string>
 ): Map<string, OfferedWord> {
 	const own = new Map<string, Map<string, PlaceStay[]>>();
@@ -337,7 +336,7 @@ export function homeAndWork(
 			const stays = spots.get(p.key);
 			return stays ? [{ ...p, stays }] : [];
 		});
-		const got = habitualOf(mine, now);
+		const got = habitualOf(mine);
 		for (const icon of ['home', 'work'] as const) {
 			const spot = got[icon];
 			if (spot && spot.weight > (offered[icon].get(spot.key)?.weight ?? 0))
@@ -417,13 +416,21 @@ export function roomRadii(dots: readonly { x: number; y: number; r: number }[]):
 
 // ── Over the wire ────────────────────────────────────────────────────────────
 
-/** A stay as /api/places/stays sends it: lon, lat, arrived, left, insideS, drive. */
-export type StayRow = [number, number, number | null, number | null, number | null, number | null];
+/** A stay as /api/places/stays sends it: lon, lat, arrived, left, insideS, drive, until. */
+export type StayRow = [
+	number,
+	number,
+	number | null,
+	number | null,
+	number | null,
+	number | null,
+	number | null
+];
 
 export const stayOfRow = (
 	device: string,
-	[lon, lat, arrived, left, insideS, drive]: StayRow
-): PlaceStay => ({ device, at: [lon, lat], arrived, left, insideS, drive });
+	[lon, lat, arrived, left, insideS, drive, until]: StayRow
+): PlaceStay => ({ device, at: [lon, lat], arrived, left, insideS, drive, until });
 
 /** The periods the page offers, in days back from today; null: everything. */
 export const PLACE_PERIODS = { '30d': 30, '1y': 365, all: null } as const;

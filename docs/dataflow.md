@@ -416,7 +416,7 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 
 ### Review
 
-`GET /api/review?device=serverId:deviceId&period=YYYY-MM|YYYY[&tz=]`: the figures of a month or a year, the period before (`before`, null unless the records cover it whole; a running period is compared to the same day and time), every day with data, moving seconds per local hour for weekdays and weekends, the usual place (`usualPlace`), and `stays`: where the device stood between drives (`arrived`, `left`, the arriving `drive`, `lengthS`, `insideS` for the part inside the period; null where an end is not on record).
+`GET /api/review?device=serverId:deviceId&period=YYYY-MM|YYYY[&tz=]`: the figures of a month or a year, the period before (`before`, null unless the records cover it whole; a running period is compared to the same day and time), every day with data, moving seconds per local hour for weekdays and weekends, the usual place (`usualPlace`), and `stays`: where the device stood between drives (`arrived`, `left`, the arriving `drive`, `until`, `lengthS`, `insideS` for the part inside the period; null where an end is not on record; a `running` stay ends at the newest position, not now).
 
 `GET /api/review/track?…` (same parameters): the period's ways from a coarse tier, per run `lon, lat` in 1e-5 degrees, each pair after the first as a step.
 
@@ -493,7 +493,7 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 `GET /api/places/dismissed` (session or key) answers `{dismissed: [{id, lat, lon, radiusM}]}`: the found spots the caller never wants offered again. Session only: `POST /api/places/dismissed` `{lat, lon, radiusM?}` (201 `{dismissed: {…}}`; 409 at 1000; values as for a place), `DELETE /api/places/dismissed/[id]` (204); another user's id answers 404 ([design](design/places.md)).
 
-`GET /api/places/stays?device=serverId:deviceId&period=30d|1y|all` (session or key, default `1y`) answers `{stays: [[lon, lat, arrived, left, insideS, drive], …]}`: one device's stays between its drives that touch the period. A stay under 5 minutes is left out. Times are epoch ms, `null` where no drive on record says; `insideS` is the part inside the period, `drive` the start of the drive that ended there. Drives of up to 31 days before the period are read, so that a stay over its start has an arrival. The places page asks once per device and finds the places in the browser ([design](design/places.md)).
+`GET /api/places/stays?device=serverId:deviceId&period=30d|1y|all` (session or key, default `1y`) answers `{stays: [[lon, lat, arrived, left, insideS, drive, until], …]}`: one device's stays between its drives that touch the period. A stay under 5 minutes is left out. Times are epoch ms, `null` where no drive on record says; `insideS` is the part inside the period, `drive` the start of the drive that ended there, `until` what it is counted to (`left`, or the newest position while the device still stands). Drives of up to 31 days before the period are read, so that a stay over its start has an arrival. The places page asks once per device and finds the places in the browser ([design](design/places.md)).
 
 ### Track import
 

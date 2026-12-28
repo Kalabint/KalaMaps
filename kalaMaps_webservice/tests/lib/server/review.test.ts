@@ -47,6 +47,8 @@ const TRIPS = [
 ];
 
 let since = '2026-09-15T00:00:00Z';
+/** The newest position; null: none. */
+let seen: string | null;
 let trips: typeof TRIPS;
 /** Quarter hours beside those of the drives: start, rows, microseconds moving, last fix. */
 let others: number[];
@@ -57,10 +59,12 @@ const within = (from: Date, to: Date) =>
 /** Drives from `trips` and an hour of moving at each, within the windows asked for. */
 beforeEach(() => {
 	since = '2026-09-15T00:00:00Z';
+	seen = '2027-05-01T00:00:00Z';
 	trips = TRIPS;
 	others = [];
 	plain.mockReset().mockResolvedValue({ rows: [] });
 	long.mockReset().mockImplementation(async (sql: string) => {
+		if (sql.includes('AS newest')) return { rows: [{ newest: seen && at(seen) }] };
 		if (sql.includes('LIMIT 1')) return { rows: [{ t: at(since) }] };
 		if (sql.includes('km_device_hour_cells')) return { rows: [{ cur: 7, prev: 4, ever: 11 }] };
 		return { rows: [{ m: 1234.4 }] };
@@ -152,6 +156,12 @@ describe('the stays of a review', () => {
 		const r = await review('2026-12', '2027-02-10T00:00:00Z');
 		expect(r.stays.at(-1)!.running).toBe(true);
 	});
+
+	it('counts that stay to the newest position, not to the end of the period', async () => {
+		seen = '2026-12-03T19:00:00Z';
+		const r = await review('2026-12', '2027-02-10T00:00:00Z');
+		expect(r.stays.at(-1)).toMatchObject({ until: at(seen), lengthS: 86_400 });
+	});
 });
 
 describe('usualPlace', () => {
@@ -201,6 +211,7 @@ describe('the MCP tool time_at_places', () => {
 		arrived: at(`2026-12-0${day}T07:40:00+01:00`),
 		left: at(`2026-12-0${day}T17:05:00+01:00`),
 		drive: null,
+		until: at(`2026-12-0${day}T17:05:00+01:00`),
 		lengthS: 33_900,
 		insideS: 33_900
 	});
@@ -219,6 +230,18 @@ describe('the MCP tool time_at_places', () => {
 						stays: [stay(1), stay(2), stay(3), { ...stay(4), left: null, insideS: null }]
 					}
 	}));
+
+	it('says up to when a device still there was heard from', async () => {
+		const running = { ...stay(4), left: null, running: true, until: at('2026-12-04T09:00:00Z') };
+		const r = await callTool('time_at_places', { device: 'srv:1', period: '2026-12' }, async (path) =>
+			path === '/api/places' || path.startsWith('/api/devices')
+				? api(path)
+				: { status: 200, data: { ...(await api(path)).data, stays: [running] } }
+		);
+		expect(r.structuredContent).toMatchObject({
+			places: [{ there_since: expect.any(String), last_position_there: expect.stringContaining('2026-12-04T') }]
+		});
+	});
 
 	it('names the places and says when one is usually there, in the asked zone', async () => {
 		const r = await callTool(

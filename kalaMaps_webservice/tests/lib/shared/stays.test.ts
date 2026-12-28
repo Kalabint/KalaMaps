@@ -24,8 +24,14 @@ const drive = (start: string, end: string, a = HOME, b = WORK): StayDrive => ({
 	ends: [a, b]
 });
 const GAP = 15 * 60_000;
-const stays = (drives: StayDrive[], from: string, end: string, now = '2027-03-01T00:00:00Z') =>
-	staysOf(drives, { from: at(from), end: at(end), now: at(now) }, GAP);
+/** `seen`: the newest position; a device heard from to the end has it at now. */
+const stays = (
+	drives: StayDrive[],
+	from: string,
+	end: string,
+	now = '2027-03-01T00:00:00Z',
+	seen = now
+) => staysOf(drives, { from: at(from), end: at(end), now: at(now), seen: at(seen) }, GAP);
 
 const DECEMBER = ['2026-12-01T00:00:00Z', '2027-01-01T00:00:00Z'] as const;
 const JANUARY = ['2027-01-01T00:00:00Z', '2027-02-01T00:00:00Z'] as const;
@@ -136,6 +142,24 @@ describe('staysOf', () => {
 		);
 		expect(s.map((x) => x.running)).toEqual([undefined]);
 	});
+
+	it('counts the running stay to the newest position only', () => {
+		const one = [drive('2026-12-02T07:00:00Z', '2026-12-02T08:00:00Z')];
+		const heard = (seen: string, [from, end]: readonly [string, string] = DECEMBER) =>
+			stays(one, from, end, '2027-03-01T00:00:00Z', seen).find((s) => s.running);
+		const arrived = at('2026-12-02T08:00:00Z');
+		expect(heard('2026-12-02T18:00:00Z')).toMatchObject({
+			until: arrived + 10 * H * 1000,
+			lengthS: 10 * H,
+			insideS: 10 * H,
+			left: null
+		});
+		// Nothing after the arrival: a visit of unknown length.
+		for (const seen of ['2026-12-02T08:00:00Z', '2026-12-02T07:59:00Z'])
+			expect(heard(seen)).toMatchObject({ arrived, until: null, lengthS: null, insideS: null });
+		// Silent before January began.
+		expect(heard('2026-12-05T00:00:00Z', JANUARY)).toBeUndefined();
+	});
 });
 
 const stay = (
@@ -151,6 +175,7 @@ const stay = (
 		arrived: arrived ? at(arrived) : null,
 		left: left ? at(left) : null,
 		drive: null,
+		until: left ? at(left) : null,
 		lengthS: length,
 		insideS: whole ? (inside ?? length) : null
 	};

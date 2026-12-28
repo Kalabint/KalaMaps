@@ -143,6 +143,28 @@ export async function firstFix(serverId: string, deviceId: number): Promise<Date
 	return r.rows.length ? new Date(Number(r.rows[0].t)) : null;
 }
 
+/**
+ * The newest position, not the last contact: km_devices.last_fixtime can be years
+ * later than any position and says nothing about where the device was.
+ */
+export async function lastFix(serverId: string, deviceId: number): Promise<Date | null> {
+	const r = await kmQueryLong<{ newest: number | null }>(
+		`SELECT (extract(epoch FROM max(fixtime)) * 1000)::float8 AS newest FROM (
+			(SELECT fixtime FROM km_positions
+			  WHERE server_id = $1 AND deviceid = $2 AND is_spike IS NOT TRUE
+			    AND NOT (lat = 0 AND lon = 0)
+			  ORDER BY fixtime DESC LIMIT 1)
+			UNION ALL
+			(SELECT fixtime FROM km_pruned
+			  WHERE server_id = $1 AND deviceid = $2 AND ${NOT_NULL_ISLAND}
+			  ORDER BY fixtime DESC LIMIT 1)
+		) f`,
+		[serverId, deviceId]
+	);
+	const t = r.rows[0]?.newest;
+	return t === null || t === undefined ? null : new Date(Number(t));
+}
+
 /** 512 m: the far end of a way, at a quarter of the rows of the lines' tier. */
 const FAR_TIER = 9;
 
@@ -243,7 +265,10 @@ export async function queryReview(
 	const end = zonedMidnight(tz, next)!;
 	const today = isoDate(tz, now);
 	const running = first <= today && today < next;
-	const since = await firstFix(serverId, deviceId);
+	const [since, seen] = await Promise.all([
+		firstFix(serverId, deviceId),
+		lastFix(serverId, deviceId)
+	]);
 	const sinceDay = since ? isoDate(tz, since) : null;
 
 	const all = daysBetween(first, next);
@@ -331,7 +356,12 @@ export async function queryReview(
 
 	const stays = staysOf(
 		[...(drivePrior ? [drivePrior] : []), ...own, ...(driveAfter ? [driveAfter] : [])],
-		{ from: from.getTime(), end: end.getTime(), now: now.getTime() },
+		{
+			from: from.getTime(),
+			end: end.getTime(),
+			now: now.getTime(),
+			seen: seen?.getTime() ?? null
+		},
 		TRIP_GAP_S * 1000
 	);
 

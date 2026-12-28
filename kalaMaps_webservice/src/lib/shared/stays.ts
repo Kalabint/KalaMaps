@@ -24,7 +24,12 @@ export interface Stay {
 	/** Start of the drive that ended here; it ended at `arrived`. */
 	drive: number | null;
 	running?: true;
-	/** Seconds from arriving to leaving (to now while running); null unless both are known. */
+	/**
+	 * Epoch ms up to which it is counted: `left`, or the newest position while
+	 * running; null where unknown.
+	 */
+	until: number | null;
+	/** Seconds from arriving to `until`; null unless both are known. */
 	lengthS: number | null;
 	/** The part of those inside the period. */
 	insideS: number | null;
@@ -35,6 +40,8 @@ export interface StayWindow {
 	from: number;
 	end: number;
 	now: number;
+	/** The device's newest position, epoch ms; null: none on record. */
+	seen: number | null;
 }
 
 const at5 = ([lon, lat]: [number, number]): [number, number] => [
@@ -50,10 +57,13 @@ const at5 = ([lon, lat]: [number, number]): [number, number] => [
  * A stay lasts from the end of one drive to the start of the next where both are
  * the same spot. Elsewhere the device was moved without a record: an arrival
  * with no end, and a departure with no arrival.
+ *
+ * The running stay is known as far as the device was heard from (`seen`), not to
+ * now: a device that fell silent may be anywhere since.
  */
 export function staysOf(
 	drives: readonly StayDrive[],
-	{ from, end, now }: StayWindow,
+	{ from, end, now, seen }: StayWindow,
 	gapMs: number
 ): Stay[] {
 	const out: Stay[] = [];
@@ -64,7 +74,9 @@ export function staysOf(
 		running = false
 	) => {
 		const arrived = arrivedBy?.endedAt ?? null;
-		const until = running ? now : left;
+		const heard = running && seen !== null ? Math.min(now, seen) : null;
+		// A running stay has no `left`: heard from no later than arriving, it has no end.
+		const until = heard !== null && arrived !== null && heard > arrived ? heard : left;
 		const whole = arrived !== null && until !== null;
 		const inside = whole ? Math.min(until, end) - Math.max(arrived, from) : 0;
 		const known = arrived ?? left!;
@@ -75,6 +87,7 @@ export function staysOf(
 			left,
 			drive: arrivedBy?.startedAt ?? null,
 			...(running && { running: true as const }),
+			until,
 			lengthS: whole ? Math.round((until - arrived) / 1000) : null,
 			insideS: whole ? Math.round(inside / 1000) : null
 		});

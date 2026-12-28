@@ -153,9 +153,7 @@
 		)
 	);
 	// Asked of all devices, so that a word stays the same under the device filter.
-	const words = $derived(
-		homeAndWork(found, Date.now(), new Map((devices ?? []).map((d) => [d.key, d.name])))
-	);
+	const words = $derived(homeAndWork(found, new Map((devices ?? []).map((d) => [d.key, d.name]))));
 
 	interface Row extends PlaceFigures {
 		p: FoundPlace;
@@ -214,7 +212,7 @@
 
 	function optionsOf(p: FoundPlace): Suggestion[] {
 		const word = words.get(p.key);
-		const names = orderNames(tileNames.get(p.key) ?? [], sleptAt(p.stays, Date.now()));
+		const names = orderNames(tileNames.get(p.key) ?? [], sleptAt(p.stays));
 		return word ? [word, ...names.slice(0, 3)] : names;
 	}
 	const suggestion = (p: FoundPlace): Suggestion | undefined => {
