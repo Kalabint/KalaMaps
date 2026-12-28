@@ -174,4 +174,17 @@ describe('Tripshare play frames', () => {
 		frame();
 		expect(camera.followNow).toBe(1);
 	});
+
+	it.each([
+		['Van', true, 'Van on KalaMaps', 'Live position on the map.'],
+		['Van', false, 'Van on KalaMaps', 'A shared position on the map.'],
+		[null, true, 'Shared on KalaMaps', 'A shared position on the map.']
+	])('name %s, live %s', async (name, live, title, text) => {
+		render(ShareViewer, { data: { ...data, name, live } as never });
+		const meta = (key: string) =>
+			document.head.querySelector(`meta[property="og:${key}"]`)?.getAttribute('content');
+		expect([document.title, meta('title'), meta('description')]).toEqual([title, title, text]);
+		// The socket opens after the first read, while it is still the stub.
+		await new Promise((r) => setTimeout(r, 20));
+	});
 });

@@ -9,32 +9,33 @@ const safe = (name: string) =>
 		.join('')
 		.replace(/^-+|-+$/g, '');
 
-/** The day, the names that are on the picture, the format. */
-export function pictureFileName(
+/**
+ * The device's name leads where the file says it: "Van 2026-11-14-story.png".
+ * `names` starts with it, empty where it is switched off.
+ */
+function fileName(kind: 'drive' | 'review', names: string[], rest: string[], extension: string) {
+	const [device = '', ...places] = names.map(safe);
+	const lead = device ? `${device} ` : `kalamaps-${kind}-`;
+	const [first, ...more] = rest;
+	return `${lead}${[first, ...places.filter(Boolean), ...more].join('-')}.${extension}`;
+}
+
+/** The day, the places, the format. */
+export const pictureFileName = (
 	from: number,
 	format: PictureFormat,
 	names: string[] = [],
 	extension = 'png'
-): string {
-	const parts = [isoLocal(new Date(from)), ...names.map(safe).filter(Boolean), format];
-	return `kalamaps-drive-${parts.join('-')}.${extension}`;
-}
+): string => fileName('drive', names, [isoLocal(new Date(from)), format], extension);
 
-/** The day and, if the file says it, the device. */
-export function gpxFileName(from: number, names: string[] = []): string {
-	const parts = [isoLocal(new Date(from)), ...names.map(safe).filter(Boolean)];
-	return `kalamaps-drive-${parts.join('-')}.gpx`;
-}
+export const gpxFileName = (from: number, names: string[] = []): string =>
+	fileName('drive', names, [isoLocal(new Date(from))], 'gpx');
 
-/** The period, the names that are on the picture, the format. */
-export function reviewFileName(
+export const reviewFileName = (
 	period: string,
 	format: PictureFormat,
 	names: string[] = []
-): string {
-	const parts = [period, ...names.map(safe).filter(Boolean), format];
-	return `kalamaps-review-${parts.join('-')}.png`;
-}
+): string => fileName('review', names, [period, format], 'png');
 
 export function canShareFile(file: File): boolean {
 	return typeof navigator.share === 'function' && !!navigator.canShare?.({ files: [file] });

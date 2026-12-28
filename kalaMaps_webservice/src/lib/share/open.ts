@@ -1,25 +1,45 @@
 /**
- * The share sheet and the caller's own links. The device card and TripLinks ask,
- * the one ShareSheet in the protected layout shows it.
+ * The share sheet and the caller's own links. The device card, TripLinks and the
+ * Review page ask, the one ShareSheet in the protected layout shows it, so a card
+ * that unmounts or a panel that swipes does not take the sheet with it.
  */
 import { writable } from 'svelte/store';
 import type { OwnShare } from '$lib/shared/shareRequest';
+import type { ReviewData } from '$lib/shared/review';
+import type { Way } from '$lib/picture/reviewTrack';
 
+export interface PictureDrive {
+	serverId: string;
+	deviceId: number;
+	from: number;
+	to: number;
+}
+
+export interface PictureReview {
+	review: ReviewData;
+	serverId: string;
+	deviceId: number;
+	/** The whole track of the period. */
+	ways: Way[];
+	/** The page shows the far trips too. */
+	all: boolean;
+}
+
+/** A drive, or a review (picture only); with neither, the live position (link only). */
 export interface ShareTarget {
 	serverId: string;
 	deviceId: number;
 	name?: string;
-	/** A drive's window; absent = the live position. */
+	/** A drive's window. */
 	drive?: { from: number; to: number };
 	/** A link that exists: the sheet opens on it, to hand it to someone else. */
 	share?: OwnShare;
+	period?: PictureReview;
 }
 
 export const shareTarget = writable<ShareTarget | null>(null);
 
-export function openShare({ serverId, deviceId, name, drive, share }: ShareTarget): void {
-	shareTarget.set({ serverId, deviceId, name, drive, share });
-}
+export const openShare = (target: ShareTarget) => shareTarget.set(target);
 
 export const ownShares = writable<OwnShare[]>([]);
 

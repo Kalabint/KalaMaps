@@ -12,6 +12,7 @@ import { cellFor, countWays, type Bounds, type Way } from './reviewTrack';
 export type PictureFormat = 'story' | 'square' | 'sticker';
 export type PictureGround = 'night' | 'day';
 
+/** A drive can also be sent as a video or as a GPX file. */
 export type PictureKind = 'picture' | 'video' | 'gpx';
 
 export interface PictureChoices {
@@ -21,10 +22,8 @@ export interface PictureChoices {
 	deviceName: boolean;
 	placeNames: boolean;
 	coordinates: boolean;
-	/** The map behind the line; a sticker is transparent and has none. */
+	/** The map behind the line; without it a sticker is transparent. */
 	map: boolean;
-	/** A drive can also be sent as a video or as a GPX file. */
-	kind: PictureKind;
 	/** What the GPX file carries besides the positions and the device name. */
 	times: boolean;
 	speed: boolean;
@@ -56,6 +55,8 @@ export interface Caption extends Spot {
 	room: number;
 	/** In the text colour and heavier, not muted. */
 	strong: boolean;
+	/** The headline: shrunk to fit its room, never cut. */
+	headline?: boolean;
 }
 
 /** The server's totals (queryTripStats); the picture measures none itself. */
@@ -122,7 +123,9 @@ export interface PictureModel {
 	captions: Caption[];
 	figures: Figure[];
 	mark: Spot;
-	/** null for a sticker and for a picture without a line. */
+	/** A sticker without the map: nothing under it, to lie on a photo. */
+	bare: boolean;
+	/** null for a picture without a line. */
 	view: MapView | null;
 	/** Where the map's credit goes; drawn only when there is a map. */
 	credit: Spot;
@@ -370,14 +373,12 @@ interface Layout {
 	mark: Spot;
 }
 
-/** What the captions say; null or empty lines are not laid out. */
+/** What the head says; null or empty lines are not laid out. */
 interface Words {
-	day: string;
-	/** Under the title, before the device name. */
+	/** The device's name where it is shown, else the day or the period. */
+	title: string;
 	sub: string;
-	/** The sticker's one line. */
-	line: string;
-	device: string | null;
+	named: boolean;
 	places: string[] | null;
 	coords: string[] | null;
 }
@@ -428,41 +429,71 @@ const spot = (x: number, y: number, size: number, align: Spot['align'] = 'left')
 	align
 });
 
+/** A name too long for one line, broken at the space nearest its middle. */
+function halves(name: string, room: number, size: number): string[] {
+	const spaces = [...name.matchAll(/ /g)].map((m) => m.index);
+	if (name.length * size * 0.55 <= room || !spaces.length) return [name];
+	const at = spaces.reduce((a, b) =>
+		Math.abs(b - name.length / 2) < Math.abs(a - name.length / 2) ? b : a
+	);
+	return [name.slice(0, at), name.slice(at + 1)];
+}
+
+/** The head from `top` down: title, the line under it, places and coordinates. */
+function head(
+	words: Words,
+	x: number,
+	top: number,
+	align: Spot['align'],
+	room: number,
+	size: { title: number; sub: number },
+	heavy = false
+) {
+	const lines = words.named ? halves(words.title, room, size.title) : [words.title];
+	let y = top + Math.round(size.title * 0.97);
+	const out = lines.map((line, i): Caption => {
+		if (i) y += Math.round(size.title * 1.08);
+		return { ...caption(spot(x, y, size.title, align), [line], room, true), headline: true };
+	});
+	y += Math.round(size.sub * 1.45);
+	out.push(caption(spot(x, y, size.sub, align), [words.sub], room));
+	const route = routeLines(words, x, y + 4, align, align === 'center' ? room : 952, heavy);
+	return { out: [...out, ...route.out], end: y + 4 + route.used };
+}
+
 /** `n` figures side by side across [x, x + w], each centred in its share. */
 function row(n: number, x: number, w: number, y: number, size: number): Spot[] {
 	return Array.from({ length: n }, (_, i) => spot(x + (w / n) * (i + 0.5), y, size, 'center'));
 }
 
 /**
- * Story, 1080 x 1920: date, track, ribbon, the large figure, the others in a
+ * Story, 1080 x 1920: head, track, ribbon, the large figure, the others in a
  * row; the mark at the foot. A wide track takes less height: the ribbon takes
- * some of what is left and the whole block, date included, centres in the rest.
+ * some of what is left and the whole block, head included, centres in the rest.
  */
 function story(aspect: number, n: number, words: Words): Layout {
 	const top = 150;
 	const bottom = 1750;
-	const extra = routeLines(words, 0, 0, 'left', 920).used;
-	const head = 176 + extra;
+	const size = { title: words.named ? 112 : 64, sub: 42 };
+	const headH = head(words, 80, 0, 'left', 920, size).end + 50;
 	const hero = n ? 236 : 0;
 	const rest = n > 1 ? 190 : 0;
-	const fixed = head + 50 + 150 + hero + rest;
+	const fixed = headH + 50 + 150 + hero + rest;
 	const room = bottom - top - fixed;
 	const h = clamp(920 / aspect + 60, 320, room);
 	const grow = Math.min((room - h) * 0.35, 150);
 	const y0 = top + (room - h - grow) / 2;
-	const y = y0 + head;
+	const y = y0 + headH;
 	const ribbon = { x: 80, y: y + h + 50, w: 920, h: 150 + grow };
 	const heroY = ribbon.y + ribbon.h + 228;
+	// Under the device's name the large figure is second, not first.
+	const big = spot(540, heroY, words.named ? 170 : 220, 'center');
 	return {
 		height: 1920,
 		track: { x: 80, y, w: 920, h },
 		ribbon,
-		captions: [
-			caption(spot(80, y0 + 62, 64), [words.day], 920, true),
-			caption(spot(80, y0 + 122, 42), [words.sub, ...(words.device ? [words.device] : [])], 920),
-			...routeLines(words, 80, y0 + 126, 'left', 920).out
-		],
-		figures: n ? [spot(540, heroY, 220, 'center'), ...row(n - 1, 50, 980, heroY + 142, 84)] : [],
+		captions: head(words, 80, y0, 'left', 920, size).out,
+		figures: n ? [big, ...row(n - 1, 50, 980, heroY + 142, 84)] : [],
 		mark: spot(540, 1844, 40, 'center')
 	};
 }
@@ -472,13 +503,11 @@ function story(aspect: number, n: number, words: Words): Layout {
  * tall one stands beside a column of them.
  */
 function square(aspect: number, n: number, words: Words): Layout {
-	const route = routeLines(words, 64, 164, 'left', 952);
-	const extra = route.used;
-	const captions = [
-		caption(spot(64, 108, 50), [words.day], 700, true),
-		caption(spot(64, 160, 34), [words.sub, ...(words.device ? [words.device] : [])], 952),
-		...route.out
-	];
+	// The head's room ends before the mark in the other corner.
+	const size = { title: words.named ? 84 : 50, sub: 34 };
+	const top0 = words.named ? 40 : 60;
+	const { out: captions, end } = head(words, 64, top0, 'left', 690, size);
+	const extra = end - 164;
 	const mark = spot(1016, 108, 34, 'right');
 	if (aspect < 0.85 && n) {
 		const gap = n > 3 ? 160 - extra / 4 : 180 - extra / 4;
@@ -491,13 +520,13 @@ function square(aspect: number, n: number, words: Words): Layout {
 			captions,
 			mark,
 			figures: Array.from({ length: n }, (_, i) =>
-				spot(1016, first + i * gap + (i ? 24 : 0), i ? 76 : 132, 'right')
+				spot(1016, first + i * gap + (i ? 24 : 0), i ? 76 : words.named ? 112 : 132, 'right')
 			)
 		};
 	}
 	const trackH = (n ? 520 : 690) - extra;
 	const top = 188 + extra;
-	const hero = spot(64, 966, n > 1 ? 112 : 140);
+	const hero = spot(64, 966, words.named ? 96 : n > 1 ? 112 : 140);
 	return {
 		height: 1080,
 		track: { x: 48, y: top, w: 984, h: trackH },
@@ -508,30 +537,28 @@ function square(aspect: number, n: number, words: Words): Layout {
 	};
 }
 
-/** Sticker: as tall as its content, the line and the figures under it. */
+/** Sticker: as tall as its content, the head over the line and the figures under it. */
 function sticker(aspect: number, n: number, words: Words): Layout {
+	const size = { title: words.named ? 104 : 52, sub: 40 };
+	const { out: captions, end } = head(words, 540, 40, 'center', 980, size, true);
 	const h = clamp(980 / aspect, 300, 900);
-	const y = 50;
-	const heroY = y + h + 190;
+	const y = end + 40;
+	const heroY = y + h + 180;
 	const restY = heroY + (n > 1 ? 136 : 0);
-	const footY = (n ? restY : y + h) + 150;
-	// The device's name has a line of its own here: the date line is full.
-	const device = words.device ? 52 : 0;
-	const route = routeLines(words, 540, footY + device, 'center', 980, true);
-	const end = footY + device + route.used;
+	const markY = (n ? restY : y + h) + 150;
 	return {
-		height: Math.round(end + 88),
+		// Room at the foot for the map's credit.
+		height: Math.round(markY + 56),
 		track: { x: 50, y, w: 980, h },
 		ribbon: null,
-		figures: n ? [spot(540, heroY, 170, 'center'), ...row(n - 1, 40, 1000, restY + 8, 80)] : [],
-		captions: [
-			caption(spot(540, footY, 40, 'center'), [words.line], 980, true),
-			...(words.device
-				? [caption(spot(540, footY + device, 40, 'center'), [words.device], 980, true)]
-				: []),
-			...route.out
-		],
-		mark: spot(540, end + 60, 36, 'center')
+		figures: n
+			? [
+					spot(540, heroY, words.named ? 140 : 170, 'center'),
+					...row(n - 1, 40, 1000, restY + 8, 80)
+				]
+			: [],
+		captions,
+		mark: spot(540, markY, 36, 'center')
 	};
 }
 
@@ -545,7 +572,7 @@ function fitInside(plane: Plane, { x, y, w, h }: Box) {
 
 /** What a drive's and a review's picture have alike: the layout's words and the map under them. */
 function frame(
-	{ format, ground }: Pick<PictureChoices, 'format' | 'ground'>,
+	{ format, ground, map }: Pick<PictureChoices, 'format' | 'ground' | 'map'>,
 	layout: Layout,
 	values: Value[],
 	fitted: ReturnType<typeof fit> | null
@@ -558,9 +585,10 @@ function frame(
 		captions: layout.captions,
 		figures: values.map((v, i) => ({ ...v, ...layout.figures[i], hero: i === 0 })),
 		mark: layout.mark,
-		view: format === 'sticker' ? null : (fitted?.view(1080, layout.height) ?? null),
-		// In the lower right corner, under everything.
-		credit: spot(1064, layout.height - 14, 22, 'right')
+		bare: format === 'sticker' && !map,
+		view: fitted?.view(1080, layout.height) ?? null,
+		// In the lower right corner, under everything; inside the sticker's round corner.
+		credit: spot(format === 'sticker' ? 1040 : 1064, layout.height - 14, 22, 'right')
 	};
 }
 
@@ -591,11 +619,11 @@ export function buildPicture(
 	});
 	const year = String(when.getFullYear());
 	const clock = when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+	const device = choices.deviceName && names.device;
 	const words: Words = {
-		day,
-		sub: `${year} · ${clock}`,
-		line: `${day} ${year} · ${clock}`,
-		device: (choices.deviceName && names.device) || null,
+		title: device || day,
+		sub: device ? `${day} ${year} · ${clock}` : `${year} · ${clock}`,
+		named: !!device,
 		places: said ? once(said) : null,
 		coords: coords && once(coords)
 	};
@@ -678,7 +706,7 @@ function calendarOf(data: ReviewData, box: Box): NonNullable<PictureModel['calen
 /** A month or a year as a picture, through the same layouts and drawing as a drive. */
 export function buildReview(
 	{ data, ways, bounds }: ReviewPicture,
-	choices: Pick<PictureChoices, 'format' | 'ground' | 'deviceName' | 'placeNames'>,
+	choices: Pick<PictureChoices, 'format' | 'ground' | 'map' | 'deviceName' | 'placeNames'>,
 	names: { device?: string | null; places?: string | null } = {}
 ): PictureModel {
 	const period = parseReviewPeriod(data.period)!;
@@ -687,11 +715,11 @@ export function buildReview(
 		? `so far, to ${new Date(`${data.today}T12:00:00Z`).toLocaleDateString(undefined, { day: 'numeric', month: 'long', timeZone: 'UTC' })}`
 		: 'in review';
 	const values = reviewFigures(data);
+	const device = choices.deviceName && names.device;
 	const words: Words = {
-		day: title,
-		sub,
-		line: data.running ? `${title} · so far` : title,
-		device: (choices.deviceName && names.device) || null,
+		title: device || title,
+		sub: device ? `${title} · ${sub}` : sub,
+		named: !!device,
 		places: choices.placeNames && names.places ? [names.places] : null,
 		coords: null
 	};

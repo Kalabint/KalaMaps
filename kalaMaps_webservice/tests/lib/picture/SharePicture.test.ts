@@ -17,13 +17,15 @@ vi.mock('$lib/utils/tripReplayApi', async () => {
 	return { fetchDriveTrack: vi.fn(async () => ({ positions: north(30, 100) })) };
 });
 
-import DrivePictureSheet from '$lib/components/DrivePictureSheet.svelte';
+import ShareSheet from '$lib/components/ShareSheet.svelte';
+// The frame loads it on the first tab; here it is at hand from the start.
+import '$lib/components/SharePicture.svelte';
 import { loadChoices } from '$lib/picture/choices';
 import { drawPicture } from '$lib/picture/draw';
 import { recordableType, recordVideo } from '$lib/picture/record';
 import { lookupPlaces } from '$lib/picture/places';
 import { renderBasemap } from '$lib/picture/basemap';
-import { openPicture, openReviewPicture, pictureDrive } from '$lib/picture/open';
+import { openShare, shareTarget, type PictureReview } from '$lib/share/open';
 import type { ReviewData } from '$lib/shared/review';
 import { pictureFileName } from '$lib/picture/share';
 
@@ -33,6 +35,17 @@ const DRIVE = {
 	from: Date.parse('2026-11-14T12:00:00'),
 	to: Date.parse('2026-11-14T13:00:00')
 };
+const openDrive = () => {
+	const { serverId, deviceId, from, to } = DRIVE;
+	openShare({ serverId, deviceId, drive: { from, to } });
+};
+const openReview = (r: PictureReview) => openShare({ ...r, period: r });
+/** What is stored: the Picture tab without map and device name, then `patch`. */
+const keep = (patch: object = {}) =>
+	localStorage.setItem(
+		'km-share-3',
+		JSON.stringify({ tab: 'picture', map: false, deviceName: false, ...patch })
+	);
 const PNG = new Blob(['picture'], { type: 'image/png' });
 
 beforeAll(() => {
@@ -49,6 +62,7 @@ const saved: string[] = [];
 beforeEach(() => {
 	saved.length = 0;
 	localStorage.clear();
+	keep();
 	vi.stubGlobal(
 		'fetch',
 		vi.fn(async (url: string) => ({
@@ -84,7 +98,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
-	pictureDrive.set(null);
+	shareTarget.set(null);
 	Reflect.deleteProperty(navigator, 'share');
 	Reflect.deleteProperty(navigator, 'canShare');
 	vi.restoreAllMocks();
@@ -92,8 +106,8 @@ afterEach(() => {
 });
 
 async function open() {
-	const view = render(DrivePictureSheet);
-	openPicture(DRIVE);
+	const view = render(ShareSheet);
+	openDrive();
 	const save = await view.findByRole('button', { name: /Save/ });
 	await waitFor(() => expect(save).not.toBeDisabled());
 	return { ...view, save };
@@ -103,10 +117,10 @@ function canShare(share: () => Promise<void>) {
 	Object.assign(navigator, { share: vi.fn(share), canShare: () => true });
 }
 
-describe('DrivePictureSheet', () => {
+describe('SharePicture', () => {
 	it('saves under the day, the places and the format', async () => {
 		const { save, queryByRole } = await open();
-		expect(queryByRole('button', { name: /Share/ })).toBeNull();
+		expect(queryByRole('button', { name: /^share Share$/ })).toBeNull();
 		await fireEvent.click(save);
 		expect(saved).toEqual(['kalamaps-drive-2026-11-14-Zürich-Höngg-Bigton-story.png']);
 		expect(vi.mocked(URL.createObjectURL).mock.calls[0][0]).toMatchObject({ size: PNG.size });
@@ -116,7 +130,7 @@ describe('DrivePictureSheet', () => {
 	it('shares the file alone where the browser can', async () => {
 		canShare(async () => {});
 		const { findByRole } = await open();
-		await fireEvent.click(await findByRole('button', { name: /Share/ }));
+		await fireEvent.click(await findByRole('button', { name: /share Share/ }));
 		const [data] = vi.mocked(navigator.share).mock.calls[0];
 		expect(Object.keys(data!)).toEqual(['files']);
 		expect(saved).toEqual([]);
@@ -130,32 +144,34 @@ describe('DrivePictureSheet', () => {
 			throw Object.assign(new Error('no'), { name });
 		});
 		const { findByRole } = await open();
-		await fireEvent.click(await findByRole('button', { name: /Share/ }));
+		await fireEvent.click(await findByRole('button', { name: /share Share/ }));
 		await Promise.resolve();
 		await waitFor(() => expect(saved).toHaveLength(n));
 	});
 
-	it('remembers the choices', async () => {
-		const off = {
-			deviceName: false,
+	it('starts with device name, places and map on, coordinates off, and remembers', async () => {
+		localStorage.clear();
+		const first = {
+			format: 'story',
+			ground: 'night',
+			deviceName: true,
 			placeNames: true,
 			coordinates: false,
-			map: false,
-			kind: 'picture',
+			map: true,
+			tab: 'link',
 			times: true,
 			speed: true,
 			height: true,
-			other: false
+			other: true
 		};
-		const first = { format: 'story', ground: 'night', ...off };
-		expect(loadChoices()).toEqual(first);
+		expect(loadChoices()).toMatchObject(first);
+		localStorage.setItem('km-share-3', '{"tab":"picture"}');
 		const { getByRole } = await open();
 		await fireEvent.click(getByRole('button', { name: 'Sticker' }));
 		await fireEvent.click(getByRole('checkbox', { name: 'Coordinates' }));
-		expect(loadChoices()).toEqual({ ...first, format: 'sticker', coordinates: true });
-		expect(getByRole('button', { name: 'Day' })).toBeDisabled();
-		localStorage.setItem('km-picture-2', '{"format":"poster"');
-		expect(loadChoices()).toEqual(first);
+		expect(loadChoices()).toMatchObject({ format: 'sticker', coordinates: true });
+		localStorage.setItem('km-share-3', '{"format":"poster"');
+		expect(loadChoices()).toMatchObject(first);
 	});
 
 	const drawn = () => vi.mocked(drawPicture).mock.calls.at(-1)![1];
@@ -167,7 +183,7 @@ describe('DrivePictureSheet', () => {
 		await waitFor(() => expect(said()).toContain('Bigton'));
 		await waitFor(() => expect(save).not.toBeDisabled());
 		await fireEvent.click(save);
-		expect(saved).toEqual(['kalamaps-drive-2026-11-14-Van-2-Zürich-Höngg-Bigton-story.png']);
+		expect(saved).toEqual(['Van-2 2026-11-14-Zürich-Höngg-Bigton-story.png']);
 		// Another format is the same ends: no second look.
 		await fireEvent.click(getByRole('button', { name: 'Square' }));
 		expect(lookupPlaces).toHaveBeenCalledTimes(1);
@@ -182,10 +198,10 @@ describe('DrivePictureSheet', () => {
 				json: async () => (url === '/api/places' ? { places: [place] } : [])
 			}))
 		);
-		localStorage.setItem('km-picture-2', '{"placeNames":true}');
-		render(DrivePictureSheet);
+		
+		render(ShareSheet);
 		const figures = { distanceM: 0, drives: 1, drivingS: 0, daysDriven: 1 };
-		openReviewPicture({
+		openReview({
 			serverId: 'a1b2',
 			deviceId: 30,
 			review: {
@@ -216,44 +232,43 @@ describe('DrivePictureSheet', () => {
 
 	it('says so and still saves when no place is known', async () => {
 		vi.mocked(lookupPlaces).mockResolvedValue(null);
-		localStorage.setItem('km-picture-2', '{"placeNames":true}');
+		
 		const { getByRole, save } = await open();
 		await waitFor(() => expect(getByRole('status').textContent).toBe('No place names found.'));
 		await waitFor(() => expect(save).not.toBeDisabled());
 		await fireEvent.click(save);
 		expect(saved).toEqual(['kalamaps-drive-2026-11-14-story.png']);
-		const box = getByRole('checkbox', { name: 'Place names' });
+		const box = getByRole('checkbox', { name: 'Names of my places' });
 		await fireEvent.click(box);
 		await fireEvent.click(box);
 		await waitFor(() => expect(lookupPlaces).toHaveBeenCalledTimes(2));
 	});
 
-	it('draws the map only once switched on, waits for it, and never for the sticker', async () => {
+	it('waits for the map once switched on, and draws it on a sticker too', async () => {
 		let answer!: (image: HTMLCanvasElement) => void;
 		vi.mocked(renderBasemap).mockReturnValue(new Promise((r) => (answer = r)));
 		const { getByRole, save } = await open();
 		expect(renderBasemap).not.toHaveBeenCalled();
-		const box = getByRole('checkbox', { name: 'Map' });
-		await fireEvent.click(box);
+		await fireEvent.click(getByRole('checkbox', { name: 'Map' }));
 		await waitFor(() => expect(getByRole('status').textContent).toBe('Drawing the map…'));
 		expect(save).toBeDisabled();
 		const image = document.createElement('canvas');
 		answer(image);
 		await waitFor(() => expect(save).not.toBeDisabled());
 		expect(vi.mocked(drawPicture).mock.calls.at(-1)![5]).toBe(image);
-		expect(loadChoices().map).toBe(true);
-		const signal = vi.mocked(renderBasemap).mock.calls[0][1];
+		vi.mocked(renderBasemap).mockResolvedValue(image);
 		await fireEvent.click(getByRole('button', { name: 'Sticker' }));
-		expect(box).toBeDisabled();
-		expect(box).not.toBeChecked();
-		expect(vi.mocked(drawPicture).mock.calls.at(-1)![5]).toBeNull();
-		expect(renderBasemap).toHaveBeenCalledTimes(1);
-		expect(signal.aborted).toBe(true);
+		expect(getByRole('checkbox', { name: 'Map' })).toBeChecked();
+		expect(getByRole('button', { name: 'Day' })).toBeEnabled();
+		await waitFor(() => expect(vi.mocked(drawPicture).mock.calls.at(-1)![5]).toBe(image));
+		expect(drawn().bare).toBe(false);
+		await fireEvent.click(getByRole('checkbox', { name: 'Map' }));
+		await waitFor(() => expect(drawn().bare).toBe(true));
 	});
 
 	it('draws the plain ground and says so when there is no map', async () => {
 		vi.mocked(renderBasemap).mockResolvedValue(null);
-		localStorage.setItem('km-picture-2', '{"map":true}');
+		keep({ map: true });
 		const { getByRole, save } = await open();
 		await waitFor(() => expect(getByRole('status').textContent).toBe('No map available.'));
 		await waitFor(() => expect(save).not.toBeDisabled());
@@ -269,12 +284,11 @@ describe('DrivePictureSheet', () => {
 	const signalOf = (i: number) => vi.mocked(recordVideo).mock.calls[i][3];
 
 	it.each([
-		['{"kind":"video"}', 'video'],
-		['{"kind":"gpx"}', 'gpx'],
-		['{"kind":"kml"}', 'picture']
-	])('reads the kept kind of %s as %s', (kept, kind) => {
-		localStorage.setItem('km-picture-2', kept);
-		expect(loadChoices().kind).toBe(kind);
+		['gpx', 'gpx'],
+		['kml', 'link']
+	])('reads the kept tab %s as %s', (kept, tab) => {
+		keep({ tab: kept });
+		expect(loadChoices().tab).toBe(tab);
 	});
 
 	const GPX = '<gpx><trk><trkseg><trkpt a></trkpt><trkpt b></trkpt></trkseg></trk></gpx>';
@@ -294,7 +308,7 @@ describe('DrivePictureSheet', () => {
 
 	it('saves the drive as GPX with what is switched on, and names the device only then', async () => {
 		exports();
-		localStorage.setItem('km-picture-2', '{"kind":"gpx","map":true,"placeNames":true}');
+		keep({ tab: 'gpx', map: true });
 		const { getByRole, queryByRole, save } = await open();
 		await waitFor(() => expect(getByRole('status').textContent).toBe('2 positions, 1 kB'));
 		// the picture's choices are gone, and its map and places are not asked for
@@ -303,9 +317,9 @@ describe('DrivePictureSheet', () => {
 		expect(renderBasemap).not.toHaveBeenCalled();
 		expect(lookupPlaces).not.toHaveBeenCalled();
 		expect(asked().at(-1)).toContain('device=a1b2%3A30');
-		expect(asked().at(-1)).toContain('&times=1&speed=1&height=1&name=0&other=0');
+		expect(asked().at(-1)).toContain('&times=1&speed=1&height=1&name=0&other=1');
 		await fireEvent.click(getByRole('checkbox', { name: 'Other values' }));
-		await waitFor(() => expect(asked().at(-1)).toContain('&other=1'));
+		await waitFor(() => expect(asked().at(-1)).toContain('&other=0'));
 		await waitFor(() => expect(save).not.toBeDisabled());
 		await fireEvent.click(save);
 		await fireEvent.click(getByRole('checkbox', { name: 'Height' }));
@@ -315,7 +329,7 @@ describe('DrivePictureSheet', () => {
 		await fireEvent.click(save);
 		expect(saved).toEqual([
 			'kalamaps-drive-2026-11-14.gpx',
-			'kalamaps-drive-2026-11-14-Van-2.gpx'
+			'Van-2 2026-11-14.gpx'
 		]);
 		await fireEvent.click(getByRole('button', { name: 'Picture' }));
 		await waitFor(() => expect(save).not.toBeDisabled());
@@ -325,9 +339,8 @@ describe('DrivePictureSheet', () => {
 
 	it('has nothing to save when the export fails', async () => {
 		exports(false);
-		const view = render(DrivePictureSheet);
-		localStorage.setItem('km-picture-2', '{"kind":"picture"}');
-		openPicture(DRIVE);
+		const view = render(ShareSheet);
+		openDrive();
 		await fireEvent.click(await view.findByRole('button', { name: 'GPX' }));
 		await waitFor(() =>
 			expect(view.getByRole('status').textContent).toBe('The GPX file could not be made.')
@@ -336,7 +349,7 @@ describe('DrivePictureSheet', () => {
 	});
 
 	it('offers no video where the browser records none', async () => {
-		localStorage.setItem('km-picture-2', '{"kind":"video","format":"sticker"}');
+		keep({ format: 'sticker' });
 		const { queryByRole, getByRole, save } = await open();
 		expect(queryByRole('button', { name: 'Video' })).toBeNull();
 		expect(getByRole('button', { name: 'Sticker' })).toHaveAttribute('aria-pressed', 'true');
@@ -351,7 +364,7 @@ describe('DrivePictureSheet', () => {
 			progress(0.4);
 			return new Promise((r) => (finish = r));
 		});
-		localStorage.setItem('km-picture-2', '{"format":"sticker"}');
+		keep({ format: 'sticker' });
 		const view = await open();
 		const { getByRole, queryByRole, save, container } = view;
 		await fireEvent.click(getByRole('button', { name: 'Video' }));
@@ -365,7 +378,7 @@ describe('DrivePictureSheet', () => {
 		await fireEvent.click(save);
 		expect(saved).toEqual(['kalamaps-drive-2026-11-14-Zürich-Höngg-Bigton-story.mp4']);
 		// The sticker is still the picture's choice.
-		expect(loadChoices()).toMatchObject({ kind: 'video', format: 'sticker' });
+		expect(loadChoices()).toMatchObject({ tab: 'video', format: 'sticker' });
 		await fireEvent.click(getByRole('button', { name: 'Picture' }));
 		await waitFor(() => expect(container.querySelector('video')).toBeNull());
 		expect(getByRole('button', { name: 'Sticker' })).toHaveAttribute('aria-pressed', 'true');
@@ -374,10 +387,10 @@ describe('DrivePictureSheet', () => {
 	it('starts anew on a changed switch and ends with the sheet', async () => {
 		canRecord();
 		vi.mocked(recordVideo).mockReturnValue(new Promise(() => {}));
-		localStorage.setItem('km-picture-2', '{"kind":"video"}');
+		keep({ tab: 'video' });
 		vi.spyOn(history, 'back').mockImplementation(() => {});
-		const view = render(DrivePictureSheet);
-		openPicture(DRIVE);
+		const view = render(ShareSheet);
+		openDrive();
 		await waitFor(() => expect(recordVideo).toHaveBeenCalledTimes(1));
 		await fireEvent.click(view.getByRole('checkbox', { name: 'Coordinates' }));
 		await waitFor(() => expect(recordVideo).toHaveBeenCalledTimes(2));
@@ -390,9 +403,9 @@ describe('DrivePictureSheet', () => {
 	it('starts over after the page was in the background, and says so', async () => {
 		canRecord();
 		vi.mocked(recordVideo).mockReturnValue(new Promise(() => {}));
-		localStorage.setItem('km-picture-2', '{"kind":"video"}');
-		const view = render(DrivePictureSheet);
-		openPicture(DRIVE);
+		keep({ tab: 'video' });
+		const view = render(ShareSheet);
+		openDrive();
 		await waitFor(() => expect(recordVideo).toHaveBeenCalledTimes(1));
 		const state = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
 		await fireEvent(document, new Event('visibilitychange'));
@@ -407,9 +420,9 @@ describe('DrivePictureSheet', () => {
 	it('gives up after three recordings with a hole in them', async () => {
 		canRecord();
 		vi.mocked(recordVideo).mockResolvedValue(null);
-		localStorage.setItem('km-picture-2', '{"kind":"video"}');
-		const view = render(DrivePictureSheet);
-		openPicture(DRIVE);
+		keep({ tab: 'video' });
+		const view = render(ShareSheet);
+		openDrive();
 		await waitFor(() =>
 			expect(view.getByRole('status').textContent).toBe('The video could not be made.')
 		);
@@ -421,7 +434,7 @@ describe('DrivePictureSheet', () => {
 		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
 		await open();
 		window.dispatchEvent(new PopStateEvent('popstate'));
-		expect(get(pictureDrive)).toBeNull();
+		expect(get(shareTarget)).toBeNull();
 		expect(back).not.toHaveBeenCalled();
 	});
 
@@ -429,7 +442,7 @@ describe('DrivePictureSheet', () => {
 		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
 		const { getByRole } = await open();
 		await fireEvent.click(getByRole('button', { name: 'Close' }));
-		expect(get(pictureDrive)).toBeNull();
+		expect(get(shareTarget)).toBeNull();
 		expect(back).toHaveBeenCalledTimes(1);
 	});
 });

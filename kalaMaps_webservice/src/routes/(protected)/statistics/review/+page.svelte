@@ -26,7 +26,7 @@
 		type ReviewTrack
 	} from '$lib/shared/review';
 	import { calendarShade } from '$lib/picture/calendar';
-	import { openReviewPicture } from '$lib/picture/open';
+	import { openShare } from '$lib/share/open';
 	import {
 		MOSTLY_TRIM,
 		boundsOf,
@@ -325,7 +325,7 @@
 
 	function openPictureSheet() {
 		const ref = parseDeviceRefKey(selected ?? '');
-		if (ref && review && ways) openReviewPicture({ ...ref, review, ways, all });
+		if (ref && review && ways) openShare({ ...ref, period: { ...ref, review, ways, all } });
 	}
 </script>
 

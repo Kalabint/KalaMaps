@@ -108,7 +108,13 @@ const data: ReviewData = {
 };
 const ways = [line(0, 3000)];
 const picture = { data, ways, bounds: boundsOf(ways) };
-const off = { format: 'story', ground: 'night', deviceName: false, placeNames: false } as const;
+const off = {
+	format: 'story',
+	ground: 'night',
+	map: false,
+	deviceName: false,
+	placeNames: false
+} as const;
 const names = { device: 'Test van', places: 'Around Littleby' };
 const said = (m: ReturnType<typeof buildReview>) => m.captions.flatMap((c) => c.parts).join(' | ');
 

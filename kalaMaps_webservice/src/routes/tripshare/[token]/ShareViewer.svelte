@@ -39,6 +39,12 @@
 	// Only rendered once the share is open (see +page.svelte).
 	let { data }: { data: Extract<PageData, { locked: false }> } = $props();
 
+	// The tab and a chat's preview of the link; `name` is there only if the link shows it.
+	const preview = $derived({
+		title: data.name ? `${data.name} on KalaMaps` : 'Shared on KalaMaps',
+		text: data.name && data.live ? 'Live position on the map.' : 'A shared position on the map.'
+	});
+
 	// One fix on the track. Speed is km/h (the /track endpoint already converts;
 	// live WS frames are Traccar-native knots and get converted on ingest below).
 	type Pos = TrackPoint;
@@ -1171,8 +1177,6 @@
 			}
 		});
 		const tick = setInterval(() => (now = Date.now()), 10_000);
-		// The name is put here: a link preview reads the served head, and must not have it.
-		if (data.name) document.title = `${data.name} · KalaMaps`;
 		const end =
 			data.endsAt === null
 				? undefined
@@ -1303,23 +1307,21 @@
 </script>
 
 <svelte:head>
-	<title>Shared on KalaMaps</title>
+	<title>{preview.title}</title>
 	<!-- Chat/link preview. Without these a share link posts as a bare URL with a
-	     random 43-char token and no card, which reads as spam — the card exists to
-	     make the link tappable, nothing more.
+	     random 43-char token and no card, which reads as spam.
 
-	     Deliberately says nothing about who, where or how far: a share link gets
-	     forwarded, and the card travels with it into rooms the sender never chose.
-	     The <title> carries the same string: no device id appears anywhere on the
-	     page, its SSR payload or the /track JSON.
+	     Says who only where the link shows the device's name, and nothing of where
+	     or how far. No device id appears anywhere on the page, its SSR payload or
+	     the /track JSON.
 
 	     No og:url: that would re-emit the token into the page body, which this route
 	     deliberately never does (see +page.server.ts). Cards render without it. -->
 	<meta property="og:type" content="website" />
 	<meta property="og:site_name" content="KalaMaps" />
-	<meta property="og:title" content="Shared on KalaMaps" />
-	<meta property="og:description" content="A shared position on the map." />
-	<meta name="description" content="A shared position on the map." />
+	<meta property="og:title" content={preview.title} />
+	<meta property="og:description" content={preview.text} />
+	<meta name="description" content={preview.text} />
 	<meta name="twitter:card" content="summary" />
 </svelte:head>
 

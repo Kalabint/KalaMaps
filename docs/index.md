@@ -22,7 +22,7 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 - Statistics tools: Pulse, Drives, route analysis along a planned route, Live delta
 - Vector tile backend: zoom-adaptive MVT tiles for efficient data delivery
 - Trip replay: scrub through historical trips
-- A drive as a picture to send: the line coloured by speed and the drive's figures, as a story, a square or a transparent sticker; drawn in the browser; device name, place names, coordinates and an OpenStreetMap map behind the line only when switched on
+- A drive as a picture to send: the line coloured by speed and the drive's figures, as a story, a square or a transparent sticker; drawn in the browser; with the device's name, the places and an OpenStreetMap map behind the line, each a switch, and coordinates when switched on
 - [Import tracks](import.md) from GPX, GeoJSON and Google Timeline files
 
 ## Screenshots

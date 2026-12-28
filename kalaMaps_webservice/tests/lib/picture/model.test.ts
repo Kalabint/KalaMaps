@@ -20,7 +20,6 @@ const choices = (p: Partial<PictureChoices> = {}): PictureChoices => ({
 	placeNames: false,
 	coordinates: false,
 	map: false,
-	kind: 'picture',
 	times: true,
 	speed: true,
 	height: true,
@@ -173,10 +172,28 @@ describe('what the switches add', () => {
 			ys.slice(1).forEach((y, i) => expect(y - ys[i]).toBeGreaterThanOrEqual(30));
 			// The square's mark stands at the head, beside the date.
 			if (format !== 'square') expect(ys[ys.length - 1]).toBeLessThan(m.mark.y);
-			const below = format === 'sticker' ? m.figures[m.figures.length - 1].y : null;
-			const top = Math.min(...m.runs.flat().map((p) => p.y));
-			if (below === null) expect(top).toBeGreaterThan(ys[ys.length - 1]);
-			else expect(ys[0]).toBeGreaterThan(below);
+			expect(Math.min(...m.runs.flat().map((p) => p.y))).toBeGreaterThan(ys[ys.length - 1]);
+		}
+	);
+
+	it.each(['story', 'square', 'sticker'] as const)(
+		'heads the picture with the device’s name, the date in one line under it (%s)',
+		(format) => {
+			const head = (p: Partial<PictureChoices>, device = 'Test van') =>
+				build({ format, ...p }, { device }).captions;
+			const [name, when, ...more] = head({ deviceName: true });
+			expect(name).toMatchObject({ parts: ['Test van'], headline: true });
+			expect(name.size).toBeGreaterThan(2 * when.size);
+			expect(when.parts[0]).toMatch(/2026.*·/);
+			expect(more).toEqual([]);
+			// Switched off, the date is the headline.
+			expect(head({})[0].parts[0]).toMatch(/November|14/);
+			// A long name takes two lines, whole.
+			const long = head({ deviceName: true }, 'Grandmother Exemplars red wagon');
+			const lines = long.filter((c) => c.headline).map((c) => c.parts.join(''));
+			expect(lines).toHaveLength(2);
+			expect(lines.join(' ')).toBe('Grandmother Exemplars red wagon');
+			expect(long[1].y).toBeLessThan(long[2].y);
 		}
 	);
 
@@ -266,8 +283,11 @@ describe('the map behind the line', () => {
 			}
 	});
 
-	it('has no camera for the transparent sticker or without a line', () => {
-		expect(buildPicture(north(20, 100), STATS, FROM, choices({ format: 'sticker' })).view).toBeNull();
+	it('leaves a sticker bare only without the map, and has no camera without a line', () => {
+		const sticker = (map: boolean) =>
+			buildPicture(north(20, 100), STATS, FROM, choices({ format: 'sticker', map }));
+		expect([sticker(false).bare, sticker(true).bare]).toEqual([true, false]);
+		expect(sticker(true).view).not.toBeNull();
 		expect(buildPicture([], STATS, FROM, choices({})).view).toBeNull();
 	});
 

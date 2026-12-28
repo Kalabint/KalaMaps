@@ -1,25 +1,22 @@
 <!--
-  A drive (openPicture) or a review of a month or year (openReviewPicture) as a
-  picture to send, a drive also as a short video or a GPX file: a large preview, format,
-  ground and switches for what it carries, then Share and Save. Pictures are drawn here
-  on a canvas at output size and only scaled for the preview; the video is recorded from
-  that canvas. Only "Place names" and "Map" ask another server (lib/picture/places,
-  basemap). Mounted once in the protected layout.
+  The picture half of the share sheet: a drive as a picture, a short video or a GPX
+  file, or a review of a month or year as a picture. A large preview, format, ground
+  and switches for what it carries, then Share and Save. Pictures are drawn here on a
+  canvas at output size and only scaled for the preview; the video is recorded from
+  that canvas. Only the places' names and the map ask another server
+  (lib/picture/places, basemap). ShareSheet loads it when one of its tabs is opened.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import Sheet from './Sheet.svelte';
 	import { fetchDriveTrack } from '$lib/utils/tripReplayApi';
 	import { tripHref } from '$lib/utils/urlState';
 	import {
 		FORMATS,
 		GPX_SWITCHES,
 		GROUNDS,
-		KINDS,
 		REVIEW_SWITCHES,
 		SWITCHES,
-		loadChoices,
-		saveChoices
+		type ShareChoices
 	} from '$lib/picture/choices';
 	import { drawPicture, pictureInk } from '$lib/picture/draw';
 	import { frameCanvas, pictureFilm } from '$lib/picture/film';
@@ -29,10 +26,11 @@
 		buildPicture,
 		buildReview,
 		type PictureChoices,
+		type PictureKind,
 		type PictureStats
 	} from '$lib/picture/model';
 	import { renderBasemap, type BasemapRequest } from '$lib/picture/basemap';
-	import { pictureDrive, type PictureDrive, type PictureReview } from '$lib/picture/open';
+	import type { PictureDrive, PictureReview } from '$lib/share/open';
 	import { MOSTLY_TRIM, boundsOf, namedSpots, reachesFurther } from '$lib/picture/reviewTrack';
 	import { lookupPlaces } from '$lib/picture/places';
 	import { loadPlaces } from '$lib/stores/places';
@@ -56,10 +54,21 @@
 		| { review: PictureReview }
 	);
 
+	let {
+		subject,
+		kind,
+		choices,
+		choose
+	}: {
+		subject: PictureDrive | PictureReview;
+		kind: PictureKind;
+		choices: ShareChoices;
+		choose: (patch: Partial<ShareChoices>) => void;
+	} = $props();
+
 	let canvas: HTMLCanvasElement | undefined = $state();
 	let loaded = $state.raw<Loaded | null>(null);
 	let failed = $state(false);
-	let choices = $state<PictureChoices>(loadChoices());
 	/** The picture as drawn, ready before the tap: a share must start inside it. */
 	let file = $state.raw<File | null>(null);
 	let empty = $state(false);
@@ -74,13 +83,8 @@
 	let retries = 0;
 	let attempt = $state(0);
 
-	const subject = $derived($pictureDrive);
 	/** Only a drive is more than a picture. */
-	const drive = $derived(subject && !('review' in subject) ? subject : null);
-	const kinds = KINDS.filter(([k]) => k !== 'video' || videoMime);
-	const kind = $derived(
-		drive && kinds.some(([k]) => k === choices.kind) ? choices.kind : 'picture'
-	);
+	const drive = $derived('review' in subject ? null : subject);
 	const video = $derived(kind === 'video');
 	const gpx = $derived(kind === 'gpx');
 	/** A video cannot be see-through on every phone: no sticker, the choice kept for pictures. */
@@ -203,7 +207,6 @@
 
 	$effect(() => {
 		const d = subject;
-		if (!d) return;
 		const ctl = new AbortController();
 		void load(d, ctl.signal);
 		return () => {
@@ -420,136 +423,97 @@
 		if (!visible && video && !file) interrupted = true;
 	}
 
-	function choose(patch: Partial<PictureChoices>): void {
+	function pick(patch: Partial<ShareChoices>): void {
 		// Switching the places on again asks again after no answer.
 		if (patch.placeNames && !found?.names) found = null;
 		if (patch.map && !base?.image) base = null;
 		retries = 0;
-		choices = { ...choices, ...patch };
-		saveChoices(choices);
+		choose(patch);
 	}
 </script>
 
 <svelte:document onvisibilitychange={onVisibility} />
 
-<Sheet
-	open={!!subject}
-	onclose={() => pictureDrive.set(null)}
-	class="km-picture"
-	labelledby="km-picture-title"
->
-	{#if subject}
-		<div class="sheet">
-			<header>
-				<h4 id="km-picture-title" class:unseen={!!drive}>Picture</h4>
-				{#if drive}
-					<div class="km-bar kind" role="group" aria-label="Kind">
-						{#each kinds as [value, label] (value)}
-							<button
-								type="button"
-								aria-pressed={kind === value}
-								onclick={() => choose({ kind: value })}>{label}</button
-							>
-						{/each}
-					</div>
-				{/if}
-				<button type="button" class="x" aria-label="Close">
-					<span class="material-icons">close</span>
-				</button>
-			</header>
+<div class="picture">
+	<div class="preview">
+		<canvas
+			bind:this={canvas}
+			class:sticker={format === 'sticker'}
+			hidden={!loaded || empty || !!videoUrl}
+			aria-label="Preview of the picture"
+		></canvas>
+		{#if videoUrl}
+			<video src={videoUrl} autoplay loop muted playsinline aria-label="Preview of the video"
+			></video>
+		{/if}
+		{#if failed}
+			<p role="alert">The drive could not be loaded.</p>
+		{:else if !loaded}
+			<p>Loading…</p>
+		{:else if empty}
+			<p>{review ? 'No drives to draw.' : 'This drive has no track to draw.'}</p>
+		{/if}
+		<!-- Over the preview's foot, so it never moves the choices. -->
+		<p class="note" role="status" hidden={!note}>{note}</p>
+	</div>
 
-			<div class="preview">
-				<canvas
-					bind:this={canvas}
-					class:sticker={format === 'sticker'}
-					hidden={!loaded || empty || !!videoUrl}
-					aria-label="Preview of the picture"
-				></canvas>
-				{#if videoUrl}
-					<video src={videoUrl} autoplay loop muted playsinline aria-label="Preview of the video"
-					></video>
-				{/if}
-				{#if failed}
-					<p role="alert">The drive could not be loaded.</p>
-				{:else if !loaded}
-					<p>Loading…</p>
-				{:else if empty}
-					<p>{review ? 'No drives to draw.' : 'This drive has no track to draw.'}</p>
-				{/if}
-				<!-- Over the preview's foot, so it never moves the choices. -->
-				<p class="note" role="status" hidden={!note}>{note}</p>
-			</div>
-
-			<div class="controls">
-				{#if !gpx}
-					<div class="km-bar" role="group" aria-label="Format">
-						{#each FORMATS.filter(([f]) => !video || f !== 'sticker') as [value, label] (value)}
-							<button
-								type="button"
-								aria-pressed={format === value}
-								onclick={() => choose({ format: value })}>{label}</button
-							>
-						{/each}
-					</div>
-					<div class="km-bar" role="group" aria-label="Ground">
-						{#each GROUNDS as [value, label] (value)}
-							<!-- A sticker has no ground. -->
-							<button
-								type="button"
-								disabled={format === 'sticker'}
-								aria-pressed={format !== 'sticker' && choices.ground === value}
-								onclick={() => choose({ ground: value })}>{label}</button
-							>
-						{/each}
-					</div>
-				{/if}
-				<div class="switches">
-					{#each gpx ? GPX_SWITCHES : drive ? SWITCHES : REVIEW_SWITCHES as [key, label] (key)}
-						<label>
-							<input
-								type="checkbox"
-								checked={choices[key] && !(key === 'map' && format === 'sticker')}
-								disabled={key === 'map' && format === 'sticker'}
-								onchange={(e) => choose({ [key]: e.currentTarget.checked })}
-							/>
-							{label}
-						</label>
-					{/each}
-				</div>
-				<div class="actions">
-					{#if shareable}
-						<button type="button" class="go" onclick={() => ready && shareFile(ready)}>
-							<span class="material-icons">share</span>Share
-						</button>
-					{/if}
+	<div class="controls">
+		{#if !gpx}
+			<div class="km-bar" role="group" aria-label="Format">
+				{#each FORMATS.filter(([f]) => !video || f !== 'sticker') as [value, label] (value)}
 					<button
 						type="button"
-						class:go={!shareable}
-						disabled={!ready}
-						onclick={() => ready && saveFile(ready)}
+						aria-pressed={format === value}
+						onclick={() => pick({ format: value })}>{label}</button
 					>
-						<span class="material-icons">download</span>Save
-					</button>
-				</div>
+				{/each}
 			</div>
+			<div class="km-bar" role="group" aria-label="Ground">
+				{#each GROUNDS as [value, label] (value)}
+					<button
+						type="button"
+						aria-pressed={choices.ground === value}
+						onclick={() => pick({ ground: value })}>{label}</button
+					>
+				{/each}
+			</div>
+		{/if}
+		<div class="switches">
+			{#each gpx ? GPX_SWITCHES : drive ? SWITCHES : REVIEW_SWITCHES as [key, label] (key)}
+				<label>
+					<input
+						type="checkbox"
+						checked={choices[key]}
+						onchange={(e) => pick({ [key]: e.currentTarget.checked })}
+					/>
+					{label}
+				</label>
+			{/each}
 		</div>
-	{/if}
-</Sheet>
+		<div class="actions">
+			{#if shareable}
+				<button type="button" class="go" onclick={() => ready && shareFile(ready)}>
+					<span class="material-icons">share</span>Share
+				</button>
+			{/if}
+			<button
+				type="button"
+				class:go={!shareable}
+				disabled={!ready}
+				onclick={() => ready && saveFile(ready)}
+			>
+				<span class="material-icons">download</span>Save
+			</button>
+		</div>
+	</div>
+</div>
 
 <style>
-	:global(dialog.km-sheet.km-picture) {
-		max-width: 560px;
-		height: calc(100dvh - 24px);
-		max-height: none;
-	}
-	.sheet {
+	.picture {
 		display: grid;
-		grid-template-rows: auto minmax(0, 1fr) auto;
+		grid-template-rows: minmax(0, 1fr) auto;
 		grid-template-columns: minmax(0, 1fr);
 		height: 100%;
-	}
-	header {
-		padding: 8px 8px 8px 16px;
 	}
 	.preview {
 		position: relative;
@@ -574,19 +538,6 @@
 			)
 			0 0 / 20px 20px;
 	}
-	.unseen {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip-path: inset(50%);
-	}
-	.kind {
-		width: 220px;
-		border: 1px solid var(--km-divider);
-		border-radius: 8px;
-		overflow: hidden;
-	}
 	p {
 		color: var(--km-text-muted);
 		font-size: 13px;
@@ -598,12 +549,8 @@
 		padding-bottom: max(12px, env(safe-area-inset-bottom));
 	}
 	.km-bar > button {
-		min-height: 40px;
+		min-height: 44px;
 		font-size: 13px;
-	}
-	.km-bar > button:disabled {
-		opacity: 0.4;
-		cursor: default;
 	}
 	.note {
 		position: absolute;
@@ -625,13 +572,9 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		min-height: 38px;
+		min-height: 44px;
 		font-size: 13px;
 		cursor: pointer;
-	}
-	label:has(:disabled) {
-		color: var(--km-text-5);
-		cursor: default;
 	}
 	input {
 		flex: none;
@@ -647,16 +590,9 @@
 	}
 	/* Preview beside the choices: a desktop, and a phone on its side. */
 	@media (min-width: 700px) {
-		:global(dialog.km-sheet.km-picture) {
-			max-width: min(900px, calc(100vw - 24px));
-			height: min(760px, calc(100dvh - 16px));
-		}
-		.sheet {
-			grid-template-rows: auto minmax(0, 1fr);
+		.picture {
+			grid-template-rows: minmax(0, 1fr);
 			grid-template-columns: minmax(0, 1fr) 300px;
-		}
-		header {
-			grid-column: 1 / -1;
 		}
 		.preview {
 			padding-bottom: 16px;

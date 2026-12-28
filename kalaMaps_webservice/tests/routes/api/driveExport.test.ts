@@ -36,13 +36,19 @@ describe('GET /api/drives/export', () => {
 			{ times: true, speed: true, height: true, other: false },
 			expect.any(Function)
 		);
+		expect(res.headers.get('content-disposition')).toBe(
+			"attachment; filename*=UTF-8''kalamaps-drive-2026-11-14.gpx"
+		);
 		expect(kmQuery).not.toHaveBeenCalled();
 	});
 
 	it('takes the switches, and looks the name up for name=1', async () => {
-		await (await get(`${WINDOW}&times=0&speed=0&height=0&name=1&other=1`)).text();
+		kmQuery.mockResolvedValue({ rows: [{ name: 'Öl / Cart' }] });
+		const res = await get(`${WINDOW}&times=0&speed=0&height=0&name=1&other=1`);
+		await res.text();
+		expect(res.headers.get('content-disposition')).toContain('%C3%96l-Cart%202026-11-14.gpx');
 		const [, , , , name, parts] = streamDriveGpx.mock.calls[0];
-		expect(name).toBe('Cart');
+		expect(name).toBe('Öl / Cart');
 		expect(parts).toEqual({ times: false, speed: false, height: false, other: true });
 		expect(kmQuery.mock.calls[0][1]).toEqual(['a1b2', 30]);
 	});

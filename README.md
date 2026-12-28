@@ -13,7 +13,7 @@ KalaMaps is a Traccar add-on that puts your entire position history on screen at
 - Traffic map: per-H3-cell speed, direction, and density statistics
 - Travel-time isochrones and route analysis
 - Trip replay
-- A drive as a picture or short video to send (story, square, transparent sticker picture), drawn in the browser; device name, place names, coordinates and an OpenStreetMap map behind the line only when switched on
+- A drive as a picture or short video to send (story, square, transparent sticker picture), drawn in the browser; the device's name, the places and an OpenStreetMap map behind the line each a switch, coordinates when switched on
 - Live position updates via WebSocket alongside the history, with the likely way ahead from earlier drives
 - Share links any user can make for a device or a drive, with a time limit, a password and a switch for each thing the page shows
 - Named places, messages when a device arrives, leaves, falls silent or runs low (webhook or ntfy), and a month or year in review
