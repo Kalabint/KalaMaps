@@ -33,6 +33,15 @@ const weeks = (home: number, work: number, device = 's:1') =>
 		...(d % 7 < 5 ? [stay(work, at(d, 8), at(d, 17), device)] : [])
 	]);
 
+describe('a stay clipped to the range', () => {
+	it('counts only the nights inside it', () => {
+		// Arrived five days before the range, which holds two of its nights.
+		const clipped = { ...stay(0, at(0, 12), at(7, 12)), insideS: 2 * 86_400 };
+		expect(sleptAt([clipped])).toBe(false);
+		expect(sleptAt([{ ...clipped, insideS: 3 * 86_400 }])).toBe(true);
+	});
+});
+
 describe('clusterStays', () => {
 	it('keeps a station and the flat a street away apart', () => {
 		const stays = [0, 10, 20, 15, 160, 170, 155].map((m, i) => stay(m, at(i, 1), at(i, 2)));

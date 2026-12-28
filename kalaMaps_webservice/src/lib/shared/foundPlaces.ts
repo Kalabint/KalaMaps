@@ -229,8 +229,9 @@ function habitsOf(stays: readonly PlaceStay[]) {
 	const hours = new Map<number, number>();
 	for (const s of stays) {
 		if (s.insideS === null) continue;
-		const from = s.arrived!;
+		// The part inside the range asked for: `until` ends there at the latest.
 		const to = s.until!;
+		const from = to - s.insideS * 1000;
 		const day = new Date(from);
 		day.setHours(0, 0, 0, 0);
 		// setDate keeps midnight over a clock change.
@@ -432,6 +433,8 @@ export const stayOfRow = (
 	[lon, lat, arrived, left, insideS, drive, until]: StayRow
 ): PlaceStay => ({ device, at: [lon, lat], arrived, left, insideS, drive, until });
 
-/** The periods the page offers, in days back from today; null: everything. */
-export const PLACE_PERIODS = { '30d': 30, '1y': 365, all: null } as const;
-export type PlacePeriod = keyof typeof PLACE_PERIODS;
+/** The range the places page starts with and Pulse's places map reads. */
+export const lastYear = (now: Date): [Date, Date] => [
+	new Date(now.getFullYear() - 1, now.getMonth(), now.getDate()),
+	now
+];

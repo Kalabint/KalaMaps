@@ -37,7 +37,8 @@
 		stayOfRow,
 		type FoundPlace,
 		type PlaceStay,
-		type StayRow
+		type StayRow,
+		lastYear
 	} from '$lib/shared/foundPlaces';
 	import { placeNaming } from '$lib/utils/placeNaming';
 	import type { PulseWidgetCtx } from '../types';
@@ -178,15 +179,15 @@
 		return () => ac.abort();
 	});
 
-	// A year, the places page's default, so that both find the same spots. The range does
-	// not change them.
+	// The last year, the places page's default, so that both find the same spots. Pulse's
+	// range does not change them.
 	$effect(() => {
 		const device = deviceKey;
 		const ac = new AbortController();
 		readStatus = 'loading';
-		const stays = fetch(`/api/places/stays?${new URLSearchParams({ device, period: '1y' })}`, {
-			signal: ac.signal
-		}).then((r) => {
+		const [from, to] = lastYear(new Date());
+		const q = new URLSearchParams({ device, from: from.toISOString(), to: to.toISOString() });
+		const stays = fetch(`/api/places/stays?${q}`, { signal: ac.signal }).then((r) => {
 			if (!r.ok) throw new Error(String(r.status));
 			return r.json() as Promise<{ stays: StayRow[] }>;
 		});

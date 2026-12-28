@@ -183,10 +183,10 @@ export const ENDPOINTS: readonly Endpoint[] = [
 		method: 'GET',
 		route: '/(protected)/api/places/stays',
 		summary: 'The stays of one device between its drives, for finding its places',
-		query: [DEVICE, p('period', 'string', '30d, 1y (default) or all')],
+		query: [DEVICE, FROM, TO],
 		answer: {
 			stays:
-				'Rows [lon, lat, arrived, left, insideS, drive, until]: epoch ms or null where unknown; insideS is seconds inside the period; drive is the start of the drive that ended there; until is left, or the newest position while still there'
+				'Rows [lon, lat, arrived, left, insideS, drive, until]: epoch ms or null where unknown; insideS is seconds inside [from, to); drive is the start of the drive that ended there; until is left, or the newest position while still there, at most to'
 		}
 	},
 	{
