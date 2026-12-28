@@ -264,6 +264,46 @@ sum of m2 across groups is wrong. The tdigests are Δt-weighted too: values
 enter with weight t in tenths of a second, `round(t*10)` (min 1), for both the speed digest and the
 0-centred signed-acceleration digest (clamped ±15 m/s²).
 
+## Digest storage (`postgis/build/tdigest-packed.patch`)
+
+Two plain digests are three quarters of a `km_h3_agg` row, and mostly repetition:
+a pass enters with one entry of 16 bytes per tenth of a second, and three quarters
+of the rows are one or two passes. That is twelve entries on average, with fewer
+than three different values. PostgreSQL's own compression never looks at a tuple
+below 2 kB.
+
+The image's tdigest therefore writes runs of entries with the same mean once
+(format: the comment in the patch) and restores the same entries when it reads
+them, bit for bit. Every reader and the ingest use it unchanged, and a table may
+hold rows of both formats: an old row is packed when something is next counted
+into it. Measured on the demo's 1.09 M rows, both tables freshly written:
+
+| | plain | packed |
+|---|---|---|
+| speed + acceleration digest, bytes a row | 212 + 202 | 30 + 27 |
+| heap, bytes a row | 558 | 199 |
+
+A tile that merges thousands of rows into one cell can still differ between two
+runs, packed or not: percentiles of a large merge depend on the order of the rows,
+and the planner may sort where it hashed. With the same plan the answers are equal.
+
+Not done, with the reason:
+
+- **An array column and SQL functions instead of the patch**: 346 bytes a row, and
+  the tile query takes 3.5 times as long. SQL cannot hold merged entries that way,
+  so those rows (9 %) keep the digest.
+- **No digest on rows of one or two passes**: leaving it out for one pass saves
+  another 9 bytes a row, but `sum_speed / t` is the stored value bit for bit on
+  86 % of those rows only. The two values of a second pass cannot be worked out of
+  `n`, `t` and `m2` at all.
+- **`real` for the sums**: another 37 bytes a row, but 99 % of the stored means
+  change (by up to 0.00002 km/h), and every later addition rounds again.
+- **One row per cell and direction with the hours inside**: 2.6 hours would share a
+  row, by calculation a quarter less including the indexes, for an ingest that
+  rewrites all hours of a cell and an hour filter without an index.
+
+The way into an existing database, and back: [Deployment](../deployment.html#updating).
+
 ## Resolved build details
 
 Both items the original design left open are settled:
@@ -277,6 +317,12 @@ Both items the original design left open are settled:
   `km_h3_stats` directly, with the `n < 30` fallback re-aggregating at
   `resolution − 2`. Revisit only if the week-hour view actually gets used at
   country zoom.
+
+Open knob: `sum_dist`, `sum_a_dt`, `sum_a2_dt`, `brake_t`, `lowest_fixtime` and
+`highest_fixtime` of `km_h3_agg` have no reader in this repository. Without them a
+packed row is 146 bytes instead of 199. Dropping them is a decision against the
+derivations they are kept for (`ingestor_schema.sql`): only a full rebuild from
+`km_pruned` brings them back.
 
 Open knob: `km_h3_agg_by_dir` materialises resolution 10 only; other
 resolutions are a schema-compatible insert away if a consumer needs
