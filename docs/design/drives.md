@@ -5,13 +5,24 @@ parent: Design
 
 # Where a drive begins and ends
 
-One statement cuts for Drives, Pulse, Review and the routine tiles (`TRIP_CTE`, `storage/pulse.ts`), on read, from `km_pruned`. Nothing is stored, so a change applies to all of history.
+One statement cuts for Drives, Pulse, Review and the routine tiles (`TRIP_CTE`, `storage/pulse.ts`), on read, from `km_pruned`. Nothing is stored (finished days are held in memory, see "Kept"), so a change applies to all of history.
 
 - **A silence of 15 min** ends a drive, for every device.
 - **A tracker with ignition** also ends it where the ignition was off 60 s or more before it is on again. Shorter off stretches are restarts, stalls or a flickering line: at 45 s, 13 more drives of 1,205 came out in two.
 - **Its silent stand counts as off:** 420 s or more between two kept rows at most 20 m apart. The pruner often keeps no row with the ignition off, so the pair is all there is.
 - **Start and end** are the first and last row that is neither a dwell bead nor has the ignition off.
 - **A drive goes somewhere:** 200 m from its start (`MIN_TRIP_EXTENT_M`).
+
+## Kept
+
+One keeper in memory (`cache/closedHistory.ts`) holds what is drawn from closed history: Review's closed months, answers and tracks, and the drives of finished days for the drive list, the routine tiles and the places map (`storage/keptTrips.ts`). Pulse's own list cuts its drives on every request.
+
+- **Closed, touched, an hour:** a value is kept once its range is 30 min old, dropped when a reprune, rebuild or backfill job touches it, and after an hour (an import reports no job).
+- **Per server and device, never per user.** Rights are checked before; names of places are applied after. Drives are kept without their day, so two time zones share them.
+- **Cut at silences:** a window is cut at the first run of each UTC day that follows 15 min of silence, so no drive crosses a cut, and a part read from the one row before it (the ignition as it was left) gives what the whole window gives. A block of fixed hours cannot: runs of 13 h without such a silence occur. A day without a cut joins its neighbour.
+- **Only what ends at a cut is kept:** rows that arrive late lie after it. The rest is read on every request.
+- **A day, not a month:** what is not held is read in one statement whatever its length, so a shorter block costs no statements, and the open part stays small (the last day 16 to 38 ms, the last 7 days up to 223 ms on real data).
+- **Bound:** 64 MB by estimate (a drive 300 bytes, measured 251; an entry 600), the longest unused first out. Ten devices over a year at 6 drives a day are about 9 MB.
 
 ## What counts as driven
 

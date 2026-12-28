@@ -526,6 +526,33 @@ export async function queryPulseDays(
 /** Degrees to 5 decimals, about a metre. */
 const coord = (v: number) => Math.round(Number(v) * 1e5) / 1e5;
 
+/** A row of PULSE_TRIPS_SQL. */
+export interface PulseTripRow {
+	day: string;
+	started_at: number;
+	ended_at: number;
+	duration_s: number;
+	distance_m: number;
+	max_kmh: number;
+	start_lat: number;
+	start_lon: number;
+	end_lat: number;
+	end_lon: number;
+}
+
+export const pulseTripOf = (row: PulseTripRow): PulseTrip => ({
+	day: String(row.day),
+	startedAt: Math.round(Number(row.started_at)),
+	endedAt: Math.round(Number(row.ended_at)),
+	durationS: Math.round(Number(row.duration_s)),
+	distanceM: Math.round(Number(row.distance_m)),
+	maxKmh: Math.round(Number(row.max_kmh)),
+	startLat: coord(row.start_lat),
+	startLon: coord(row.start_lon),
+	endLat: coord(row.end_lat),
+	endLon: coord(row.end_lon)
+});
+
 /** Movement-gated trips for one device in [from, to), earliest first. */
 export async function queryPulseTrips(
 	timeZone: string,
@@ -534,18 +561,7 @@ export async function queryPulseTrips(
 	from: Date,
 	to: Date
 ): Promise<PulseTrip[]> {
-	const r = await kmQueryLong<{
-		day: string;
-		started_at: number;
-		ended_at: number;
-		duration_s: number;
-		distance_m: number;
-		max_kmh: number;
-		start_lat: number;
-		start_lon: number;
-		end_lat: number;
-		end_lon: number;
-	}>(
+	const r = await kmQueryLong<PulseTripRow>(
 		PULSE_TRIPS_SQL,
 		[
 			timeZone,
@@ -559,18 +575,7 @@ export async function queryPulseTrips(
 		],
 		{ jitAboveCost: PULSE_JIT_ABOVE_COST }
 	);
-	return r.rows.map((row) => ({
-		day: String(row.day),
-		startedAt: Math.round(Number(row.started_at)),
-		endedAt: Math.round(Number(row.ended_at)),
-		durationS: Math.round(Number(row.duration_s)),
-		distanceM: Math.round(Number(row.distance_m)),
-		maxKmh: Math.round(Number(row.max_kmh)),
-		startLat: coord(row.start_lat),
-		startLon: coord(row.start_lon),
-		endLat: coord(row.end_lat),
-		endLon: coord(row.end_lon)
-	}));
+	return r.rows.map(pulseTripOf);
 }
 
 /**

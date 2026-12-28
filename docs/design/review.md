@@ -27,7 +27,7 @@ nav_order: 18
 
 ## Reads
 
-- No rollup holds drives or days, so a period is read month by month from `km_pruned` at full detail. The months of the period and of the one before are one queue, three at a time: two statements each, so a review holds at most 6 of the pool's 30 connections. Requests that ask for the same open history at the same moment share one read. A closed month, a closed period's answer and a closed period's track are kept in memory, dropped when a reprune, rebuild or backfill job touches them and after an hour (an import reports no job). A running month is read every time.
+- No rollup holds drives or days, so a period is read month by month from `km_pruned` at full detail. The months of the period and of the one before are one queue, three at a time: two statements each, so a review holds at most 6 of the pool's 30 connections. Requests that ask for the same open history at the same moment share one read. A closed month, a closed period's answer and a closed period's track are held by the keeper of closed history ([Drives](drives.html), "Kept"). A running month is read every time.
 - **The track** comes from the 128 m tier for a month and 256 m for a year, one tier coarser for as long as it has more than 60,000 points.
 - **The map stops short of the fold** on a phone: the first tiles' label and the top of their value show above the bottom menu, so the page is seen to go on without an arrow or a hint text.
 
