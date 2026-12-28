@@ -6,12 +6,12 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQueryLong: long, kmQuery: p
 import {
 	TRACK_MAX,
 	encodeTrack,
-	forgetReviews,
 	queryReview,
 	queryReviewTrack,
 	usualPlace,
 	type Trip
 } from '$lib/server/storage/review';
+import { forgetKept } from '$lib/server/cache/closedHistory';
 import { parseReviewPeriod } from '$lib/shared/review';
 import { callTool } from '$lib/server/api/mcpTools';
 
@@ -42,7 +42,7 @@ let since = '2026-09-15T00:00:00Z';
 
 /** Answers each statement from TRIPS, within the window it asks for. */
 beforeEach(() => {
-	forgetReviews();
+	forgetKept();
 	since = '2026-09-15T00:00:00Z';
 	plain.mockReset().mockResolvedValue({ rows: [] });
 	long.mockReset().mockImplementation(async (sql: string, p: unknown[]) => {

@@ -1,6 +1,6 @@
 /**
  * Drives — the trip list behind /statistics/drives. Trips are Pulse's
- * (queryPulseTrips: gap-split, movement-gated runs over km_pruned at full
+ * (keptTrips.ts: gap-split, movement-gated runs over km_pruned at full
  * detail); this module adds the long-range day timeline that picks the window,
  * and the engine figures an OBD tracker reports alongside.
  *
@@ -15,7 +15,8 @@
 
 import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
 import { kmQueryLong } from './kalamapsDb';
-import { queryPulseTrips, TRIP_GAP_S, type PulseTrip } from './pulse';
+import { TRIP_GAP_S, type PulseTrip } from './pulse';
+import { queryKeptTrips } from './keptTrips';
 
 /** Padding around a list window, seconds. */
 const EDGE_PAD_S = 6 * 3600;
@@ -76,7 +77,7 @@ export async function queryDrives(
 ): Promise<Drive[]> {
 	const padFrom = new Date(from.getTime() - EDGE_PAD_S * 1000);
 	const padTo = new Date(to.getTime() + EDGE_PAD_S * 1000);
-	const trips = await queryPulseTrips(timeZone, serverId, deviceId, padFrom, padTo);
+	const trips = await queryKeptTrips(timeZone, serverId, deviceId, padFrom, padTo);
 	// Ended within one trip gap of a padded edge in the past: the run may go on.
 	const edge = padTo.getTime() <= Date.now() ? padTo.getTime() - TRIP_GAP_S * 1000 : Infinity;
 	const drives = trips

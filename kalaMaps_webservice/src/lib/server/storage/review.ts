@@ -17,7 +17,7 @@ import {
 	isoDate,
 	zonedMidnight
 } from './pulse';
-import { FINAL_AFTER_MS, historyChecked, onHistoryChange, touches } from '../cache/historyChanges';
+import { keep } from '../cache/closedHistory';
 import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 import { deviceRefKey } from '$lib/deviceRef';
 import {
@@ -42,10 +42,6 @@ const PAD_MS = 6 * 3_600_000;
  * connections, so a review holds at most 6 of the pool's.
  */
 const PARALLEL = 3;
-/** A closed month is read again after this, for what no job reports (an import). */
-const KEEP_MS = 60 * 60_000;
-const KEEP_MAX = 240;
-
 export interface Trip extends ReviewDrive {
 	day: string;
 	ends: [[number, number], [number, number]];
@@ -117,75 +113,11 @@ async function readMonth(
 
 // ── Kept months and tracks ───────────────────────────────────────────────────
 
-interface Kept {
-	value: Promise<unknown>;
-	at: number;
-	device: string;
-	from: number;
-	to: number;
-}
-const kept = new Map<string, Kept>();
-/** Reads of history that is still open, shared while they run. */
-const reading = new Map<string, Promise<unknown>>();
-
-onHistoryChange((changes) => {
-	for (const [k, e] of kept)
-		if (changes.some((c) => touches(c, [e.device], e.from, e.to, e.at))) kept.delete(k);
-});
-
-/**
- * `make`'s value, kept while [from, to] is closed history that nothing has
- * rewritten. An open one is only shared by those who ask while it is read.
- * `drawnFrom` names the history a value turned out to rest on beyond that range;
- * null: on history still open, so it is not kept.
- */
-async function keep<T>(
-	key: string,
-	device: string,
-	from: number,
-	to: number,
-	make: () => Promise<T>,
-	drawnFrom?: (value: T) => [number, number] | null
-): Promise<T> {
-	if (to + FINAL_AFTER_MS > Date.now()) {
-		let value = reading.get(key) as Promise<T> | undefined;
-		if (!value) {
-			value = make().finally(() => reading.delete(key));
-			reading.set(key, value);
-		}
-		return value;
-	}
-	await historyChecked();
-	const hit = kept.get(key);
-	if (hit && Date.now() - hit.at < KEEP_MS) return hit.value as Promise<T>;
-	const value = make();
-	const entry = { value, at: Date.now(), device, from, to };
-	kept.delete(key);
-	kept.set(key, entry);
-	value.then(
-		(v) => {
-			if (!drawnFrom || kept.get(key) !== entry) return;
-			const span = drawnFrom(v);
-			if (!span || span[1] + FINAL_AFTER_MS > Date.now()) kept.delete(key);
-			else {
-				entry.from = Math.min(entry.from, span[0]);
-				entry.to = Math.max(entry.to, span[1]);
-			}
-		},
-		() => kept.delete(key)
-	);
-	for (const k of kept.keys()) {
-		if (kept.size <= KEEP_MAX) break;
-		kept.delete(k);
-	}
-	return value;
-}
-
-/** For tests. */
-export const forgetReviews = () => {
-	kept.clear();
-	reading.clear();
-};
+/** Estimated memory of what Review keeps. */
+const digestBytes = (d: MonthDigest) => d.trips.length * 500 + d.hours.length * 100;
+const reviewBytes = ({ data }: { data: ReviewData }) =>
+	data.days.length * 300 + data.stays.length * 300 + 3000;
+const trackBytes = ({ runs }: ReviewTrack) => runs.reduce((n, run) => n + run.length * 8, 0);
 
 /**
  * For each period, its months that lie between the first record and now, read and
@@ -226,7 +158,8 @@ async function readPeriods(
 				device,
 				m.from - PAD_MS,
 				m.to + PAD_MS,
-				() => readMonth(tz, serverId, deviceId, m.first, m.next)
+				() => readMonth(tz, serverId, deviceId, m.first, m.next),
+				{ bytes: digestBytes }
 			);
 		}
 	};
@@ -396,7 +329,7 @@ export function queryReview(
 		from,
 		to,
 		() => makeReview(tz, serverId, deviceId, period, now),
-		(r) => r.drawnFrom
+		{ bytes: reviewBytes, drawnFrom: (r) => r.drawnFrom }
 	).then((r) => r.data);
 }
 
@@ -600,7 +533,7 @@ export async function queryReviewTrack(
 	const from = zonedMidnight(tz, first)!;
 	const to = zonedMidnight(tz, next)!;
 	const device = deviceRefKey({ serverId, deviceId });
-	return keep(`t|${device}|${tz}|${periodKey(period)}`, device, +from, +to, async () => {
+	const read = async (): Promise<ReviewTrack> => {
 		for (let tier: number = TRACK_TIER[period.kind]; ; tier++) {
 			// One row over the cap says the tier is too fine.
 			const r = await kmQueryLong<{ t: number; lon: number; lat: number }>(
@@ -615,5 +548,8 @@ export async function queryReviewTrack(
 			if (r.rows.length <= TRACK_MAX || tier === COARSEST_TIER)
 				return { runs: encodeTrack(r.rows.slice(0, TRACK_MAX)), tier };
 		}
+	};
+	return keep(`t|${device}|${tz}|${periodKey(period)}`, device, +from, +to, read, {
+		bytes: trackBytes
 	});
 }
