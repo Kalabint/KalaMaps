@@ -64,8 +64,7 @@
 		predictionLayers,
 		NO_DATA_COLOR
 	} from '$lib/utils/trackLine';
-	import { SPEED_SCALE_KMH } from '$lib/utils/colormap';
-	import { TURBO_GRADIENT } from '$lib/utils/trafficLayer';
+	import { SPEED_SCALE_KMH, TURBO_GRADIENT } from '$lib/utils/colormap';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import {
 		accelHere,

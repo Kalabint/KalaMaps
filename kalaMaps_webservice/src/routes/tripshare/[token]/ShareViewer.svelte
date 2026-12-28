@@ -18,7 +18,8 @@
 	import { mountPlaceLabels } from '$lib/utils/placeLabels';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
-	import { turboColor } from '$lib/utils/colormap';
+	import { speedColorKmh } from '$lib/utils/colormap';
+	import LegendBar from '$lib/components/map/LegendBar.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { ViewportPriority } from '$lib/types/mapbox';
 	import { CoarseHold } from '$lib/utils/follow/coarseHold';
@@ -270,10 +271,7 @@
 							getPath: (d: { path: number[][] }) => d.path,
 							getColor: (d: { speed: number }) => {
 								// Without speed the line is one colour: the other would tell it.
-								const [r, g, b] = data.speed
-									? turboColor(d.speed / Math.max(1, maxSpeed))
-									: [10, 132, 255];
-								return [r, g, b, 220];
+								return data.speed ? speedColorKmh(d.speed, 220) : [10, 132, 255, 220];
 							},
 							getWidth: 4,
 							widthMinPixels: 3,
@@ -281,7 +279,7 @@
 							capRounded: true,
 							jointRounded: true
 						},
-						updateTriggers: { getColor: [maxSpeed, positions.length] }
+						updateTriggers: { getColor: [positions.length] }
 					},
 					...(ahead && ahead.line.length > 1
 						? [
@@ -1599,6 +1597,10 @@
 			</div>
 		{/if}
 
+		{#if data.speed && stats}
+			<div class="scale"><LegendBar /></div>
+		{/if}
+
 		<div class="meta">
 			<span class="window" class:state={data.live}>{windowLabel}</span>
 			{#if aheadLabel}<span class="window state">{aheadLabel}</span>{/if}
@@ -1612,6 +1614,10 @@
 </MapShell>
 
 <style>
+	.scale {
+		min-width: 110px;
+	}
+
 	.topbar {
 		position: absolute;
 		top: 0;

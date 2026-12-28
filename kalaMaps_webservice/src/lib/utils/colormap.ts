@@ -34,6 +34,9 @@ export function turboColor(t: number, alpha = 200): [number, number, number, num
 	];
 }
 
+/** The ramp above as a CSS gradient, for legends. */
+export const TURBO_GRADIENT = `linear-gradient(to right, rgb(48, 18, 59), rgb(49, 151, 223), rgb(89, 231, 121), rgb(248, 197, 38), rgb(237, 60, 15), rgb(122, 4, 3))`;
+
 /** The km/h a full-scale Turbo hue means. Every speed-coloured surface shares it. */
 export const SPEED_SCALE_KMH = 200;
 

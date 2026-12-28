@@ -98,9 +98,6 @@ const filters = derived(
 );
 
 /** The colour scale's top label for a colour mode. */
-/** The turbo ramp the Traffic map and Travel-time cells are drawn with, as a CSS gradient. */
-export const TURBO_GRADIENT = `linear-gradient(to right, rgb(48, 18, 59), rgb(49, 151, 223), rgb(89, 231, 121), rgb(248, 197, 38), rgb(237, 60, 15), rgb(122, 4, 3))`;
-
 /** What the active colour mode measures, with its unit: the legend's second title. */
 export function legendMeasure(color: ColorMode): string {
 	if (color === 'density') return 'Density (fixes per cell)';

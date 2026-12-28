@@ -293,7 +293,7 @@ async function replayPanel(page, name) {
 			side: box(document.querySelector('.sidebar')),
 			play: box(document.querySelector('.dock .play-btn')),
 			stats: box(document.querySelector('.dock .stats-row')),
-			legend: box(document.querySelector('.dock .legend-bar')),
+			legend: box(document.querySelector('.dock .scale')),
 			loadInSteps: !!document.querySelector('.drives-step .load-btn'),
 			loadInDock: !!document.querySelector('.dock .load-btn'),
 			floor: Math.min(menu ? menu.top : innerHeight, innerHeight),
