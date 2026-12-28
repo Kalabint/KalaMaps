@@ -4,6 +4,9 @@ import {
 	figuresOf,
 	findPlaces,
 	homeAndWork,
+	mostTime,
+	roomRadii,
+	sleptAt,
 	type PlaceStay
 } from '$lib/shared/foundPlaces';
 import type { NamedPlace } from '$lib/utils/places';
@@ -122,5 +125,29 @@ describe('homeAndWork', () => {
 			radiusM: 100
 		};
 		expect(words(weeks(0, 3000), [named])).toEqual([['work', 3000]]);
+	});
+
+	it('does not call the home of one who is home all day work', () => {
+		// Another device: at home day and night but for an hour.
+		const idle = Array.from({ length: 21 }, (_, d) => stay(8000, at(d, 1), at(d, 23), 's:2'));
+		expect(words([...weeks(0, 3000), ...idle]).find(([w]) => w === 'work')).toEqual(['work', 3000]);
+	});
+
+	it('knows a spot that is slept at', () => {
+		expect(sleptAt(weeks(0, 3000).filter((s) => s.at[1] === lat(0)), now)).toBe(true);
+		expect(sleptAt(weeks(0, 3000).filter((s) => s.at[1] === lat(3000)), now)).toBe(false);
+	});
+});
+
+describe('the map', () => {
+	it('frames the places that hold most of the time', () => {
+		const places = [2, 90, 8].map((totalS) => ({ totalS }));
+		expect(mostTime(places).map((p) => p.totalS)).toEqual([90, 8]);
+		expect(mostTime([{ totalS: null }])).toHaveLength(1);
+	});
+
+	it('gives each circle the room the larger ones leave, never none', () => {
+		const dot = (x: number, r: number) => ({ x, y: 0, r });
+		expect(roomRadii([dot(20, 10), dot(0, 15), dot(100, 10), dot(1, 6)])).toEqual([5, 15, 10, 3]);
 	});
 });

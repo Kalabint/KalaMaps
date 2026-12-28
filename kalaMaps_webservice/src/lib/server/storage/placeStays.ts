@@ -4,7 +4,7 @@
  */
 import { PLACE_PERIODS, type PlacePeriod, type StayRow } from '$lib/shared/foundPlaces';
 import { staysOf } from '$lib/shared/stays';
-import { TRIP_GAP_S } from '$lib/shared/trips';
+import { STOP_S, TRIP_GAP_S } from '$lib/shared/trips';
 import { queryTripRows } from './keptTrips';
 import { firstFix } from './review';
 
@@ -38,5 +38,9 @@ export async function queryPlaceStays(
 		{ from, end: now + 1, now },
 		TRIP_GAP_S * 1000
 	);
-	return stays.map((s) => [s.at[0], s.at[1], s.arrived, s.left, s.insideS, s.drive]);
+	// A halt shorter than a rest is no place: a tracker with ignition cuts a drive
+	// at a traffic light. One of unknown length stays.
+	return stays
+		.filter((s) => s.lengthS === null || s.lengthS >= STOP_S)
+		.map((s) => [s.at[0], s.at[1], s.arrived, s.left, s.insideS, s.drive]);
 }

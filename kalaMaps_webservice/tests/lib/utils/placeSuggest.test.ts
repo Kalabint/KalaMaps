@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { namesAt, type Around, type Poi } from '$lib/utils/placeSuggest';
+import { namesAt, orderNames, type Around, type Poi } from '$lib/utils/placeSuggest';
 import { NAME_MAX } from '$lib/utils/places';
 
 const M = 111_195;
@@ -39,8 +39,14 @@ describe('namesAt', () => {
 		expect(names).toEqual([
 			{ name: 'Hill School', icon: 'school' },
 			{ name: 'Cuts', icon: 'place' },
-			{ name: 'Long Road 12', icon: 'place' }
+			{ name: 'Long Road 12', icon: 'place', address: true }
 		]);
+		expect(orderNames(names, true).map((n) => n.name)).toEqual([
+			'Long Road 12',
+			'Hill School',
+			'Cuts'
+		]);
+		expect(orderNames(names, false)).toEqual(names);
 	});
 
 	it('passes over what stands about and what is out of reach', () => {
@@ -52,11 +58,13 @@ describe('namesAt', () => {
 			]),
 			spot
 		);
-		expect(names).toEqual([{ name: 'Long Road 12', icon: 'place' }]);
+		expect(names).toEqual([{ name: 'Long Road 12', icon: 'place', address: true }]);
 	});
 
 	it('gives the street and number where nothing stands, nothing where there is no street', () => {
-		expect(namesAt(around([]), spot)).toEqual([{ name: 'Long Road 12', icon: 'place' }]);
+		expect(namesAt(around([]), spot)).toEqual([
+			{ name: 'Long Road 12', icon: 'place', address: true }
+		]);
 		expect(namesAt(around([], false), spot)).toEqual([]);
 	});
 

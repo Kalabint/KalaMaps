@@ -1,12 +1,14 @@
 <!--
-  A circle for each place, larger with more time there: the user's own filled,
-  found ones outlined. The camera fits when the choice changes, never against a
-  gesture, and goes to the place picked in the list.
+  A circle for each place, larger with more time there and never larger than the
+  room round it: the user's own filled, found ones outlined. The camera frames
+  where the time is spent when the choice changes, never against a gesture, and
+  goes to the place picked in the list.
 -->
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import type maplibregl from 'maplibre-gl';
+	import { mostTime, roomRadii } from '$lib/shared/foundPlaces';
 	import { createKalaMap } from '$lib/utils/mapInit';
 
 	export interface PlaceDot {
@@ -59,7 +61,7 @@
 					// theme-lint: data colour (the places drawn on the base map)
 					'circle-color': '#2563eb',
 					'circle-opacity': ['case', ['get', 'named'], 0.75, 0.12],
-					'circle-stroke-width': ['case', ['get', 'picked'], 4, 2],
+					'circle-stroke-width': ['case', ['get', 'picked'], 4, ['<', ['get', 'r'], 5], 1, 2],
 					// theme-lint: data colour (the places drawn on the base map)
 					'circle-stroke-color': ['case', ['get', 'picked'], '#f59e0b', '#2563eb']
 				}
@@ -71,6 +73,7 @@
 			m.resize();
 			map = m;
 		});
+		m.on('zoomend', () => (zoomed += 1));
 		const size = new ResizeObserver(() => m.resize());
 		size.observe(el!);
 		return () => {
@@ -80,17 +83,29 @@
 		};
 	});
 
+	/** Counts the zooms: the room between the circles changes with each. */
+	let zoomed = $state(0);
+
 	$effect(() => {
+		void zoomed;
+		const m = map;
+		if (!m) return;
 		const max = Math.max(1, ...dots.map((d) => d.totalS ?? 0));
-		(map?.getSource('places') as maplibregl.GeoJSONSource | undefined)?.setData({
+		const radii = roomRadii(
+			dots.map((d) => ({
+				...m.project([d.lon, d.lat]),
+				r: 5 + 13 * Math.sqrt((d.totalS ?? 0) / max)
+			}))
+		);
+		(m.getSource('places') as maplibregl.GeoJSONSource | undefined)?.setData({
 			type: 'FeatureCollection',
-			features: dots.map((d) => ({
+			features: dots.map((d, i) => ({
 				type: 'Feature',
 				properties: {
 					key: d.key,
 					named: d.named,
 					picked: d.key === picked?.key,
-					r: 5 + 13 * Math.sqrt((d.totalS ?? 0) / max)
+					r: radii[i]
 				},
 				geometry: { type: 'Point', coordinates: [d.lon, d.lat] }
 			}))
@@ -105,8 +120,9 @@
 		if (choice(key) !== choice(fitted)) held = false;
 		fitted = key;
 		if (held) return;
-		const lons = dots.map((d) => d.lon);
-		const lats = dots.map((d) => d.lat);
+		const frame = mostTime(dots);
+		const lons = frame.map((d) => d.lon);
+		const lats = frame.map((d) => d.lat);
 		// eslint-disable-next-line no-restricted-syntax -- the page's own map, no followed camera
 		map.fitBounds(
 			[

@@ -220,21 +220,29 @@ function habitsOf(stays: readonly PlaceStay[], now: number) {
 		}
 	}
 	let workH = 0;
+	let workDays = 0;
 	const weeks = new Set<number>();
 	for (const [day, h] of hours) {
 		if (h < WORK_DAY_H) continue;
 		// Two devices at one desk are one working day.
 		workH += Math.min(h, WORK_TO_H - WORK_FROM_H);
+		workDays++;
 		const monday = new Date(day);
 		monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
 		weeks.add(monday.getTime());
 	}
-	return { nights: nights.size, workH, weeks: weeks.size };
+	return { nights: nights.size, workH, workDays, weeks: weeks.size };
 }
+
+/** Somebody sleeps there: its name is a street's, not a neighbour's. */
+export const sleptAt = (stays: readonly PlaceStay[], now: number): boolean =>
+	habitsOf(stays, now).nights >= HOME_MIN_NIGHTS;
 
 /**
  * Which place to offer as Home and which as Work, by key: home has the most
- * nights, work the most working hours among the rest, on several weeks. Nothing
+ * nights, work the most working hours among the rest, on several weeks. Where
+ * the nights are half as many as the working days or more, somebody lives there
+ * (one who is home all day fills working hours too). Nothing
  * is offered for a word the user has given already, nor for a named place.
  */
 export function homeAndWork(places: readonly FoundPlace[], now: number): Map<string, PlaceIcon> {
@@ -245,9 +253,59 @@ export function homeAndWork(places: readonly FoundPlace[], now: number): Map<str
 	const atHome = home && home.nights >= HOME_MIN_NIGHTS ? home.p : null;
 	if (atHome && !atHome.place && !has('home')) out.set(atHome.key, 'home');
 	const work = seen
-		.filter((s) => s.p !== atHome && s.p.place?.icon !== 'home' && s.weeks >= WORK_MIN_WEEKS)
+		.filter(
+			(s) =>
+				s.p !== atHome &&
+				s.p.place?.icon !== 'home' &&
+				s.weeks >= WORK_MIN_WEEKS &&
+				s.nights * 2 < s.workDays
+		)
 		.sort((a, b) => b.workH - a.workH)[0];
 	if (work && !work.p.place && !has('work')) out.set(work.p.key, 'work');
+	return out;
+}
+
+// ── The map ──────────────────────────────────────────────────────────────────
+
+/** The places that together hold this share of the time, most time first. */
+export function mostTime<P extends { totalS: number | null }>(
+	places: readonly P[],
+	share = 0.95
+): P[] {
+	const sorted = [...places].sort((a, b) => (b.totalS ?? 0) - (a.totalS ?? 0));
+	const all = sorted.reduce((n, p) => n + (p.totalS ?? 0), 0);
+	if (!all) return sorted;
+	let sum = 0;
+	const out: P[] = [];
+	for (const p of sorted) {
+		if (sum >= share * all) break;
+		out.push(p);
+		sum += p.totalS ?? 0;
+	}
+	return out;
+}
+
+/** A circle that has no room still shows, px. */
+export const DOT_MIN_PX = 3;
+
+/**
+ * Radii that do not pile up: the largest circle first, each as large as the
+ * ones placed before leave room for. Points in screen px, `r` the wished radius.
+ */
+export function roomRadii(dots: readonly { x: number; y: number; r: number }[]): number[] {
+	const order = dots.map((_, i) => i).sort((a, b) => dots[b].r - dots[a].r);
+	const out = new Array<number>(dots.length);
+	const placed: number[] = [];
+	for (const i of order) {
+		let r = dots[i].r;
+		for (const j of placed) {
+			const room = Math.hypot(dots[i].x - dots[j].x, dots[i].y - dots[j].y) - out[j];
+			if (room < r) r = Math.max(DOT_MIN_PX, room);
+			if (r === DOT_MIN_PX) break;
+		}
+		out[i] = r;
+		placed.push(i);
+	}
 	return out;
 }
 

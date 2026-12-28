@@ -106,7 +106,9 @@ export const SHARED_PLACES_SQL = `
 	SELECT ${COLS} FROM km_user_places p
 	WHERE p.user_id = $1 AND EXISTS (
 		SELECT 1 FROM rest
-		WHERE ST_DistanceSphere(rest.geom, ST_SetSRID(ST_MakePoint(p.lon, p.lat), 4326)) <= p.radius_m
+		-- The latitude first: a long list against many rests would else measure them all.
+		WHERE abs(ST_Y(rest.geom) - p.lat) * 111000 <= p.radius_m
+		  AND ST_DistanceSphere(rest.geom, ST_SetSRID(ST_MakePoint(p.lon, p.lat), 4326)) <= p.radius_m
 	)`;
 
 export async function sharedPlaces(

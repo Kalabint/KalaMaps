@@ -12,6 +12,8 @@ import { haversineM } from '$lib/utils/pulseRoutine';
 export interface Suggestion {
 	name: string;
 	icon: PlaceIcon;
+	/** A street, with its number where one is near. */
+	address?: true;
 }
 
 export interface Poi {
@@ -43,7 +45,8 @@ export interface Around {
 /** A point of interest names a spot from this far, metres, growing with its radius. */
 const POI_MIN_M = 40;
 const POI_MAX_M = 80;
-const STREET_M = 80;
+/** The nearest named street is the address also of a house set back from it. */
+const STREET_M = 150;
 const NUMBER_M = 40;
 /** How many names a row offers: the first and the alternatives. */
 export const SUGGESTIONS_MAX = 4;
@@ -175,7 +178,8 @@ export function namesAt(
 				.filter(Boolean)
 				.join(' ')
 		),
-		icon: 'place' as const
+		icon: 'place' as const,
+		address: true as const
 	};
 	const seen = new Set<string>();
 	const unique = out.filter((s) => s.name && !seen.has(s.name) && !!seen.add(s.name));
@@ -184,6 +188,10 @@ export function namesAt(
 		? [...unique.slice(0, SUGGESTIONS_MAX - 1), address]
 		: unique.slice(0, SUGGESTIONS_MAX);
 }
+
+/** A spot slept at is a dwelling: its street comes first, what stands near after. */
+export const orderNames = (names: readonly Suggestion[], slept: boolean): Suggestion[] =>
+	slept ? [...names].sort((a, b) => Number(!!b.address) - Number(!!a.address)) : [...names];
 
 // ── Tiles ────────────────────────────────────────────────────────────────────
 
@@ -251,6 +259,8 @@ export function aroundOf(data: ArrayBuffer, tile: { x: number; y: number; z: num
 	};
 }
 
+/** Parsed tiles kept at most; a town's holds thousands of features. */
+const TILES_MAX = 48;
 /** Tiles read or being read, by URL; a failed one is asked for again. */
 const tiles = new Map<string, Promise<Around>>();
 let source: Promise<{ url: string }> | null = null;
@@ -266,7 +276,13 @@ function tileAt(url: string, t: { x: number; y: number; z: number }): Promise<Ar
 			.then((r) => r.arrayBuffer())
 			.then((b) => aroundOf(b, t));
 		held.catch(() => tiles.delete(at));
-		tiles.set(at, held);
+	}
+	// The last used go to the end; the first are the ones to drop.
+	tiles.delete(at);
+	tiles.set(at, held);
+	for (const old of tiles.keys()) {
+		if (tiles.size <= TILES_MAX) break;
+		tiles.delete(old);
 	}
 	return held;
 }
@@ -285,7 +301,7 @@ export async function suggestNames(spot: {
 		source ??= tileSource(AbortSignal.timeout(TIMEOUT_MS));
 		source.catch(() => (source = null));
 		const { url } = await source;
-		const read = await Promise.all(tilesAround(at, ZOOM, POI_MAX_M).map((t) => tileAt(url, t)));
+		const read = await Promise.all(tilesAround(at, ZOOM, STREET_M).map((t) => tileAt(url, t)));
 		const found = namesAt(
 			{
 				pois: read.flatMap((r) => r.pois),

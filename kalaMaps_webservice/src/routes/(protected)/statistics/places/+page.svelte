@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { SvelteMap } from 'svelte/reactivity';
 	import { browser } from '$app/environment';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
 	import PlacesOverview from '$lib/components/stats/PlacesOverview.svelte';
@@ -14,6 +15,7 @@
 		figuresOf,
 		findPlaces,
 		homeAndWork,
+		sleptAt,
 		stayOfRow,
 		type FoundPlace,
 		type PlaceFigures,
@@ -23,7 +25,7 @@
 	} from '$lib/shared/foundPlaces';
 	import { fmtStay } from '$lib/shared/stays';
 	import { placeSheet, places, removePlaces, savePlaces } from '$lib/stores/places';
-	import { suggestNames, type Suggestion } from '$lib/utils/placeSuggest';
+	import { orderNames, suggestNames, type Suggestion } from '$lib/utils/placeSuggest';
 	import { PLACE_ICONS, PLACES_MAX, PLACE_WORDS, type PlaceInput } from '$lib/utils/places';
 	import { tripHref } from '$lib/utils/urlState';
 
@@ -71,35 +73,57 @@
 		}
 	});
 
-	$effect(() => {
-		const list = devices;
-		const span = period;
-		if (!list) return;
-		const ctl = new AbortController();
-		const queue = list.map((d) => d.key);
-		read = new Map();
+	/** Aborted when the period changes: its requests are of no use any more. */
+	let reads = new AbortController();
+
+	/** Reads the stays of these devices, AT_ONCE at a time; one that fails leaves the rest. */
+	function readStays(keys: string[], span: PlacePeriod, signal: AbortSignal): void {
+		const queue = [...keys];
 		const next = async (): Promise<void> => {
-			for (let key = queue.shift(); key && !ctl.signal.aborted; key = queue.shift()) {
+			for (let key = queue.shift(); key && !signal.aborted; key = queue.shift()) {
 				let stays: PlaceStay[] | null = null;
 				try {
 					const q = new URLSearchParams({ device: key, period: span });
-					const res = await fetch(`/api/places/stays?${q}`, { signal: ctl.signal });
+					const res = await fetch(`/api/places/stays?${q}`, { signal });
 					if (res.ok) {
 						const body: { stays: StayRow[] } = await res.json();
 						stays = body.stays.map((r) => stayOfRow(key!, r));
 					}
 				} catch {
-					// Counted as failed below.
+					// Listed as failed below.
 				}
-				if (!ctl.signal.aborted) read = new Map(read).set(key, stays);
+				if (!signal.aborted) read = new Map(read).set(key, stays);
 			}
 		};
 		for (let i = 0; i < AT_ONCE; i++) void next();
+	}
+
+	$effect(() => {
+		const list = devices;
+		const span = period;
+		if (!list) return;
+		const ctl = new AbortController();
+		reads = ctl;
+		read = new Map();
+		readStays(
+			list.map((d) => d.key),
+			span,
+			ctl.signal
+		);
 		return () => ctl.abort();
 	});
 
+	function retry(): void {
+		const keys = broken.map((d) => d.key);
+		const left = new Map(read);
+		for (const key of keys) left.delete(key);
+		read = left;
+		readStays(keys, period, reads.signal);
+	}
+
 	const done = $derived(!!devices && read.size === devices.length);
-	const failed = $derived([...read.values()].filter((v) => v === null).length);
+	/** The devices whose read failed. */
+	const broken = $derived((devices ?? []).filter((d) => read.get(d.key) === null));
 
 	// ── Places ───────────────────────────────────────────────────────────────
 
@@ -135,18 +159,25 @@
 	// ── Names ────────────────────────────────────────────────────────────────
 
 	/** By place key; an empty list: the tiles gave nothing. */
-	let tileNames = $state.raw(new Map<string, Suggestion[]>());
+	const tileNames = new SvelteMap<string, Suggestion[]>();
 	/** The alternative tapped, by place key. */
-	let chosen = $state.raw(new Map<string, string>());
-	const asked = new Set<string>();
+	const chosen = new SvelteMap<string, string>();
+	const asked = new Map<string, Promise<void>>();
+	/** Places named at once by "Save all": a few tiles at a time. */
+	const NAMING = 3;
 
-	async function ask(p: FoundPlace): Promise<void> {
-		if (p.place || asked.has(p.key)) return;
-		asked.add(p.key);
-		const names = await suggestNames(p);
-		tileNames = new Map(tileNames).set(p.key, names);
-		// No answer: a later look at the row asks again.
-		if (!names.length) asked.delete(p.key);
+	function ask(p: FoundPlace): Promise<void> {
+		if (p.place) return Promise.resolve();
+		let answer = asked.get(p.key);
+		if (!answer) {
+			answer = suggestNames(p).then((names) => {
+				tileNames.set(p.key, names);
+				// No answer: a later look at the row asks again.
+				if (!names.length) asked.delete(p.key);
+			});
+			asked.set(p.key, answer);
+		}
+		return answer;
 	}
 
 	/** Asks for a row's names once it is on screen. */
@@ -170,7 +201,7 @@
 
 	function optionsOf(p: FoundPlace): Suggestion[] {
 		const icon = words.get(p.key);
-		const names = tileNames.get(p.key) ?? [];
+		const names = orderNames(tileNames.get(p.key) ?? [], sleptAt(p.stays, Date.now()));
 		return icon ? [{ name: PLACE_WORDS[icon], icon }, ...names.slice(0, 3)] : names;
 	}
 	const suggestion = (p: FoundPlace): Suggestion | undefined => {
@@ -185,28 +216,54 @@
 		lon: p.lon,
 		radiusM: p.radiusM
 	});
-	const toSave = $derived(
+	/** The rows "Save all" names: unnamed, and not known to have no name. */
+	const open = $derived(
 		shown
-			.filter((r) => !r.p.place)
-			.flatMap((r) => {
-				const s = suggestion(r.p);
-				return s ? [input(r.p, s)] : [];
-			})
+			.filter((r) => !r.p.place && (words.has(r.p.key) || tileNames.get(r.p.key)?.length !== 0))
 			.slice(0, Math.max(0, PLACES_MAX - $places.length))
 	);
+	const suggesting = $derived(shown.some((r) => !r.p.place && suggestion(r.p)));
 
 	let busy = $state(false);
 	let err = $state('');
 	/** The places the last tap made, to take back. */
 	let saved = $state.raw<number[]>([]);
 
+	/** What "Save all" is at, in the button. */
+	let progress = $state('');
+
 	async function save(inputs: PlaceInput[]): Promise<void> {
 		busy = true;
 		err = '';
-		const r = await savePlaces(inputs);
+		const r = await savePlaces(inputs, (n) => {
+			if (inputs.length > 1) progress = `Saving ${n} of ${inputs.length}…`;
+		});
 		saved = r.ids;
 		err = r.error ?? '';
+		progress = '';
 		busy = false;
+	}
+
+	/** Names every row of the list, also those never on screen, then saves what got one. */
+	async function saveAll(): Promise<void> {
+		busy = true;
+		// Neighbours one after the other share their tiles.
+		const all = open.map((r) => r.p).sort((a, b) => a.lon - b.lon || a.lat - b.lat);
+		const queue = [...all];
+		let named = 0;
+		const next = async (): Promise<void> => {
+			for (let p = queue.shift(); p; p = queue.shift()) {
+				if (!tileNames.get(p.key)?.length) await ask(p);
+				progress = `Naming ${++named} of ${all.length}…`;
+			}
+		};
+		progress = `Naming 0 of ${all.length}…`;
+		await Promise.all(Array.from({ length: NAMING }, next));
+		const inputs = all.flatMap((p) => {
+			const s = suggestion(p);
+			return s ? [input(p, s)] : [];
+		});
+		await save(inputs);
 	}
 
 	async function undo(): Promise<void> {
@@ -290,7 +347,7 @@
 
 <main class="places" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
 	<div class="filters">
-		<select class="km-select" bind:value={device} aria-label="Device">
+		<select class="km-select" bind:value={device} disabled={busy} aria-label="Device">
 			<option value="">All devices</option>
 			{#each devices ?? [] as d (d.key)}
 				<option value={d.key}>{d.name}</option>
@@ -301,6 +358,7 @@
 				<button
 					type="button"
 					aria-pressed={period === value}
+					disabled={busy}
 					onclick={() => {
 						period = value;
 						picked = null;
@@ -332,12 +390,19 @@
 			<p class="quiet">
 				{devices ? `Reading ${read.size} of ${devices.length} devices…` : 'Loading…'}
 			</p>
-		{:else if failed}
-			<p class="quiet" role="alert">
-				{failed === 1 ? '1 device' : `${failed} devices`} could not be read.
-			</p>
-		{:else if !rows.length}
+		{:else if !rows.length && !broken.length}
 			<p class="quiet">No places yet. They appear once a device has stayed somewhere.</p>
+		{/if}
+		{#each broken as d (d.key)}
+			<p class="quiet" role="alert">{d.name} could not be read.</p>
+		{/each}
+		{#if broken.length}
+			<button type="button" class="retry" onclick={retry}>
+				<span class="material-icons">refresh</span>Try again
+			</button>
+		{/if}
+		{#if suggesting}
+			<p class="quiet">Names in italics are suggestions.</p>
 		{/if}
 
 		<ul>
@@ -354,7 +419,7 @@
 								{#if r.p.place}
 									<span class="name">{r.p.place.name}</span>
 								{:else if s}
-									<span class="name guess"><em>Suggested</em>{s.name}</span>
+									<span class="name guess">{s.name}</span>
 								{:else}
 									<span class="name none">No name yet</span>
 								{/if}
@@ -393,7 +458,7 @@
 										type="button"
 										class="chip"
 										aria-pressed={o.name === s?.name}
-										onclick={() => (chosen = new Map(chosen).set(r.p.key, o.name))}>{o.name}</button
+										onclick={() => chosen.set(r.p.key, o.name)}>{o.name}</button
 									>
 								{/each}
 							{/if}
@@ -411,16 +476,16 @@
 		{/if}
 	</div>
 
-	{#if toSave.length || saved.length || err}
+	{#if (done && open.length) || progress || saved.length || err}
 		<div class="bar">
 			{#if err}<p role="alert">{err}</p>{/if}
 			{#if saved.length}
 				<span>Saved {saved.length === 1 ? '1 place' : `${saved.length} places`}</span>
 				<button type="button" disabled={busy} onclick={() => void undo()}>Undo</button>
 			{/if}
-			{#if toSave.length}
-				<button type="button" class="go" disabled={busy} onclick={() => void save(toSave)}>
-					Save {toSave.length === 1 ? '1 place' : `${toSave.length} places`}
+			{#if progress || (done && open.length)}
+				<button type="button" class="go" disabled={busy} onclick={() => void saveAll()}>
+					{progress || (open.length === 1 ? 'Save 1 place' : `Save all ${open.length} places`)}
 				</button>
 			{/if}
 		</div>
@@ -533,15 +598,6 @@
 	.none {
 		color: var(--km-text-muted);
 	}
-	em {
-		margin-right: 6px;
-		padding: 0 5px;
-		border: 1px dashed var(--km-focus);
-		border-radius: 4px;
-		font-size: 10px;
-		font-style: normal;
-		vertical-align: 1px;
-	}
 	.figures,
 	.quiet {
 		font-size: 12px;
@@ -588,6 +644,7 @@
 	.more a {
 		color: var(--km-focus);
 	}
+	.retry,
 	.fold {
 		display: flex;
 		align-items: center;
