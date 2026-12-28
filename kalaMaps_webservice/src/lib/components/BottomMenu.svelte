@@ -65,7 +65,9 @@
 	}
 
 	function onKeyDown(e: KeyboardEvent) {
-		if (accountMenuOpen && e.key === 'Escape') closeAccount();
+		if (!accountMenuOpen || e.key !== 'Escape') return;
+		e.preventDefault();
+		closeAccount();
 	}
 
 	function onLinkClick(e: MouseEvent) {

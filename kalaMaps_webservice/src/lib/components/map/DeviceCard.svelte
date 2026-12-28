@@ -307,7 +307,7 @@
 				<button
 					type="button"
 					class="dc-close"
-					title="Stop following"
+					title="Stop following (Esc)"
 					aria-label="Stop following"
 					onclick={() => followDevice.set(null)}
 				>

@@ -645,7 +645,9 @@
 		const lost = () => finish(false);
 		const blur = () => finish(false);
 		const key = (ev: KeyboardEvent) => {
-			if (ev.key === 'Escape') finish(false);
+			if (ev.key !== 'Escape') return;
+			ev.preventDefault();
+			finish(false);
 		};
 		const finish = (commit: boolean) => {
 			cancelAnimationFrame(raf);

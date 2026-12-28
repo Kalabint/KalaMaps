@@ -304,7 +304,9 @@
 	$effect(() => {
 		if (!full) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') full = false;
+			if (e.key !== 'Escape') return;
+			e.preventDefault();
+			full = false;
 		};
 		window.addEventListener('keydown', onKey);
 		return () => window.removeEventListener('keydown', onKey);
