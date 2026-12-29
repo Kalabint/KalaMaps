@@ -5,15 +5,19 @@ import { createSourceSwap, type SwapMap } from '$lib/utils/sourceSwap';
 /** The parts of a MapLibre map the swap uses; load(id) marks a source loaded. */
 function fakeMap() {
 	const layers = new Map<string, Record<string, unknown>>();
-	const sources = new Set<string>();
+	const sources = new Map<string, { roundZoom: boolean }>();
+	const asked: boolean[] = [];
 	const loaded = new Set<string>();
 	const handlers: (() => void)[] = [];
 	const map = {
-		addSource: (id: string) => sources.add(id),
+		addSource: (id: string) => sources.set(id, { roundZoom: false }),
 		removeSource: (id: string) => sources.delete(id),
-		getSource: (id: string) => sources.has(id) || undefined,
-		addLayer: (spec: { id: string; paint: Record<string, unknown> }) =>
-			layers.set(spec.id, { ...spec.paint }),
+		getSource: (id: string) => sources.get(id),
+		addLayer: (spec: { id: string; source: string; paint: Record<string, unknown> }) => {
+			// What a source asks for once its layer is there.
+			asked.push(sources.get(spec.source)!.roundZoom);
+			layers.set(spec.id, { ...spec.paint });
+		},
 		removeLayer: (id: string) => layers.delete(id),
 		getLayer: (id: string) => (layers.has(id) ? { id, type: 'heatmap' } : undefined),
 		setPaintProperty: (id: string, k: string, v: unknown) => (layers.get(id)![k] = v),
@@ -26,6 +30,7 @@ function fakeMap() {
 		map: map as unknown as SwapMap,
 		layers,
 		sources,
+		asked,
 		handlers,
 		load(id: string) {
 			loaded.add(id);
@@ -73,6 +78,13 @@ describe('createSourceSwap', () => {
 		}
 	});
 
+	it('sets the rounded zoom before anything can ask for a tile', () => {
+		const f = fakeMap();
+		createSourceSwap(f.map, { ...OPTS, roundZoom: true }).set('a');
+		createSourceSwap(f.map, OPTS).set('b');
+		expect(f.asked).toEqual([true, false]);
+	});
+
 	it('keeps the shown layer until the next one has loaded', () => {
 		const f = fakeMap();
 		const swap = createSourceSwap(f.map, OPTS);
@@ -83,7 +95,7 @@ describe('createSourceSwap', () => {
 		expect(f.layers.get('fog-2')!['heatmap-opacity']).toBe(0);
 		f.load('fog-2');
 		expect([...f.layers.keys()]).toEqual(['fog-2']);
-		expect([...f.sources]).toEqual(['fog-2']);
+		expect([...f.sources.keys()]).toEqual(['fog-2']);
 		expect(f.layers.get('fog-2')!['heatmap-opacity']).toBe(1);
 	});
 

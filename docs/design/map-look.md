@@ -53,6 +53,23 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
     reduced motion.
   - Measured on real data at 2560 x 1272 while zooming: 53 pictures a second with the fog, 55
     without.
+  - The brush is small (`FOG_DEFAULTS`), so that one fix opens its road and not the quarter. It is
+    wider again where the fixes of a fast drive lie far apart on screen, and the edge moves at most
+    0.65 of the radius, or the swells push the opening off a narrow road.
+  - It takes the same tiles as the track points (`roundZoom`: deck.gl rounds the zoom, MapLibre
+    floors it): one request to the server for both, and points and opening come together. Tiles two
+    levels coarser loaded faster, but their fixes lie four times as far apart, which a small brush
+    shows as beads.
+  - A resting view fetches, at low priority and two at a time, the tiles of one level further out and
+    those around it into the browser's cache: beyond the tiles already there the fog is closed, with
+    a straight edge. Not on a data-saving connection.
+  - The opening eases (time constant 250 ms) in a picture of its own, carried on the ground from the
+    last view to this one: MapLibre shows a parent tile until it can swap in all of its children at
+    once, and squares jumped. Without half float, or with reduced motion, the density is drawn as it
+    is.
+  - Measured on real data while zooming: between two pictures of a standing camera, the largest mean
+    change of a 64 px block fell from 41 to 43 grey levels to 10 to 18 (out from a street view, flat
+    and tilted).
   - The Pulse places card lays it under the base map's closing labels: the card is small and its
     place names orient.
 - **A tool that draws light holds the map dark** while it is on, whatever the preference: Heatmap

@@ -7,26 +7,155 @@ import { createSourceSwap } from '$lib/utils/sourceSwap';
 import { mountCover, type Cover, type CoverLook, type Ground } from '$lib/utils/fogCover';
 
 export interface FogSettings extends CoverLook {
-	/** [zoom, radius px] stops, interpolated exponentially (base 2) between them. */
-	radius: [number, number][];
 	intensity: number;
 }
 
+/** The brush and the look, the one place to change them. */
 export const FOG_DEFAULTS: FogSettings = {
+	// Small, so that one fix opens its road and not the quarter. From zoom 17 on the points lie some
+	// 80 px apart and the brush has to span that. The stops at 6 and 16 are against beads.
 	radius: [
-		[4, 15],
-		[8, 31],
-		[12, 50],
-		[16, 118],
+		[4, 8],
+		[6, 9],
+		[8, 10],
+		[12, 17],
+		[14, 32],
+		[16, 95],
+		[17, 131],
 		[20, 320]
 	],
-	intensity: 1,
+	intensity: 2.4,
 	thick: 0.95,
 	clearAt: 0.9,
 	swell: 260,
 	edge: 34,
 	lift: 0.9
 };
+
+/** Deepest tile level: MapLibre's own limit, as the track points have none. */
+const MAX_LEVEL = 22;
+/** Tiles fetched ahead at once, and the most for one view (a tilted one reaches far). */
+const AHEAD_AT_ONCE = 2;
+const AHEAD_MOST = 12;
+/** A view that has stood this long is worth fetching ahead for. */
+const REST_MS = 250;
+
+/** The tile level of the fog and of the track points at a map zoom. */
+const level = (zoom: number) => Math.min(MAX_LEVEL, Math.max(0, Math.round(zoom)));
+
+/** A view's bounding box in world coordinates, 0..1 from the west and the north: x0, y0, x1, y1. */
+export type Box = [number, number, number, number];
+
+/** The tiles [z, x, y] a box touches, nearest to its middle first. */
+function touched([x0, y0, x1, y1]: Box, z: number): [number, number, number][] {
+	const n = 2 ** z;
+	const [mx, my] = [((x0 + x1) / 2) * n, ((y0 + y1) / 2) * n];
+	const out = new Map<string, { at: [number, number, number]; far: number }>();
+	const last = Math.min(Math.floor(x1 * n), Math.floor(x0 * n) + n - 1);
+	for (let x = Math.floor(x0 * n); x <= last; x++)
+		for (let y = Math.max(0, Math.floor(y0 * n)); y <= Math.min(n - 1, Math.floor(y1 * n)); y++) {
+			const at: [number, number, number] = [z, ((x % n) + n) % n, y];
+			out.set(at.join('/'), { at, far: Math.hypot(x + 0.5 - mx, y + 0.5 - my) });
+		}
+	return [...out.values()].sort((a, b) => a.far - b.far).map((t) => t.at);
+}
+
+const grown = ([x0, y0, x1, y1]: Box, k: number): Box => {
+	const [dx, dy] = [((x1 - x0) * (k - 1)) / 2, ((y1 - y0) * (k - 1)) / 2];
+	return [x0 - dx, y0 - dy, x1 + dx, y1 + dy];
+};
+
+/**
+ * The tiles a view is likely to want next: those of one zoom level further out, then those of its own
+ * level that a view grown by half touches.
+ */
+export function tilesAhead(zoom: number, box: Box): [number, number, number][] {
+	const z = level(zoom);
+	const out = level(zoom - 1) < z ? touched(grown(box, 2), level(zoom - 1)) : [];
+	const have = new Set(touched(box, z).map(String));
+	const around = touched(grown(box, 1.5), z).filter((t) => !have.has(String(t)));
+	return [...out, ...around].slice(0, AHEAD_MOST);
+}
+
+const mercator = (lng: number, lat: number): [number, number] => [
+	(lng + 180) / 360,
+	0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI)
+];
+
+/**
+ * Fetches the tiles ahead of a resting view into the browser's cache, which answers MapLibre later
+ * (the tiles are private with a max-age). `source` names the fog's source while it has all its tiles.
+ */
+function mountAhead(m: maplibregl.Map, source: () => { id: string; url: string } | null) {
+	/** Fetched or on the way. */
+	const asked = new Set<string>();
+	const running = new Map<string, AbortController>();
+	let queue: string[] = [];
+	let timer: ReturnType<typeof setTimeout> | null = null;
+
+	function next(): void {
+		while (running.size < AHEAD_AT_ONCE && queue.length) {
+			const url = queue.shift()!;
+			if (asked.has(url)) continue;
+			const stop = new AbortController();
+			asked.add(url);
+			running.set(url, stop);
+			fetch(url, { priority: 'low', signal: stop.signal } as RequestInit)
+				// The body too, or the cache does not keep it.
+				.then((r) => r.arrayBuffer())
+				.catch(() => asked.delete(url))
+				.finally(() => {
+					if (running.get(url) !== stop) return;
+					running.delete(url);
+					next();
+				});
+		}
+	}
+
+	function run(): void {
+		timer = null;
+		const s = source();
+		const saving = (navigator as { connection?: { saveData?: boolean } }).connection?.saveData;
+		if (!s || saving || m.isMoving() || !m.isSourceLoaded(s.id)) return;
+		const b = m.getBounds();
+		const [x0, y0] = mercator(b.getWest(), b.getNorth());
+		const [x1, y1] = mercator(b.getEast(), b.getSouth());
+		queue = tilesAhead(m.getZoom(), [x0, y0, x1, y1]).map(([z, x, y]) =>
+			s.url.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y))
+		);
+		next();
+	}
+
+	/** Not put off by further events: live data would put it off for good. */
+	const soon = () => {
+		timer ??= setTimeout(run, REST_MS);
+	};
+	const halt = () => {
+		if (timer) clearTimeout(timer);
+		timer = null;
+		queue = [];
+		for (const [url, stop] of running) {
+			asked.delete(url);
+			stop.abort();
+		}
+		running.clear();
+	};
+	m.on('movestart', halt);
+	m.on('moveend', soon);
+	m.on('sourcedata', soon);
+	m.on('idle', soon);
+	return {
+		soon,
+		halt,
+		destroy() {
+			halt();
+			m.off('movestart', halt);
+			m.off('moveend', soon);
+			m.off('sourcedata', soon);
+			m.off('idle', soon);
+		}
+	};
+}
 
 /** The density alone: the heatmap's own colours stay out of sight, fogCover.ts reads what it counted. */
 export function fogPaint(s: FogSettings): Record<string, unknown> {
@@ -71,6 +200,9 @@ export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground
 	let url = '';
 	let swap: ReturnType<typeof createSourceSwap> | null = null;
 	let cover: Cover | null = null;
+	let ahead: ReturnType<typeof mountAhead> | null = null;
+	/** The source being shown and its URL. */
+	let live: { id: string; url: string } | null = null;
 	const ready = () => {
 		if (swap || !m.getStyle()) return;
 		m.off('style.load', ready);
@@ -80,16 +212,26 @@ export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground
 			layer: { type: 'heatmap', 'source-layer': SOURCE_LAYER },
 			paint: fogPaint(settings),
 			opacity: 'heatmap-opacity',
-			maxzoom: 19,
+			// The same tiles as the track points: asked of the server once, the points and the opening
+			// come together.
+			roundZoom: true,
 			before: COVER,
-			onshown: () => cover?.open(swap?.shown ?? null)
+			onshown: () => {
+				const id = swap?.shown ?? null;
+				live = id ? { id, url } : null;
+				cover?.open(id);
+				ahead?.soon();
+			}
 		});
+		// Nothing ahead while another range or device set is on its way.
+		ahead = mountAhead(m, () => (live?.url === url ? live : null));
 		swap.set(url);
 	};
 	m.on('style.load', ready);
 	ready();
 	return {
 		set(u) {
+			if (u !== url) ahead?.halt();
 			url = u;
 			swap?.set(url);
 		},
@@ -100,6 +242,8 @@ export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground
 		},
 		destroy() {
 			m.off('style.load', ready);
+			ahead?.destroy();
+			ahead = null;
 			swap?.destroy();
 			swap = null;
 			cover?.destroy();
