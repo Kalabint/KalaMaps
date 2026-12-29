@@ -398,9 +398,19 @@ export const TRACK_MAX = 60_000;
 const TRACK_TIER = { month: 7, year: 8 } as const;
 const COARSEST_TIER = 12;
 /** Fixes (epoch s, lon, lat) as delta-coded runs, broken between drives. */
-export function encodeTrack(rows: readonly { t: number; lon: number; lat: number }[]): number[][] {
+export function encodeTrack(
+	rows: readonly { t: number; lon: number; lat: number }[]
+): Pick<ReviewTrack, 'runs' | 'starts'> {
 	const runs: number[][] = [];
+	const starts: number[] = [];
 	let run: number[] = [];
+	let start = 0;
+	// Too short a run draws nothing and is left out with its start.
+	const end = () => {
+		if (run.length <= 2) return;
+		runs.push(run);
+		starts.push(start);
+	};
 	let prev: { t: number; lon: number; lat: number } | null = null;
 	let px = 0;
 	let py = 0;
@@ -409,15 +419,16 @@ export function encodeTrack(rows: readonly { t: number; lon: number; lat: number
 		const x = Math.round(r.lon * 1e5);
 		const y = Math.round(r.lat * 1e5);
 		if (broken) {
-			if (run.length > 2) runs.push(run);
+			end();
 			run = [x, y];
+			start = Math.round(r.t);
 		} else if (x !== px || y !== py) run.push(x - px, y - py);
 		px = x;
 		py = y;
 		prev = r;
 	}
-	if (run.length > 2) runs.push(run);
-	return runs;
+	end();
+	return { runs, starts };
 }
 
 export async function queryReviewTrack(
@@ -441,6 +452,6 @@ export async function queryReviewTrack(
 			[serverId, deviceId, from.toISOString(), to.toISOString()]
 		);
 		if (r.rows.length <= TRACK_MAX || tier === COARSEST_TIER)
-			return { runs: encodeTrack(r.rows.slice(0, TRACK_MAX)), tier };
+			return { ...encodeTrack(r.rows.slice(0, TRACK_MAX)), tier };
 	}
 }

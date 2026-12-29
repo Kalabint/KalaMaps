@@ -179,7 +179,7 @@ describe('the track', () => {
 	const row = (t: number, lon: number) => ({ t, lon, lat: 47 });
 
 	it('codes steps, joins a silence within a drive and breaks between drives', () => {
-		const runs = encodeTrack([
+		const { runs, starts } = encodeTrack([
 			row(0, 8),
 			row(10, 8.001),
 			row(2000, 8.002),
@@ -191,6 +191,21 @@ describe('the track', () => {
 			[800_000, 4_700_000, 100, 0],
 			[800_200, 4_700_000, 100, 0, 19_700, 0, 100, 0]
 		]);
+		expect(starts).toEqual([0, 2000]);
+	});
+
+	it('keeps the starts in step with the runs where one is too short to draw', () => {
+		const { runs, starts } = encodeTrack([
+			// Alone: no line, so no start either.
+			row(0, 8),
+			row(5000, 8.1),
+			row(5010, 8.101),
+			row(9000, 8.3),
+			row(20_000, 8.5),
+			row(20_010, 8.501)
+		]);
+		expect(runs.map((r) => r[0])).toEqual([810_000, 850_000]);
+		expect(starts).toEqual([5000, 20_000]);
 	});
 
 	it('takes the next coarser tier when one has too many points', async () => {

@@ -40,7 +40,7 @@ export function frameCanvas(canvas: HTMLCanvasElement, m: PictureModel): CanvasR
 	return ctx;
 }
 
-function layer(m: PictureModel): CanvasRenderingContext2D {
+export function layer(m: PictureModel): CanvasRenderingContext2D {
 	const ctx = frameCanvas(document.createElement('canvas'), m);
 	ctx.lineCap = 'round';
 	ctx.lineJoin = 'round';
