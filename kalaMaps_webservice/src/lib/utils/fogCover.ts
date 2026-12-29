@@ -5,18 +5,24 @@
  * A MapLibre custom layer. It lies on the ground (pan, zoom, turn and tilt move it
  * with the map), and reads the heatmap's own density picture, which MapLibre keeps
  * on the layer (HeatmapStyleLayer.heatmapFbo) and draws before any visible layer.
+ *
+ * The opening does not follow that picture at once: tiles of a new zoom level arrive late and replace
+ * their parent all together. A second picture of the same size follows it over TAU_MS, carried from
+ * the last view to this one on the ground.
  */
 import type maplibregl from 'maplibre-gl';
 import type { SelfFading } from '$lib/utils/fade';
 
 export interface CoverLook {
+	/** [zoom, radius px] stops of the brush, interpolated exponentially (base 2) between them. */
+	radius: [number, number][];
 	/** From one swell to the next, CSS px. */
 	swell: number;
 	/** Opacity of the closed fog, 0..1. */
 	thick: number;
 	/** Density at which it is open, 0..1. */
 	clearAt: number;
-	/** How far the edge follows the swells, CSS px. */
+	/** How far the edge follows the swells, CSS px; less where the brush is narrow (EDGE_OF_RADIUS). */
 	edge: number;
 	/** How much brighter the ground gets where it is open, on the dark map; 1 = twice. */
 	lift: number;
@@ -35,6 +41,54 @@ void main() {
 	gl_Position = u_matrix * vec4(v_at, 0.0, 1.0);
 }`;
 
+/** Density at which the opening starts. */
+const FROM = 0.012;
+
+/**
+ * How far the density has opened the fog, 0..1, before its S-curve. Many fixes on one road add up,
+ * which makes the edge of their sum hard: their logarithm keeps it soft.
+ */
+const LEVEL = `
+uniform float u_clear;
+float level(float density) {
+	float from = log(${FROM});
+	return clamp((log(max(density, 0.0001)) - from) / (log(u_clear) - from), 0.0, 1.0);
+}`;
+
+/** The same ground, with where the last picture showed it. */
+const EASE_VERTEX = `
+attribute vec2 a_at;
+uniform mat4 u_matrix;
+uniform mat4 u_back;
+uniform float u_reach;
+varying vec4 v_was;
+void main() {
+	vec4 at = vec4(a_at * u_reach, 0.0, 1.0);
+	v_was = u_back * at;
+	gl_Position = u_matrix * at;
+}`;
+
+/** One step of the easing: from the last picture towards today's density by u_k. */
+const EASE_FRAGMENT = `
+precision highp float;
+uniform sampler2D u_density;
+uniform sampler2D u_old;
+uniform vec2 u_size;
+uniform float u_k;
+varying vec4 v_was;
+${LEVEL}
+void main() {
+	float now = level(texture2D(u_density, gl_FragCoord.xy / u_size).r);
+	vec2 was = v_was.xy / v_was.w * 0.5 + 0.5;
+	// Ground the last picture did not show has nothing to ease from.
+	if (v_was.w > 0.0 && was == clamp(was, 0.0, 1.0)) {
+		float old = texture2D(u_old, was).r;
+		// The last steps are below what a half float holds.
+		now = mix(old, now, u_k > 0.0 && abs(now - old) < 0.004 ? 1.0 : u_k);
+	}
+	gl_FragColor = vec4(now, 0.0, 0.0, 1.0);
+}`;
+
 // theme-lint: data colour (the fog's two greys, the same on every map)
 const FRAGMENT = `
 precision highp float;
@@ -46,7 +100,7 @@ uniform float u_ratio;
 uniform float u_seen;
 uniform float u_down;
 uniform float u_thick;
-uniform float u_clear;
+uniform float u_eased;
 uniform float u_edge;
 uniform float u_cell;
 uniform float u_lift;
@@ -56,6 +110,7 @@ uniform vec4 u_first[${OCTAVES}];
 uniform vec4 u_second[${OCTAVES}];
 uniform vec3 u_turn[${OCTAVES}];
 varying vec2 v_at;
+${LEVEL}
 
 float hash(vec2 p) {
 	vec3 q = fract(vec3(p.xyx) * 0.1031);
@@ -91,9 +146,9 @@ void main() {
 	float n = second(1.7 * v_at + 1.5 * u_cell * far);
 	// The edge follows the swells.
 	vec2 uv = (gl_FragCoord.xy + u_edge * u_ratio * vec2(far - 0.5, n - 0.5)) / u_size;
-	// Many fixes on one road add up, which makes the edge of their sum hard: their logarithm keeps it soft.
-	float d = log(max(texture2D(u_density, uv).r, 0.0001));
-	float open = u_seen * smoothstep(log(0.012), log(u_clear), d);
+	float t = texture2D(u_density, uv).r;
+	if (u_eased < 0.5) t = level(t);
+	float open = u_seen * smoothstep(0.0, 1.0, t);
 	if (u_pass < 0.5) {
 		gl_FragColor = vec4(vec3(u_lift * open), 1.0);
 		return;
@@ -118,6 +173,42 @@ const DRIFT = [
 const FRAME_MS = 66;
 const OPEN_MS = 900;
 const DOWN_MS = 700;
+/** The most of the brush's radius the edge may move, or the swells push the opening off a narrow road. */
+const EDGE_OF_RADIUS = 0.65;
+/** Time constant of the opening's easing. */
+const TAU_MS = 250;
+/** Pictures at full speed this long after the last change: what is left of it is under 1 %. */
+const SETTLE_MS = 5 * TAU_MS;
+/** A late picture takes no longer a step than this, or it would show as a jump. */
+const STEP_MS = 100;
+
+/** The brush's radius at a zoom, as MapLibre interpolates the stops. */
+export function radiusAt(stops: CoverLook['radius'], zoom: number): number {
+	const i = stops.findIndex(([z]) => z > zoom);
+	if (i <= 0) return stops[i < 0 ? stops.length - 1 : 0][1];
+	const [[z0, r0], [z1, r1]] = [stops[i - 1], stops[i]];
+	return r0 + ((r1 - r0) * (2 ** (zoom - z0) - 1)) / (2 ** (z1 - z0) - 1);
+}
+
+/** How much of the way to the density a step of dt ms goes. */
+export const followed = (dt: number): number => 1 - Math.exp(-Math.min(STEP_MS, dt) / TAU_MS);
+
+/**
+ * MapLibre's mercator matrix for the layer's coordinates: CSS px on the ground from the view's middle
+ * (world coordinates) at `world` px a world. In doubles, as the card's floats are too coarse for the
+ * whole world at a street's zoom. With the last picture's matrix and today's middle it tells where
+ * that picture showed a point of today's.
+ */
+export function localMatrix(m: ArrayLike<number>, [cx, cy]: number[], world: number): Float32Array {
+	const out = new Float32Array(16);
+	for (let r = 0; r < 4; r++) {
+		out[r] = m[r] / world;
+		out[4 + r] = m[4 + r] / world;
+		out[8 + r] = m[8 + r] / world;
+		out[12 + r] = m[r] * cx + m[4 + r] * cy + m[12 + r];
+	}
+	return out;
+}
 
 const ease = (t: number) => t * t * (3 - 2 * t);
 
@@ -181,6 +272,46 @@ interface Painter {
 	render?(style: unknown, options: unknown): void;
 }
 type Density = { colorAttachment?: { get(): WebGLTexture } };
+type Format = { internal: number; type: number };
+interface Picture {
+	texture: WebGLTexture;
+	buffer: WebGLFramebuffer;
+}
+
+/** The texture format of MapLibre's density picture; null where the card has no half float. */
+function halfFloat(gl: WebGLRenderingContext): Format | null {
+	if ('RGBA16F' in gl) {
+		const two = gl as unknown as WebGL2RenderingContext;
+		if (
+			!two.getExtension('EXT_color_buffer_half_float') &&
+			!two.getExtension('EXT_color_buffer_float')
+		)
+			return null;
+		return { internal: two.RGBA16F, type: two.HALF_FLOAT };
+	}
+	const half = gl.getExtension('OES_texture_half_float');
+	if (!half || !gl.getExtension('OES_texture_half_float_linear')) return null;
+	return { internal: gl.RGBA, type: half.HALF_FLOAT_OES };
+}
+
+/** An empty picture to draw into and read from; null where the card refuses it. */
+function picture(gl: WebGLRenderingContext, f: Format, w: number, h: number): Picture | null {
+	const texture = gl.createTexture()!;
+	gl.bindTexture(gl.TEXTURE_2D, texture);
+	for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+		gl.texParameteri(gl.TEXTURE_2D, side, gl.CLAMP_TO_EDGE);
+	for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
+		gl.texParameteri(gl.TEXTURE_2D, filter, gl.LINEAR);
+	gl.texImage2D(gl.TEXTURE_2D, 0, f.internal, w, h, 0, gl.RGBA, f.type, null);
+	const buffer = gl.createFramebuffer()!;
+	gl.bindFramebuffer(gl.FRAMEBUFFER, buffer);
+	gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+	if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE)
+		return { texture, buffer };
+	gl.deleteTexture(texture);
+	gl.deleteFramebuffer(buffer);
+	return null;
+}
 
 export interface Ground {
 	/** The layer the fog lies under; undefined: on top. */
@@ -210,7 +341,18 @@ export function mountCover(
 	let gl: WebGLRenderingContext | null = null;
 	let program: WebGLProgram | null = null;
 	let quad: WebGLBuffer | null = null;
-	const at = new Map<string, Uniform>();
+	const at = new Map<WebGLProgram, Map<string, Uniform>>();
+	let easing: WebGLProgram | null = null;
+	let format: Format | null = null;
+	/** The last eased picture is pictures[latest]; the other one takes the next. */
+	let pictures: Picture[] = [];
+	let size = [0, 0];
+	let latest = 0;
+	/** The matrix of the last eased picture; null: none to ease from. */
+	let was: number[] | null = null;
+	let easedAt = 0;
+	/** The last change of the view or of the density. */
+	let changed = 0;
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let last = performance.now();
 	/** How far each sheet has drifted, in worlds. */
@@ -220,9 +362,11 @@ export function mountCover(
 	];
 	const still = matchMedia('(prefers-reduced-motion: reduce)');
 
-	const u = (name: string): Uniform => {
-		if (!at.has(name)) at.set(name, gl!.getUniformLocation(program!, name));
-		return at.get(name)!;
+	const u = (name: string, of: WebGLProgram = program!): Uniform => {
+		let names = at.get(of);
+		if (!names) at.set(of, (names = new Map()));
+		if (!names.has(name)) names.set(name, gl!.getUniformLocation(of, name));
+		return names.get(name)!;
 	};
 	const compile = (type: number, source: string) => {
 		const s = gl!.createShader(type)!;
@@ -232,6 +376,130 @@ export function mountCover(
 			throw new Error(`fog: ${gl!.getShaderInfoLog(s)}`);
 		return s;
 	};
+	const link = (vertex: string, fragment: string) => {
+		const p = gl!.createProgram()!;
+		gl!.attachShader(p, compile(gl!.VERTEX_SHADER, vertex));
+		gl!.attachShader(p, compile(gl!.FRAGMENT_SHADER, fragment));
+		gl!.bindAttribLocation(p, 0, 'a_at');
+		gl!.linkProgram(p);
+		return p;
+	};
+	const build = () => {
+		program = link(VERTEX, FRAGMENT);
+		format = halfFloat(gl!);
+		easing = format ? link(EASE_VERTEX, EASE_FRAGMENT) : null;
+		quad = gl!.createBuffer();
+		gl!.bindBuffer(gl!.ARRAY_BUFFER, quad);
+		gl!.bufferData(
+			gl!.ARRAY_BUFFER,
+			new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+			gl!.STATIC_DRAW
+		);
+	};
+	const dropPictures = () => {
+		for (const p of pictures) {
+			gl?.deleteTexture(p.texture);
+			gl?.deleteFramebuffer(p.buffer);
+		}
+		pictures = [];
+		size = [0, 0];
+		was = null;
+	};
+	/** A lost context takes everything with it; MapLibre does not add its custom layers again. */
+	const lost = () => dropPictures();
+	const restored = () => {
+		if (!gl) return;
+		at.clear();
+		build();
+		map.triggerRepaint();
+	};
+	const data = (e: { sourceId?: string }) => {
+		if (heat && e.sourceId === heat) changed = performance.now();
+	};
+
+	/** The density of the heatmap's last pass. */
+	const density = (): WebGLTexture | null => {
+		const fbo = heat
+			? (map.getLayer(heat) as unknown as { heatmapFbo?: Density } | undefined)?.heatmapFbo
+			: undefined;
+		return fbo?.colorAttachment?.get() ?? null;
+	};
+	/** The view's middle in world coordinates and the world's width in CSS px. */
+	const view = () => {
+		const { lng, lat } = map.getCenter();
+		const cx = (lng + 180) / 360;
+		const cy = 0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI);
+		return { middle: [cx, cy], world: WORLD * 2 ** map.getZoom() };
+	};
+	const reach = () => {
+		const canvas = map.getCanvas();
+		return 6 * Math.hypot(canvas.clientWidth, canvas.clientHeight);
+	};
+	const ground = () => {
+		gl!.bindBuffer(gl!.ARRAY_BUFFER, quad);
+		gl!.enableVertexAttribArray(0);
+		gl!.vertexAttribPointer(0, 2, gl!.FLOAT, false, 0, 0);
+		gl!.disable(gl!.DEPTH_TEST);
+		gl!.disable(gl!.STENCIL_TEST);
+	};
+
+	/**
+	 * One step of the eased picture, the size of MapLibre's density picture. Run in the offscreen pass,
+	 * after the heatmap's, as the heatmap lies before the cover.
+	 */
+	function follow(matrix: unknown): void {
+		if (!gl || !easing || !format || !heat || still.matches) {
+			was = null;
+			return;
+		}
+		// A new layer has no density in its first picture: what is open stays.
+		const today = density();
+		if (!today && !was) return;
+		const canvas = map.getCanvas();
+		const [w, h] = [canvas.width, canvas.height].map((v) => Math.max(1, Math.floor(v / 4)));
+		if (w !== size[0] || h !== size[1]) {
+			dropPictures();
+			const made = [picture(gl, format, w, h), picture(gl, format, w, h)];
+			pictures = made.filter((p): p is Picture => p !== null);
+			if (pictures.length < 2) {
+				dropPictures();
+				format = null;
+				gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+				return;
+			}
+			size = [w, h];
+		}
+		const now = performance.now();
+		const m = Array.from(matrix as number[]);
+		if (!was || was.some((v, i) => v !== m[i])) changed = now;
+		const { middle, world } = view();
+
+		gl.bindFramebuffer(gl.FRAMEBUFFER, pictures[1 - latest].buffer);
+		gl.viewport(0, 0, w, h);
+		gl.useProgram(easing);
+		gl.uniformMatrix4fv(u('u_matrix', easing), false, localMatrix(m, middle, world));
+		gl.uniformMatrix4fv(u('u_back', easing), false, localMatrix(was ?? m, middle, world));
+		gl.uniform1f(u('u_reach', easing), reach());
+		gl.uniform2f(u('u_size', easing), w, h);
+		gl.uniform1f(u('u_clear', easing), look.clearAt);
+		gl.uniform1f(u('u_k', easing), !today ? 0 : was ? followed(now - easedAt) : 1);
+		gl.activeTexture(gl.TEXTURE1);
+		gl.bindTexture(gl.TEXTURE_2D, pictures[latest].texture);
+		gl.uniform1i(u('u_old', easing), 1);
+		gl.activeTexture(gl.TEXTURE0);
+		gl.bindTexture(gl.TEXTURE_2D, today);
+		gl.uniform1i(u('u_density', easing), 0);
+		ground();
+		gl.disable(gl.BLEND);
+		gl.clearColor(0, 0, 0, 0);
+		gl.clear(gl.COLOR_BUFFER_BIT);
+		gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		gl.viewport(0, 0, canvas.width, canvas.height);
+		latest = 1 - latest;
+		was = m;
+		easedAt = now;
+	}
 
 	/**
 	 * One more picture of the same view with the swells moved on. Not triggerRepaint: MapLibre answers a
@@ -272,25 +540,19 @@ export function mountCover(
 		},
 		onAdd(_map: maplibregl.Map, context: WebGLRenderingContext) {
 			gl = context as WebGLRenderingContext;
-			program = gl.createProgram()!;
-			gl.attachShader(program, compile(gl.VERTEX_SHADER, VERTEX));
-			gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAGMENT));
-			gl.bindAttribLocation(program, 0, 'a_at');
-			gl.linkProgram(program);
-			quad = gl.createBuffer();
-			gl.bindBuffer(gl.ARRAY_BUFFER, quad);
-			gl.bufferData(
-				gl.ARRAY_BUFFER,
-				new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
-				gl.STATIC_DRAW
-			);
+			build();
 		},
 		onRemove() {
 			stop();
+			dropPictures();
 			gl?.deleteProgram(program);
+			gl?.deleteProgram(easing);
 			gl?.deleteBuffer(quad);
 			at.clear();
-			gl = program = quad = null;
+			gl = program = easing = quad = null;
+		},
+		prerender(_gl: WebGLRenderingContext, matrix: unknown) {
+			follow(matrix);
 		},
 		render(_gl: WebGLRenderingContext, matrix: unknown) {
 			if (!gl || !program) return;
@@ -301,53 +563,38 @@ export function mountCover(
 			last = now;
 			for (const k of [0, 1]) for (const i of [0, 1]) drifted[k][i] += (DRIFT[k][i] * dt) / world;
 
-			const { lng, lat } = map.getCenter();
-			const cx = (lng + 180) / 360;
-			const cy = 0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI);
-			// The layer's own coordinates: CSS px on the ground from the view's middle. In doubles here, as the
-			// card's floats are too coarse for the whole world at a street's zoom.
-			const m = Array.from(matrix as number[]);
-			const s = 1 / world;
-			const local = new Float32Array(16);
-			for (let r = 0; r < 4; r++) {
-				local[r] = m[r] * s;
-				local[4 + r] = m[4 + r] * s;
-				local[8 + r] = m[8 + r] * s;
-				local[12 + r] = m[r] * cx + m[4 + r] * cy + m[12 + r];
-			}
+			const { middle } = view();
+			const local = localMatrix(matrix as number[], middle, world);
 
 			const canvas = map.getCanvas();
 			const ratio = canvas.width / canvas.clientWidth;
-			const fbo = heat
-				? (map.getLayer(heat) as unknown as { heatmapFbo?: Density } | undefined)?.heatmapFbo
-				: undefined;
-			const density = fbo?.colorAttachment?.get() ?? null;
-			if (density && !openedAt) openedAt = now;
-			const seen = density ? ease(Math.min(1, (now - openedAt) / OPEN_MS)) : 0;
+			const today = density();
+			const eased = was ? pictures[latest].texture : null;
+			const shown = eased ?? today;
+			if (today && !openedAt) openedAt = now;
+			const seen = shown && openedAt ? ease(Math.min(1, (now - openedAt) / OPEN_MS)) : 0;
 			const down = fallen(now);
 
 			gl.useProgram(program);
 			gl.uniformMatrix4fv(u('u_matrix'), false, local);
-			gl.uniform1f(u('u_reach'), 6 * Math.hypot(canvas.clientWidth, canvas.clientHeight));
+			gl.uniform1f(u('u_reach'), reach());
 			gl.uniform2f(u('u_size'), canvas.width, canvas.height);
 			gl.uniform1f(u('u_ratio'), ratio);
 			gl.uniform1f(u('u_seen'), seen);
 			gl.uniform1f(u('u_down'), down * 1.34);
 			gl.uniform1f(u('u_thick'), look.thick);
 			gl.uniform1f(u('u_clear'), look.clearAt);
-			gl.uniform1f(u('u_edge'), look.edge);
+			gl.uniform1f(u('u_eased'), eased ? 1 : 0);
+			const edge = Math.min(look.edge, EDGE_OF_RADIUS * radiusAt(look.radius, zoom));
+			gl.uniform1f(u('u_edge'), edge);
 			gl.uniform1f(u('u_cell'), look.swell);
-			gl.uniform4fv(u('u_first'), cells([cx, cy], zoom, look.swell, 1, drifted[0]));
-			gl.uniform4fv(u('u_second'), cells([cx, cy], zoom, look.swell, 1.7, drifted[1]));
+			gl.uniform4fv(u('u_first'), cells(middle, zoom, look.swell, 1, drifted[0]));
+			gl.uniform4fv(u('u_second'), cells(middle, zoom, look.swell, 1.7, drifted[1]));
 			gl.uniform3fv(u('u_turn'), turns(zoom, look.swell));
 			gl.activeTexture(gl.TEXTURE0);
-			gl.bindTexture(gl.TEXTURE_2D, density);
+			gl.bindTexture(gl.TEXTURE_2D, shown);
 			gl.uniform1i(u('u_density'), 0);
-			gl.bindBuffer(gl.ARRAY_BUFFER, quad);
-			gl.enableVertexAttribArray(0);
-			gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-			gl.disable(gl.DEPTH_TEST);
-			gl.disable(gl.STENCIL_TEST);
+			ground();
 			gl.enable(gl.BLEND);
 			if (initial.ground.onDark && look.lift > 0 && seen > 0) {
 				// Ground times (1 + lift): brighter in its own colours.
@@ -360,8 +607,10 @@ export function mountCover(
 			gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 			gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-			// A fade runs at full speed, also with reduced motion: that asks for no drift.
-			if (now - fall.at < fall.ms || (density && seen < 1)) map.triggerRepaint();
+			// A fade runs at full speed, also with reduced motion: that asks for no drift. The easing too,
+			// while the opening can still move.
+			const settling = eased !== null && now - changed < SETTLE_MS;
+			if (now - fall.at < fall.ms || (shown && seen < 1) || settling) map.triggerRepaint();
 			else if (!timer && down > 0 && !still.matches && !document.hidden)
 				timer = setTimeout(drift, FRAME_MS);
 		}
@@ -373,6 +622,9 @@ export function mountCover(
 	};
 	document.addEventListener('visibilitychange', wake);
 	still.addEventListener('change', wake);
+	map.on('sourcedata', data);
+	map.on('webglcontextlost', lost);
+	map.on('webglcontextrestored', restored);
 	map.addLayer(layer, initial.ground.before);
 
 	return {
@@ -380,7 +632,10 @@ export function mountCover(
 		open(h) {
 			if (h === heat) return;
 			if (!heat || !h) openedAt = 0;
+			// Nothing to ease from once it has been closed.
+			if (!h) was = null;
 			heat = h;
+			changed = performance.now();
 			map.triggerRepaint();
 		},
 		look(l) {
@@ -390,6 +645,9 @@ export function mountCover(
 		destroy() {
 			document.removeEventListener('visibilitychange', wake);
 			still.removeEventListener('change', wake);
+			map.off('sourcedata', data);
+			map.off('webglcontextlost', lost);
+			map.off('webglcontextrestored', restored);
 			if (map.getLayer(id)) map.removeLayer(id);
 		}
 	};

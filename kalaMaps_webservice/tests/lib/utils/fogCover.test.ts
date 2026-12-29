@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type maplibregl from 'maplibre-gl';
-import { cells, mountCover, turns } from '$lib/utils/fogCover';
+import { cells, followed, localMatrix, mountCover, radiusAt, turns } from '$lib/utils/fogCover';
 import { FOG_DEFAULTS } from '$lib/utils/fogLayer';
 
 const SWELL = 260;
@@ -58,6 +58,217 @@ describe('cells', () => {
 	});
 });
 
+describe('localMatrix', () => {
+	/** A column-major 4 x 4 times a point. */
+	const apply = (m: ArrayLike<number>, [x, y]: number[]) =>
+		[0, 1, 2, 3].map((r) => m[r] * x + m[4 + r] * y + m[12 + r]);
+
+	/** A camera that looks at `centre` (world), turned by `bearing` and tilted by `pitch`. */
+	function camera([cx, cy]: number[], world: number, bearing: number, pitch: number) {
+		const [c, s] = [Math.cos(bearing), Math.sin(bearing)];
+		const [cp, sp] = [Math.cos(pitch), Math.sin(pitch)];
+		return (point: number[]) => {
+			const [dx, dy] = [(point[0] - cx) * world, (point[1] - cy) * world];
+			const [x, y] = [c * dx - s * dy, s * dx + c * dy];
+			const w = 1000 + y * sp;
+			return [x / w, (y * cp) / w];
+		};
+	}
+
+	/** The same camera as MapLibre gives it: clip from world coordinates, in doubles. */
+	function matrix(centre: number[], world: number, bearing: number, pitch: number) {
+		const see = camera(centre, world, bearing, pitch);
+		const [c, s] = [Math.cos(bearing), Math.sin(bearing)];
+		const [cp, sp] = [Math.cos(pitch), Math.sin(pitch)];
+		const [cx, cy] = centre;
+		const col = (x: number, y: number, one: number) => {
+			const [dx, dy] = [(x - cx * one) * world, (y - cy * one) * world];
+			const [u, v] = [c * dx - s * dy, s * dx + c * dy];
+			return [u, v * cp, 0, 1000 * one + v * sp];
+		};
+		return { see, m: [...col(1, 0, 0), ...col(0, 1, 0), 0, 0, 1, 0, ...col(0, 0, 1)] };
+	}
+
+	it('tells where the last picture showed a point of today, also tilted and turned', () => {
+		const last = matrix([0.5236, 0.3511], 512 * 2 ** 15, 0.7, 0.9);
+		const now = { middle: [0.52362, 0.35108], world: 512 * 2 ** 16 };
+		const back = localMatrix(last.m, now.middle, now.world);
+		const point = [0.523605, 0.351095];
+		const at = point.map((v, i) => (v - now.middle[i]) * now.world);
+		const [x, y, , w] = apply(back, at);
+		const [ex, ey] = last.see(point);
+		expect(x / w).toBeCloseTo(ex, 4);
+		expect(y / w).toBeCloseTo(ey, 4);
+	});
+});
+
+describe('the brush', () => {
+	it('has the radius MapLibre interpolates between the stops', () => {
+		const stops: [number, number][] = [
+			[8, 10],
+			[12, 17]
+		];
+		expect(radiusAt(stops, 2)).toBe(10);
+		expect(radiusAt(stops, 11)).toBeCloseTo(10 + (7 * 7) / 15);
+		expect(radiusAt(stops, 15)).toBe(17);
+	});
+});
+
+describe('followed', () => {
+	it('goes 1 - 1/e of the way in 250 ms, however it is cut into pictures', () => {
+		let left = 1;
+		for (let i = 0; i < 5; i++) left *= 1 - followed(50);
+		expect(1 - left).toBeCloseTo(1 - Math.exp(-1));
+		expect(followed(0)).toBe(0);
+	});
+
+	it('takes no long step for a late picture', () => {
+		expect(followed(5000)).toBe(followed(100));
+	});
+});
+
+describe('the eased opening', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	/** A cover on a card with or without half float; `ks` holds the step of each eased picture. */
+	function mount({ half = true, reduced = false } = {}) {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+		const motion = new EventTarget() as EventTarget & { matches: boolean };
+		motion.matches = reduced;
+		vi.stubGlobal('matchMedia', () => motion);
+		const ks: number[] = [];
+		const eased: number[] = [];
+		const made: object[] = [];
+		const gone: object[] = [];
+		const known: Record<string, unknown> = {
+			getShaderParameter: () => true,
+			getUniformLocation: (_: unknown, name: string) => name,
+			uniform1f: (name: string, v: number) => {
+				if (name === 'u_k') ks.push(v);
+				if (name === 'u_eased') eased.push(v);
+			},
+			createTexture: () => {
+				const t = {};
+				made.push(t);
+				return t;
+			},
+			deleteTexture: (t: object) => gone.push(t),
+			getExtension: () => (half ? { HALF_FLOAT_OES: 1 } : null),
+			FRAMEBUFFER_COMPLETE: 1,
+			checkFramebufferStatus: () => 1
+		};
+		const gl = new Proxy(known, {
+			get: (t, k) => t[k as string] ?? (() => ({}))
+		}) as unknown as WebGLRenderingContext;
+		let layer: maplibregl.CustomLayerInterface | null = null;
+		let filled = true;
+		const events = new Map<string, (e?: unknown) => void>();
+		const canvas = { width: 800, height: 600, clientWidth: 800, clientHeight: 600 };
+		const map = {
+			addLayer: (l: maplibregl.CustomLayerInterface) => {
+				layer = l;
+				l.onAdd!(map as never, gl);
+			},
+			getLayer: (id: string) =>
+				id === 'fog-cover'
+					? (layer ?? undefined)
+					: { heatmapFbo: filled ? { colorAttachment: { get: () => ({}) } } : undefined },
+			removeLayer: () => {
+				layer!.onRemove!(map as never, gl);
+				layer = null;
+			},
+			getZoom: () => 12,
+			getCenter: () => ({ lng: 8, lat: 47 }),
+			getCanvas: () => canvas,
+			isMoving: () => false,
+			loaded: () => true,
+			triggerRepaint: vi.fn(),
+			on: (ev: string, fn: () => void) => events.set(ev, fn),
+			off: (ev: string) => events.delete(ev)
+		};
+		const cover = mountCover(map as never, 'fog-cover', {
+			look: FOG_DEFAULTS,
+			ground: { onDark: false },
+			atOnce: true
+		});
+		cover.open('fog-1');
+		/** MapLibre drawing one picture, ms after the last. */
+		const picture = (ms: number, matrix = new Array(16).fill(0)) => {
+			vi.advanceTimersByTime(ms);
+			map.triggerRepaint.mockClear();
+			layer!.prerender!(gl, matrix as never);
+			layer!.render(gl, matrix as never);
+		};
+		const fill = (v: boolean) => (filled = v);
+		return { map, cover, canvas, events, ks, eased, made, gone, picture, fill };
+	}
+
+	it('takes the first picture at once, then follows by the time passed', () => {
+		const f = mount();
+		f.picture(16);
+		f.picture(50);
+		expect(f.ks).toEqual([1, followed(50)]);
+		expect(f.eased).toEqual([1, 1]);
+	});
+
+	it('holds what is open while a new layer has no density yet', () => {
+		const f = mount();
+		f.picture(16);
+		f.cover.open('fog-2');
+		f.fill(false);
+		f.picture(16);
+		f.fill(true);
+		f.picture(16);
+		expect(f.ks).toEqual([1, 0, followed(16)]);
+	});
+
+	it('draws at full speed until 5 time constants after a change of view or data', () => {
+		const f = mount();
+		f.picture(16);
+		f.picture(1200);
+		expect(f.map.triggerRepaint).toHaveBeenCalled();
+		f.picture(100);
+		expect(f.map.triggerRepaint).not.toHaveBeenCalled();
+		f.events.get('sourcedata')!({ sourceId: 'fog-1' });
+		f.picture(16);
+		expect(f.map.triggerRepaint).toHaveBeenCalled();
+		f.picture(1300);
+		f.picture(16, new Array(16).fill(1));
+		expect(f.map.triggerRepaint).toHaveBeenCalled();
+	});
+
+	it('draws the density itself without half float and with reduced motion', () => {
+		for (const how of [{ half: false }, { reduced: true }]) {
+			const f = mount(how);
+			f.picture(16);
+			f.picture(16);
+			expect(f.ks).toEqual([]);
+			expect(f.eased).toEqual([0, 0]);
+			f.cover.destroy();
+			vi.useRealTimers();
+		}
+	});
+
+	it('makes its pictures anew on a resize and frees them when removed', () => {
+		const f = mount();
+		f.picture(16);
+		f.canvas.width = 1200;
+		f.picture(16);
+		expect(f.made).toHaveLength(4);
+		expect(f.ks).toEqual([1, 1]);
+		f.events.get('webglcontextlost')!();
+		expect(f.gone).toHaveLength(4);
+		f.events.get('webglcontextrestored')!();
+		f.picture(16);
+		f.cover.destroy();
+		expect(f.gone).toHaveLength(f.made.length);
+		expect(f.events.size).toBe(0);
+	});
+});
+
 describe('mountCover', () => {
 	afterEach(() => {
 		vi.useRealTimers();
@@ -93,6 +304,8 @@ describe('mountCover', () => {
 			loaded: () => true,
 			triggerRepaint: vi.fn(),
 			fire: vi.fn(),
+			on: vi.fn(),
+			off: vi.fn(),
 			painter: painter ? { options: {}, render: vi.fn() } : undefined
 		};
 		const cover = mountCover(map as never, 'fog-cover', {

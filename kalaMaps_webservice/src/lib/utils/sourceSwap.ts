@@ -28,6 +28,11 @@ export interface SourceSwapOptions {
 	opacity: string;
 	minzoom?: number;
 	maxzoom?: number;
+	/**
+	 * Tiles of the rounded zoom, as deck.gl asks; MapLibre floors it for vector sources. It takes no such
+	 * setting for them when the source is made, and reads the source's at every use.
+	 */
+	roundZoom?: boolean;
 	/** The layer each one goes under; undefined: on top. */
 	before?: string;
 	/** Called when a layer starts or stops being shown. */
@@ -70,6 +75,8 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 			minzoom: o.minzoom ?? 0,
 			maxzoom: o.maxzoom ?? 22
 		});
+		// Before the map's next picture, which asks for the first tile.
+		if (o.roundZoom) (map.getSource(s.id) as unknown as { roundZoom: boolean }).roundZoom = true;
 		map.addLayer(
 			{
 				...o.layer,
