@@ -117,6 +117,31 @@
 	// The place it stands in, by the same answer.
 	let here = $derived(parked ? placeAt($places, parked.lat, parked.lon) : null);
 
+	// A report without satellites carries a fresh time on a held position. A boolean,
+	// so that the time is asked once per loss and not at every fix.
+	let noSat = $derived(open && position?.attributes?.sat === 0);
+	let satAt = $state.raw<number | null>(null);
+	$effect(() => {
+		satAt = null;
+		const ref = noSat && id !== null ? parseDeviceRefKey(id) : null;
+		if (!ref) return;
+		const abort = new AbortController();
+		void (async () => {
+			try {
+				const res = await fetch(
+					`/api/devices/${ref.deviceId}/last?server=${encodeURIComponent(ref.serverId)}`,
+					{ signal: abort.signal }
+				);
+				if (!res.ok) return;
+				const { fix } = (await res.json()) as { fix: { satTs: number | null } | null };
+				if (!abort.signal.aborted) satAt = fix?.satTs ?? null;
+			} catch {
+				// No answer: the row says "No satellites".
+			}
+		})();
+		return () => abort.abort();
+	});
+
 	// The caller's links, read as the card opens and as the sheet closes.
 	$effect(() => {
 		if (open && id !== null && !$shareTarget) void loadOwnShares();
@@ -146,7 +171,8 @@
 			position,
 			info,
 			now,
-			parkedSince: parked?.since
+			parkedSince: parked?.since,
+			satAt
 		})
 	);
 	// The follow is already a deviceRefKey, the form the pages take as ?device=.

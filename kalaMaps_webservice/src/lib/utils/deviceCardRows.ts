@@ -26,6 +26,8 @@ export interface CardSource {
 	info?: DeviceDetail | null;
 	/** Epoch ms since the device has stood where it is (parked.ts); unset while it moves. */
 	parkedSince?: number | null;
+	/** Epoch ms of the newest fix with satellites, asked for while the live one has none. */
+	satAt?: number | null;
 	/** Date.now(), as an argument so a clock tick re-renders the relative times. */
 	now: number;
 	/** IANA zone for the absolute times; the browser's own when unset. */
@@ -71,6 +73,9 @@ const KNOWN: Record<string, KnownItem> = {
 	fixTime: {
 		label: 'Fix time',
 		read: (f, s) => {
+			// Without satellites the tracker stamps a new time on a held position.
+			if (num(f('sat')) === 0)
+				return s.satAt == null ? 'No satellites' : timeWithAge(new Date(s.satAt).toISOString(), s);
 			const v = text(f('fixTime'));
 			return v ? timeWithAge(v, s) : null;
 		}
