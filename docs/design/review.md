@@ -48,3 +48,14 @@ The drive picture's sheet, layouts and drawing (see [Drive picture](drive-pictur
 - Device name, names of places and map are the drive picture's switches, on at first.
 - With "Names of my places" on it reads "From A as far as B" through `lookupPlaces`; both spots are points of the drawn ways. The user's own names come first and are looked up at the usual place itself and the far end. The page names the usual place the same way.
 - The page's map is dark or bright by the Map preference (`mapDark`), like every base map.
+
+## Video
+
+`picture/reviewFilm.ts`: the picture moving, with the recording, size and sheet of the drive's ([Drive picture](drive-picture.html), "Video").
+
+- **Time goes by days**, not by the time driven: a month of commuting would be nights and standing. Each day has a share of the 10 s, more the longer it was on the calendar's scale, a little also without a drive. A running period ends today.
+- **The day being driven grows in the text colour** and then fades into the web, so what a day added can be seen. In a year about a dozen days glow at once.
+- **A day's ways are in the class their places have reached by then**, on the scale of the whole period (`countWaysBy`), so the web ends as the picture's. A day belongs to the runs that start on it, one over midnight to its first.
+- **The web is one layer drawn once per day**, its rims laid under all of it, so a later day's rim cuts no line. No canvas per day. With the CPU slowed fourfold in a headless Chrome on a busy desktop, an invented year (800 runs, 20,000 points) takes about 1 s before recording starts and paints 29 to 30 frames a second.
+- The line under the headline carries the running date; the distance counts to the picture's own figure, with its decimals, by the days gone and the share of the day under way.
+- **The page's "Picture" and "Video" say which tab the sheet opens on.** A tab tapped there is not kept: the kept tab is the drives'.

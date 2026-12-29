@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { render, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
 import ShareSheet from '$lib/components/ShareSheet.svelte';
-import { shareTarget } from '$lib/share/open';
+import { shareTarget, type PictureReview } from '$lib/share/open';
 import type { OwnShare } from '$lib/shared/shareRequest';
 
 vi.mock('$app/navigation', () => ({ pushState: vi.fn() }));
@@ -68,6 +68,20 @@ describe('ShareSheet', () => {
 		expect(localStorage.getItem('km-share-3')).toBe('{"tab":"gpx"}');
 		await fireEvent.click(view.getByRole('button', { name: 'Picture' }));
 		expect(tabs(view)).toEqual(['Link', 'Picture*', 'Video', 'GPX']);
+	});
+
+	const review = (as: 'picture' | 'video') => ({ ...REF, as, period: {} as PictureReview });
+
+	it('opens a review on what was asked for and leaves the drives’ tab alone', async () => {
+		localStorage.setItem('km-share-3', '{"tab":"gpx"}');
+		const view = await open(review('video'));
+		expect(tabs(view)).toEqual(['Picture', 'Video*']);
+		await fireEvent.click(view.getByRole('button', { name: 'Picture' }));
+		expect(tabs(view)).toEqual(['Picture*', 'Video']);
+		expect(localStorage.getItem('km-share-3')).toBe('{"tab":"gpx"}');
+		cleanup();
+		shareTarget.set(null);
+		expect(tabs(await open(review('picture')))).toEqual(['Picture*', 'Video']);
 	});
 
 	it('the live position is a link only, whatever tab a drive left', async () => {

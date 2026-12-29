@@ -2,7 +2,17 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { countUp, GROW_S, reachedAt, timelineOf, VIDEO_S } from '$lib/picture/timeline';
 import { containerOf, recordVideo, videoType } from '$lib/picture/record';
 import { splitRuns, type PicturePoint } from '$lib/picture/track';
+import { reviewFilm } from '$lib/picture/reviewFilm';
+import { buildReview } from '$lib/picture/model';
+import { boundsOf, type Way } from '$lib/picture/reviewTrack';
+import { countingFigure, type Ink } from '$lib/picture/draw';
+import type { ReviewData } from '$lib/shared/review';
 import { north } from './fixes';
+
+vi.mock('$lib/picture/draw', async (original) => {
+	const actual = await original<typeof import('$lib/picture/draw')>();
+	return { ...actual, countingFigure: vi.fn(actual.countingFigure) };
+});
 
 const end = (p: PicturePoint[]) => ({ ts: p[p.length - 1].ts, lat: p[p.length - 1].lat });
 /** Fixes heading on from the end of `p`, `after` seconds later. */
@@ -141,5 +151,110 @@ describe('recordVideo', () => {
 		expect(seen).toEqual([0, 0.05, 0.15]);
 		for (let i = 0; i < 150; i++) tick((time += 100));
 		expect((await done)?.size).toBeGreaterThan(0);
+	});
+});
+
+describe('reviewFilm', () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	/** A context that takes any call and notes what matters here. */
+	function canvases() {
+		const calls: string[] = [];
+		const context = () =>
+			new Proxy({} as Record<string, unknown>, {
+				get: (own, key: string) =>
+					own[key] ??
+					(key === 'measureText'
+						? () => ({ width: 10 })
+						: key.startsWith('create')
+							? () => ({ addColorStop: () => {} })
+							: () => calls.push(key)),
+				set: (own, key: string, value) => {
+					if (value === 'destination-over') calls.push('settle');
+					if (key !== 'canvas') own[key] = value;
+					return true;
+				}
+			});
+		vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+			this: HTMLCanvasElement
+		) {
+			return Object.assign(context(), { canvas: this }) as never;
+		} as never);
+		return { calls, out: context() as unknown as CanvasRenderingContext2D };
+	}
+
+	const way: Way = [
+		[8, 47],
+		[8.02, 47.01],
+		[8.05, 47.01]
+	];
+	function film(to: string, days: number, ways: Way[], driven = [4000]) {
+		const distanceM = driven.reduce((a, b) => a + b, 0);
+		const data = {
+			period: '2026-11',
+			from: '2026-11-01',
+			to,
+			today: '2026-11-01',
+			running: days === 1,
+			figures: { distanceM, drives: distanceM ? 1 : 0, drivingS: 600, daysDriven: 1 },
+			days: driven.map((d, i) => [`2026-11-0${i + 1}`, d, null])
+		} as unknown as ReviewData;
+		const review = {
+			data,
+			ways,
+			starts: ways.map(() => Date.parse('2026-11-01T12:00:00') / 1000),
+			bounds: boundsOf(ways)
+		};
+		const m = buildReview(review, {
+			format: 'story',
+			ground: 'night',
+			map: false,
+			deviceName: false,
+			placeNames: false
+		});
+		const ink = { web: ['a', 'b', 'c', 'd'] } as unknown as Ink;
+		return reviewFilm(m, review, false, ink, 'sans', null, null);
+	}
+
+	it.each([
+		['one day', 1, [way]],
+		['no way to draw', 30, [] as Way[]],
+		['one day and no way to draw', 1, [] as Way[]]
+	])('plays a period of %s to its end', (_, days, ways) => {
+		const { out } = canvases();
+		const paint = film('2026-11-30', days, ways);
+		for (const s of [0, 4, GROW_S - 0.01, GROW_S, VIDEO_S, 1]) expect(() => paint(out, s)).not.toThrow();
+	});
+
+	it('counts with the picture’s own decimals, up to its figure', () => {
+		const { out } = canvases();
+		const paint = film('2026-11-03', 3, [way], [30_000, 12_300]);
+		vi.mocked(countingFigure).mockClear();
+		for (const s of [0, 3, GROW_S - 1e-6]) paint(out, s);
+		const counted = vi.mocked(countingFigure).mock.calls.map((c) => c[4]);
+		expect(counted[0]).toBe('0.0');
+		expect(counted[1]).toMatch(/^\d+\.\d$/);
+		expect(counted[2]).toBe('42.3');
+	});
+
+	it('plays a period without a figure to count', () => {
+		const { out } = canvases();
+		const paint = film('2026-11-03', 3, [way], []);
+		expect(() => paint(out, 4)).not.toThrow();
+	});
+
+	it('settles each done day once, and again after starting over', () => {
+		const { calls, out } = canvases();
+		const paint = film('2026-11-03', 3, [way]);
+		const settled = () => calls.filter((c) => c === 'settle').length;
+		paint(out, 0);
+		expect(settled()).toBe(0);
+		paint(out, GROW_S - 0.01);
+		paint(out, GROW_S - 0.01);
+		expect(settled()).toBe(2);
+		paint(out, 0);
+		expect(calls).toContain('clearRect');
+		paint(out, GROW_S - 0.01);
+		expect(settled()).toBe(4);
 	});
 });

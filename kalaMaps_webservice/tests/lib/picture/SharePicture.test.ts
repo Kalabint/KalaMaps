@@ -7,6 +7,7 @@ vi.mock('$lib/picture/basemap', () => ({ renderBasemap: vi.fn() }));
 vi.mock('$lib/picture/places', () => ({ lookupPlaces: vi.fn() }));
 vi.mock('$lib/picture/draw', () => ({ drawPicture: vi.fn(), pictureInk: vi.fn() }));
 vi.mock('$lib/picture/film', () => ({ pictureFilm: vi.fn(() => () => {}), frameCanvas: vi.fn() }));
+vi.mock('$lib/picture/reviewFilm', () => ({ reviewFilm: vi.fn(() => () => {}) }));
 vi.mock('$lib/picture/record', async (actual) => ({
 	...(await actual<typeof import('$lib/picture/record')>()),
 	recordableType: vi.fn(() => null),
@@ -22,6 +23,7 @@ import ShareSheet from '$lib/components/ShareSheet.svelte';
 import '$lib/components/SharePicture.svelte';
 import { loadChoices } from '$lib/picture/choices';
 import { drawPicture } from '$lib/picture/draw';
+import { reviewFilm } from '$lib/picture/reviewFilm';
 import { recordableType, recordVideo } from '$lib/picture/record';
 import { lookupPlaces } from '$lib/picture/places';
 import { renderBasemap } from '$lib/picture/basemap';
@@ -221,6 +223,7 @@ describe('SharePicture', () => {
 					[8, 47.1]
 				]
 			],
+			starts: [0],
 			all: true
 		});
 		await waitFor(() => expect(lookupPlaces).toHaveBeenCalled());
@@ -228,6 +231,36 @@ describe('SharePicture', () => {
 		expect(own).toEqual(['Yard', undefined]);
 		// What the map is asked about is a point of the drawn ways.
 		expect(asked[0].lat).toBe(47);
+	});
+
+	it('records a review as a video, its ways with their starts', async () => {
+		vi.mocked(recordableType).mockReturnValue('video/mp4;codecs=avc1');
+		vi.mocked(recordVideo).mockResolvedValue(new Blob(['video'], { type: 'video/mp4' }));
+		const view = render(ShareSheet);
+		const figures = { distanceM: 9000, drives: 1, drivingS: 0, daysDriven: 1 };
+		const review = {
+			period: '2026-11',
+			from: '2026-11-01',
+			to: '2026-11-30',
+			today: '2026-12-01',
+			running: false,
+			figures,
+			days: [],
+			usualPlace: null
+		} as unknown as ReviewData;
+		const ways: PictureReview['ways'] = [
+			[
+				[8, 47],
+				[8, 47.1]
+			]
+		];
+		const r = { serverId: 'a1b2', deviceId: 30, review, ways, starts: [1], all: true };
+		openShare({ ...r, period: r, as: 'video' });
+		const save = await view.findByRole('button', { name: /Save/ });
+		await waitFor(() => expect(save).not.toBeDisabled());
+		expect(vi.mocked(reviewFilm).mock.lastCall![1]).toMatchObject({ ways, starts: [1] });
+		await fireEvent.click(save);
+		expect(saved.at(-1)).toMatch(/^kalamaps-review-2026-11-.*story\.mp4$/);
 	});
 
 	it('says so and still saves when no place is known', async () => {

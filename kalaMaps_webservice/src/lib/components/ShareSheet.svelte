@@ -1,6 +1,6 @@
 <!--
   Handing over what is shared: a drive as a link, picture, video or GPX file, the
-  live position (device card) as a link, a review (Review page) as a picture.
+  live position (device card) as a link, a review (Review page) as a picture or video.
   Mounted once in the protected layout.
   Three taps share the live position: Share, Create link, Send.
 -->
@@ -12,7 +12,13 @@
 	import Sheet from './Sheet.svelte';
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
 	import { laterToday, shareTime, shareHref } from '$lib/share/labels';
-	import { TABS, loadChoices, saveChoices, type ShareChoices } from '$lib/picture/choices';
+	import {
+		TABS,
+		loadChoices,
+		saveChoices,
+		type ShareChoices,
+		type ShareTab
+	} from '$lib/picture/choices';
 	import { recordableType } from '$lib/picture/record';
 	import { lazySheet } from '$lib/utils/lazySheet';
 	import { places } from '$lib/stores/places';
@@ -39,14 +45,23 @@
 	const ways = $derived(
 		!target
 			? []
-			: target.drive
-				? TABS.filter(([t]) => t !== 'video' || recordableType())
-				: TABS.filter(([t]) => t === (live ? 'link' : 'picture'))
+			: live
+				? TABS.filter(([t]) => t === 'link')
+				: TABS.filter(([t]) =>
+						t === 'video' ? recordableType() : t === 'picture' || !!target.drive
+					)
 	);
-	/** A tab was tapped since the sheet opened. */
-	let tapped = $state(false);
-	// A link that exists is what the sheet was opened for, whatever tab is kept.
-	const wanted = $derived(target?.share && !tapped ? 'link' : choices.tab);
+	/** The tab tapped since the sheet opened. */
+	let tapped = $state<ShareTab | null>(null);
+	// A review opens on what was asked for, and so does a link that exists; only a
+	// drive goes by the kept tab.
+	const wanted = $derived(
+		target?.period
+			? (tapped ?? target.as ?? 'picture')
+			: target?.share && !tapped
+				? 'link'
+				: choices.tab
+	);
 	const tab = $derived(ways.find(([t]) => t === wanted)?.[0] ?? ways[0]?.[0]);
 	const drawable = $derived(ways.some(([t]) => t === 'picture'));
 	const subject = $derived(
@@ -72,7 +87,7 @@
 		if (!t) return;
 		untrack(() => {
 			choices = loadChoices();
-			tapped = false;
+			tapped = null;
 			length = 'hour';
 			start = 'now';
 			keep = 'week';
@@ -206,7 +221,7 @@
 			<header>
 				<div class="title" class:unseen={many}>
 					<h4 id="km-share-title">
-						{live ? 'Share position' : target.period ? 'Picture' : 'Share this drive'}
+						{live ? 'Share position' : target.period ? 'Share this review' : 'Share this drive'}
 					</h4>
 					{#if target.name}<p>{target.name}</p>{/if}
 				</div>
@@ -217,8 +232,9 @@
 								type="button"
 								aria-pressed={tab === value}
 								onclick={() => {
-									tapped = true;
-									choose({ tab: value });
+									tapped = value;
+									// The kept tab is the drives'.
+									if (!target?.period) choose({ tab: value });
 								}}>{label}</button
 							>
 						{/each}

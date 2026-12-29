@@ -32,6 +32,7 @@ vi.mock('$lib/picture/basemap', () => ({
 	quietMapStyle: () => Promise.resolve({})
 }));
 vi.mock('$lib/share/open', () => ({ openShare: vi.fn() }));
+vi.mock('$lib/picture/record', () => ({ recordableType: () => 'video/mp4' }));
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return {
@@ -80,7 +81,7 @@ function figures(period: string, drives = 3) {
 /** A short way somewhere else for each month. */
 const track = (period: string) => {
 	const at = Number(period.slice(5)) * 100_000;
-	return { runs: [[at, 4_600_000, 1000, 1000]], tier: 7 };
+	return { runs: [[at, 4_600_000, 1000, 1000]], starts: [at], tier: 7 };
 };
 
 /** Requests stay open until answered by hand. */
@@ -192,6 +193,10 @@ describe('review, from month to month', () => {
 		const given = vi.mocked(openShare).mock.lastCall![0].period!;
 		expect(given.review.period).toBe('2025-09');
 		expect(given.ways[0][0][0]).toBe(9);
+		expect(given.starts).toEqual([900_000]);
+		expect(vi.mocked(openShare).mock.lastCall![0].as).toBe('picture');
+		await v.tap(/Video/);
+		expect(vi.mocked(openShare).mock.lastCall![0].as).toBe('video');
 	});
 
 	it('moves the camera once per change: at once first, then gliding', async () => {
@@ -233,7 +238,7 @@ describe('review, from month to month', () => {
 		await v.api.track('2025-10');
 		await v.api.figures('2025-10');
 		await v.back();
-		await v.api.track('2025-09', { runs: [], tier: 7 });
+		await v.api.track('2025-09', { runs: [], starts: [], tier: 7 });
 		await v.api.figures('2025-09', 0);
 		expect(v.foot()).toContain('September 2025');
 		expect(v.lines()).toEqual([]);
