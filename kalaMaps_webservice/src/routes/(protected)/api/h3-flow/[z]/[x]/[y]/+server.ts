@@ -12,23 +12,22 @@ import { requireStatsAccess } from '$lib/server/security/permissions';
 const MIN_Z = 10;
 const MAX_Z = 16;
 /** From this tile zoom on the cells are res 12 (with the hour), below it res 10 (all hours). */
-const FINE_Z = 13;
-/** A move is at least this fast (ingestor.sql); a slower mean is standing, not traffic. */
-const MOVING_KMH = 5;
+const FINE_Z = 12;
 /**
- * Most seconds per contribution of a bin that is traffic: a res-12 cell crossed at
- * MOVING_KMH takes about this long, so more is standing time (docs/design/traffic-flow.md).
+ * A bin with fewer contributions is left out, unless min_n says otherwise. One hour of the
+ * day holds few of them, and the walk takes a single one where nothing better answers.
  */
-const MAX_S_PER_FIX = 15;
-/** A bin with fewer contributions is left out, unless min_n says otherwise. */
-const DEFAULT_MIN_N = 2;
+const DEFAULT_MIN_N = 3;
+const DEFAULT_MIN_N_HOUR = 1;
 
 /**
  * GET /api/h3-flow/[z]/[x]/[y]?hour=0..23&min_n=
  *
- * The direction modes of the tile's cells: [[lon, lat, [[bearing, kmh, n], ...]], ...],
- * the cell centre, then per direction bin the true bearing in degrees, the time-weighted
- * mean speed (sum_speed / t) and the contribution count.
+ * The direction modes of the tile's cells: [[lon, lat, [[bearing, kmh, n, s, r], ...]], ...],
+ * the cell centre, then per direction bin the true bearing in degrees, the mean speed by
+ * distance (res 10: by time), the contribution count, the seconds per contribution (at most
+ * 99) and how much the directions in the bin agree (0..1; res 10: 1). Standing time is not
+ * left out here: the walk reads it from the seconds (utils/flow/swarm.ts).
  */
 export async function GET(event: RequestEvent) {
 	await requireStatsAccess(event.locals);
@@ -45,11 +44,14 @@ export async function GET(event: RequestEvent) {
 	if (hour !== null && !(Number.isInteger(hour) && hour >= 0 && hour <= 23))
 		throw error(400, 'hour must be 0-23');
 
-	const minNParam = parseInt(url.searchParams.get('min_n') ?? '');
-	const minN = Number.isFinite(minNParam) ? Math.max(1, Math.min(1000, minNParam)) : DEFAULT_MIN_N;
-
 	const fine = z >= FINE_Z;
 	const byHour = fine && hour !== null;
+	const minNParam = parseInt(url.searchParams.get('min_n') ?? '');
+	const minN = Number.isFinite(minNParam)
+		? Math.max(1, Math.min(1000, minNParam))
+		: byHour
+			? DEFAULT_MIN_N_HOUR
+			: DEFAULT_MIN_N;
 	const resolution = fine ? 12 : 10;
 
 	// The fine table has each bin's own movement sums, so its bearing is the mean of what
@@ -58,31 +60,35 @@ export async function GET(event: RequestEvent) {
 	const modes = fine
 		? `
     modes AS (
-      SELECT h3_index AS cell, SUM(n) AS n, SUM(sum_speed) / SUM(t) AS kmh,
-             degrees(atan2(SUM(sum_sin), SUM(sum_cos))) AS bearing
+      SELECT h3_index AS cell, SUM(n) AS n, SUM(t) / SUM(n) AS per_fix,
+             -- the mean a car sees: by distance, not by the clock
+             SUM(m2 + sum_speed * sum_speed / t) / SUM(sum_speed) AS kmh,
+             degrees(atan2(SUM(sum_sin), SUM(sum_cos))) AS bearing,
+             sqrt(SUM(sum_sin) ^ 2 + SUM(sum_cos) ^ 2) / SUM(t) AS r
       FROM km_h3_agg
-      WHERE h3_index = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
+      WHERE h3_index = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells)) AND t > 0
         ${byHour ? 'AND hour_of_day = $5::smallint' : ''}
       GROUP BY h3_index, direction_bin
-      HAVING SUM(n) >= $4::int AND SUM(t) > 0 AND SUM(t) <= SUM(n) * ${MAX_S_PER_FIX}
-         AND SUM(sum_speed) >= ${MOVING_KMH} * SUM(t)
+      HAVING SUM(n) >= $4::int AND SUM(sum_speed) > 0
     )`
 		: `
     bins AS MATERIALIZED (
-      SELECT cell, direction_bin, n, sum_speed / t AS kmh
+      SELECT cell, direction_bin, n, sum_speed / t AS kmh, t / n AS per_fix
       FROM km_h3_agg_by_dir
       WHERE resolution = 10::smallint AND direction_bin IN (0,1,2,3,4,5,6,7,8,9,10,11)
         AND cell = ANY(ARRAY(SELECT vc::bigint FROM viewport_cells))
-        AND n >= $4::int AND t > 0 AND t <= n * ${MAX_S_PER_FIX} AND sum_speed >= ${MOVING_KMH} * t
+        AND n >= $4::int AND t > 0 AND sum_speed > 0
     ),
     per_cell AS (
-      SELECT cell, array_agg(direction_bin) AS ids, array_agg(n) AS ns, array_agg(kmh) AS speeds
+      SELECT cell, array_agg(direction_bin) AS ids, array_agg(n) AS ns, array_agg(kmh) AS speeds,
+             array_agg(per_fix) AS per
       FROM bins GROUP BY cell
     ),
     -- one pass per cell: joining the bins back to km_dir_bins' rows costs cells x bins
     modes AS (
       SELECT p.cell, p.ns[array_position(p.ids, d.bin)] AS n,
-             p.speeds[array_position(p.ids, d.bin)] AS kmh, d.centre AS bearing
+             p.per[array_position(p.ids, d.bin)] AS per_fix,
+             p.speeds[array_position(p.ids, d.bin)] AS kmh, d.centre AS bearing, 1 AS r
       FROM per_cell p CROSS JOIN LATERAL km_dir_bins(p.cell::h3index) d
       WHERE d.bin = ANY(p.ids)
     )`;
@@ -107,7 +113,8 @@ export async function GET(event: RequestEvent) {
     ${modes},
     cells AS (
       SELECT cell, json_agg(json_build_array(
-               round(bearing::numeric + 360, 0) % 360, round(kmh::numeric, 0), n)) AS m
+               round(bearing::numeric + 360, 0) % 360, round(kmh::numeric, 0), n,
+               round(least(per_fix, 99)::numeric, 1), round(r::numeric, 2))) AS m
       FROM modes
       GROUP BY cell
     )

@@ -1,16 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flowTileUrls, flowTileZoom, mountFlow, type FlowState } from '$lib/utils/flow/flowLayer';
-import { buildStreams, packStreams } from '$lib/utils/flow/streams';
-import type { FlowJob } from '$lib/utils/flow/flow.worker';
+import { Field, type Particle } from '$lib/utils/flow/swarm';
 
-type Cfg = { id: string; type: string; clock?: { seconds(): number } };
+const m = vi.hoisted(() => ({
+	add: vi.fn(),
+	at: vi.fn(),
+	clear: vi.fn(),
+	destroy: vi.fn(),
+	mount: vi.fn()
+}));
+vi.mock('$lib/utils/flow/strokes', () => ({
+	TRAIL_S: 1.5,
+	mountStrokes: (...args: unknown[]) => {
+		m.mount(...args);
+		return { add: m.add, at: m.at, clear: m.clear, destroy: m.destroy };
+	}
+}));
 
 /** A road along the middle of the view. */
-const CELLS = Array.from({ length: 60 }, (_, i) => [8 + i * 0.0002, 47, [[90, 50, 9]]]);
+const CELLS = Array.from({ length: 60 }, (_, i) => [8 + i * 0.0002, 47, [[90, 50, 9, 1, 1]]]);
 
 let urls: string[] = [];
 let zoom = 13;
-let lon = 8;
+let lon = 8.006;
 let hidden = false;
 /** The reader's reduced-motion setting, and who listens to it. */
 let motion: { matches: boolean; change(to: boolean): void };
@@ -24,17 +36,17 @@ function motionSetting() {
 		change(to: boolean) {
 			query.matches = to;
 			listeners.forEach((fn) => fn());
-		},
-		listeners
+		}
 	};
 	return query;
 }
 
 beforeEach(() => {
 	vi.useFakeTimers();
+	vi.clearAllMocks();
 	urls = [];
 	zoom = 13;
-	lon = 8;
+	lon = 8.006;
 	hidden = false;
 	const reduced = motionSetting();
 	motion = reduced;
@@ -57,6 +69,7 @@ function mount() {
 		on: (ev: string, fn: () => void) => (handlers[ev] = fn),
 		off: (ev: string) => delete handlers[ev],
 		getZoom: () => zoom,
+		getCenter: () => ({ lng: lon, lat: 47 }),
 		getBounds: () => ({
 			getWest: () => lon - 0.01,
 			getEast: () => lon + 0.01,
@@ -65,34 +78,19 @@ function mount() {
 		}),
 		triggerRepaint: vi.fn()
 	};
-	let layers: Cfg[] = [];
 	const states: FlowState[] = [];
-	const worker = () => {
-		const w = {
-			onmessage: (_: unknown) => {},
-			postMessage: (job: FlowJob) =>
-				queueMicrotask(() =>
-					w.onmessage({
-						data: { id: job.id, tiers: packStreams(buildStreams(job.cells, job.walk), job.mPerPx) }
-					})
-				),
-			terminate: () => {}
-		};
-		return w as unknown as Worker;
-	};
-	const flow = mountFlow(
-		map as never,
-		(l) => (layers = l as Cfg[]),
-		(s) => states.push(s),
-		worker
-	);
+	const flow = mountFlow(map as never, (s) => states.push(s));
 	const move = async () => {
 		handlers.moveend?.();
 		await vi.advanceTimersByTimeAsync(300);
 	};
-	return { flow, map, move, handlers, layers: () => layers, state: () => states.at(-1) };
+	return { flow, map, move, handlers, state: () => states.at(-1) };
 }
 const settle = () => vi.advanceTimersByTimeAsync(50);
+function hide(to: boolean) {
+	hidden = to;
+	document.dispatchEvent(new Event('visibilitychange'));
+}
 
 describe('flow tiles', () => {
 	it('come at zoom 13 for every street zoom, at the map zoom below', () => {
@@ -107,74 +105,95 @@ describe('flow tiles', () => {
 });
 
 describe('mountFlow', () => {
-	it('draws the roads and their particles, and moves them by repainting only', async () => {
-		const { flow, map, layers, state } = mount();
+	it('draws the steps of its particles, and a picture is a repaint', async () => {
+		const { flow, map, state } = mount();
 		await settle();
 		expect(state()?.status).toBe('ready');
-		expect(layers().map((l) => l.type)).toContain('TripsLayer');
-		expect(layers().map((l) => l.type)).toContain('PathLayer');
-		const built = layers();
-		const clock = built.find((l) => l.clock)!.clock!;
-		const t0 = clock.seconds();
 		await vi.advanceTimersByTimeAsync(1000);
-		expect(clock.seconds() - t0).toBeGreaterThan(0.7);
+		expect(m.add).toHaveBeenCalled();
+		expect(m.at.mock.lastCall![0]).toBeGreaterThan(0.7);
 		expect(map.triggerRepaint).toHaveBeenCalled();
-		expect(layers()).toBe(built);
+		expect(m.mount).toHaveBeenCalledOnce();
 		flow.destroy();
 	});
 
-	it('stands still while motion is reduced or the page hidden, and after destroy', async () => {
-		const { flow, map, layers, handlers } = mount();
-		await settle();
-		const clock = layers().find((l) => l.clock)!.clock!;
-		const still = async () => {
-			map.triggerRepaint.mockClear();
-			const t = clock.seconds();
-			await vi.advanceTimersByTimeAsync(500);
-			expect(clock.seconds()).toBe(t);
-			expect(map.triggerRepaint).not.toHaveBeenCalled();
-		};
-		motion.change(true);
-		await still();
-		motion.change(false);
-		hidden = true;
-		document.dispatchEvent(new Event('visibilitychange'));
-		await still();
-		hidden = false;
-		document.dispatchEvent(new Event('visibilitychange'));
+	it('stops while the page is hidden and goes on without a jump', async () => {
+		const { flow, map } = mount();
+		await vi.advanceTimersByTimeAsync(500);
+		hide(true);
+		const before = m.at.mock.lastCall![0];
+		map.triggerRepaint.mockClear();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(map.triggerRepaint).not.toHaveBeenCalled();
+		hide(false);
 		await vi.advanceTimersByTimeAsync(100);
-		expect(map.triggerRepaint).toHaveBeenCalled();
+		expect(m.at.mock.lastCall![0] - before).toBeLessThan(0.2);
 		flow.destroy();
-		await still();
-		expect(handlers).toEqual({});
 	});
 
-	it('asks for no frame from the start where motion is reduced', async () => {
+	it('keeps its particles over a new view and a new hour, which asks for new tiles', async () => {
+		// No walking: a particle that starts does so because the field changed.
+		hidden = true;
+		const started = vi.spyOn(Field.prototype, 'start');
+		const carried = vi.spyOn(Field.prototype, 'metres');
+		const { flow, move } = mount();
+		await settle();
+		expect(started).toHaveBeenCalledTimes(30);
+		lon = 8.007;
+		await move();
+		expect(carried).not.toHaveBeenCalled();
+		lon = 8.014;
+		await move();
+		expect(carried).toHaveBeenCalledTimes(30);
+		urls = [];
+		flow.setHour(7);
+		await vi.advanceTimersByTimeAsync(300);
+		expect(urls.length).toBeGreaterThan(0);
+		expect(urls.every((u) => u.endsWith('?hour=7'))).toBe(true);
+		expect(carried).toHaveBeenCalledTimes(60);
+		expect(started).toHaveBeenCalledTimes(30);
+		flow.destroy();
+	});
+
+	it('starts its first particles at ages up to half a life, so that they end apart', async () => {
+		hidden = true;
+		const started = vi.spyOn(Field.prototype, 'start');
+		const { flow } = mount();
+		await settle();
+		const ages = started.mock.results.map((r) => (r.value as Particle).age);
+		expect(Math.max(...ages)).toBeLessThanOrEqual(300);
+		expect(Math.max(...ages) - Math.min(...ages)).toBeGreaterThan(150);
+		flow.destroy();
+	});
+
+	it('stands as one moment under reduced motion, after each new field, with no frames', async () => {
 		motion.matches = true;
 		const frames = vi.spyOn(window, 'requestAnimationFrame');
-		const { flow, map, layers, state } = mount();
+		const { flow, move, state } = mount();
 		await settle();
-		await vi.advanceTimersByTimeAsync(500);
 		expect(state()?.status).toBe('ready');
-		expect(layers().map((l) => l.type)).toContain('TripsLayer');
+		expect(m.add).toHaveBeenCalled();
+		m.add.mockClear();
+		lon = 8.018;
+		await move();
+		expect(m.add).toHaveBeenCalled();
 		expect(frames).not.toHaveBeenCalled();
-		expect(map.triggerRepaint).not.toHaveBeenCalled();
 		flow.destroy();
 	});
 
-	it('keeps the streams over a small pan and builds anew, under new ids, when the view leaves them', async () => {
-		const { flow, move, layers } = mount();
+	it('leaves nothing behind when destroyed', async () => {
+		const { flow, map, handlers } = mount();
 		await settle();
-		const first = layers().map((l) => l.id);
-		const asked = urls.length;
-		lon = 8.001;
-		await move();
-		expect(layers().map((l) => l.id)).toEqual(first);
-		expect(urls.length).toBe(asked);
-		lon = 8.01;
-		await move();
-		expect(layers()[0].id).not.toBe(first[0]);
 		flow.destroy();
+		expect(m.destroy).toHaveBeenCalledOnce();
+		expect(handlers).toEqual({});
+		map.triggerRepaint.mockClear();
+		m.add.mockClear();
+		motion.change(false);
+		hide(false);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(map.triggerRepaint).not.toHaveBeenCalled();
+		expect(m.add).not.toHaveBeenCalled();
 	});
 
 	it('asks for the hour chosen at street zooms only', async () => {
@@ -192,13 +211,25 @@ describe('mountFlow', () => {
 		flow.destroy();
 	});
 
-	it('says to zoom in below the lowest zoom with directions, and asks for nothing', async () => {
-		zoom = 9;
-		const { flow, layers, state } = mount();
+	it('takes the strokes away below the lowest zoom with directions', async () => {
+		const { flow, move, state } = mount();
 		await settle();
+		urls = [];
+		zoom = 9;
+		await move();
 		expect(state()?.status).toBe('zoom');
-		expect(layers()).toEqual([]);
+		expect(m.clear).toHaveBeenCalled();
 		expect(urls).toEqual([]);
+		flow.destroy();
+	});
+
+	it('says that it failed where the strokes cannot be drawn, and asks for no frame', async () => {
+		m.mount.mockImplementationOnce((...args: unknown[]) => (args[4] as () => void)());
+		const frames = vi.spyOn(window, 'requestAnimationFrame');
+		const { flow, state } = mount();
+		await settle();
+		expect(state()?.status).toBe('failed');
+		expect(frames).not.toHaveBeenCalled();
 		flow.destroy();
 	});
 });
@@ -214,15 +245,65 @@ describe('mountFlow under way', () => {
 	});
 
 	it('rebuilds while a camera ends a move every frame', async () => {
-		const { flow, handlers, layers } = mount();
+		const { flow, handlers } = mount();
 		await settle();
-		const first = layers()[0].id;
-		lon = 8.01;
+		const carried = vi.spyOn(Field.prototype, 'metres');
+		lon = 8.014;
 		for (let i = 0; i < 30; i++) {
 			handlers.moveend();
 			await vi.advanceTimersByTimeAsync(16);
 		}
-		expect(layers()[0].id).not.toBe(first);
+		expect(carried).toHaveBeenCalled();
 		flow.destroy();
+	});
+});
+
+describe('mountStrokes', () => {
+	/** A map that hands the layer this drawing context as it is added. */
+	async function added(context: object) {
+		const { mountStrokes } = await vi.importActual<typeof import('$lib/utils/flow/strokes')>(
+			'$lib/utils/flow/strokes'
+		);
+		let layer: { render(gl: unknown, matrix: number[]): void };
+		const map = {
+			addLayer: (l: never) => {
+				layer = l;
+				(l as { onAdd(map: unknown, gl: object): void }).onAdd(map, context);
+			},
+			getLayer: () => undefined,
+			removeLayer: vi.fn(),
+			getCanvas: vi.fn(),
+			triggerRepaint: vi.fn()
+		};
+		const onfail = vi.fn();
+		const strokes = mountStrokes(map as never, 's', [0, 0], { width: 2 }, onfail);
+		strokes.add(0, 0, 1, 1, 0, 1, [1, 2, 3]);
+		layer!.render(context, []);
+		return { onfail, map };
+	}
+
+	it('stays empty without WebGL2 and says so, and draws while it fades', async () => {
+		const { onfail, map } = await added({});
+		expect(onfail).toHaveBeenCalledOnce();
+		expect(map.triggerRepaint).toHaveBeenCalled();
+	});
+
+	it('does the same where the shader does not build', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const nothing = () => ({});
+		const { onfail } = await added({
+			createVertexArray: nothing,
+			createProgram: nothing,
+			createShader: nothing,
+			shaderSource: nothing,
+			compileShader: nothing,
+			attachShader: nothing,
+			linkProgram: nothing,
+			deleteProgram: nothing,
+			getProgramParameter: () => false,
+			getProgramInfoLog: nothing,
+			getShaderInfoLog: nothing
+		});
+		expect(onfail).toHaveBeenCalledOnce();
 	});
 });

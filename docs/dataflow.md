@@ -48,7 +48,7 @@ KalaMaps serves spatial data through two independent endpoints, both auth-gated 
 | -------- | ----------------------------- | -------------- | ----------------------------------------------------------------------------------- |
 | MVT      | `/api/v1/mvt/[z]/[x]/[y].mvt` | Protobuf (MVT) | Historical GPS tracks, rendered by DeckGL MVTLayer                                  |
 | H3 Cells | `/api/h3-cells/[z]/[x]/[y]`   | JSON           | H3 speed/density statistics, rendered by DeckGL H3HexagonLayer                      |
-| H3 Flow  | `/api/h3-flow/[z]/[x]/[y]`    | JSON           | Direction modes per cell, walked into the Traffic map's Flow streams in the browser |
+| H3 Flow  | `/api/h3-flow/[z]/[x]/[y]`    | JSON           | Direction modes per cell; particles walk them in the Traffic map's Flow view       |
 
 All read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalamapsDb.ts` (max 30 connections; `kmQueryLong` raises the statement timeout to 30 s for heavy tiles).
 
@@ -165,10 +165,10 @@ Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at
 
 | Tile zoom | Source                     | `hour`                                      | Bearing                                           |
 | --------- | -------------------------- | ------------------------------------------- | ------------------------------------------------- |
-| 13-16     | `km_h3_agg`, res 12        | filters `hour_of_day`; all hours without it | mean of what the bin drove (`sum_sin`, `sum_cos`) |
-| 10-12     | `km_h3_agg_by_dir`, res 10 | ignored (the rollup has none)               | the bin's centre (`km_dir_bins`)                  |
+| 12-16     | `km_h3_agg`, res 12        | filters `hour_of_day`; all hours without it | mean of what the bin drove (`sum_sin`, `sum_cos`) |
+| 10-11     | `km_h3_agg_by_dir`, res 10 | ignored (the rollup has none)               | the bin's centre (`km_dir_bins`)                  |
 
-Other zooms answer 400. Response: `[[lon, lat, [[bearing, kmh, n], ...]], ...]`, the cell centre, then per direction bin the true bearing in degrees, the time-weighted mean km/h and the contribution count. Bins with `n < min_n` (default 2), a mean under 5 km/h or more than 15 s of dwell per contribution are left out. `max-age=300` with an hour, else 3600. 503 while fuposta has not created `km_dir_bins` (zooms 10-12).
+Other zooms answer 400. Response: `[[lon, lat, [[bearing, kmh, n, s, r], ...]], ...]`, the cell centre, then per direction bin the true bearing in degrees, the mean km/h (res 12 by distance, res 10 by time), the contribution count, the seconds per contribution (at most 99) and how much its directions agree (0..1; res 10: 1). Standing time is not filtered here: the walk reads it from `s`. Bins with `n < min_n` (default 3, and 1 when an hour is applied) or without speed are left out. `max-age=300` with an hour, else 3600. 503 while fuposta has not created `km_dir_bins` (zooms 10-11).
 
 ---
 

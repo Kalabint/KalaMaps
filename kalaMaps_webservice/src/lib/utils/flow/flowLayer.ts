@@ -1,26 +1,23 @@
 /**
- * The Flow view of the Traffic map: loads the flow tiles of what the map shows, has the
- * worker walk them into streams, hands out their deck layer configs and runs the clock
- * that moves them. trafficLayer.ts mounts it while Flow is chosen. Where the reader asks
- * for reduced motion, the streams stand as strokes and no frame is asked for.
- *
- * Each build gets layer ids of its own, so DeckGLOverlay fades it in over the one before,
- * which stays on the map while it moves and until the new one is there.
+ * The Flow view of the Traffic map: loads the flow tiles of what the map shows, lets the
+ * particles of swarm.ts loose in them and runs the clock; strokes.ts draws their steps.
+ * trafficLayer.ts mounts it while Flow is chosen. Where the reader asks for reduced motion,
+ * one moment of it stands and no frame is asked for.
  */
 import type maplibregl from 'maplibre-gl';
 import { loadTile } from '$lib/utils/tileCache';
-import { FlowTripsLayer, type FlowClock } from './flowTripsLayer';
-import type { FlowCell, PackedTier } from './streams';
-import type { FlowJob } from './flow.worker';
+import { Field, LIFE_S, type FlowCell, type Particle } from './swarm';
+import { mountStrokes, TRAIL_S, type Strokes, type StrokesMap } from './strokes';
+import { flowColor } from './colour';
 
 /** Below this map zoom there is no flow: a view holds more cells than it could show. */
 export const FLOW_MIN_ZOOM = 10;
 /** From this map zoom the res-12 cells are read, below it res 10. */
-export const FLOW_FINE_ZOOM = 13;
+export const FLOW_FINE_ZOOM = 12;
 
 /** The flow tiles' zoom for a map zoom. */
 export function flowTileZoom(zoom: number): number {
-	return zoom >= FLOW_FINE_ZOOM ? 13 : Math.min(12, Math.floor(zoom));
+	return Math.min(13, Math.floor(zoom));
 }
 
 export interface Box {
@@ -58,24 +55,22 @@ export type FlowStatus = 'zoom' | 'loading' | 'ready' | 'empty' | 'failed';
 
 export interface FlowState {
 	status: FlowStatus;
-	/** The streams are of all hours although an hour is chosen: the zoomed-out cells have none. */
+	/** The flow is of all hours although an hour is chosen: the zoomed-out cells have none. */
 	allHours: boolean;
 }
 
-export type FlowMap = Pick<
-	maplibregl.Map,
-	'on' | 'off' | 'getBounds' | 'getZoom' | 'triggerRepaint'
->;
+export type FlowMap = StrokesMap &
+	Pick<maplibregl.Map, 'on' | 'off' | 'getBounds' | 'getCenter' | 'getZoom'>;
 
 export interface Flow {
-	/** The hour the streams are of; null for all hours. */
+	/** The hour the flow is of; null for all hours. */
 	setHour(hour: number | null): void;
 	destroy(): void;
 }
 
 /** The view is built this much wider on each side, so a small pan needs no new build. */
 const MARGIN = 0.25;
-/** A zoom further than this from the build's re-times and re-walks it. */
+/** A zoom further than this from the build's loads and times it anew. */
 const REZOOM = 0.6;
 /** Most tiles of one build: a tilted view's bounds reach the horizon. */
 const MAX_TILES = 48;
@@ -86,17 +81,9 @@ interface Built {
 	hour: number | null;
 }
 
-export function mountFlow(
-	map: FlowMap,
-	onlayers: (configs: unknown[]) => void,
-	onstate: (s: FlowState) => void,
-	makeWorker: () => Worker = () =>
-		new Worker(new URL('./flow.worker.ts', import.meta.url), { type: 'module' })
-): Flow {
+export function mountFlow(map: FlowMap, onstate: (s: FlowState) => void): Flow {
 	const phone = window.matchMedia('(max-width: 1023px)').matches;
-	const caps = phone
-		? { maxStreams: 2500, maxPoints: 40_000 }
-		: { maxStreams: 7000, maxPoints: 120_000 };
+	const most = phone ? 220 : 500;
 	const frameMs = phone ? 1000 / 30 : 1000 / 60;
 	const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -109,14 +96,54 @@ export function mountFlow(
 	let generation = 0;
 	let abort: AbortController | null = null;
 	let moveTimer: ReturnType<typeof setTimeout> | null = null;
-	let worker: Worker | null = null;
 	const state: FlowState = { status: 'loading', allHours: false };
-
-	// ── The clock ───────────────────────────────────────────────────────────
+	// ── The particles ───────────────────────────────────────────────────────
+	const mercator = (lon: number, lat: number): [number, number] => [
+		(lon + 180) / 360,
+		0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI)
+	];
+	const c0 = map.getCenter();
+	const origin = mercator(c0.lng, c0.lat);
+	let strokes: Strokes | null = null;
+	/** This map cannot draw the strokes. */
+	let broken = false;
+	let field: Field | null = null;
+	/** `free`: when its step ends, on the clock. */
+	let swarm: { p: Particle; free: number }[] = [];
+	let rate = 60;
 	let elapsed = 0;
 	let last: number | null = null;
 	let frame: number | null = null;
-	const clock: FlowClock = { seconds: () => elapsed, still: () => reduced.matches };
+
+	function walk(until: number): void {
+		if (!field || !strokes) return;
+		for (const one of swarm) {
+			// No more than a dozen steps a picture, however far behind.
+			for (let guard = 0; one.free <= until && guard < 12; guard++) {
+				const [ax, ay] = mercator(...field.lonLat(one.p.x, one.p.y));
+				const s = field.advance(one.p);
+				if (s === null) {
+					const fresh = field.start();
+					if (!fresh) return;
+					one.p = fresh;
+					one.free = Math.max(one.free, until);
+					break;
+				}
+				const [bx, by] = mercator(...field.lonLat(one.p.x, one.p.y));
+				const takes = s / rate;
+				strokes.add(
+					ax - origin[0],
+					ay - origin[1],
+					bx - origin[0],
+					by - origin[1],
+					one.free,
+					takes,
+					flowColor(one.p.kmh)
+				);
+				one.free += takes;
+			}
+		}
+	}
 	const running = () => !gone && !reduced.matches && !document.hidden && state.status === 'ready';
 	function tick(now: number): void {
 		frame = null;
@@ -125,9 +152,17 @@ export function mountFlow(
 		if (last === null || now - last >= frameMs - 2) {
 			if (last !== null) elapsed += Math.min(now - last, 100) / 1000;
 			last = now;
+			walk(elapsed);
+			strokes?.at(elapsed);
 			map.triggerRepaint();
 		}
 		frame = requestAnimationFrame(tick);
+	}
+	/** Standing still for reduced motion: what a moment of it looks like. */
+	function hold(): void {
+		for (let i = 0; i < 30; i++) walk((elapsed += TRAIL_S / 30));
+		strokes?.at(elapsed);
+		map.triggerRepaint();
 	}
 	function run(): void {
 		if (running()) {
@@ -140,10 +175,9 @@ export function mountFlow(
 	}
 	const onVisibility = () => run();
 	document.addEventListener('visibilitychange', onVisibility);
-	// The particles' tails change with it, also while none move.
 	const onMotion = () => {
 		run();
-		map.triggerRepaint();
+		if (reduced.matches) hold();
 	};
 	reduced.addEventListener('change', onMotion);
 
@@ -154,55 +188,44 @@ export function mountFlow(
 		run();
 	}
 
-	// ── Building ────────────────────────────────────────────────────────────
-	function layers(tiers: PackedTier[], id: number): unknown[] {
-		const data = tiers.map((t) => ({
-			length: t.length,
-			startIndices: t.startIndices,
-			attributes: {
-				getPath: { value: t.positions, size: 2 },
-				getColor: { value: t.colors, size: 4 },
-				getTimestamps: { value: t.times, size: 1 }
-			}
-		}));
-		const line = {
-			pickable: false,
-			autoHighlight: false,
-			positionFormat: 'XY',
-			_pathType: 'open',
-			widthUnits: 'pixels',
-			getWidth: 1,
-			capRounded: true,
-			jointRounded: true
-		};
-		const run = (name: string, widen: number, opacity: number) =>
-			tiers.map((t, i) => ({
-				...line,
-				id: `flow-${id}-${name}-${i}`,
-				type: 'TripsLayer',
-				layerClass: FlowTripsLayer,
-				data: data[i],
-				widthScale: t.width * widen,
-				opacity: t.opacity * opacity,
-				periodS: t.periodS,
-				clock
-			}));
-		return [
-			// The roads under the particles, faint: the network and its speeds read at once.
-			...tiers.map((t, i) => ({
-				...line,
-				id: `flow-${id}-bed-${i}`,
-				type: 'PathLayer',
-				data: data[i],
-				widthScale: t.width,
-				opacity: t.opacity * 0.28
-			})),
-			// A wide faint copy under each particle: its glow.
-			...run('glow', 3, 0.2),
-			...run('run', 1, 1)
-		].filter((c) => c.data.length > 0);
+	/**
+	 * The particles go on in the new field; one that it does not reach starts anew on its
+	 * next step, having shown nothing.
+	 */
+	function take(next: Field, was: Field | null): void {
+		const many = Math.min(most, Math.max(30, Math.round(next.size / 110)));
+		const kept = was
+			? swarm.flatMap((one) => {
+					const [x, y] = next.metres(...was.lonLat(one.p.x, one.p.y));
+					return [{ ...one, p: { ...one.p, x, y } }];
+				})
+			: [];
+		field = next;
+		swarm = kept.slice(0, many);
+		while (swarm.length < many) {
+			const p = next.start();
+			if (!p) break;
+			// The first ones are of all ages, or they would end their lives together.
+			if (!was) p.age = (Math.random() * LIFE_S) / 2;
+			// Not all at once: the first ones set out over half a second.
+			swarm.push({ p, free: elapsed + Math.random() * 0.5 });
+		}
+		// Wider than the demos' stroke, for the dark map.
+		strokes ??= mountStrokes(map, 'flow-strokes', origin, { width: 2.7 }, () => {
+			broken = true;
+			setState('failed');
+		});
+	}
+	/** Nothing to walk in: the particles and what they drew go. */
+	function drop(): void {
+		target = null;
+		field = null;
+		swarm = [];
+		strokes?.clear();
+		map.triggerRepaint();
 	}
 
+	// ── Building ────────────────────────────────────────────────────────────
 	function viewBox(): Box {
 		const b = map.getBounds();
 		const dx = (b.getEast() - b.getWest()) * MARGIN;
@@ -230,18 +253,6 @@ export function mountFlow(
 		);
 	}
 
-	function walk(job: Omit<FlowJob, 'id'>, id: number): Promise<PackedTier[]> {
-		// A walk under way is for a view nobody looks at: end it with its worker.
-		worker?.terminate();
-		worker = makeWorker();
-		const w = worker;
-		return new Promise((resolve, reject) => {
-			w.onmessage = (e: MessageEvent<{ id: number; tiers: PackedTier[] }>) => resolve(e.data.tiers);
-			w.onerror = (e) => reject(e);
-			w.postMessage({ id, ...job });
-		});
-	}
-
 	async function build(): Promise<void> {
 		if (gone) return;
 		started = true;
@@ -249,8 +260,7 @@ export function mountFlow(
 		if (zoom < FLOW_MIN_ZOOM) {
 			generation++;
 			abort?.abort();
-			target = null;
-			onlayers([]);
+			drop();
 			return setState('zoom');
 		}
 		if (serves(zoom)) return;
@@ -260,7 +270,7 @@ export function mountFlow(
 		const box = viewBox();
 		const z = flowTileZoom(zoom);
 		const asked = hour;
-		// Streams on the map keep moving while the next ones are made.
+		// The particles on the map keep walking while the next field loads.
 		if (!target || state.status !== 'ready') setState('loading');
 		target = { box, zoom, hour: asked };
 		const tiles = await Promise.all(
@@ -274,24 +284,16 @@ export function mountFlow(
 		);
 		const lat = (box.south + box.north) / 2;
 		const mPerPx = (40_075_016 * Math.cos((lat * Math.PI) / 180)) / (512 * 2 ** zoom);
-		const spacingM = z >= 13 ? 18 : 125;
-		let tiers: PackedTier[];
-		try {
-			tiers = await walk(
-				{ cells, mPerPx, walk: { spacingM, laneOffsetM: 2.2 * mPerPx, ...caps } },
-				id
-			);
-		} catch {
-			if (gone || id !== generation) return;
-			target = null;
-			return setState('failed');
+		// A minute of driving a second, true to scale on the ground, except where that would race or stand.
+		rate = 60 * Math.min(1, mPerPx / 0.8) * Math.max(1, mPerPx / 13);
+		const next = new Field(cells, [(box.west + box.east) / 2, lat], z >= FLOW_FINE_ZOOM ? 19 : 125);
+		if (!next.size) {
+			drop();
+			return setState('empty');
 		}
-		if (gone || id !== generation) return;
-		const next = layers(tiers, id);
-		// Nothing here: the next move asks again.
-		if (!next.length) target = null;
-		onlayers(next);
-		setState(next.length ? 'ready' : 'empty');
+		take(next, field);
+		setState(broken ? 'failed' : 'ready');
+		if (reduced.matches) hold();
 	}
 
 	// Not restarted by each call: a follow camera ends a move every frame.
@@ -316,7 +318,8 @@ export function mountFlow(
 			gone = true;
 			generation++;
 			abort?.abort();
-			worker?.terminate();
+			strokes?.destroy();
+			strokes = null;
 			if (moveTimer) clearTimeout(moveTimer);
 			map.off('moveend', onMoveEnd);
 			document.removeEventListener('visibilitychange', onVisibility);

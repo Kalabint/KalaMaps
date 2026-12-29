@@ -235,7 +235,8 @@
 
 	{#if flow}
 		<span class="fhint"
-			>Streams along the roads, one per direction, as fast as cars usually drive there.</span
+			>Each stroke sets out on a driven road and finds its way on, at the speed usually driven
+			there: a minute of driving a second.</span
 		>
 	{:else}
 		<div class="fld">

@@ -436,7 +436,7 @@
 				minLabel: '0',
 				maxLabel:
 					$trafficShow === 'flow' ? legendMax('speed', 0) : legendMax($colorMode, $accelThresh),
-				note: $trafficShow === 'flow' ? 'Streams move as cars usually drive' : undefined
+				note: $trafficShow === 'flow' ? 'Strokes move as cars usually drive' : undefined
 			},
 			controls: trafficControls,
 			overlay: trafficOverlay,

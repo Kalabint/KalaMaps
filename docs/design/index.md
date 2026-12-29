@@ -29,6 +29,6 @@ says what comes next; these say how and why.
 - [Sharing a position](sharing.html): who may make a share link, who is answered what, what the switches leave out
 - [Drive picture](drive-picture.html): the shareable picture of one drive: drawn in the browser, what it carries, where the line breaks
 - [Review](review.html): a month or a year of one device: which figures, what the period before must cover, time at places, the reads, counted ways, its picture
-- [Traffic flow](traffic-flow.html): the Traffic map's moving streams: what counts as traffic, the walk over the direction modes, particles drawn without per-frame work
+- [Traffic flow](traffic-flow.html): the Traffic map's flow: what counts as traffic, particles walking the direction modes, strokes kept on the graphics card
 - [Track direction](track-direction.html): the chevrons and end marks of a drawn drive: spacing, stability under pans and patches, where there are none
 - [Map look](map-look.html): the dark base map made from the one style, what follows the mode, the casings and the tools' darkening on it
