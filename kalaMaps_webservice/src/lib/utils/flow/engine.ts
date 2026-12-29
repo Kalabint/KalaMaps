@@ -42,8 +42,10 @@ export type FromWorker =
 const AT_ONCE = 6;
 /** Tiles kept; beyond it the farthest goes. */
 const KEPT = 120;
-/** Starting places to one particle. */
-const PER_PARTICLE = 110;
+/** Starting places to one particle: res 10 has far fewer cells along a road than res 12. These
+ *  two light the map alike just either side of the zoom where the cells change. */
+const PER_FINE = 110;
+const PER_COARSE = 38;
 const FEWEST = 30;
 
 interface Wanted extends TileAt {
@@ -87,6 +89,8 @@ export function createEngine(
 	/** The zoom or hour before: walked in where the current one has no tile yet. */
 	let before: Loaded | null = null;
 	let swarm: Walker[] = [];
+	/** The ground seen before the zoom or hour changed, until the new one has its tiles. */
+	let crossed: Polygon | null = null;
 	let said = '';
 	let out = new Float32Array(1024 * FLOATS);
 
@@ -94,6 +98,14 @@ export function createEngine(
 	/** Where new particles start. */
 	const pool = () =>
 		current?.field.size ? current.field : (before?.field.size && before.field) || null;
+	/** As many particles as the starts in the polygon want. */
+	const numberFor = (field: Field) =>
+		Math.min(most, Math.max(FEWEST, Math.round(field.size / (field.fine ? PER_FINE : PER_COARSE))));
+	/** How many may end without another. None while tiles are missing: the number is not known. */
+	const spare = () => {
+		const field = pool();
+		return field && settled() ? Math.max(0, swarm.length - numberFor(field)) : 0;
+	};
 
 	function report(again = false): void {
 		if (!current) return;
@@ -102,6 +114,9 @@ export function createEngine(
 			before = null;
 			// The new zoom or hour has nothing here: what walked in the old one ends.
 			if (!current.field.size) swarm = [];
+			// Tiles that came meanwhile gave no share.
+			if (crossed) spread(crossed);
+			crossed = null;
 		}
 		const status: FlowLoad = swarm.length
 			? 'ready'
@@ -115,18 +130,27 @@ export function createEngine(
 		post({ type: 'state', status, settled: all });
 	}
 
+	/** A walking particle starts afresh elsewhere, at its age. */
+	function move(one: Walker, p: Particle): void {
+		p.age = one.p.age;
+		one.p = p;
+		one.free = now;
+	}
+
 	/**
-	 * As many particles as the starts in the polygon want. A tile that has just arrived gets
-	 * its share at once, from those new and then from those walking.
+	 * Fills the swarm up to its number. A tile that has just arrived gets its share at once,
+	 * from those new and then from those walking.
 	 */
 	function populate(arrived?: Tile): void {
 		const field = pool();
 		if (!field) return;
-		const many = Math.min(most, Math.max(FEWEST, Math.round(field.size / PER_PARTICLE)));
-		if (swarm.length > many) swarm.length = many;
+		const many = numberFor(field);
 		const first = !swarm.length;
-		const share = arrived && !before ? Math.round((many * field.sizeOf(arrived)) / field.size) : 0;
 		const walking = swarm.length;
+		const share =
+			arrived && !before
+				? Math.round((Math.max(many, walking) * field.sizeOf(arrived)) / field.size)
+				: 0;
 		let fresh = 0;
 		while (swarm.length < many) {
 			const p = field.start(random, fresh < share ? arrived : undefined);
@@ -141,17 +165,33 @@ export function createEngine(
 			const one = swarm[Math.floor(random() * walking)];
 			const p = field.start(random, arrived);
 			if (!p) break;
-			p.age = one.p.age;
-			one.p = p;
-			one.free = now;
+			move(one, p);
 		}
 	}
 
-	/** Those outside the polygon are let go and start in it. */
+	/**
+	 * Ground outside `seen` gets its share at once: as many starts are drawn as particles walk,
+	 * and each that lies there takes the place of one of them.
+	 */
+	function spread(seen: Polygon): void {
+		const field = pool();
+		if (!field) return;
+		for (let i = 0; i < swarm.length; i++) {
+			const p = field.start(random);
+			if (p && !inPolygon(seen, p.x, p.y)) move(swarm[Math.floor(random() * swarm.length)], p);
+		}
+	}
+
+	/** Those outside the polygon are let go and, unless there are too many, start in it. */
 	function sweep(): void {
 		const field = pool();
+		let over = spare();
 		swarm = swarm.filter((one) => {
 			if (inPolygon(poly, one.p.x, one.p.y)) return true;
+			if (over) {
+				over--;
+				return false;
+			}
 			const p = field?.start(random);
 			if (p) one.p = p;
 			return !!p;
@@ -178,6 +218,8 @@ export function createEngine(
 			current.field.add(one.tile);
 			populate(one.tile);
 		}
+		// Should the zoom or hour come back, its field has all of its tiles.
+		if (before?.set === one.set) before.field.add(one.tile);
 		evict();
 	}
 
@@ -225,6 +267,7 @@ export function createEngine(
 	}
 
 	function view(next: Extract<ToWorker, { type: 'view' }>): void {
+		const seen = poly;
 		({ poly, mid, z } = next);
 		const fine = z >= FLOW_FINE_ZOOM;
 		hour = fine ? next.hour : null;
@@ -251,6 +294,9 @@ export function createEngine(
 		current.field.aim(poly);
 		before?.field.aim(poly);
 		withdraw();
+		// While the zoom or hour changes the new ground waits for the tiles (report).
+		if (before) crossed ??= seen;
+		else spread(seen);
 		sweep();
 		populate();
 		pump();
@@ -262,6 +308,7 @@ export function createEngine(
 		ring = [];
 		withdraw();
 		current = before = null;
+		crossed = null;
 		swarm = [];
 		said = '';
 	}
@@ -269,6 +316,7 @@ export function createEngine(
 	/** The steps of all particles up to `until`. A late call leaves a gap, not a burst. */
 	function walk(until: number, guard: number): number {
 		let n = 0;
+		let over = spare();
 		for (let i = 0; i < swarm.length; i++) {
 			const one = swarm[i];
 			if (one.free < now) one.free = now;
@@ -303,7 +351,8 @@ export function createEngine(
 					one.free += takes;
 				}
 				if (s !== null && inPolygon(poly, one.p.x, one.p.y)) continue;
-				const fresh = pool()?.start(random);
+				const fresh = over ? null : pool()?.start(random);
+				if (over) over--;
 				if (fresh) {
 					one.p = fresh;
 					one.free = Math.max(one.free, until);

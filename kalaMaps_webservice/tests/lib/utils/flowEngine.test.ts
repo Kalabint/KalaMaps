@@ -62,13 +62,13 @@ function view(from: number, wide: number, hour: number | null = null): ToWorker 
 }
 const origin: [number, number] = [TX / N, TY / N];
 
-function engine(first: ToWorker = view(0, 1)) {
+function engine(first: ToWorker = view(0, 1), most = 500) {
 	let seed = 5;
 	const e = createEngine(
 		(m) => posted.push(m),
 		() => (seed = (seed * 48271) % 2147483647) / 2147483647
 	);
-	e.handle({ type: 'init', origin, most: 500 });
+	e.handle({ type: 'init', origin, most });
 	e.handle(first);
 	return e;
 }
@@ -83,6 +83,19 @@ function steps(e: ReturnType<typeof engine>, now: number, until: number) {
 		Array.from(last.steps.subarray(i * FLOATS, (i + 1) * FLOATS))
 	);
 }
+/** One step of every particle: how many there are, but for one now and then at a road's end. */
+const all = (e: ReturnType<typeof engine>, at: number) => steps(e, at, at);
+/** Answers what is asked for and still open, this many cells a tile. */
+async function answer(cells: number, from = 0) {
+	for (const r of requests.slice(from)) {
+		const y = Number(r.url.match(/(\d+)\?/)![1]);
+		await r.answer(cellsOf(r.x, y, cells));
+	}
+}
+const request = (dx: number, hour: number | null = null) =>
+	requests.find(
+		(r) => r.url === `/api/h3-flow/${Z}/${TX + dx}/${TY}?v=2${hour === null ? '' : `&hour=${hour}`}`
+	)!;
 /** The tile a step begins in, from TX. */
 const tileOf = (step: number[]) => Math.floor((step[0] / SCALE + origin[0]) * N) - TX;
 
@@ -168,6 +181,89 @@ describe('the flow engine', () => {
 		engine();
 		await requests.at(-1)!.answer([]);
 		expect(status()).toBe('empty');
+	});
+
+	it('keeps the swarm while tiles are missing and lets it down by those that end', async () => {
+		const e = engine(view(0, 2));
+		await request(0).answer(cellsOf(TX, TY, 8000));
+		await request(1).answer(cellsOf(TX + 1, TY, 8000));
+		const many = all(e, 1).length;
+		expect(many).toBeGreaterThan(120);
+		// One tile of the next view is there, the other not: half the starts.
+		e.handle(view(1, 2));
+		expect(all(e, 2).length).toBeGreaterThan(many * 0.95);
+		await request(2).answer(cellsOf(TX + 2, TY, 150));
+		expect(all(e, 3).length).toBeGreaterThan(many * 0.9);
+		for (let t = 4; t < 40; t += 0.5) steps(e, t, t + 0.5);
+		expect(all(e, 41).length).toBeLessThan(many * 0.65);
+		expect(all(e, 42).length).toBeGreaterThan(many * 0.4);
+	});
+
+	it('gives new ground its share at once where the tile is already kept', async () => {
+		const e = engine(view(0, 1), 100);
+		await request(0).answer(cellsOf(TX, TY, 12000));
+		await request(1).answer(cellsOf(TX + 1, TY, 12000));
+		expect(all(e, 1).filter((s) => tileOf(s) === 1)).toHaveLength(0);
+		e.handle(view(0, 2));
+		const there = all(e, 2).filter((s) => tileOf(s) === 1).length;
+		expect(there).toBeGreaterThan(30);
+		expect(there).toBeLessThan(70);
+	});
+
+	it('gives new ground its share when the tiles of another hour are there', async () => {
+		const e = engine(view(0, 1), 100);
+		await request(0).answer(cellsOf(TX, TY, 12000));
+		e.handle(view(0, 2, 7));
+		await answer(12000, 1);
+		expect(request(1, 7)).toBeDefined();
+		const there = all(e, 1).filter((s) => tileOf(s) === 1).length;
+		expect(there).toBeGreaterThan(30);
+		expect(there).toBeLessThan(70);
+	});
+
+	it('moves nobody who is still seen on zooming in', async () => {
+		const e = engine(view(0, 2), 100);
+		await request(0).answer(cellsOf(TX, TY, 12000));
+		await request(1).answer(cellsOf(TX + 1, TY, 12000));
+		const next = view(0, 1) as Extract<ToWorker, { type: 'view' }>;
+		const seen = steps(e, 1, 1).filter((s) =>
+			inPolygon(next.poly, s[2] / SCALE + origin[0], s[3] / SCALE + origin[1])
+		);
+		expect(seen.length).toBeGreaterThan(30);
+		e.handle(next);
+		const starts = new Set(all(e, 2).map((s) => `${s[0]} ${s[1]}`));
+		expect(seen.filter((s) => !starts.has(`${s[2]} ${s[3]}`))).toEqual([]);
+	});
+
+	it.each([
+		[13, 11000],
+		[11, 3800]
+	])('has one particle to as many starts as the cells of zoom %i ask', async (z, cells) => {
+		const [x, y] = [TX >> (13 - z), TY >> (13 - z)];
+		const n = 2 ** z;
+		const poly = [
+			[x, y + 0.2],
+			[x + 1, y + 0.2],
+			[x + 1, y + 0.8],
+			[x, y + 0.8]
+		].flatMap(([px, py]) => [px / n, py / n]);
+		const e = engine({
+			type: 'view',
+			poly,
+			mid: [(x + 0.5) / n, (y + 0.5) / n],
+			z,
+			metresPerPx: 5,
+			hour: null
+		});
+		const road = Array.from({ length: cells }, (_, i) => {
+			const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 0.5)) / n)));
+			return [((x + (i + 0.5) / cells) / n) * 360 - 180, (lat * 180) / Math.PI, [[90, 50, 9, 1, 1]]];
+		});
+		await requests[0].answer(road);
+		// 100 by either figure.
+		const many = all(e, 1).length;
+		expect(many).toBeGreaterThan(90);
+		expect(many).toBeLessThanOrEqual(100);
 	});
 
 	it('lets go of everything when the flow is off', async () => {

@@ -47,7 +47,8 @@ up into a comb, and a line shows the choice made once at a fork, not the share t
 ## Where it runs
 
 Tiles, field and particles live in a worker; the main thread tells it the view and, ten times a
-second, asks for the steps up to 0.25 s ahead of its clock, and only draws. On the main thread the
+second, asks for the steps up to 0.5 s ahead of its clock, and only draws. The lead is twice the longest
+wait for an answer seen while tiles are built (240 ms). On the main thread the
 walk cost 7.6 to 7.8 ms a picture beside the map's own 9 to 10 ms (60 Hz, 1920 x 993, pitch 60),
 so a drag missed most pictures, and parsing and building the field came on top. A late answer
 means later strokes, never a blocked map; a particle that is behind the clock leaves a gap rather
@@ -61,8 +62,12 @@ north, where buckets shrink in metres.
 The view is the ground polygon of the screen, grown by a fifth. A tilted view's far edge is cut
 where a pixel across it covers more than 60 m (or twice what it does mid-screen, far out): its
 bounding box reaches far past what is seen, and most particles walked off screen. Particles start
-inside the polygon only and are let go outside it, one per 110 starting places in it, 30 to 500
-(phone 220). Tiles are those the polygon touches, at most 48.
+inside the polygon only and are let go outside it, 30 to 500 (phone 220): one per 110 starting
+places at res 12 and one per 38 at res 10, which lights the map about alike either side of zoom
+12. While tiles of the view are missing the number is not known and the swarm is not made smaller;
+after that it comes down as particles end, none is cut off. Ground a view newly shows gets its
+share at once: as many starts are drawn as particles walk, and those outside the view before
+move particles there; across a change of hour or tile zoom this waits for the new tiles. Tiles are those the polygon touches, at most 48.
 
 Each tile counts as soon as it arrives, and takes its share of the particles at once: the server
 takes a quarter to a whole second a tile, and waiting for the slowest one left a view empty. They

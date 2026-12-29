@@ -152,7 +152,10 @@ export class Field {
 	private hit: Tile | null = null;
 	private cell = 0;
 
-	constructor(z: number, fine: boolean) {
+	constructor(
+		z: number,
+		readonly fine: boolean
+	) {
 		const { bits, spacing } = fine ? FINE : COARSE;
 		this.world = 2 ** bits;
 		this.shift = bits - z;

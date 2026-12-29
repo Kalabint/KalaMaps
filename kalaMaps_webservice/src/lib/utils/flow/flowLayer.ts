@@ -38,8 +38,9 @@ export interface Flow {
 	destroy(): void;
 }
 
-/** Steps are asked for up to this far ahead of the clock, s, this often, ms. */
-const AHEAD_S = 0.25;
+/** Steps are asked for up to this far ahead of the clock, s, this often, ms. An answer can be a
+ *  quarter second late while the worker builds tiles. */
+const AHEAD_S = 0.5;
 const ASK_MS = 100;
 /** The view is looked at this long after a move ends, and this often while it moves, ms. */
 const MOVED_MS = 150;

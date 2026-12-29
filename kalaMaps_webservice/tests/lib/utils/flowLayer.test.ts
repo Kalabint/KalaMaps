@@ -117,7 +117,7 @@ describe('mountFlow', () => {
 		const asked = worker.of('until');
 		expect(asked.length).toBeGreaterThan(6);
 		expect(asked.length).toBeLessThan(12);
-		expect(asked.at(-1)!.until - asked.at(-1)!.now).toBeCloseTo(0.25);
+		expect(asked.at(-1)!.until - asked.at(-1)!.now).toBeCloseTo(0.5);
 		worker.say({ type: 'steps', steps: step() });
 		expect(m.addAll).toHaveBeenCalledOnce();
 		expect(m.at.mock.lastCall![0]).toBeGreaterThan(0.7);
