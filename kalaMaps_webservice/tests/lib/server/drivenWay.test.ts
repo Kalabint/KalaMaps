@@ -103,6 +103,27 @@ describe('drivenWay', () => {
 		expect(second.share).toBeLessThan(first.share);
 	});
 
+	it('takes a scatter around one place for no way', () => {
+		// A phone lying 10 m beside the road: 30 fixes within 100 m.
+		const scatter = drive(
+			Array.from({ length: 30 }, (_, i): Corner => [10 + (i % 2) * 40, -45 + i * 3])
+		);
+		const real = times(2, () => drive(north(2500)));
+		const w = drivenWay([...real, ...times(5, () => scatter)], CAR)!;
+		expect(w.passes).toBe(2);
+		expect(w.branches).toEqual([]);
+		expect(metres(w.segments.at(-1)!)[1]).toBeGreaterThan(1000);
+		expect(drivenWay([scatter], CAR)).toBeNull();
+	});
+
+	it('counts a drive that ends soon after the car but came from far', () => {
+		const arrived = drive([
+			[0, -400],
+			[0, 100]
+		]);
+		expect(drivenWay([arrived], CAR)!.passes).toBe(1);
+	});
+
 	it('is one real track, never the mean of two', () => {
 		const left: Corner[] = [[0, -400], [0, 300], [-900, 1200]];
 		const right: Corner[] = [[0, -400], [0, 300], [900, 1200]];

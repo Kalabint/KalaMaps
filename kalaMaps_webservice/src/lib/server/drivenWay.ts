@@ -8,7 +8,7 @@
  */
 import type { DeviceRef } from '$lib/deviceRef';
 import type { PassTrack } from '$lib/server/storage/passes';
-import { droveOn } from '$lib/shared/trips';
+import { droveOn, MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
 
 /** Tracks are compared at points this far apart along the road, metres. */
 const STEP_M = 25;
@@ -151,6 +151,22 @@ function project(px: number, py: number, ax: number, ay: number, bx: number, by:
 	const l2 = dx * dx + dy * dy;
 	const f = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
 	return { f, d2: (px - ax - f * dx) ** 2 + (py - ay - f * dy) ** 2 };
+}
+
+/**
+ * Whether the run of fixes through the foot gets as far from it as a trip has to.
+ * A phone lying near the road gives a zigzag that is no way.
+ */
+function getsAway(p: number[][], foot: { i: number; at: number[] }): boolean {
+	for (const dir of [1, -1]) {
+		let t = foot.at[2];
+		for (let i = dir > 0 ? foot.i + 1 : foot.i; i >= 0 && i < p.length; i += dir) {
+			if (!droveOn(Math.abs(p[i][2] - t))) break;
+			if (Math.hypot(p[i][0] - foot.at[0], p[i][1] - foot.at[1]) >= MIN_TRIP_EXTENT_M) return true;
+			t = p[i][2];
+		}
+	}
+	return false;
 }
 
 type Fate = 'parted' | 'ended' | 'stayed';
@@ -310,7 +326,7 @@ export function drivenWay(
 			const { f, d2 } = project(0, 0, a[0], a[1], b[0], b[1]);
 			if (!foot || d2 < foot.d2) foot = { i, at: a.map((v, q) => v + f * (b[q] - v)), d2 };
 		}
-		if (!foot) continue;
+		if (!foot || !getsAway(p, foot)) continue;
 		all.push({
 			on: stepLine(foot.at, p.slice(foot.i + 1)),
 			back: stepLine(foot.at, p.slice(0, foot.i + 1).reverse()),
