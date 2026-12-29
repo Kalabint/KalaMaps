@@ -258,7 +258,10 @@ describe('the longer ways', () => {
 		const f = field(road90(0, 900));
 		const p = particle(600, 0, 90, 80);
 		const everywhere = [0, 0, 1, 0, 1, 1, 0, 1];
-		f.upstream(p, everywhere);
+		const way = f.upstream(p, everywhere);
+		// The way there leads back over the point it was started on.
+		expect(metres(way[0]).x).toBeCloseTo(600);
+		expect(metres(way.at(-1)!).x).toBeLessThan(80);
 		expect(metres(p).x).toBeLessThan(40);
 		expect(metres(p).x).toBeGreaterThan(-20);
 		expect(p.heading).toBeCloseTo(Math.PI / 2);

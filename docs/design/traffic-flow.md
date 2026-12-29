@@ -19,8 +19,10 @@ drawing), `flowLayer.ts` (the map side: view, clock).
 
 ## What counts as traffic
 
-Every bin with `min_n` contributions is in the field: 3 for all hours, 1 for one hour, which holds
-few of them. Standing time is not filtered out of it. A bin, or a window of bins, with more than
+Every bin is in the field, also one seen once (`min_n` 1): the walk asks for three contributions
+first and takes one where no bearing has them. From three up, ways ended where the field did. A view
+of a city weighs about twice as much for it (1.2 MB packed against 0.6 MB for a city at zoom
+12.2). Standing time is not filtered out of it. A bin, or a window of bins, with more than
 2 s a contribution still steers a particle but says nothing about speed, so parked cars neither
 end a road nor slow it (the predictor's `MAX_S_PER_FIX`). A particle starts only on a moving mode
 of 5 contributions; where a field has fewer than 20 of those, of 3, and else on any, or one hour
@@ -34,7 +36,21 @@ its own. This is the [predictor](path-prediction.html)'s walk as the flow demos 
 are summed, so that a road on the border of two bins keeps its evidence; the bearing wins by
 agreement, count, little turn and a speed like the particle's. Three contributions make a road;
 where no bearing has them, a fan of 90 degrees takes one. The heading moves 0.45 of the way to the
-winner, the speed relaxes to the cell's over 8 s, and a particle lives 600 s of driving.
+winner, the speed relaxes to the cell's over 8 s. A particle lives 3,600 s of driving, a minute on
+the screen, which only ends those that go in circles.
+
+So that ways are long, one that replaces an ended particle is first walked backwards, the same
+walk against its heading, to where its road begins (at most 1,800 s of driving, or to the edge of
+the view), and drives that way back to where it was picked before walking on. Walking on from the
+beginning instead takes the busier branch at every fork and leaves side roads and the middle of the
+map thin. The first of a view, those moved to new ground and those of a tile just arrived start
+where they were picked, or the middle of the map would be empty at first.
+
+Where the road breaks off, mostly a tunnel, it is looked for further ahead, within 14 degrees of
+the heading: up to 3 km from 50 km/h on, up to 150 m below, and only a road driven at half to twice
+the particle's speed. The particle takes the time it needs and no stroke is drawn: a straight
+stroke over a gap would show a road that is not there. Walks back and looks over gaps have a budget
+in each answer; the rest wait for the next.
 
 Each step is also moved half way to the middle of its road, which the modes of like direction and
 speed beside it show: on a test loop 96.6 % of the walk lies within 6 m of a driven line, against

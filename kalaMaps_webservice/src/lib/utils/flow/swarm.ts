@@ -66,6 +66,15 @@ export interface Particle {
 	age: number;
 }
 
+/** A point of the way a particle came, and the seconds of driving that lead to it. */
+export interface Past {
+	x: number;
+	y: number;
+	heading: number;
+	kmh: number;
+	seconds: number;
+}
+
 /**
  * The lattice the cells are looked up in: buckets across the world, as a power of two, and the
  * spacing of the cells, m. A bucket is about twice the reach of cellAt at our latitude, so a
@@ -403,11 +412,24 @@ export class Field {
 		return total ? lateral / total : 0;
 	}
 
-	/** Moves a particle just started back to where its road begins, or comes into the area. */
-	upstream(p: Particle, area: Polygon): void {
+	/**
+	 * Moves a particle just started back to where its road begins, or comes into the area.
+	 * Returns the way from there to the start, the next point last: it is to be driven as it is,
+	 * since a walk set out at the beginning takes the busier branch at every fork and would
+	 * leave the other roads empty.
+	 */
+	upstream(p: Particle, area: Polygon): Past[] {
+		const way: Past[] = [];
 		const q = { ...p };
-		while (q.age < UPSTREAM_S && this.advance(q, -1) !== null && inPolygon(area, q.x, q.y))
-			Object.assign(p, q, { age: 0 });
+		while (q.age < UPSTREAM_S) {
+			const back = { ...q };
+			const seconds = this.advance(back, -1);
+			if (seconds === null || !inPolygon(area, back.x, back.y)) break;
+			way.push({ x: q.x, y: q.y, heading: q.heading, kmh: q.kmh, seconds });
+			Object.assign(q, back);
+		}
+		Object.assign(p, q, { age: 0 });
+		return way;
 	}
 
 	/**

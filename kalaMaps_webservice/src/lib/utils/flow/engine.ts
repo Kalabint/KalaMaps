@@ -3,7 +3,15 @@
  * particles of swarm.ts walk in those that are there, and answers with their steps in the
  * layout of strokes.ts. No DOM and no worker global, so that it runs in a test.
  */
-import { buildTile, Field, LIFE_S, type FlowCell, type Particle, type Tile } from './swarm';
+import {
+	buildTile,
+	Field,
+	LIFE_S,
+	type FlowCell,
+	type Particle,
+	type Past,
+	type Tile
+} from './swarm';
 import { FLOATS, SCALE } from './strokes';
 import { flowColor } from './colour';
 import {
@@ -65,6 +73,8 @@ interface Walker {
 	free: number;
 	/** Has yet to be moved to the beginning of its road. */
 	back?: boolean;
+	/** The way from there to where it started, still to be driven. */
+	way?: Past[];
 }
 interface Loaded {
 	field: Field;
@@ -140,6 +150,7 @@ export function createEngine(
 		one.p = p;
 		one.free = now;
 		one.back = false;
+		one.way = undefined;
 	}
 
 	/**
@@ -339,12 +350,19 @@ export function createEngine(
 					before && !current!.field.covers(one.p.x, one.p.y) ? before.field : current!.field;
 				if (one.back) {
 					if (probes <= 0) break;
-					counted(field, () => field.upstream(one.p, poly));
+					one.way = counted(field, () => field.upstream(one.p, poly));
 					one.back = false;
 				}
 				const ax = one.p.x;
 				const ay = one.p.y;
-				const s = field.advance(one.p);
+				const past = one.way?.pop();
+				let s: number | null;
+				if (past) {
+					const { seconds, ...at } = past;
+					Object.assign(one.p, at);
+					one.p.age += seconds;
+					s = seconds;
+				} else s = field.advance(one.p);
 				if (s !== null) {
 					if ((n + 1) * FLOATS > out.length) {
 						const more = new Float32Array(out.length * 2);
@@ -383,6 +401,7 @@ export function createEngine(
 				if (fresh) {
 					one.p = fresh;
 					one.back = true;
+					one.way = undefined;
 					one.free = Math.max(one.free, until);
 				} else swarm.splice(i--, 1);
 				break;
