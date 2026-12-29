@@ -1,6 +1,6 @@
 <!--
   Naming a place where it is met: name, icon and radius, the radius as a circle on
-  a small map; a tap on that map moves the place. Mounted once in the protected
+  a map; a tap on that map moves the place. Mounted once in the protected
   layout (placeSheet opens it).
 -->
 <script lang="ts">
@@ -240,32 +240,42 @@
 			</label>
 			<div class="map" bind:this={mapEl}></div>
 			<p class="hint">Tap the map to move the place.</p>
-			{#if err}<p class="err" role="alert">{err}</p>{/if}
-			<div class="actions">
-				{#if edited}
-					<button
-						type="button"
-						class="del"
-						disabled={busy}
-						onclick={() => (sure ? void act(() => removePlace(edited.id)) : (sure = true))}
-						>{sure ? 'Really delete?' : 'Delete'}</button
-					>
-				{/if}
-				<button type="submit" class="go" disabled={busy}>Save</button>
+			<div class="foot">
+				{#if err}<p class="err" role="alert">{err}</p>{/if}
+				<div class="actions">
+					{#if edited}
+						<button
+							type="button"
+							class="del"
+							disabled={busy}
+							onclick={() => (sure ? void act(() => removePlace(edited.id)) : (sure = true))}
+							>{sure ? 'Really delete?' : 'Delete'}</button
+						>
+					{/if}
+					<button type="submit" class="go" disabled={busy}>Save</button>
+				</div>
 			</div>
 		</form>
 	{/if}
 </Sheet>
 
 <style>
+	/* All the height there is, for the map; MapLibre follows its container's size. */
 	:global(dialog.km-sheet.km-place) {
-		max-width: 420px;
+		max-width: 560px;
+		height: calc(100dvh - 24px);
+		overflow: hidden;
 	}
 	form {
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
-		padding: 8px 14px max(12px, env(safe-area-inset-bottom));
+		height: 100%;
+		box-sizing: border-box;
+		overflow-y: auto;
+		/* The foot stays over the form's end: a focused control scrolls clear of it. */
+		scroll-padding-bottom: 70px;
+		padding: 8px 14px 0;
 	}
 	.name {
 		box-sizing: border-box;
@@ -300,10 +310,23 @@
 		text-align: right;
 		font-variant-numeric: tabular-nums;
 	}
+	/* What the controls leave; with a keyboard up the form scrolls instead. */
 	.map {
-		height: 200px;
-		flex: none;
+		flex: 1 0 200px;
+		margin: 0 -14px;
 		background: var(--km-surface-deep);
+	}
+	/* Save stays in reach while a low form scrolls. */
+	.foot {
+		position: sticky;
+		bottom: 0;
+		z-index: 3;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		margin: -4px -14px 0;
+		padding: 4px 14px max(12px, env(safe-area-inset-bottom));
+		background: var(--km-surface-sunk);
 	}
 	p {
 		margin: -4px 0 0;
@@ -311,9 +334,60 @@
 		color: var(--km-text-muted);
 	}
 	.err {
+		margin: 0;
 		color: var(--km-danger);
 	}
 	.actions .del {
 		color: var(--km-danger);
+	}
+	/* Two columns, as the share sheet: the map from edge to edge, the controls beside it. */
+	@media (min-width: 700px) {
+		:global(dialog.km-sheet.km-place) {
+			width: min(1040px, calc(100vw - 48px));
+			max-width: none;
+			height: min(680px, calc(100dvh - 48px));
+		}
+		form {
+			display: grid;
+			/* 348 px on the right: the controls between two gutters. */
+			grid-template-columns: minmax(0, 1fr) 16px 316px 16px;
+			grid-template-rows: repeat(5, auto) minmax(0, 1fr) auto;
+			grid-template-areas:
+				'map head head head'
+				'map . name .'
+				'map . icons .'
+				'map . radius .'
+				'map . hint .'
+				'map . . .'
+				'map . foot .';
+			column-gap: 0;
+			padding: 0;
+		}
+		header {
+			grid-area: head;
+			padding: 12px 8px 0 16px;
+		}
+		.name {
+			grid-area: name;
+		}
+		.seg {
+			grid-area: icons;
+		}
+		.radius {
+			grid-area: radius;
+		}
+		.map {
+			grid-area: map;
+			margin: 0;
+		}
+		.hint {
+			grid-area: hint;
+			margin: 0;
+		}
+		.foot {
+			grid-area: foot;
+			margin: 0;
+			padding-inline: 0;
+		}
 	}
 </style>
