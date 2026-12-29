@@ -3,10 +3,13 @@
  *
  * Call updateFuturePath(position) on each LiveData tick. It holds the last answer,
  * cuts off what lies behind the car, and asks again only when asksAgain says so.
+ * A car that stands gets none.
  */
 import { futurePathData, futurePathForecast } from '$lib/stores/shared';
+import { MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';
 import { KNOTS_TO_KMH } from '$lib/shared/units';
 import { haversineM, projectOnto } from '$lib/utils/flybyCorridor';
+import { LIVE_MOVING_KMH } from '$lib/utils/pulseLive';
 
 const MIN_MOVE_M = 50; // minimum movement before re-fetching
 /** Further than this beside the driven way the car is on another road. */
@@ -50,7 +53,13 @@ let _askedAt = null;
 let _trail = [];
 /** The answer to a request made before a clear belongs to another car. */
 let _epoch = 0;
-let _inflight = false;
+/** The epoch of the request under way. @type {number | null} */
+let _inflight = null;
+/** Where the car was last seen to move off. @type {[number, number] | null} */
+let _anchor = null;
+/** A clock of its own, since a standing phone may send nothing at all. */
+let _standTimer = /** @type {ReturnType<typeof setTimeout> | undefined} */ (undefined);
+let _stood = false;
 
 /**
  * Where the car is on the held way: the first hop it has not finished, and the
@@ -103,6 +112,39 @@ function show(here) {
 	futurePathData.set(_held.hops.slice(hop));
 }
 
+/** Takes the forecast away, the one shown as well as the one under way. */
+function drop() {
+	if (!_held && _inflight !== _epoch) return;
+	futurePathData.set([]);
+	futurePathForecast.set(null);
+	_held = null;
+	_shownFrom = null;
+	_askedAt = null;
+	_epoch++;
+}
+
+/** The next fix starts the clock of STOP_S anew. */
+function forgetStand() {
+	_anchor = null;
+	_stood = false;
+	clearTimeout(_standTimer);
+}
+
+/**
+ * Restarts the clock of STOP_S once the car is away from where it last moved off.
+ * @param {[number, number]} here
+ */
+function watchStand(here) {
+	if (_anchor && _distM(_anchor, here) <= MIN_TRIP_EXTENT_M) return;
+	_anchor = here;
+	_stood = false;
+	clearTimeout(_standTimer);
+	_standTimer = setTimeout(() => {
+		_stood = true;
+		drop();
+	}, STOP_S * 1000);
+}
+
 /**
  * @param {{ lon: number, lat: number, speed_kmh: number, share?: number }[]} segs
  * @returns {import('$lib/stores/shared').PathHop[]}
@@ -118,12 +160,13 @@ const hopsOf = (segs) =>
 	}));
 
 /**
- * @param {{ longitude: number, latitude: number, course?: number, speed?: number }} position
+ * @param {{ longitude: number, latitude: number, course?: number, speed?: number,
+ *   ignition?: boolean }} position
  *   speed is the raw Traccar field, i.e. KNOTS -- converted here, since the endpoint takes km/h.
  * @param {string | null} [device] the car's deviceRefKey: its own earlier drives count more
  */
 export async function updateFuturePath(position, device) {
-	const { longitude, latitude, course, speed } = position;
+	const { longitude, latitude, course, speed, ignition } = position;
 	if (longitude == null || latitude == null) return;
 	/** @type {[number, number]} */
 	const here = [longitude, latitude];
@@ -134,12 +177,25 @@ export async function updateFuturePath(position, device) {
 		const end = _trail.findIndex((p, i) => i > 0 && (m += _distM(_trail[i - 1], p)) > TRAIL_M);
 		if (end > 0) _trail.length = end + 1;
 	}
-	show(here);
 
-	if (_inflight || !asksAgain(_held, here, _askedAt ? _distM(_askedAt, here) : Infinity)) return;
-	_inflight = true;
+	const slow = speed != null && speed * KNOTS_TO_KMH < LIVE_MOVING_KMH;
+	// Ignition off alone is not parked: some trackers report it off while driving.
+	if (slow && ignition === false) {
+		// The next start of the engine has its line at once.
+		forgetStand();
+		return drop();
+	}
+	watchStand(here);
+	if (_stood) return drop();
+	show(here);
+	// Without an ignition, slow and nothing held is a phone at rest.
+	if (slow && ignition === undefined && !_held) return;
+
+	if (_inflight !== null || !asksAgain(_held, here, _askedAt ? _distM(_askedAt, here) : Infinity))
+		return;
 	_askedAt = here;
 	const epoch = _epoch;
+	_inflight = epoch;
 
 	try {
 		const url = new URL('/api/predict-path', window.location.origin);
@@ -174,7 +230,7 @@ export async function updateFuturePath(position, device) {
 	} catch {
 		// silently ignore: predict-path is best-effort
 	} finally {
-		_inflight = false;
+		_inflight = null;
 	}
 }
 
@@ -187,6 +243,7 @@ export function clearFuturePath() {
 	_askedAt = null;
 	_trail = [];
 	_epoch++;
+	forgetStand();
 }
 
 /**

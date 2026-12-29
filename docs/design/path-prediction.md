@@ -122,6 +122,12 @@ that is 1.8 questions per km against 15.3 for one every 50 m, and the car was mo
 shown at 0.5 % of the fixes. Drives of the last 15 minutes are left out: the running one, and
 any car beside it, have no "after" yet.
 
+A standing car gets no forecast. Under 3 km/h with the ignition off it goes at once, and a new
+start of the engine begins anew. A device that reports no ignition is asked nothing until it moves;
+with the ignition on the forecast stays through a red light. It also goes once a device not parked
+that way has stayed within 200 m for 5 minutes, and comes back beyond those 200 m
+(`MIN_TRIP_EXTENT_M` and `STOP_S` in `trips.ts`).
+
 **Drawing.** The way is fainter where fewer drives went, other ways are thin and dashed, the
 statistics are dashed as a whole, so that a guess looks like one.
 
