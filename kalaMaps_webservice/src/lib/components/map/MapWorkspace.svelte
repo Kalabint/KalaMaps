@@ -61,6 +61,8 @@
 		> | null;
 		/** Drawn over the map while it is on: cards. */
 		overlay?: Snippet;
+		/** Its own key in the URL (urlState.ts). */
+		url?: ToolUrl;
 	};
 </script>
 
@@ -119,7 +121,7 @@
 		setMapMode
 	} from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
-	import { layerSet } from '$lib/utils/urlState';
+	import { layerSet, type ToolUrl } from '$lib/utils/urlState';
 	import {
 		clearPointRoute,
 		pointRouteLoading,
@@ -418,11 +420,20 @@
 	// The server reads the page's URL, so that it renders the layers the browser
 	// hydrates; in the browser the address bar is ahead of page.url.
 	let layersOn = $state(layerUrl().read(browser ? undefined : page.url));
+	// Once, at arrival: the page's stores are set before its tools mount.
+	untrack(() => {
+		for (const t of tools) if (layersOn.has(t.name)) t.url?.arrive();
+	});
+	onDestroy(() => tools.forEach((t) => t.url?.leave()));
+	function setLayers(next: Set<string>): void {
+		layersOn = next;
+		layerUrl().write(next);
+		for (const t of tools) t.url?.hold(next.has(t.name));
+	}
 	function toggleLayer(name: string): void {
 		const next = new Set(layersOn);
 		if (!next.delete(name)) next.add(name);
-		layersOn = next;
-		layerUrl().write(next);
+		setLayers(next);
 	}
 	let enabledTools = $derived(tools.filter((t) => layersOn.has(t.name)));
 	/** The tab tool that is on: its panel is the open one. */
@@ -490,16 +501,14 @@
 			devicePanelOpen = false;
 			layersPanelOpen = false;
 		}
-		layersOn = next;
-		layerUrl().write(next);
+		setLayers(next);
 	}
 	/** Another panel opens: the tab tools go off. */
 	function closeTabs(): void {
 		if (!tabTool) return;
 		const next = new Set(layersOn);
 		for (const t of tools) if (t.tab) next.delete(t.name);
-		layersOn = next;
-		layerUrl().write(next);
+		setLayers(next);
 	}
 	// The enabled tools' deck layers; unpickable while a mode holds the click.
 	let toolLayers = $derived(

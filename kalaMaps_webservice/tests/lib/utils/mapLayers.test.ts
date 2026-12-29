@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { get } from 'svelte/store';
-import { layerSet } from '$lib/utils/urlState';
+import { layerSet, trafficUrl } from '$lib/utils/urlState';
+import { trafficShow } from '$lib/stores/h3HeatmapStore';
 import {
 	editingEndpoint,
 	mapClickHeld,
@@ -58,6 +59,75 @@ describe('the layers slice', () => {
 		s.write(new Set(['tracks']));
 		await settled();
 		expect(param()).toBeNull();
+	});
+});
+
+describe('the traffic key', () => {
+	const traffic = () => new URL(location.href).searchParams.get('traffic');
+	let link: ReturnType<typeof trafficUrl>;
+
+	beforeEach(async () => {
+		link?.leave();
+		trafficShow.set('cells');
+		await settled();
+		link = trafficUrl(trafficShow);
+	});
+
+	it('sets the store from the URL at once, and writes changes', async () => {
+		history.replaceState({}, '', '/map?layers=traffic&traffic=flow');
+		link.arrive();
+		expect(get(trafficShow)).toBe('flow');
+		trafficShow.set('cells');
+		await settled();
+		expect(traffic()).toBeNull();
+		trafficShow.set('flow');
+		await settled();
+		expect(traffic()).toBe('flow');
+		expect(param()).toBe('traffic');
+	});
+
+	it('reads an absent or unknown value as cells, and drops the unknown one', async () => {
+		for (const q of ['', '&traffic=streams']) {
+			trafficShow.set('flow');
+			history.replaceState({}, '', `/map?layers=traffic${q}`);
+			link.arrive();
+			expect(get(trafficShow)).toBe('cells');
+			await settled();
+			expect(traffic()).toBeNull();
+			link.leave();
+		}
+	});
+
+	it('goes with the layer and comes back with it, in one entry with layers', async () => {
+		history.replaceState({}, '', '/map?layers=traffic&traffic=flow');
+		link.arrive();
+		const layers = layerSet(['traffic', 'fog'], []);
+		layers.write(new Set(['fog']));
+		link.hold(false);
+		await settled();
+		expect(param()).toBe('fog');
+		expect(traffic()).toBeNull();
+		expect(get(trafficShow)).toBe('flow');
+		layers.write(new Set(['fog', 'traffic']));
+		link.hold(true);
+		await settled();
+		expect(param()).toBe('fog,traffic');
+		expect(traffic()).toBe('flow');
+	});
+
+	it('writes nothing while the layer is off or after the page left', async () => {
+		history.replaceState({}, '', '/map');
+		link.hold(false);
+		trafficShow.set('flow');
+		await settled();
+		expect(traffic()).toBeNull();
+		link.hold(true);
+		await settled();
+		link.leave();
+		history.replaceState({}, '', '/statistics?traffic=flow');
+		trafficShow.set('cells');
+		await settled();
+		expect(traffic()).toBe('flow');
 	});
 });
 

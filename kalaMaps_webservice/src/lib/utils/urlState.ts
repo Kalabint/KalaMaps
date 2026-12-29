@@ -9,7 +9,9 @@
  */
 import { browser } from '$app/environment';
 import { replaceState } from '$app/navigation';
+import type { Writable } from 'svelte/store';
 import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
+import type { TrafficShow } from '$lib/stores/h3HeatmapStore';
 import type { PointRouteStats } from '$lib/stores/pointRoute';
 
 export const URL_KEYS = {
@@ -36,7 +38,9 @@ export const URL_KEYS = {
 	/** Route-analysis's source: device or route. */
 	analysis: ['src'],
 	/** What is switched on over /map: its Layers panel's names, read and written by layerSet. */
-	layers: ['layers']
+	layers: ['layers'],
+	/** What the Traffic map draws: `flow`, absent for the cells; only while it is on (trafficUrl). */
+	traffic: ['traffic']
 } as const;
 
 export type UrlOwner = keyof typeof URL_KEYS;
@@ -178,6 +182,45 @@ export function layerSet(known: readonly string[], fallback: readonly string[]) 
 			const isFallback = on.size === fallback.length && fallback.every((n) => on.has(n));
 			slice.write({ layers: isFallback ? null : [...on].sort().join(',') });
 		}
+	};
+}
+
+/** A tool's own key in the URL, held only while the tool is on (MapWorkspace). */
+export interface ToolUrl {
+	/** On at arrival: the URL says how, set before the tool mounts, and held from then on. */
+	arrive(): void;
+	/** Switched on (the key follows the tool) or off (the key goes). */
+	hold(on: boolean): void;
+	/** The page goes: nothing is written any more, the URL may be the next page's. */
+	leave(): void;
+}
+
+/**
+ * The `traffic` key over `show`, which keeps its value while the Traffic map is
+ * off. Browser only: on the server the store is shared between requests.
+ */
+export function trafficUrl(show: Writable<TrafficShow>): ToolUrl {
+	const slice = urlSlice('traffic');
+	let stop: (() => void) | null = null;
+	const leave = () => {
+		stop?.();
+		stop = null;
+	};
+	const hold = (on: boolean) => {
+		if (!browser) return;
+		if (!on) {
+			leave();
+			slice.write({ traffic: null });
+		} else stop ??= show.subscribe((v) => slice.write({ traffic: v === 'flow' ? v : null }));
+	};
+	return {
+		arrive() {
+			if (!browser) return;
+			show.set(slice.read().traffic === 'flow' ? 'flow' : 'cells');
+			hold(true);
+		},
+		hold,
+		leave
 	};
 }
 
