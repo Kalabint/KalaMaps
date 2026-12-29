@@ -454,7 +454,7 @@ export function mountTraffic(
 	// ── Flow ────────────────────────────────────────────────────────────────
 	let flow: Flow | null = null;
 
-	/** The streams in place of the cells; the player and the inspector belong to the cells. */
+	/** The flow in place of the cells; the player and the inspector belong to the cells. */
 	function showFlow(f: Filters): void {
 		if (!flow) {
 			stopPlay();
@@ -463,7 +463,9 @@ export function mountTraffic(
 			if (warmRetry) clearTimeout(warmRetry);
 			prefetcher.cancel();
 			warmKey = null;
-			flow = mountFlow(m, onlayers, (s) => {
+			// The cells leave the map.
+			onlayers([]);
+			flow = mountFlow(m, (s) => {
 				state.flow = s;
 				emit();
 			});

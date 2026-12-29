@@ -23,7 +23,7 @@ const paramsOf = () => m.kmQueryLong.mock.calls[0][1] as number[];
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	m.kmQueryLong.mockResolvedValue({ rows: [{ body: '[[8,47,[[90,50,7]]]]' }] });
+	m.kmQueryLong.mockResolvedValue({ rows: [{ body: '[[8,47,[[90,50,7,1.2,0.98]]]]' }] });
 });
 
 describe('GET /api/h3-flow', () => {
@@ -33,9 +33,9 @@ describe('GET /api/h3-flow', () => {
 		expect(sqlOf()).toContain('hour_of_day = $5');
 		expect(sqlOf()).toContain('atan2(SUM(sum_sin), SUM(sum_cos))');
 		expect(sqlOf()).not.toContain('km_h3_agg_by_dir');
-		expect(paramsOf()).toEqual([13, 4290, 2867, 2, 8]);
+		expect(paramsOf()).toEqual([13, 4290, 2867, 1, 8]);
 		expect(res.headers.get('Cache-Control')).toBe('private, max-age=300');
-		expect(await res.json()).toEqual([[8, 47, [[90, 50, 7]]]]);
+		expect(await res.json()).toEqual([[8, 47, [[90, 50, 7, 1.2, 0.98]]]]);
 	});
 
 	it('leaves the hour out when none is asked for', async () => {
@@ -50,22 +50,27 @@ describe('GET /api/h3-flow', () => {
 		expect(sqlOf()).toContain('km_h3_agg_by_dir');
 		expect(sqlOf()).toContain('km_dir_bins(p.cell::h3index)');
 		expect(sqlOf()).not.toContain('hour_of_day');
-		expect(paramsOf()).toEqual([11, 4290, 2867, 2]);
+		expect(paramsOf()).toEqual([11, 4290, 2867, 3]);
 	});
 
-	it.each(['', '?min_n=', '?min_n=many'])('takes the default min_n for "%s"', async (query) => {
+	it('gives each mode its speed by distance, its dwell and how much it agrees', async () => {
+		await call('12');
+		expect(sqlOf()).toContain('SUM(m2 + sum_speed * sum_speed / t) / SUM(sum_speed) AS kmh');
+		expect(sqlOf()).toContain('SUM(t) / SUM(n) AS per_fix');
+		expect(sqlOf()).toContain('/ SUM(t) AS r');
+		expect(sqlOf()).toContain('round(least(per_fix, 99)::numeric, 1), round(r::numeric, 2)');
+		expect(sqlOf()).not.toContain('km_h3_agg_by_dir');
+	});
+
+	it.each([
+		['', 3],
+		['?min_n=', 3],
+		['?min_n=many', 3],
+		['?hour=8', 1],
+		['?hour=8&min_n=4', 4]
+	])('takes min_n for "%s": %i', async (query, minN) => {
 		await call('13', query);
-		expect(paramsOf()).toEqual([13, 4290, 2867, 2]);
-	});
-
-	it('leaves standing time out of both tables', async () => {
-		await call('13');
-		expect(sqlOf()).toContain('SUM(t) <= SUM(n) * 15');
-		expect(sqlOf()).toContain('SUM(sum_speed) >= 5 * SUM(t)');
-		m.kmQueryLong.mockClear();
-		await call('10');
-		expect(sqlOf()).toContain('t <= n * 15');
-		expect(sqlOf()).toContain('sum_speed >= 5 * t');
+		expect(paramsOf()[3]).toBe(minN);
 	});
 
 	it.each([
