@@ -8,6 +8,7 @@ import { FULL_CREDIT } from './basemap';
 import { DATA_CREDIT } from '$lib/publicConfig';
 import {
 	WEB_WIDTHS,
+	type Caption,
 	type Dot,
 	type Figure,
 	type LinePoint,
@@ -179,9 +180,8 @@ export function ribbon(ctx: CanvasRenderingContext2D, r: Ribbon, ink: Ink): void
 	speedStrokes(ctx, r.speed);
 }
 
-/** A review's ways: brighter (on a bright ground deeper) and wider the more often. */
-function web(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink): void {
-	const levels = m.web!;
+/** Keeps what follows to where a review's ways may be drawn; the caller restores. */
+export function clipWeb(ctx: CanvasRenderingContext2D, m: PictureModel): void {
 	ctx.save();
 	if (m.clip) {
 		ctx.beginPath();
@@ -190,39 +190,60 @@ function web(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink): void {
 	}
 	ctx.lineCap = 'round';
 	ctx.lineJoin = 'round';
-	// All rims first: one level's rim must not cut through another's line.
+}
+
+export function webRims(
+	ctx: CanvasRenderingContext2D,
+	m: PictureModel,
+	ink: Ink,
+	levels: Dot[][][]
+): void {
 	ctx.strokeStyle = m.bare ? ink.halo : ink.ground;
 	levels.forEach((ways, i) => {
 		ctx.lineWidth = WEB_WIDTHS[i] + 6;
 		path(ctx, ways);
 		ctx.stroke();
 	});
+}
+
+/** A review's ways: brighter (on a bright ground deeper) and wider the more often. */
+export function webLines(ctx: CanvasRenderingContext2D, ink: Ink, levels: Dot[][][]): void {
 	levels.forEach((ways, i) => {
 		ctx.strokeStyle = ink.web[i];
 		ctx.lineWidth = WEB_WIDTHS[i];
 		path(ctx, ways);
 		ctx.stroke();
 	});
+}
+
+function web(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink): void {
+	clipWeb(ctx, m);
+	// All rims first: one level's rim must not cut through another's line.
+	webRims(ctx, m, ink, m.web!);
+	webLines(ctx, ink, m.web!);
 	ctx.restore();
 }
 
-function calendar(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink): void {
-	for (const d of m.calendar ?? []) {
-		ctx.beginPath();
-		ctx.roundRect(d.x, d.y, d.w, d.h, d.w * 0.2);
-		if (d.t === undefined) {
-			ctx.strokeStyle = ink.relief;
-			ctx.lineWidth = 1.5;
-			ctx.stroke();
-			continue;
-		}
-		if (d.t === null) ctx.fillStyle = ink.relief;
-		else {
-			const [r, g, b] = turboColor(calendarShade(d.t));
-			ctx.fillStyle = `rgb(${r} ${g} ${b})`; // theme-lint: data colour (Turbo distance scale)
-		}
-		ctx.fill();
+/** One day: the outline without data, else filled. Its path stays current. */
+export function calendarCell(
+	ctx: CanvasRenderingContext2D,
+	d: NonNullable<PictureModel['calendar']>[number],
+	ink: Ink
+): void {
+	ctx.beginPath();
+	ctx.roundRect(d.x, d.y, d.w, d.h, d.w * 0.2);
+	if (d.t === undefined) {
+		ctx.strokeStyle = ink.relief;
+		ctx.lineWidth = 1.5;
+		ctx.stroke();
+		return;
 	}
+	if (d.t === null) ctx.fillStyle = ink.relief;
+	else {
+		const [r, g, b] = turboColor(calendarShade(d.t));
+		ctx.fillStyle = `rgb(${r} ${g} ${b})`; // theme-lint: data colour (Turbo distance scale)
+	}
+	ctx.fill();
 }
 
 interface Part {
@@ -477,6 +498,29 @@ function creditOf(m: PictureModel, map: CanvasImageSource | null): string | null
 	return m.format === 'sticker' ? null : DATA_CREDIT;
 }
 
+export function writeCaption(
+	ctx: CanvasRenderingContext2D,
+	m: PictureModel,
+	c: Caption,
+	ink: Ink,
+	family: string,
+	outline: Outline = null,
+	/** For a headline. */
+	shrink = 1
+): void {
+	ctx.textAlign = c.align;
+	ctx.fillStyle = c.strong ? ink.text : ink.muted;
+	const weight = c.headline ? 800 : c.strong ? (m.format === 'sticker' ? 600 : 700) : 500;
+	const size = c.headline ? c.size * shrink : c.size;
+	ctx.font = font(family, weight, size);
+	if (c.whole) {
+		const wide = ctx.measureText(c.parts[0]).width;
+		if (wide > c.room) ctx.font = font(family, weight, (size * c.room) / wide);
+	}
+	const text = c.headline || c.whole ? c.parts[0] : fitted(ctx, c.parts, c.join, c.room);
+	write(ctx, text, c.x, c.y, outline);
+}
+
 /** Figures (from the `first` on), captions, the mark and the credit. */
 function words(
 	ctx: CanvasRenderingContext2D,
@@ -501,19 +545,7 @@ function words(
 		ctx.font = font(family, 800, c.size);
 		shrink = Math.min(shrink, c.room / ctx.measureText(c.parts[0]).width);
 	}
-	for (const c of m.captions) {
-		ctx.textAlign = c.align;
-		ctx.fillStyle = c.strong ? ink.text : ink.muted;
-		const weight = c.headline ? 800 : c.strong ? (m.format === 'sticker' ? 600 : 700) : 500;
-		const size = c.headline ? c.size * shrink : c.size;
-		ctx.font = font(family, weight, size);
-		if (c.whole) {
-			const wide = ctx.measureText(c.parts[0]).width;
-			if (wide > c.room) ctx.font = font(family, weight, (size * c.room) / wide);
-		}
-		const text = c.headline || c.whole ? c.parts[0] : fitted(ctx, c.parts, c.join, c.room);
-		write(ctx, text, c.x, c.y, outline);
-	}
+	for (const c of m.captions) writeCaption(ctx, m, c, ink, family, outline, shrink);
 	mark(ctx, m, ink, family, logo, outline);
 	const credit = creditOf(m, map);
 	if (credit) {
@@ -560,7 +592,7 @@ export function drawPicture(
 	if (m.web) web(ctx, m, ink);
 	else track(ctx, m, ink, !!map);
 	if (m.ribbon) ribbon(ctx, m.ribbon, ink);
-	calendar(ctx, m, ink);
+	for (const d of m.calendar ?? []) calendarCell(ctx, d, ink);
 	words(ctx, m, ink, family, logo, map);
 }
 

@@ -21,11 +21,13 @@ export interface PictureReview {
 	deviceId: number;
 	/** The whole track of the period. */
 	ways: Way[];
+	/** Per way the epoch second of its first fix. */
+	starts: number[];
 	/** The page shows the far trips too. */
 	all: boolean;
 }
 
-/** A drive, or a review (picture only); with neither, the live position (link only). */
+/** A drive, or a review (picture and video); with neither, the live position (link only). */
 export interface ShareTarget {
 	serverId: string;
 	deviceId: number;
@@ -35,6 +37,8 @@ export interface ShareTarget {
 	/** A link that exists: the sheet opens on it, to hand it to someone else. */
 	share?: OwnShare;
 	period?: PictureReview;
+	/** What of a review was asked for; a drive opens on the tab it was left on. */
+	as?: 'picture' | 'video';
 }
 
 export const shareTarget = writable<ShareTarget | null>(null);

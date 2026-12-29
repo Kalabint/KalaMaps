@@ -30,6 +30,7 @@
 	} from '$lib/shared/review';
 	import { calendarShade, dayShare, longestDayM, scaleMarks } from '$lib/picture/calendar';
 	import { openShare } from '$lib/share/open';
+	import { recordableType } from '$lib/picture/record';
 	import {
 		MOSTLY_TRIM,
 		boundsOf,
@@ -88,7 +89,7 @@
 		data: T;
 	}
 	let figuresAnswer = $state.raw<Answer<ReviewData> | null>(null);
-	let trackAnswer = $state.raw<Answer<Way[]> | null>(null);
+	let trackAnswer = $state.raw<Answer<{ ways: Way[]; starts: number[] }> | null>(null);
 	let failed = $state(false);
 	let all = $state(false);
 	let headH = $state(0);
@@ -161,7 +162,7 @@
 		}, fail);
 		get('/api/review/track').then((t: ReviewTrack) => {
 			if (ctl.signal.aborted) return;
-			trackAnswer = { ...asked, data: decodeTrack(t) };
+			trackAnswer = { ...asked, data: { ways: decodeTrack(t), starts: t.starts } };
 			all = false;
 		}, fail);
 		return () => ctl.abort();
@@ -169,7 +170,7 @@
 
 	const wanted = $derived(`${selected}|${periodKey(period)}`);
 	const review = $derived(figuresAnswer?.data ?? null);
-	const ways = $derived(trackAnswer?.data ?? null);
+	const ways = $derived(trackAnswer?.data.ways ?? null);
 	/** What the figures on screen are about; the heading names the one asked for. */
 	const shown = $derived(figuresAnswer?.period ?? period);
 	const oldFigures = $derived(!!figuresAnswer && figuresAnswer.key !== wanted);
@@ -370,10 +371,12 @@
 	/** Figures and ways of the period asked for, both: a picture is never a mixture. */
 	const current = $derived(figuresAnswer?.key === wanted && trackAnswer?.key === wanted);
 
-	function openPictureSheet() {
+	const records = browser && !!recordableType();
+
+	function openSheet(as: 'picture' | 'video') {
 		const ref = parseDeviceRefKey(selected ?? '');
-		if (ref && current && review && ways) {
-			openShare({ ...ref, period: { ...ref, review, ways, all } });
+		if (ref && current && review && trackAnswer) {
+			openShare({ ...ref, as, period: { ...ref, review, ...trackAnswer.data, all } });
 		}
 	}
 </script>
@@ -472,10 +475,19 @@
 					type="button"
 					class="go"
 					disabled={!current || !f?.drives}
-					onclick={openPictureSheet}
+					onclick={() => openSheet('picture')}
 				>
 					<span class="material-icons">photo_camera</span>Picture
 				</button>
+				{#if records}
+					<button
+						type="button"
+						disabled={!current || !f?.drives}
+						onclick={() => openSheet('video')}
+					>
+						<span class="material-icons">movie</span>Video
+					</button>
+				{/if}
 			</div>
 		</div>
 	</section>

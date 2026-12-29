@@ -1,6 +1,6 @@
 <!--
   The picture half of the share sheet: a drive as a picture, a short video or a GPX
-  file, or a review of a month or year as a picture. A large preview, format, ground
+  file, or a review of a month or year as a picture or video. A large preview, format, ground
   and switches for what it carries, then Share and Save; where the sheet is wide the
   preview and the choices are two columns of its grid (areas `shot` and `body`). Pictures are drawn here on a
   canvas at output size and only scaled for the preview; the video is recorded from
@@ -21,6 +21,7 @@
 	} from '$lib/picture/choices';
 	import { drawPicture, pictureInk } from '$lib/picture/draw';
 	import { frameCanvas, pictureFilm } from '$lib/picture/film';
+	import { reviewFilm } from '$lib/picture/reviewFilm';
 	import { containerOf, recordableType, recordVideo } from '$lib/picture/record';
 	import { timelineOf } from '$lib/picture/timeline';
 	import {
@@ -85,7 +86,7 @@
 	let visible = $state(document.visibilityState !== 'hidden');
 	let interrupted = $state(false);
 
-	/** Only a drive is more than a picture. */
+	/** Only a drive has a GPX file and coordinates. */
 	const drive = $derived('review' in subject ? null : subject);
 	const video = $derived(kind === 'video');
 	const gpx = $derived(kind === 'gpx');
@@ -234,7 +235,7 @@
 		const mostly = boundsOf(r.ways, MOSTLY_TRIM);
 		const further = !!mostly && !!everywhere && reachesFurther(mostly, everywhere);
 		const bounds = r.all || !further ? everywhere : mostly;
-		return { data: r.review, ways: r.ways, bounds };
+		return { data: r.review, ways: r.ways, starts: r.starts, bounds };
 	});
 	const ends = $derived(
 		!loaded
@@ -376,13 +377,14 @@
 		const named = [(c.deviceName && l.device) || '', ...new Set(places ?? [])];
 		const nameOf = (extension?: string) =>
 			l.review
-				? reviewFileName(period!, c.format, named)
+				? reviewFileName(period!, c.format, named, extension)
 				: pictureFileName(l.drive.from, c.format, named, extension);
 
-		if (mime && !l.review) {
+		if (mime) {
 			if (!shown) return;
-			const timeline = timelineOf(splitRuns(l.points));
-			const paint = pictureFilm(m, timeline, ink, family, l.logo, map);
+			const paint = l.review
+				? reviewFilm(m, review!, !!(c.deviceName && l.device), ink, family, l.logo, map)
+				: pictureFilm(m, timelineOf(splitRuns(l.points)), ink, family, l.logo, map);
 			const ctl = new AbortController();
 			const { type, extension } = containerOf(mime);
 			recordVideo(

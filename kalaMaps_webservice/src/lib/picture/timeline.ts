@@ -1,8 +1,9 @@
 /**
  * A drive's video over time: which part of the way is reached at a moment. The
  * line grows by the time driven; a stand or a silence is cut to a short beat.
- * Pure functions of the drawn runs (track.ts).
+ * A review's video goes by its days instead. Pure functions.
  */
+import { dayShare } from './calendar';
 import type { WayPoint } from './track';
 
 /** The line grows for this long, then the finished picture stands. Seconds. */
@@ -108,7 +109,7 @@ export function timelineOf(runs: readonly (readonly WayPoint[])[]): Timeline {
 }
 
 /** The step running at `s`; steps of no length are passed over. */
-function indexAt(steps: readonly Step[], s: number): number {
+function indexAt(steps: readonly { at: number }[], s: number): number {
 	let lo = 0;
 	let hi = steps.length - 1;
 	while (lo < hi) {
@@ -148,4 +149,46 @@ export function countUp(value: string, share: number): string {
 	const end = Number(value);
 	if (!Number.isFinite(end)) return value;
 	return (end * share).toFixed(value.split('.')[1]?.length ?? 0);
+}
+
+/** A day without distance passes in this; one with it takes longer the longer it was. */
+const IDLE_DAY = 0.09;
+const DRIVEN_DAY = 0.16;
+const LONG_DAY = 0.9;
+
+export interface DayStep {
+	day: string;
+	/** Seconds of video at which it begins, and how long it lasts. */
+	at: number;
+	dur: number;
+	/** Metres driven on the days before it, and on it. */
+	before: number;
+	m: number;
+}
+
+/** The days of a review's video, GROW_S together. `longestM` is longestDayM of the period. */
+export function dayTimeline(
+	days: readonly string[],
+	metres: ReadonlyMap<string, number>,
+	longestM: number
+): DayStep[] {
+	const driven = days.map((day) => metres.get(day) ?? 0);
+	const weights = driven.map((m) =>
+		m > 0 ? DRIVEN_DAY + LONG_DAY * dayShare(m, longestM) : IDLE_DAY
+	);
+	const total = weights.reduce((a, b) => a + b, 0);
+	let at = 0;
+	let before = 0;
+	return days.map((day, i) => {
+		const step = { day, at, dur: (weights[i] / total) * GROW_S, before, m: driven[i] };
+		at += step.dur;
+		before += step.m;
+		return step;
+	});
+}
+
+/** The day running `s` seconds into the video and the share of it that has passed. */
+export function dayAt(steps: readonly DayStep[], s: number): { i: number; f: number } {
+	const i = indexAt(steps, s);
+	return { i, f: Math.max(0, Math.min(1, (s - steps[i].at) / steps[i].dur)) };
 }

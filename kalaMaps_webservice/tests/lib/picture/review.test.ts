@@ -2,13 +2,18 @@ import { describe, it, expect } from 'vitest';
 import {
 	boundsOf,
 	countWays,
+	countWaysBy,
+	waysByDay,
+	cellFor,
+	LEVELS,
 	decodeTrack,
 	namedSpots,
 	reachesFurther,
 	type Way
 } from '$lib/picture/reviewTrack';
 import { dayShare } from '$lib/picture/calendar';
-import { buildReview } from '$lib/picture/model';
+import { buildReview, onView } from '$lib/picture/model';
+import { dayAt, dayTimeline, GROW_S } from '$lib/picture/timeline';
 import {
 	dayAfter,
 	daysBetween,
@@ -44,7 +49,7 @@ describe('a period', () => {
 
 describe('the ways of a review', () => {
 	it('decodes the steps', () => {
-		const [way] = decodeTrack({ tier: 7, runs: [[800_000, 4_700_000, 100, -50]] });
+		const [way] = decodeTrack({ tier: 7, runs: [[800_000, 4_700_000, 100, -50]], starts: [0] });
 		expect(way).toEqual([
 			[8, 47],
 			[8.001, 46.9995]
@@ -68,6 +73,54 @@ describe('the ways of a review', () => {
 		expect(levels[3].some(north)).toBe(false);
 		// The same stretch ten times is drawn once.
 		expect(levels[3].flat().length).toBeLessThan(30);
+	});
+
+	/** Per stretch drawn, the highest class it is given over all the days. */
+	const classes = (days: Way[][][]) => {
+		const out = new Map<string, number>();
+		for (const levels of days)
+			levels.forEach((ways, level) => {
+				for (const way of ways)
+					for (let i = 1; i < way.length; i++) {
+						const key = [way[i - 1], way[i]].map(String).sort().join(';');
+						out.set(key, Math.max(level, out.get(key) ?? 0));
+					}
+			});
+		return out;
+	};
+
+	it('ends the days on the classes of everything counted at once', () => {
+		const north: Way = [p(0, 1000), p(2000, 1000)];
+		const days = [
+			...Array.from({ length: 10 }, () => [line(0, 2000)]),
+			[],
+			[north, line(0, 1000)]
+		];
+		const byDay = countWaysBy(days, 150);
+		expect(byDay).toHaveLength(12);
+		expect(classes(byDay)).toEqual(classes([countWays(days.flat(), 150)]));
+		// A day is drawn as far as its places have got: the first drive is a single one.
+		expect(byDay[0][0].length).toBeGreaterThan(0);
+		expect(byDay[0].slice(1).flat()).toEqual([]);
+		expect(byDay[11][LEVELS - 1].length).toBeGreaterThan(0);
+		expect(byDay[10].flat()).toEqual([]);
+	});
+
+	it('gives a way to the local day it starts on, over midnight too', () => {
+		const s = (iso: string) => Date.parse(iso) / 1000;
+		const [a, b, c] = [line(0, 100), line(100, 200), line(200, 300)];
+		const starts = [s('2026-11-01T23:50:00'), s('2026-11-02T00:10:00'), s('2026-10-31T23:59:00')];
+		expect(waysByDay([a, b, c], starts, ['2026-11-01', '2026-11-02'])).toEqual([[a], [b]]);
+	});
+
+	it('projects onto a picture as the picture was laid out', () => {
+		const m = buildReview(picture, off);
+		const at = onView(m.view!, m.width, m.height);
+		const drawn = countWays(ways, cellFor(picture.bounds!)).flat(2);
+		m.web!.flat(2).forEach((q, i) => {
+			expect(at(drawn[i]).x).toBeCloseTo(q.x, 3);
+			expect(at(drawn[i]).y).toBeCloseTo(q.y, 3);
+		});
 	});
 
 	it('fits to where the device mostly was, and knows when the rest is far off', () => {
@@ -158,5 +211,28 @@ describe('buildReview', () => {
 			}
 			expect(m.figures[0]).toMatchObject({ value: '12.0', unit: 'km', hero: true });
 		}
+	});
+});
+
+describe('the days of a review’s video', () => {
+	const days = ['2026-11-01', '2026-11-02', '2026-11-03'];
+	const metres = new Map([
+		['2026-11-02', 100_000],
+		['2026-11-03', 5_000]
+	]);
+	const steps = dayTimeline(days, metres, 100_000);
+
+	it('share the growing, the longer day the more and a day without a drive the least', () => {
+		expect(steps.reduce((s, d) => s + d.dur, 0)).toBeCloseTo(GROW_S);
+		expect(steps[1].dur).toBeGreaterThan(steps[2].dur);
+		expect(steps[2].dur).toBeGreaterThan(steps[0].dur);
+		expect(steps.map((d) => d.before)).toEqual([0, 0, 100_000]);
+	});
+
+	it('says which day runs, and how far into it', () => {
+		expect(dayAt(steps, 0)).toEqual({ i: 0, f: 0 });
+		expect(dayAt(steps, steps[1].at + steps[1].dur / 2)).toEqual({ i: 1, f: expect.closeTo(0.5) });
+		expect(dayAt(steps, GROW_S)).toEqual({ i: 2, f: expect.closeTo(1) });
+		expect(dayAt(dayTimeline(['2026-11-01'], new Map(), 1000), 5)).toEqual({ i: 0, f: 0.5 });
 	});
 });

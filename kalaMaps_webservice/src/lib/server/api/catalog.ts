@@ -292,6 +292,7 @@ export const ENDPOINTS: readonly Endpoint[] = [
 		query: [DEVICE, req('period', 'string', 'YYYY-MM or YYYY'), TZ],
 		answer: {
 			runs: 'Per unbroken run lon, lat in 1e-5 degrees, each pair after the first as a step',
+			starts: 'Per run the epoch second of its first fix',
 			tier: 'Detail tier, log2 of metres'
 		}
 	},

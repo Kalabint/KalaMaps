@@ -176,6 +176,20 @@ function unmercator({ x, y }: Dot): { lat: number; lng: number } {
 	};
 }
 
+/** A view's camera undone: where [lon, lat] lies on a picture of this size. */
+export function onView(
+	view: MapView,
+	width: number,
+	height: number
+): (at: readonly [number, number]) => Dot {
+	const centre = mercator(view.lat, view.lng);
+	const k = 512 * MAP_RATIO * 2 ** view.zoom;
+	return ([lng, lat]) => {
+		const p = mercator(lat, lng);
+		return { x: width / 2 + (p.x - centre.x) * k, y: height / 2 + (p.y - centre.y) * k };
+	};
+}
+
 /** A box narrower than this on the ground would blow position noise up into a drive. */
 const MIN_SPAN_M = 120;
 const EARTH_M = 40_075_016;

@@ -34,8 +34,9 @@ export const gpxFileName = (from: number, names: string[] = []): string =>
 export const reviewFileName = (
 	period: string,
 	format: PictureFormat,
-	names: string[] = []
-): string => fileName('review', names, [period, format], 'png');
+	names: string[] = [],
+	extension = 'png'
+): string => fileName('review', names, [period, format], extension);
 
 export function canShareFile(file: File): boolean {
 	return typeof navigator.share === 'function' && !!navigator.canShare?.({ files: [file] });

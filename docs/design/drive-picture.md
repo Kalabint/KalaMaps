@@ -6,7 +6,7 @@ nav_order: 15
 
 # Drive picture
 
-The Share button beside a drive's links (`TripLinks`) opens one sheet (`ShareSheet.svelte`) with the tabs Link ([Sharing](sharing.html)), Picture, Video and GPX, opening on Picture until another is picked: an image or a short video of that drive to send, or its GPX file. The live position has only the link, a review only the picture. Code: `src/lib/picture/` (`track.ts` breaks, thinning; `model.ts` layout; `draw.ts` canvas; `basemap.ts` the map; `timeline.ts`, `film.ts`, `record.ts` the video) and `SharePicture.svelte`, loaded with the first of those three tabs.
+The Share button beside a drive's links (`TripLinks`) opens one sheet (`ShareSheet.svelte`) with the tabs Link ([Sharing](sharing.html)), Picture, Video and GPX, opening on Picture until another is picked: an image or a short video of that drive to send, or its GPX file. The live position has only the link, a review ([Review](review.html)) the picture and the video. Code: `src/lib/picture/` (`track.ts` breaks, thinning; `model.ts` layout; `draw.ts` canvas; `basemap.ts` the map; `timeline.ts`, `film.ts`, `reviewFilm.ts`, `record.ts` the video) and `SharePicture.svelte`, loaded with the first of those three tabs.
 
 ## Decisions
 
@@ -31,8 +31,8 @@ The Share button beside a drive's links (`TripLinks`) opens one sheet (`ShareShe
 
 ## Video
 
-- **The picture moving, not a second design:** same model, layouts and switches; the last 2 of its 12 s are the picture. Drives only. No sticker format: a video cannot be transparent on every phone.
-- **Time is the time driven**, over 10 s: a stand or silence (under 3 km/h over the ground between fixes) lasts at most 0.35 s, all of them together 2.5 s, and none opens or closes the video.
+- **The picture moving, not a second design:** same model, layouts and switches; the last 2 of its 12 s are the picture. A review has its own film over the same ([Review](review.html)). No sticker format: a video cannot be transparent on every phone.
+- **A drive's time is the time driven**, over 10 s: a stand or silence (under 3 km/h over the ground between fixes) lasts at most 0.35 s, all of them together 2.5 s, and none opens or closes the video.
 - **The distance counts to the picture's own figure** by the share of the drawn line reached. The other figures stand from the start.
 - **Recorded by `MediaRecorder` from the canvas**, in real time: MP4 (H.264) where the browser records it, else WebM; neither, no choice shown. WebCodecs would be faster but needs a container writer, a package.
 - **720 px across.** With the CPU slowed fourfold in a desktop Chrome, 1080 recorded about 13 frames a second, 720 24 to 27.
