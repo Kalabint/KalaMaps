@@ -134,7 +134,9 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				speedKmh: 'km/h to 0.1, or null',
 				courseDeg: 'Degrees or null',
 				altitudeM: 'Metres or null',
-				accuracyM: 'Metres or null'
+				accuracyM: 'Metres or null',
+				satTs:
+					'Epoch ms of the newest fix in the position buffer that does not report 0 satellites, or null when none of its newest 20,000 does'
 			}
 		}
 	},

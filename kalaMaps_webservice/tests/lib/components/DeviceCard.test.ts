@@ -101,6 +101,49 @@ describe('DeviceCard', () => {
 		}
 	});
 
+	it('without satellites it asks once over several fixes and shows the older time', async () => {
+		const satTs = Date.now() - 900_000;
+		const fetchSpy = vi.fn(async (url: string) =>
+			Response.json(url.includes('/last') ? { fix: { satTs } } : {})
+		);
+		vi.stubGlobal('fetch', fetchSpy);
+		const asked = () => fetchSpy.mock.calls.filter(([u]) => u.includes('/last'));
+		const fix = (sat: number) =>
+			LiveData.update((d) => ({
+				...d,
+				positions: {
+					...d.positions,
+					'a1b2:7': {
+						...d.positions['a1b2:7'],
+						fixTime: new Date().toISOString(),
+						attributes: { sat }
+					}
+				}
+			}));
+		try {
+			fix(12);
+			const { getByTestId } = render(DeviceCard, {
+				devices,
+				prefs: { ...prefs, positionItems: 'fixTime' }
+			});
+			pick('a1b2:7');
+			await tick();
+			expect(asked()).toHaveLength(0);
+			const row = () => getByTestId('device-card').querySelector('[data-row=fixTime] td');
+			fix(0);
+			await vi.waitFor(() => expect(row()?.textContent).toContain('(15m ago)'));
+			fix(0);
+			fix(0);
+			await tick();
+			expect(asked().map(([u]) => u)).toEqual(['/api/devices/7/last?server=a1b2']);
+			fix(12);
+			await tick();
+			expect(row()?.textContent).not.toContain('(15m ago)');
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
 	it('a follow set by code leaves the card closed', async () => {
 		const { queryByTestId } = render(DeviceCard, { devices, prefs });
 		followDevice.set('a1b2:7');

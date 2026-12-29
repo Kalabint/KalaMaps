@@ -106,6 +106,27 @@ describe('buildCardRows', () => {
 	});
 });
 
+describe('fixTime without satellites', () => {
+	const at = (sat: number | undefined, satAt?: number) =>
+		shown(
+			buildCardRows(['fixTime'], {
+				...base,
+				position: { ...pos, attributes: sat === undefined ? {} : { sat } },
+				satAt
+			})
+		).fixTime;
+
+	it('shows the newest fix with satellites, or says that there are none', () => {
+		expect(at(0, NOW - 900_000)).toBe('11 Dec 2026, 11:50:00 | 15m ago');
+		expect(at(0)).toBe('No satellites');
+	});
+
+	it('keeps the fix time of a tracker with satellites or without the count', () => {
+		expect(at(9, NOW - 900_000)).toBe('11 Dec 2026, 12:03:00 | 2m ago');
+		expect(at(undefined, NOW - 900_000)).toBe('11 Dec 2026, 12:03:00 | 2m ago');
+	});
+});
+
 describe('compass', () => {
 	it.each([
 		[0, '0° N'],
