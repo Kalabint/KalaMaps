@@ -1,63 +1,26 @@
 /**
- * The Flow view of the Traffic map: loads the flow tiles of what the map shows, lets the
- * particles of swarm.ts loose in them and runs the clock; strokes.ts draws their steps.
- * trafficLayer.ts mounts it while Flow is chosen. Where the reader asks for reduced motion,
- * one moment of it stands and no frame is asked for.
+ * The Flow view of the Traffic map. Tiles, field and particles live in flow.worker.ts; here
+ * the view's ground is told to it, the clock is run and it is asked for the steps up to a
+ * little ahead of it, which strokes.ts draws. trafficLayer.ts mounts it while Flow is chosen.
+ * Where the reader asks for reduced motion, one moment of it stands and no frame is asked for.
  */
 import type maplibregl from 'maplibre-gl';
-import { loadTile } from '$lib/utils/tileCache';
-import { Field, LIFE_S, type FlowCell, type Particle } from './swarm';
 import { mountStrokes, TRAIL_S, type Strokes, type StrokesMap } from './strokes';
-import { flowColor } from './colour';
+import type { FlowLoad, FromWorker, ToWorker } from './engine';
+import {
+	FLOW_FINE_ZOOM,
+	FLOW_MIN_ZOOM,
+	flowTileZoom,
+	groundPolygon,
+	metresPerWorld,
+	worldX,
+	worldY,
+	type GroundMap
+} from './view';
 
-/** Below this map zoom there is no flow: a view holds more cells than it could show. */
-export const FLOW_MIN_ZOOM = 10;
-/** From this map zoom the res-12 cells are read, below it res 10. */
-export const FLOW_FINE_ZOOM = 12;
+export { FLOW_MIN_ZOOM };
 
-/** The flow tiles' zoom for a map zoom. */
-export function flowTileZoom(zoom: number): number {
-	return Math.min(13, Math.floor(zoom));
-}
-
-export interface Box {
-	west: number;
-	south: number;
-	east: number;
-	north: number;
-}
-
-/**
- * Part of every flow tile URL. Raise it whenever the shape of a mode changes: browsers keep
- * the tiles for an hour, and cells of another shape walk as no traffic at all.
- */
-const TILE_VERSION = 2;
-
-export function flowTileUrls(box: Box, z: number, hour: number | null): string[] {
-	const n = 2 ** z;
-	const tx = (lon: number) => Math.min(n - 1, Math.max(0, Math.floor(((lon + 180) / 360) * n)));
-	const ty = (lat: number) => {
-		const r = (Math.max(-85, Math.min(85, lat)) * Math.PI) / 180;
-		return Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n);
-	};
-	const query = `?v=${TILE_VERSION}${hour === null ? '' : `&hour=${hour}`}`;
-	const [x0, x1] = [tx(box.west), tx(box.east)];
-	const [y0, y1] = [ty(box.north), ty(box.south)];
-	const tiles: { url: string; off: number }[] = [];
-	for (let x = x0; x <= x1; x++)
-		for (let y = y0; y <= y1; y++)
-			tiles.push({
-				url: `/api/h3-flow/${z}/${x}/${y}${query}`,
-				off: (x - (x0 + x1) / 2) ** 2 + (y - (y0 + y1) / 2) ** 2
-			});
-	// The middle of the view first, and what is beyond the cap is its rim.
-	return tiles
-		.sort((a, b) => a.off - b.off)
-		.slice(0, MAX_TILES)
-		.map((t) => t.url);
-}
-
-export type FlowStatus = 'zoom' | 'loading' | 'ready' | 'empty' | 'failed';
+export type FlowStatus = 'zoom' | FlowLoad;
 
 export interface FlowState {
 	status: FlowStatus;
@@ -66,7 +29,8 @@ export interface FlowState {
 }
 
 export type FlowMap = StrokesMap &
-	Pick<maplibregl.Map, 'on' | 'off' | 'getBounds' | 'getCenter' | 'getZoom'>;
+	GroundMap &
+	Pick<maplibregl.Map, 'on' | 'off' | 'getCenter' | 'getZoom'>;
 
 export interface Flow {
 	/** The hour the flow is of; null for all hours. */
@@ -74,101 +38,66 @@ export interface Flow {
 	destroy(): void;
 }
 
-/** The view is built this much wider on each side, so a small pan needs no new build. */
-const MARGIN = 0.25;
-/** A zoom further than this from the build's loads and times it anew. */
-const REZOOM = 0.6;
-/** Most tiles of one build: a tilted view's bounds reach the horizon. */
-const MAX_TILES = 48;
-
-interface Built {
-	box: Box;
-	zoom: number;
-	hour: number | null;
-}
+/** Steps are asked for up to this far ahead of the clock, s, this often, ms. */
+const AHEAD_S = 0.25;
+const ASK_MS = 100;
+/** The view is looked at this long after a move ends, and this often while it moves, ms. */
+const MOVED_MS = 150;
+const MOVING_MS = 250;
 
 export function mountFlow(map: FlowMap, onstate: (s: FlowState) => void): Flow {
 	const phone = window.matchMedia('(max-width: 1023px)').matches;
-	const most = phone ? 220 : 500;
 	const frameMs = phone ? 1000 / 30 : 1000 / 60;
 	const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 	let gone = false;
+	/** The worker died, or this map cannot draw the strokes. */
+	let broken = false;
 	let hour: number | null = null;
-	/** What the newest build is of; null while there is none to keep. */
-	let target: Built | null = null;
 	let started = false;
-	/** The newest build asked for; answers of older ones are dropped. */
-	let generation = 0;
-	let abort: AbortController | null = null;
 	let moveTimer: ReturnType<typeof setTimeout> | null = null;
 	const state: FlowState = { status: 'loading', allHours: false };
-	// ── The particles ───────────────────────────────────────────────────────
-	const mercator = (lon: number, lat: number): [number, number] => [
-		(lon + 180) / 360,
-		0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI)
-	];
-	const c0 = map.getCenter();
-	const origin = mercator(c0.lng, c0.lat);
+	let told = '';
+	const centre = map.getCenter();
+	const origin: [number, number] = [worldX(centre.lng), worldY(centre.lat)];
 	let strokes: Strokes | null = null;
-	/** This map cannot draw the strokes. */
-	let broken = false;
-	let field: Field | null = null;
-	/** `free`: when its step ends, on the clock. */
-	let swarm: { p: Particle; free: number }[] = [];
-	let rate = 60;
 	let elapsed = 0;
+	/** Until when on the clock something of the strokes can be seen. */
+	let drawn = 0;
 	let last: number | null = null;
+	let asked = -Infinity;
 	let frame: number | null = null;
 
-	function walk(until: number): void {
-		if (!field || !strokes) return;
-		for (const one of swarm) {
-			// No more than a dozen steps a picture, however far behind.
-			for (let guard = 0; one.free <= until && guard < 12; guard++) {
-				const [ax, ay] = mercator(...field.lonLat(one.p.x, one.p.y));
-				const s = field.advance(one.p);
-				if (s === null) {
-					const fresh = field.start();
-					if (!fresh) return;
-					one.p = fresh;
-					one.free = Math.max(one.free, until);
-					break;
-				}
-				const [bx, by] = mercator(...field.lonLat(one.p.x, one.p.y));
-				const takes = s / rate;
-				strokes.add(
-					ax - origin[0],
-					ay - origin[1],
-					bx - origin[0],
-					by - origin[1],
-					one.free,
-					takes,
-					flowColor(one.p.kmh)
-				);
-				one.free += takes;
-			}
-		}
-	}
-	const running = () => !gone && !reduced.matches && !document.hidden && state.status === 'ready';
+	const worker = new Worker(new URL('./flow.worker.ts', import.meta.url), { type: 'module' });
+	const tell = (message: ToWorker) => worker.postMessage(message);
+	worker.onmessage = (event: MessageEvent<FromWorker>) => hear(event.data);
+	worker.onerror = (event) => {
+		console.error('flow:', event.message);
+		fail();
+	};
+	tell({ type: 'init', origin, most: phone ? 220 : 500 });
+
+	const running = () =>
+		!gone &&
+		!broken &&
+		!reduced.matches &&
+		!document.hidden &&
+		(state.status === 'ready' || elapsed < drawn);
 	function tick(now: number): void {
 		frame = null;
-		if (!running()) return;
+		if (!running()) return run();
 		// 2 ms of slack: a display's frames do not land exactly on the interval.
 		if (last === null || now - last >= frameMs - 2) {
 			if (last !== null) elapsed += Math.min(now - last, 100) / 1000;
 			last = now;
-			walk(elapsed);
+			if (state.status === 'ready' && now - asked >= ASK_MS) {
+				asked = now;
+				tell({ type: 'until', now: elapsed, until: elapsed + AHEAD_S });
+			}
 			strokes?.at(elapsed);
 			map.triggerRepaint();
 		}
 		frame = requestAnimationFrame(tick);
-	}
-	/** Standing still for reduced motion: what a moment of it looks like. */
-	function hold(): void {
-		for (let i = 0; i < 30; i++) walk((elapsed += TRAIL_S / 30));
-		strokes?.at(elapsed);
-		map.triggerRepaint();
 	}
 	function run(): void {
 		if (running()) {
@@ -178,140 +107,106 @@ export function mountFlow(map: FlowMap, onstate: (s: FlowState) => void): Flow {
 		if (frame !== null) cancelAnimationFrame(frame);
 		frame = null;
 		last = null;
+		asked = -Infinity;
+	}
+	/** Standing still for reduced motion: asks for what a moment of it looks like. */
+	function hold(): void {
+		if (reduced.matches && state.status === 'ready')
+			tell({ type: 'until', now: elapsed, until: elapsed + TRAIL_S, still: true });
 	}
 	const onVisibility = () => run();
 	document.addEventListener('visibilitychange', onVisibility);
 	const onMotion = () => {
 		run();
-		if (reduced.matches) hold();
+		hold();
 	};
 	reduced.addEventListener('change', onMotion);
 
 	function setState(status: FlowStatus): void {
 		state.status = status;
 		state.allHours = hour !== null && map.getZoom() < FLOW_FINE_ZOOM;
-		onstate({ ...state });
+		const next = `${status} ${state.allHours}`;
+		if (next !== told) {
+			told = next;
+			onstate({ ...state });
+		}
 		run();
 	}
 
-	/**
-	 * The particles go on in the new field; one that it does not reach starts anew on its
-	 * next step, having shown nothing.
-	 */
-	function take(next: Field, was: Field | null): void {
-		const many = Math.min(most, Math.max(30, Math.round(next.size / 110)));
-		const kept = was
-			? swarm.flatMap((one) => {
-					const [x, y] = next.metres(...was.lonLat(one.p.x, one.p.y));
-					return [{ ...one, p: { ...one.p, x, y } }];
-				})
-			: [];
-		field = next;
-		swarm = kept.slice(0, many);
-		while (swarm.length < many) {
-			const p = next.start();
-			if (!p) break;
-			// The first ones are of all ages, or they would end their lives together.
-			if (!was) p.age = (Math.random() * LIFE_S) / 2;
-			// Not all at once: the first ones set out over half a second.
-			swarm.push({ p, free: elapsed + Math.random() * 0.5 });
-		}
-		// Wider than the demos' stroke, for the dark map.
-		strokes ??= mountStrokes(map, 'flow-strokes', origin, { width: 2.7 }, () => {
-			broken = true;
-			setState('failed');
-		});
-	}
-	/** Nothing to walk in: the particles and what they drew go. */
-	function drop(): void {
-		target = null;
-		field = null;
-		swarm = [];
+	/** Nothing to show: what is drawn goes. */
+	function wipe(): void {
 		strokes?.clear();
+		drawn = 0;
 		map.triggerRepaint();
 	}
 
-	// ── Building ────────────────────────────────────────────────────────────
-	function viewBox(): Box {
-		const b = map.getBounds();
-		const dx = (b.getEast() - b.getWest()) * MARGIN;
-		const dy = (b.getNorth() - b.getSouth()) * MARGIN;
-		return {
-			west: b.getWest() - dx,
-			east: b.getEast() + dx,
-			south: b.getSouth() - dy,
-			north: b.getNorth() + dy
-		};
+	function fail(): void {
+		broken = true;
+		worker.terminate();
+		wipe();
+		setState('failed');
 	}
 
-	/** Whether the newest build, drawn or under way, still serves the view. */
-	function serves(zoom: number): boolean {
-		const built = target;
-		if (!built || built.hour !== hour) return false;
-		if (Math.abs(zoom - built.zoom) > REZOOM) return false;
-		if (flowTileZoom(zoom) !== flowTileZoom(built.zoom)) return false;
-		const b = map.getBounds();
-		return (
-			b.getWest() >= built.box.west &&
-			b.getEast() <= built.box.east &&
-			b.getSouth() >= built.box.south &&
-			b.getNorth() <= built.box.north
-		);
+	function hear(message: FromWorker): void {
+		// An answer to what was asked before the zoom left the flow's range.
+		if (gone || broken || state.status === 'zoom') return;
+		if (message.type === 'steps') {
+			if (!strokes) return;
+			if (message.still !== undefined) {
+				strokes.clear();
+				elapsed = message.still;
+			}
+			strokes.addAll(message.steps);
+			drawn = elapsed + AHEAD_S + TRAIL_S;
+			strokes.at(elapsed);
+			map.triggerRepaint();
+			return run();
+		}
+		if (message.status === 'ready') {
+			// Wider than the demos' stroke, for the dark map.
+			strokes ??= mountStrokes(map, 'flow-strokes', origin, { width: 2.7 }, fail);
+			if (broken) return;
+		}
+		if (message.status === 'empty' || message.status === 'failed') wipe();
+		setState(message.status);
+		hold();
 	}
 
-	async function build(): Promise<void> {
-		if (gone) return;
+	function view(): void {
+		if (gone || broken) return;
 		started = true;
 		const zoom = map.getZoom();
 		if (zoom < FLOW_MIN_ZOOM) {
-			generation++;
-			abort?.abort();
-			drop();
+			tell({ type: 'off' });
+			wipe();
 			return setState('zoom');
 		}
-		if (serves(zoom)) return;
-		const id = ++generation;
-		abort?.abort();
-		const ctrl = (abort = new AbortController());
-		const box = viewBox();
-		const z = flowTileZoom(zoom);
-		const asked = hour;
-		// The particles on the map keep walking while the next field loads.
-		if (!target || state.status !== 'ready') setState('loading');
-		target = { box, zoom, hour: asked };
-		const tiles = await Promise.all(
-			flowTileUrls(box, z, zoom >= FLOW_FINE_ZOOM ? asked : null).map((url) =>
-				loadTile(url, ctrl.signal, true)
-			)
-		);
-		if (gone || id !== generation) return;
-		const cells = (tiles.flatMap((t) => t ?? []) as FlowCell[]).filter(
-			([lon, lat]) => lon >= box.west && lon <= box.east && lat >= box.south && lat <= box.north
-		);
-		const lat = (box.south + box.north) / 2;
-		const mPerPx = (40_075_016 * Math.cos((lat * Math.PI) / 180)) / (512 * 2 ** zoom);
-		// A minute of driving a second, true to scale on the ground, except where that would race or stand.
-		rate = 60 * Math.min(1, mPerPx / 0.8) * Math.max(1, mPerPx / 13);
-		const next = new Field(cells, [(box.west + box.east) / 2, lat], z >= FLOW_FINE_ZOOM ? 19 : 125);
-		if (!next.size) {
-			drop();
-			return setState('empty');
-		}
-		take(next, field);
-		setState(broken ? 'failed' : 'ready');
-		if (reduced.matches) hold();
+		const { lng, lat } = map.getCenter();
+		const mid: [number, number] = [worldX(lng), worldY(lat)];
+		setState(state.status === 'zoom' ? 'loading' : state.status);
+		tell({
+			type: 'view',
+			poly: groundPolygon(map),
+			mid,
+			z: flowTileZoom(zoom),
+			metresPerPx: metresPerWorld(mid[1]) / (512 * 2 ** zoom),
+			hour
+		});
 	}
 
 	// Not restarted by each call: a follow camera ends a move every frame.
-	const onMoveEnd = () => {
+	const later = (ms: number) => {
 		moveTimer ??= setTimeout(() => {
 			moveTimer = null;
-			void build();
-		}, 150);
+			view();
+		}, ms);
 	};
+	const onMove = () => later(MOVING_MS);
+	const onMoveEnd = () => later(MOVED_MS);
+	map.on('move', onMove);
 	map.on('moveend', onMoveEnd);
 	// After the caller has set the hour.
-	queueMicrotask(() => void build());
+	queueMicrotask(view);
 
 	return {
 		setHour(next) {
@@ -322,11 +217,11 @@ export function mountFlow(map: FlowMap, onstate: (s: FlowState) => void): Flow {
 		},
 		destroy() {
 			gone = true;
-			generation++;
-			abort?.abort();
+			worker.terminate();
 			strokes?.destroy();
 			strokes = null;
 			if (moveTimer) clearTimeout(moveTimer);
+			map.off('move', onMove);
 			map.off('moveend', onMoveEnd);
 			document.removeEventListener('visibilitychange', onVisibility);
 			reduced.removeEventListener('change', onMotion);

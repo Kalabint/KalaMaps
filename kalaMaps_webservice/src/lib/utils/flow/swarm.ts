@@ -1,7 +1,7 @@
 /**
  * The particles of the Flow view: each is let loose on a road that is driven, and walks on
  * by itself, step by step, through the direction modes of the cells, with a heading and a
- * speed of its own. No map and no DOM.
+ * speed of its own. Positions are Web Mercator world units (view.ts). No map and no DOM.
  *
  * The walk is the path predictor's (future_position_stats/path_integrator.py) as the flow
  * demos draw it: a fan of bearings, and in the cell each one enters all modes within a
@@ -9,13 +9,14 @@
  * turn and is driven at much the particle's speed.
  */
 
+import { inPolygon, metresPerWorld, worldX, worldY, type Polygon } from './view';
+
 /** One direction mode of a cell: bearing (deg), km/h by distance, contributions, s per contribution, how much its directions agree (0..1). */
 export type FlowMode = [number, number, number, number, number];
 /** One cell of /api/h3-flow: centre, then its modes. */
 export type FlowCell = [number, number, FlowMode[]];
 
 const RAD = Math.PI / 180;
-const M_PER_DEG = 111_320;
 
 // Lengths in cell spacings: 25 m and 12 m at res 12.
 const STEP = 1.32;
@@ -45,22 +46,6 @@ const STARTS = 20;
 /** How long a particle walks before it starts elsewhere, s of driving. */
 export const LIFE_S = 600;
 
-interface Mode {
-	e: number;
-	n: number;
-	kmh: number;
-	count: number;
-	/** Seconds in the cell. */
-	t: number;
-	/** How much the directions in it agree. */
-	r: number;
-}
-interface Node {
-	x: number;
-	y: number;
-	modes: Mode[];
-}
-
 export interface Particle {
 	x: number;
 	y: number;
@@ -71,99 +56,254 @@ export interface Particle {
 	age: number;
 }
 
-/** The driven cells around the view, as metres east and north of `origin`. */
-export class Field {
-	private readonly buckets = new Map<number, Node[]>();
-	private readonly starts: { node: Node; mode: Mode }[];
-	private readonly kx: number;
-	readonly step: number;
+/**
+ * The lattice the cells are looked up in: buckets across the world, as a power of two, and the
+ * spacing of the cells, m. A bucket is about twice the reach of cellAt at our latitude, so a
+ * search takes 4; further north, where buckets shrink in metres, it takes more.
+ */
+const FINE = { bits: 20, spacing: 19 };
+const COARSE = { bits: 17, spacing: 125 };
+/** Numbers of one mode in Tile.modes: east, north, km/h, contributions, seconds, agreement. */
+const MODE = 6;
 
-	constructor(
-		cells: FlowCell[],
-		private readonly origin: [number, number],
-		private readonly spacing: number
-	) {
-		this.kx = M_PER_DEG * Math.cos(origin[1] * RAD);
-		this.step = spacing * STEP;
-		const paced: { node: Node; mode: Mode }[] = [];
-		for (const [lon, lat, modes] of cells) {
-			const node: Node = {
-				x: (lon - origin[0]) * this.kx,
-				y: (lat - origin[1]) * M_PER_DEG,
-				modes: modes.map(([bearing, kmh, count, perFix, r]) => ({
-					e: Math.sin(bearing * RAD),
-					n: Math.cos(bearing * RAD),
-					kmh,
-					count,
-					t: perFix * count,
-					r
-				}))
-			};
-			const key = this.key(this.ix(node.x), this.ix(node.y));
-			const bucket = this.buckets.get(key);
-			if (bucket) bucket.push(node);
-			else this.buckets.set(key, [node]);
-			for (const mode of node.modes)
-				if (mode.t > 0 && mode.t <= MAX_S_PER_FIX * mode.count) paced.push({ node, mode });
+/** The cells of one flow tile in a dense grid of its buckets, built once. */
+export interface Tile {
+	x: number;
+	y: number;
+	/** The first cell of each bucket, -1 where none; `next` chains them. */
+	heads: Int32Array;
+	next: Int32Array;
+	px: Float64Array;
+	py: Float64Array;
+	/** Cell i's modes are first[i] up to first[i + 1]. */
+	first: Int32Array;
+	modes: Float64Array;
+	/** The moving modes a particle can start on, and their cells. */
+	seedMode: Int32Array;
+	seedCell: Int32Array;
+}
+
+export function buildTile(cells: FlowCell[], z: number, x: number, y: number, fine: boolean): Tile {
+	const { bits } = fine ? FINE : COARSE;
+	const world = 2 ** bits;
+	const side = 2 ** (bits - z);
+	const tile: Tile = {
+		x,
+		y,
+		heads: new Int32Array(side * side).fill(-1),
+		next: new Int32Array(cells.length),
+		px: new Float64Array(cells.length),
+		py: new Float64Array(cells.length),
+		first: new Int32Array(cells.length + 1),
+		modes: new Float64Array(cells.reduce((n, c) => n + c[2].length, 0) * MODE),
+		seedMode: new Int32Array(0),
+		seedCell: new Int32Array(0)
+	};
+	// A centre rounded over the tile's border stays in the tile's edge bucket.
+	const local = (v: number, t: number) =>
+		Math.min(side - 1, Math.max(0, Math.floor(v * world) - t * side));
+	const paced: number[] = [];
+	let m = 0;
+	cells.forEach(([lon, lat, modes], i) => {
+		const px = (tile.px[i] = worldX(lon));
+		const py = (tile.py[i] = worldY(lat));
+		const bucket = local(py, y) * side + local(px, x);
+		tile.next[i] = tile.heads[bucket];
+		tile.heads[bucket] = i;
+		for (const [bearing, kmh, count, perFix, r] of modes) {
+			const t = perFix * count;
+			tile.modes.set(
+				[Math.sin(bearing * RAD), Math.cos(bearing * RAD), kmh, count, t, r],
+				m * MODE
+			);
+			if (t > 0 && t <= MAX_S_PER_FIX * count) paced.push(m, i);
+			m++;
 		}
-		const least = SEEDS.find((n) => paced.filter((s) => s.mode.count >= n).length >= STARTS) ?? 0;
-		this.starts = paced.filter((s) => s.mode.count >= least);
+		tile.first[i + 1] = m;
+	});
+	tile.seedMode = Int32Array.from({ length: paced.length / 2 }, (_, i) => paced[2 * i]);
+	tile.seedCell = Int32Array.from({ length: paced.length / 2 }, (_, i) => paced[2 * i + 1]);
+	return tile;
+}
+
+interface Held {
+	tile: Tile;
+	/** Seeds inside the polygon, and how many of them have each of SEEDS' counts. */
+	inside: number[];
+	enough: number[];
+	/** Those a particle starts on. */
+	live: number[];
+}
+
+/** The driven cells of the tiles that are there, all of one zoom and hour. */
+export class Field {
+	private readonly tiles = new Map<number, Held>();
+	private readonly world: number;
+	/** Bits of a bucket number below its tile number. */
+	private readonly shift: number;
+	private readonly spacing: number;
+	readonly step: number;
+	private area: Polygon | null = null;
+	private starts = 0;
+	/** The last tile looked in: nearly every bucket is of the same one. */
+	private seenKey = -1;
+	private seen: Held | undefined;
+	/** The cell cellAt found. */
+	private hit: Tile | null = null;
+	private cell = 0;
+
+	constructor(z: number, fine: boolean) {
+		const { bits, spacing } = fine ? FINE : COARSE;
+		this.world = 2 ** bits;
+		this.shift = bits - z;
+		this.spacing = spacing;
+		this.step = spacing * STEP;
 	}
 
 	/** How many places a particle can start on. */
 	get size(): number {
-		return this.starts.length;
+		return this.starts;
 	}
 
-	private ix(v: number): number {
-		return Math.floor(v / this.spacing);
-	}
-	private key(i: number, j: number): number {
-		return (i + 1_000_000) * 4_000_000 + j;
+	private key(x: number, y: number): number {
+		return x * 65536 + y;
 	}
 
-	private cellAt(x: number, y: number): Node | null {
-		const i = this.ix(x);
-		const j = this.ix(y);
-		let best: Node | null = null;
-		let near = (this.spacing * CELL_REACH) ** 2;
-		for (let a = i - 1; a <= i + 1; a++)
-			for (let b = j - 1; b <= j + 1; b++)
-				for (const node of this.buckets.get(this.key(a, b)) ?? []) {
-					const d2 = (node.x - x) ** 2 + (node.y - y) ** 2;
+	add(tile: Tile): void {
+		const held: Held = { tile, inside: [], enough: [], live: [] };
+		this.sift(held);
+		this.tiles.set(this.key(tile.x, tile.y), held);
+		this.seenKey = -1;
+		this.pool();
+	}
+
+	remove(tile: Tile): void {
+		if (this.tiles.get(this.key(tile.x, tile.y))?.tile !== tile) return;
+		this.tiles.delete(this.key(tile.x, tile.y));
+		this.seenKey = -1;
+		this.pool();
+	}
+
+	/** Particles start inside this polygon only. */
+	aim(area: Polygon): void {
+		this.area = area;
+		for (const held of this.tiles.values()) this.sift(held);
+		this.pool();
+	}
+
+	private sift(held: Held): void {
+		const { tile } = held;
+		held.inside = [];
+		held.enough = SEEDS.map(() => 0);
+		for (let s = 0; s < tile.seedMode.length; s++) {
+			const c = tile.seedCell[s];
+			if (this.area && !inPolygon(this.area, tile.px[c], tile.py[c])) continue;
+			held.inside.push(s);
+			const count = tile.modes[tile.seedMode[s] * MODE + 3];
+			SEEDS.forEach((n, i) => count >= n && held.enough[i]++);
+		}
+	}
+
+	private pool(): void {
+		const all = [...this.tiles.values()];
+		const least = SEEDS.find((_, i) => all.reduce((n, h) => n + h.enough[i], 0) >= STARTS) ?? 0;
+		this.starts = 0;
+		for (const held of all) {
+			const { tile } = held;
+			held.live = held.inside.filter((s) => tile.modes[tile.seedMode[s] * MODE + 3] >= least);
+			this.starts += held.live.length;
+		}
+	}
+
+	/** How many places a particle can start on in this tile. */
+	sizeOf(tile: Tile): number {
+		return this.tiles.get(this.key(tile.x, tile.y))?.live.length ?? 0;
+	}
+
+	/** Whether the tile under this point is there. */
+	covers(x: number, y: number): boolean {
+		const s = this.world / 2 ** this.shift;
+		return this.tiles.has(this.key(Math.floor(x * s), Math.floor(y * s)));
+	}
+
+	private held(bx: number, by: number): Held | undefined {
+		const key = this.key(bx >> this.shift, by >> this.shift);
+		if (key !== this.seenKey) {
+			this.seenKey = key;
+			this.seen = this.tiles.get(key);
+		}
+		return this.seen;
+	}
+
+	/** The first cell of bucket (bx, by) in its tile's grid, -1 where none. */
+	private head(tile: Tile, bx: number, by: number): number {
+		const mask = (1 << this.shift) - 1;
+		return tile.heads[((by & mask) << this.shift) | (bx & mask)];
+	}
+
+	/** The nearest cell within `reach` of the point, left in hit and cell. */
+	private cellAt(x: number, y: number, reach: number): boolean {
+		const w = this.world;
+		let near = reach * reach;
+		this.hit = null;
+		const x1 = Math.floor((x + reach) * w);
+		const y1 = Math.floor((y + reach) * w);
+		for (let by = Math.floor((y - reach) * w); by <= y1; by++)
+			for (let bx = Math.floor((x - reach) * w); bx <= x1; bx++) {
+				const tile = this.held(bx, by)?.tile;
+				if (!tile) continue;
+				for (let i = this.head(tile, bx, by); i >= 0; i = tile.next[i]) {
+					const dx = tile.px[i] - x;
+					const dy = tile.py[i] - y;
+					const d2 = dx * dx + dy * dy;
 					if (d2 < near) {
 						near = d2;
-						best = node;
+						this.hit = tile;
+						this.cell = i;
 					}
 				}
-		return best;
+			}
+		return this.hit !== null;
 	}
 
-	start(random: () => number = Math.random): Particle | null {
-		const s = this.starts[Math.floor(random() * this.starts.length)];
-		if (!s) return null;
-		const off = this.spacing * 0.55;
+	/** A new particle, on any start or one of this tile's. */
+	start(random: () => number = Math.random, of?: Tile): Particle | null {
+		let held = of && this.tiles.get(this.key(of.x, of.y));
+		let at = Math.floor(random() * (of ? (held?.live.length ?? 0) : this.starts));
+		if (!of)
+			for (held of this.tiles.values()) {
+				if (at < held.live.length) break;
+				at -= held.live.length;
+			}
+		const s = held?.live[at];
+		if (held === undefined || s === undefined) return null;
+		const { tile } = held;
+		const c = tile.seedCell[s];
+		const m = tile.seedMode[s] * MODE;
+		const off = (this.spacing * 0.55) / metresPerWorld(tile.py[c]);
 		return {
-			x: s.node.x + (random() - 0.5) * off,
-			y: s.node.y + (random() - 0.5) * off,
-			heading: Math.atan2(s.mode.e, s.mode.n),
-			kmh: Math.max(SLOWEST_KMH, s.mode.kmh),
+			x: tile.px[c] + (random() - 0.5) * off,
+			y: tile.py[c] - (random() - 0.5) * off,
+			heading: Math.atan2(tile.modes[m], tile.modes[m + 1]),
+			kmh: Math.max(SLOWEST_KMH, tile.modes[m + 2]),
 			age: 0
 		};
 	}
 
-	private look(p: Particle, fan: number[], windowCos: number, least: number) {
-		let best: { x: number; y: number; bearing: number; node: Node } | null = null;
+	private look(p: Particle, fan: number[], windowCos: number, least: number, scale: number) {
+		let best: { x: number; y: number; bearing: number; tile: Tile; cell: number } | null = null;
 		let bestScore = 0;
 		const spread = SPEED_SPREAD * Math.max(p.kmh, 15);
+		const length = this.step / scale;
+		const reach = (this.spacing * CELL_REACH) / scale;
 		for (const turn of fan) {
 			const bearing = p.heading + turn * RAD;
 			const e = Math.sin(bearing);
 			const n = Math.cos(bearing);
-			const x = p.x + e * this.step;
-			const y = p.y + n * this.step;
-			const node = this.cellAt(x, y);
-			if (!node) continue;
+			const x = p.x + e * length;
+			const y = p.y - n * length;
+			if (!this.cellAt(x, y, reach)) continue;
+			const { modes, first } = this.hit!;
 			// Summed before it is weighed: a road that crosses the border of two direction bins has
 			// its evidence in both. Opposite flows gain nothing, their vectors cancel.
 			let count = 0;
@@ -172,14 +312,18 @@ export class Field {
 			let sn = 0;
 			let vt = 0;
 			let v2t = 0;
-			for (const m of node.modes) {
-				if (m.t <= 0 || m.e * e + m.n * n < windowCos) continue;
-				count += m.count;
-				t += m.t;
-				se += m.e * m.r * m.t;
-				sn += m.n * m.r * m.t;
-				vt += m.kmh * m.t;
-				v2t += m.kmh * m.kmh * m.t;
+			for (let m = first[this.cell] * MODE; m < first[this.cell + 1] * MODE; m += MODE) {
+				const me = modes[m];
+				const mn = modes[m + 1];
+				const kmh = modes[m + 2];
+				const mt = modes[m + 4];
+				if (mt <= 0 || me * e + mn * n < windowCos) continue;
+				count += modes[m + 3];
+				t += mt;
+				se += me * modes[m + 5] * mt;
+				sn += mn * modes[m + 5] * mt;
+				vt += kmh * mt;
+				v2t += kmh * kmh * mt;
 			}
 			if (count < least || t <= 0) continue;
 			const agrees = (se * e + sn * n) / t;
@@ -189,56 +333,68 @@ export class Field {
 			const score = agrees * Math.log1p(count) * Math.max(0, Math.cos(turn * RAD)) * fits;
 			if (score > bestScore) {
 				bestScore = score;
-				best = { x, y, bearing, node };
+				best = { x, y, bearing, tile: this.hit!, cell: this.cell };
 			}
 		}
 		return best;
 	}
 
 	/** Metres to the right (e, n's) of a point to the middle of the road it is on. */
-	private beside(x: number, y: number, e: number, n: number, kmh: number): number {
-		const i = this.ix(x);
-		const j = this.ix(y);
+	private beside(x: number, y: number, e: number, n: number, kmh: number, scale: number): number {
+		const w = this.world;
+		const radius = (this.spacing * 1.2) / scale;
 		const slack = SAME_SPEED * Math.max(kmh, 15);
 		const falloff = (this.spacing * 0.9) ** 2;
 		let total = 0;
 		let lateral = 0;
-		for (let a = i - 1; a <= i + 1; a++)
-			for (let b = j - 1; b <= j + 1; b++)
-				for (const node of this.buckets.get(this.key(a, b)) ?? []) {
-					const d2 = (node.x - x) ** 2 + (node.y - y) ** 2;
+		const x1 = Math.floor((x + radius) * w);
+		const y1 = Math.floor((y + radius) * w);
+		for (let by = Math.floor((y - radius) * w); by <= y1; by++)
+			for (let bx = Math.floor((x - radius) * w); bx <= x1; bx++) {
+				const tile = this.held(bx, by)?.tile;
+				if (!tile) continue;
+				const { modes, first } = tile;
+				for (let i = this.head(tile, bx, by); i >= 0; i = tile.next[i]) {
+					const east = (tile.px[i] - x) * scale;
+					const north = (y - tile.py[i]) * scale;
+					const d2 = east * east + north * north;
 					if (d2 > (this.spacing * 1.2) ** 2) continue;
-					for (const m of node.modes) {
-						if (m.e * e + m.n * n < SAME_WAY_COS || Math.abs(m.kmh - kmh) > slack) continue;
-						const w = Math.log1p(m.count) * Math.exp(-d2 / falloff);
-						total += w;
-						lateral += w * ((node.x - x) * n - (node.y - y) * e);
+					for (let m = first[i] * MODE; m < first[i + 1] * MODE; m += MODE) {
+						if (modes[m] * e + modes[m + 1] * n < SAME_WAY_COS) continue;
+						if (Math.abs(modes[m + 2] - kmh) > slack) continue;
+						const weight = Math.log1p(modes[m + 3]) * Math.exp(-d2 / falloff);
+						total += weight;
+						lateral += weight * (east * n - north * e);
 					}
 				}
+			}
 		return total ? lateral / total : 0;
 	}
 
 	/** One step on; the seconds of driving it took, or null where the field ends or its life is over. */
 	advance(p: Particle): number | null {
 		if (p.age > LIFE_S) return null;
-		const next = this.look(p, FAN, WINDOW_COS, FIRM) ?? this.look(p, WIDE, WIDE_WINDOW_COS, 1);
+		const scale = metresPerWorld(p.y);
+		const next =
+			this.look(p, FAN, WINDOW_COS, FIRM, scale) ?? this.look(p, WIDE, WIDE_WINDOW_COS, 1, scale);
 		if (!next) return null;
 		const turn = next.bearing - p.heading;
 		p.heading += TURN_SHARE * Math.atan2(Math.sin(turn), Math.cos(turn));
 		const seconds = (this.step / Math.max(p.kmh, SLOWEST_KMH)) * 3.6;
 		const e = Math.sin(next.bearing);
 		const n = Math.cos(next.bearing);
-		const off = this.beside(next.x, next.y, e, n, p.kmh) * MIDDLE_PULL;
+		const off = (this.beside(next.x, next.y, e, n, p.kmh, scale) * MIDDLE_PULL) / scale;
 		p.x = next.x + n * off;
-		p.y = next.y - e * off;
+		p.y = next.y + e * off;
 		let count = 0;
 		let t = 0;
 		let vt = 0;
-		for (const m of next.node.modes) {
-			if (m.e * e + m.n * n < WINDOW_COS) continue;
-			count += m.count;
-			t += m.t;
-			vt += m.kmh * m.t;
+		const { modes, first } = next.tile;
+		for (let m = first[next.cell] * MODE; m < first[next.cell + 1] * MODE; m += MODE) {
+			if (modes[m] * e + modes[m + 1] * n < WINDOW_COS) continue;
+			count += modes[m + 3];
+			t += modes[m + 4];
+			vt += modes[m + 2] * modes[m + 4];
 		}
 		if (t > 0 && t <= MAX_S_PER_FIX * count)
 			p.kmh = Math.max(
@@ -247,12 +403,5 @@ export class Field {
 			);
 		p.age += seconds;
 		return seconds;
-	}
-
-	lonLat(x: number, y: number): [number, number] {
-		return [this.origin[0] + x / this.kx, this.origin[1] + y / M_PER_DEG];
-	}
-	metres(lon: number, lat: number): [number, number] {
-		return [(lon - this.origin[0]) * this.kx, (lat - this.origin[1]) * M_PER_DEG];
 	}
 }

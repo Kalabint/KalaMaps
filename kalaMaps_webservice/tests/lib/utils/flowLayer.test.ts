@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flowTileUrls, flowTileZoom, mountFlow, type FlowState } from '$lib/utils/flow/flowLayer';
-import { Field, type Particle } from '$lib/utils/flow/swarm';
+import { mountFlow, type FlowState } from '$lib/utils/flow/flowLayer';
+import type { FromWorker, ToWorker } from '$lib/utils/flow/engine';
 
 const m = vi.hoisted(() => ({
-	add: vi.fn(),
+	addAll: vi.fn(),
 	at: vi.fn(),
 	clear: vi.fn(),
 	destroy: vi.fn(),
@@ -13,16 +13,35 @@ vi.mock('$lib/utils/flow/strokes', () => ({
 	TRAIL_S: 1.5,
 	mountStrokes: (...args: unknown[]) => {
 		m.mount(...args);
-		return { add: m.add, at: m.at, clear: m.clear, destroy: m.destroy };
+		return { addAll: m.addAll, at: m.at, clear: m.clear, destroy: m.destroy };
 	}
 }));
 
-/** A road along the middle of the view. */
-const CELLS = Array.from({ length: 60 }, (_, i) => [8 + i * 0.0002, 47, [[90, 50, 9, 1, 1]]]);
+/** The worker as the layer sees it: what it was told, and what it answers. */
+class FakeWorker {
+	static last: FakeWorker;
+	told: ToWorker[] = [];
+	terminate = vi.fn();
+	onmessage: ((e: { data: FromWorker }) => void) | null = null;
+	onerror: ((e: { message: string }) => void) | null = null;
+	constructor() {
+		FakeWorker.last = this;
+	}
+	postMessage(message: ToWorker) {
+		this.told.push(message);
+	}
+	say(data: FromWorker) {
+		this.onmessage!({ data });
+	}
+	ready() {
+		this.say({ type: 'state', status: 'ready', settled: true });
+	}
+	of<K extends ToWorker['type']>(type: K) {
+		return this.told.filter((t): t is Extract<ToWorker, { type: K }> => t.type === type);
+	}
+}
 
-let urls: string[] = [];
 let zoom = 13;
-let lon = 8.006;
 let hidden = false;
 /** The reader's reduced-motion setting, and who listens to it. */
 let motion: { matches: boolean; change(to: boolean): void };
@@ -44,18 +63,13 @@ function motionSetting() {
 beforeEach(() => {
 	vi.useFakeTimers();
 	vi.clearAllMocks();
-	urls = [];
 	zoom = 13;
-	lon = 8.006;
 	hidden = false;
 	const reduced = motionSetting();
 	motion = reduced;
 	vi.stubGlobal('matchMedia', (q: string) => (q.includes('motion') ? reduced : { matches: false }));
 	vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
-	vi.stubGlobal('fetch', async (url: string) => {
-		urls.push(url);
-		return { ok: true, json: async () => CELLS };
-	});
+	vi.stubGlobal('Worker', FakeWorker);
 });
 afterEach(() => {
 	vi.useRealTimers();
@@ -63,200 +77,159 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-function mount() {
+async function mount() {
 	const handlers: Record<string, () => void> = {};
 	const map = {
 		on: (ev: string, fn: () => void) => (handlers[ev] = fn),
 		off: (ev: string) => delete handlers[ev],
 		getZoom: () => zoom,
-		getCenter: () => ({ lng: lon, lat: 47 }),
-		getBounds: () => ({
-			getWest: () => lon - 0.01,
-			getEast: () => lon + 0.01,
-			getSouth: () => 46.99,
-			getNorth: () => 47.01
-		}),
+		getCenter: () => ({ lng: 8, lat: 47 }),
+		getCanvas: () => ({ clientWidth: 1000, clientHeight: 800 }),
+		unproject: ([x, y]: [number, number]) => ({ lng: 8 + x / 1e5, lat: 47 - y / 1e5 }),
+		project: (p: { lat: number }) => ({ x: 0, y: (47 - p.lat) * 1e5 }),
 		triggerRepaint: vi.fn()
 	};
 	const states: FlowState[] = [];
 	const flow = mountFlow(map as never, (s) => states.push(s));
+	await vi.advanceTimersByTimeAsync(0);
 	const move = async () => {
 		handlers.moveend?.();
 		await vi.advanceTimersByTimeAsync(300);
 	};
-	return { flow, map, move, handlers, state: () => states.at(-1) };
+	return { flow, map, move, handlers, worker: FakeWorker.last, state: () => states.at(-1) };
 }
-const settle = () => vi.advanceTimersByTimeAsync(50);
+const step = () => new Float32Array([0, 0, 1, 1, 0, 1, 1, 1, 1]);
 function hide(to: boolean) {
 	hidden = to;
 	document.dispatchEvent(new Event('visibilitychange'));
 }
 
-describe('flow tiles', () => {
-	it('come at zoom 13 for every street zoom, at the map zoom below', () => {
-		expect([10.4, 11.9, 12.99, 13, 17].map(flowTileZoom)).toEqual([10, 11, 12, 13, 13]);
-	});
-
-	it('cover the box, with the shape version and the hour in the query', () => {
-		const box = { west: 8, south: 47, east: 8.001, north: 47.001 };
-		const urls = flowTileUrls(box, 13, 7);
-		expect(urls).toHaveLength(1);
-		expect(urls[0]).toMatch(/^\/api\/h3-flow\/13\/\d+\/\d+\?v=2&hour=7$/);
-		expect(flowTileUrls(box, 13, null)[0]).toMatch(/^\/api\/h3-flow\/13\/\d+\/\d+\?v=2$/);
-	});
-});
-
 describe('mountFlow', () => {
-	it('draws the steps of its particles, and a picture is a repaint', async () => {
-		const { flow, map, state } = mount();
-		await settle();
+	it('tells the worker the view, asks for steps ahead of its clock and draws them', async () => {
+		const { flow, map, worker, state } = await mount();
+		expect(worker.told.map((t) => t.type)).toEqual(['init', 'view']);
+		expect(worker.of('view')[0]).toMatchObject({ z: 13, hour: null });
+		expect(worker.of('view')[0].poly).toHaveLength(8);
+		expect(state()?.status).toBe('loading');
+		worker.ready();
 		expect(state()?.status).toBe('ready');
 		await vi.advanceTimersByTimeAsync(1000);
-		expect(m.add).toHaveBeenCalled();
+		const asked = worker.of('until');
+		expect(asked.length).toBeGreaterThan(6);
+		expect(asked.length).toBeLessThan(12);
+		expect(asked.at(-1)!.until - asked.at(-1)!.now).toBeCloseTo(0.25);
+		worker.say({ type: 'steps', steps: step() });
+		expect(m.addAll).toHaveBeenCalledOnce();
 		expect(m.at.mock.lastCall![0]).toBeGreaterThan(0.7);
 		expect(map.triggerRepaint).toHaveBeenCalled();
 		expect(m.mount).toHaveBeenCalledOnce();
 		flow.destroy();
 	});
 
-	it('stops while the page is hidden and goes on without a jump', async () => {
-		const { flow, map } = mount();
+	it('asks for nothing while the page is hidden and goes on without a jump', async () => {
+		const { flow, worker } = await mount();
+		worker.ready();
 		await vi.advanceTimersByTimeAsync(500);
+		const before = worker.of('until').at(-1)!.now;
 		hide(true);
-		const before = m.at.mock.lastCall![0];
-		map.triggerRepaint.mockClear();
+		const count = worker.of('until').length;
 		await vi.advanceTimersByTimeAsync(60_000);
-		expect(map.triggerRepaint).not.toHaveBeenCalled();
+		expect(worker.of('until')).toHaveLength(count);
 		hide(false);
 		await vi.advanceTimersByTimeAsync(100);
-		expect(m.at.mock.lastCall![0] - before).toBeLessThan(0.2);
+		expect(worker.of('until').at(-1)!.now - before).toBeLessThan(0.3);
 		flow.destroy();
 	});
 
-	it('keeps its particles over a new view and a new hour, which asks for new tiles', async () => {
-		// No walking: a particle that starts does so because the field changed.
-		hidden = true;
-		const started = vi.spyOn(Field.prototype, 'start');
-		const carried = vi.spyOn(Field.prototype, 'metres');
-		const { flow, move } = mount();
-		await settle();
-		expect(started).toHaveBeenCalledTimes(30);
-		lon = 8.007;
-		await move();
-		expect(carried).not.toHaveBeenCalled();
-		lon = 8.014;
-		await move();
-		expect(carried).toHaveBeenCalledTimes(30);
-		urls = [];
+	it('looks at the view while it moves and after it, without one look for every move', async () => {
+		const { flow, handlers, worker } = await mount();
+		for (let i = 0; i < 60; i++) {
+			handlers.move();
+			await vi.advanceTimersByTimeAsync(16);
+		}
+		// About one each quarter second of a second's drag.
+		expect(worker.of('view').length).toBeGreaterThanOrEqual(4);
+		expect(worker.of('view').length).toBeLessThanOrEqual(5);
+		flow.destroy();
+	});
+
+	it('gives the hour chosen, and says that zoomed out there is none', async () => {
+		const { flow, move, worker, state } = await mount();
 		flow.setHour(7);
 		await vi.advanceTimersByTimeAsync(300);
-		expect(urls.length).toBeGreaterThan(0);
-		expect(urls.every((u) => u.endsWith('&hour=7'))).toBe(true);
-		expect(carried).toHaveBeenCalledTimes(60);
-		expect(started).toHaveBeenCalledTimes(30);
-		flow.destroy();
-	});
-
-	it('starts its first particles at ages up to half a life, so that they end apart', async () => {
-		hidden = true;
-		const started = vi.spyOn(Field.prototype, 'start');
-		const { flow } = mount();
-		await settle();
-		const ages = started.mock.results.map((r) => (r.value as Particle).age);
-		expect(Math.max(...ages)).toBeLessThanOrEqual(300);
-		expect(Math.max(...ages) - Math.min(...ages)).toBeGreaterThan(150);
-		flow.destroy();
-	});
-
-	it('stands as one moment under reduced motion, after each new field, with no frames', async () => {
-		motion.matches = true;
-		const frames = vi.spyOn(window, 'requestAnimationFrame');
-		const { flow, move, state } = mount();
-		await settle();
-		expect(state()?.status).toBe('ready');
-		expect(m.add).toHaveBeenCalled();
-		m.add.mockClear();
-		lon = 8.018;
-		await move();
-		expect(m.add).toHaveBeenCalled();
-		expect(frames).not.toHaveBeenCalled();
-		flow.destroy();
-	});
-
-	it('leaves nothing behind when destroyed', async () => {
-		const { flow, map, handlers } = mount();
-		await settle();
-		flow.destroy();
-		expect(m.destroy).toHaveBeenCalledOnce();
-		expect(handlers).toEqual({});
-		map.triggerRepaint.mockClear();
-		m.add.mockClear();
-		motion.change(false);
-		hide(false);
-		await vi.advanceTimersByTimeAsync(500);
-		expect(map.triggerRepaint).not.toHaveBeenCalled();
-		expect(m.add).not.toHaveBeenCalled();
-	});
-
-	it('asks for the hour chosen at street zooms only', async () => {
-		const { flow, move, state } = mount();
-		flow.setHour(7);
-		await settle();
-		expect(urls.every((u) => u.endsWith('&hour=7'))).toBe(true);
+		expect(worker.of('view').at(-1)!.hour).toBe(7);
 		expect(state()?.allHours).toBe(false);
-		urls = [];
 		zoom = 11;
 		await move();
-		expect(urls.length).toBeGreaterThan(0);
-		expect(urls.every((u) => u.startsWith('/api/h3-flow/11/') && !u.includes('hour'))).toBe(true);
+		expect(worker.of('view').at(-1)!.z).toBe(11);
 		expect(state()?.allHours).toBe(true);
 		flow.destroy();
 	});
 
 	it('takes the strokes away below the lowest zoom with directions', async () => {
-		const { flow, move, state } = mount();
-		await settle();
-		urls = [];
+		const { flow, move, worker, state } = await mount();
+		worker.ready();
 		zoom = 9;
 		await move();
 		expect(state()?.status).toBe('zoom');
+		expect(worker.told.at(-1)).toEqual({ type: 'off' });
 		expect(m.clear).toHaveBeenCalled();
-		expect(urls).toEqual([]);
+		// An answer still under way changes nothing.
+		worker.say({ type: 'steps', steps: step() });
+		worker.ready();
+		expect(m.addAll).not.toHaveBeenCalled();
+		expect(state()?.status).toBe('zoom');
+		flow.destroy();
+	});
+
+	it('stands as one moment under reduced motion, with no frames', async () => {
+		motion.matches = true;
+		const frames = vi.spyOn(window, 'requestAnimationFrame');
+		const { flow, worker } = await mount();
+		worker.ready();
+		const still = worker.of('until').at(-1)!;
+		expect(still).toMatchObject({ still: true, now: 0, until: 1.5 });
+		worker.say({ type: 'steps', steps: step(), still: 1.5 });
+		expect(m.clear).toHaveBeenCalled();
+		expect(m.addAll).toHaveBeenCalledOnce();
+		expect(m.at).toHaveBeenLastCalledWith(1.5);
+		expect(frames).not.toHaveBeenCalled();
+		flow.destroy();
+	});
+
+	it('says that it failed where the worker dies', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { flow, worker, state } = await mount();
+		worker.onerror!({ message: 'gone' });
+		expect(state()?.status).toBe('failed');
+		expect(worker.terminate).toHaveBeenCalled();
 		flow.destroy();
 	});
 
 	it('says that it failed where the strokes cannot be drawn, and asks for no frame', async () => {
 		m.mount.mockImplementationOnce((...args: unknown[]) => (args[4] as () => void)());
 		const frames = vi.spyOn(window, 'requestAnimationFrame');
-		const { flow, state } = mount();
-		await settle();
+		const { flow, worker, state } = await mount();
+		worker.ready();
 		expect(state()?.status).toBe('failed');
 		expect(frames).not.toHaveBeenCalled();
 		flow.destroy();
 	});
-});
 
-describe('mountFlow under way', () => {
-	it('takes an hour chosen while the first build is still loading', async () => {
-		const { flow } = mount();
-		await vi.advanceTimersByTimeAsync(0);
-		flow.setHour(9);
-		await vi.advanceTimersByTimeAsync(300);
-		expect(urls.at(-1)).toMatch(/&hour=9$/);
+	it('leaves nothing behind when destroyed', async () => {
+		const { flow, map, worker, handlers } = await mount();
+		worker.ready();
 		flow.destroy();
-	});
-
-	it('rebuilds while a camera ends a move every frame', async () => {
-		const { flow, handlers } = mount();
-		await settle();
-		const carried = vi.spyOn(Field.prototype, 'metres');
-		lon = 8.014;
-		for (let i = 0; i < 30; i++) {
-			handlers.moveend();
-			await vi.advanceTimersByTimeAsync(16);
-		}
-		expect(carried).toHaveBeenCalled();
-		flow.destroy();
+		expect(m.destroy).toHaveBeenCalledOnce();
+		expect(worker.terminate).toHaveBeenCalled();
+		expect(handlers).toEqual({});
+		map.triggerRepaint.mockClear();
+		const count = worker.told.length;
+		motion.change(false);
+		hide(false);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(map.triggerRepaint).not.toHaveBeenCalled();
+		expect(worker.told).toHaveLength(count);
 	});
 });
 
@@ -279,7 +252,7 @@ describe('mountStrokes', () => {
 		};
 		const onfail = vi.fn();
 		const strokes = mountStrokes(map as never, 's', [0, 0], { width: 2 }, onfail);
-		strokes.add(0, 0, 1, 1, 0, 1, [1, 2, 3]);
+		strokes.addAll(new Float32Array([0, 0, 1, 1, 0, 1, 1, 1, 1]));
 		layer!.render(context, []);
 		return { onfail, map };
 	}

@@ -1,16 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import { Field, type FlowCell, type FlowMode, type Particle } from '$lib/utils/flow/swarm';
+import { buildTile, Field, type FlowCell, type FlowMode, type Particle } from '$lib/utils/flow/swarm';
 import { flowColor } from '$lib/utils/flow/colour';
+import { metresPerWorld, worldX, worldY } from '$lib/utils/flow/view';
 
 // Invented roads, in metres east and north of a made-up origin.
 const ORIGIN: [number, number] = [8, 47];
-const KX = 111_320 * Math.cos((ORIGIN[1] * Math.PI) / 180);
 const SPACING = 18;
+const Z = 13;
+
+/** Longitude and latitude of a point in metres from an origin. */
+const lonLat = (x: number, y: number, [lon, lat] = ORIGIN): [number, number] => [
+	lon + x / (111_320 * Math.cos((lat * Math.PI) / 180)),
+	lat + y / 111_320
+];
+/** The same in world units, and back. */
+const world = (x: number, y: number, origin = ORIGIN) => {
+	const [lon, lat] = lonLat(x, y, origin);
+	return { x: worldX(lon), y: worldY(lat) };
+};
+const metres = (p: { x: number; y: number }, [lon, lat] = ORIGIN) => ({
+	x: (p.x - worldX(lon)) * metresPerWorld(worldY(lat)),
+	y: (worldY(lat) - p.y) * metresPerWorld(worldY(lat))
+});
 
 type Spec = [bearing: number, kmh: number, count: number, perFix?: number];
 const cell = (x: number, y: number, ...modes: Spec[]): FlowCell => [
-	ORIGIN[0] + x / KX,
-	ORIGIN[1] + y / 111_320,
+	...lonLat(x, y),
 	modes.map(([bearing, kmh, count, perFix = 1]): FlowMode => [bearing, kmh, count, perFix, 1])
 ];
 /** A straight road from (x, y) towards a bearing, one cell each spacing. */
@@ -21,10 +36,25 @@ function road(x: number, y: number, bearing: number, length: number, ...modes: S
 		cells.push(cell(x + d * Math.sin(r), y + d * Math.cos(r), ...modes));
 	return cells;
 }
-const field = (cells: FlowCell[]) => new Field(cells, ORIGIN, SPACING);
+/** The tiles the cells lie in, each with its own. */
+function tiles(cells: FlowCell[]) {
+	const by = new Map<string, FlowCell[]>();
+	for (const c of cells) {
+		const at = `${Math.floor(worldX(c[0]) * 2 ** Z)}/${Math.floor(worldY(c[1]) * 2 ** Z)}`;
+		by.set(at, [...(by.get(at) ?? []), c]);
+	}
+	return [...by].map(([at, own]) => {
+		const [x, y] = at.split('/').map(Number);
+		return buildTile(own, Z, x, y, true);
+	});
+}
+function field(cells: FlowCell[]) {
+	const f = new Field(Z, true);
+	for (const tile of tiles(cells)) f.add(tile);
+	return f;
+}
 const particle = (x: number, y: number, bearing: number, kmh: number): Particle => ({
-	x,
-	y,
+	...world(x, y),
 	heading: (bearing * Math.PI) / 180,
 	kmh,
 	age: 0
@@ -32,7 +62,8 @@ const particle = (x: number, y: number, bearing: number, kmh: number): Particle 
 /** Where it goes, until the field ends or `steps` are made. */
 function walk(f: Field, p: Particle, steps = 200) {
 	const at: { x: number; y: number; kmh: number }[] = [];
-	for (let i = 0; i < steps && f.advance(p) !== null; i++) at.push({ x: p.x, y: p.y, kmh: p.kmh });
+	for (let i = 0; i < steps && f.advance(p) !== null; i++)
+		at.push({ ...metres(p), kmh: p.kmh });
 	return at;
 }
 function seeded(seed: number) {
@@ -104,8 +135,66 @@ describe('the walk', () => {
 		const f = field([...road(0, 0, 90, 360, [90, 50, 10]), ...road(450, 0, 90, 360, [90, 50, 8])]);
 		const p = particle(0, 0, 90, 50);
 		walk(f, p);
-		expect(p.x).toBeLessThan(380);
+		expect(metres(p).x).toBeLessThan(380);
 		expect(f.advance(p)).toBeNull();
+	});
+});
+
+describe('tiles', () => {
+	// A road over the border of two tiles.
+	const border = (Math.floor(worldX(ORIGIN[0]) * 2 ** Z) + 1) / 2 ** Z;
+	const off = (border - worldX(ORIGIN[0])) * metresPerWorld(worldY(ORIGIN[1]));
+	const [west, east] = tiles(road(off - 450, 0, 90, 900, [90, 50, 9]));
+
+	it('are walked into once added, and no further once dropped', () => {
+		const f = new Field(Z, true);
+		f.add(west);
+		const from = () => particle(off - 300, 0, 90, 50);
+		expect(walk(f, from()).at(-1)!.x).toBeLessThan(off + 20);
+		f.add(east);
+		expect(walk(f, from()).at(-1)!.x).toBeGreaterThan(off + 400);
+		f.remove(east);
+		expect(walk(f, from()).at(-1)!.x).toBeLessThan(off + 20);
+		expect(f.covers(world(off + 100, 0).x, world(off + 100, 0).y)).toBe(false);
+	});
+
+	it('take particles only inside the polygon they are aimed at', () => {
+		const f = field(road(0, 0, 90, 900, [90, 50, 9]));
+		const all = f.size;
+		const a = world(-10, -100);
+		const b = world(300, 100);
+		f.aim([a.x, a.y, b.x, a.y, b.x, b.y, a.x, b.y]);
+		expect(f.size).toBeGreaterThan(all / 4);
+		expect(f.size).toBeLessThan(all / 2);
+		const random = seeded(3);
+		for (let i = 0; i < 100; i++) expect(metres(f.start(random)!).x).toBeLessThan(320);
+	});
+
+	it.each([47, 70])('find in their buckets what a look at every cell finds, at %i north', (lat) => {
+		const here: [number, number] = [8, lat];
+		const random = seeded(11);
+		const spread = () => (random() - 0.5) * 600;
+		const cells = Array.from({ length: 900 }, (): FlowCell => {
+			return [...lonLat(spread(), spread(), here), [[90, 50, 9, 1, 1]]];
+		});
+		const f = new Field(Z, true);
+		for (const tile of tiles(cells)) f.add(tile);
+		const nodes = cells.map(([lon, la]) => ({ x: worldX(lon), y: worldY(la) }));
+		const reach = 0.64 * 19;
+		let found = 0;
+		for (let i = 0; i < 2000; i++) {
+			const p = world(spread(), spread(), here);
+			const scale = metresPerWorld(p.y);
+			const near = Math.min(...nodes.map((n) => Math.hypot(n.x - p.x, n.y - p.y))) * scale;
+			const hit = f['cellAt'](p.x, p.y, reach / scale) as boolean;
+			expect(hit).toBe(near < reach);
+			if (!hit) continue;
+			found++;
+			const tile = f['hit']!;
+			const c = f['cell'];
+			expect(Math.hypot(tile.px[c] - p.x, tile.py[c] - p.y) * scale).toBeCloseTo(near, 6);
+		}
+		expect(found).toBeGreaterThan(300);
 	});
 });
 

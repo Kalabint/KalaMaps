@@ -13,8 +13,9 @@ The cells' hexagon size changes with the tile zoom (`src/lib/shared/h3Resolution
 tile of another zoom is no stand-in for a missing one, except while the view crosses from one size
 to the next for the first time (`utils/sameSizeRefinement.ts`).
 
-`src/lib/utils/flow/`: `swarm.ts` (field and particles, no map), `strokes.ts` (the drawing),
-`flowLayer.ts` (tiles, fields, clock).
+`src/lib/utils/flow/`: `view.ts` (the view's ground and its tiles), `swarm.ts` (field and
+particles, no map), `engine.ts` (tiles, clock-free; what `flow.worker.ts` runs), `strokes.ts` (the
+drawing), `flowLayer.ts` (the map side: view, clock).
 
 ## What counts as traffic
 
@@ -43,18 +44,43 @@ the heading lags on so tight a curve, and the road is then the only cell ahead.
 Precomputed lines with beads at a fixed interval are not used: where cars crawl, the beads close
 up into a comb, and a line shows the choice made once at a fork, not the share that goes each way.
 
+## Where it runs
+
+Tiles, field and particles live in a worker; the main thread tells it the view and, ten times a
+second, asks for the steps up to 0.25 s ahead of its clock, and only draws. On the main thread the
+walk cost 7.6 to 7.8 ms a picture beside the map's own 9 to 10 ms (60 Hz, 1920 x 993, pitch 60),
+so a drag missed most pictures, and parsing and building the field came on top. A late answer
+means later strokes, never a blocked map; a particle that is behind the clock leaves a gap rather
+than making the missed steps.
+
+Positions are Web Mercator throughout. Cells are looked up in a fixed lattice over the world,
+2^20 buckets across at res 12 and 2^17 at res 10, in a dense grid per tile: a bucket is about
+twice the reach of a lookup, so 4 buckets answer at our latitude and more are searched further
+north, where buckets shrink in metres.
+
+The view is the ground polygon of the screen, grown by a fifth. A tilted view's far edge is cut
+where a pixel across it covers more than 60 m (or twice what it does mid-screen, far out): its
+bounding box reaches far past what is seen, and most particles walked off screen. Particles start
+inside the polygon only and are let go outside it, one per 110 starting places in it, 30 to 500
+(phone 220). Tiles are those the polygon touches, at most 48.
+
+Each tile counts as soon as it arrives, and takes its share of the particles at once: the server
+takes a quarter to a whole second a tile, and waiting for the slowest one left a view empty. They
+are asked for from the middle outwards, 6 at a time (HTTP/1.1), then the ring around the view; the
+worker keeps 120. The view is looked at during a drag too. After a change of hour or tile zoom the
+particles walk the field before until the new one has all of the view's tiles.
+
 ## Drawing
 
 A minute of driving passes each second, true to scale on the ground; slower under 0.8 m a pixel,
 where that would race, and faster over 13 m, where it would stand. Every step is one instance in a
 ring buffer in a custom MapLibre layer. It shows as the particle passes along it and goes out by
 6 % a picture, so a picture uploads only the new steps, and panning and zooming keep the strokes.
-Particles go on over a new view or hour. They run while Flow is on, with no button to stop them,
-and stop while the page is hidden; under `prefers-reduced-motion` one moment stands and no frame
-is asked for. The map under them is the dark palette, whatever the map preference says
-([Map look](map-look.html)), with no wash over it: a washed bright map keeps black place names on
-dark grey. The scale is the app's Turbo scale with its dark end lifted, or crawling traffic would
-be invisible on that ground.
+They run while Flow is on, with no button to stop them, and stop while the page is hidden; under
+`prefers-reduced-motion` one moment stands and no frame is asked for. The map under them is the
+dark palette, whatever the map preference says ([Map look](map-look.html)), with no wash over it:
+a washed bright map keeps black place names on dark grey. The scale is the app's Turbo scale with
+its dark end lifted, or crawling traffic would be invisible on that ground.
 
 At street zooms the bearing is the mean of the movement in the bin, not the bin's centre: bins are
 25 to 33 degrees wide, which shows as kinks, and `km_dir_bins` per cell costs more than the rest

@@ -13,8 +13,8 @@ const GOES_OUT = 3.7;
 export const TRAIL_S = 1.5;
 /** Steps held at once. */
 const ROOM = 1 << 16;
-/** x0, y0, x1, y1, begins, takes, r, g, b. */
-const FLOATS = 9;
+/** One step: x0, y0, x1, y1, begins, takes, r, g, b (0..1). */
+export const FLOATS = 9;
 /** The attributes of one step: name, floats, the first of them. */
 const PER_STEP = [
 	['a_line', 4, 0],
@@ -23,7 +23,7 @@ const PER_STEP = [
 ] as const;
 const UNIFORMS = ['u_matrix', 'u_size', 'u_width', 'u_core', 'u_now', 'u_opacity'] as const;
 /** Offsets are floats: in px of the world at zoom 14, so that a street keeps its centimetres. */
-const SCALE = 512 * 2 ** 14;
+export const SCALE = 512 * 2 ** 14;
 
 const VERTEX = `#version 300 es
 in vec2 a_corner;
@@ -78,16 +78,8 @@ void main() {
 }`;
 
 export interface Strokes {
-	/** One step, from and to in mercator offsets of `origin` (0..1 of the world). */
-	add(
-		x0: number,
-		y0: number,
-		x1: number,
-		y1: number,
-		begins: number,
-		takes: number,
-		rgb: readonly number[]
-	): void;
+	/** Steps of FLOATS each: from and to as mercator offsets of `origin` times SCALE. */
+	addAll(batch: Float32Array): void;
 	/** The seconds of the clock the steps' times are in. */
 	at(seconds: number): void;
 	clear(): void;
@@ -232,14 +224,14 @@ export function mountStrokes(
 	map.addLayer(layer);
 
 	return {
-		add(x0, y0, x1, y1, begins, takes, [r, g, b]) {
-			steps.set(
-				[x0 * SCALE, y0 * SCALE, x1 * SCALE, y1 * SCALE, begins, takes, r / 255, g / 255, b / 255],
-				next * FLOATS
-			);
-			next = (next + 1) % ROOM;
-			filled = Math.min(filled + 1, ROOM);
-			fresh++;
+		addAll(batch) {
+			const many = Math.min(batch.length / FLOATS, ROOM);
+			const first = Math.min(many, ROOM - next);
+			steps.set(batch.subarray(0, first * FLOATS), next * FLOATS);
+			steps.set(batch.subarray(first * FLOATS, many * FLOATS));
+			next = (next + many) % ROOM;
+			filled = Math.min(filled + many, ROOM);
+			fresh += many;
 		},
 		at(seconds) {
 			now = seconds;
