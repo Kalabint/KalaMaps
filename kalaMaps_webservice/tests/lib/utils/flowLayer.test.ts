@@ -12,6 +12,23 @@ let urls: string[] = [];
 let zoom = 13;
 let lon = 8;
 let hidden = false;
+/** The reader's reduced-motion setting, and who listens to it. */
+let motion: { matches: boolean; change(to: boolean): void };
+
+function motionSetting() {
+	const listeners = new Set<() => void>();
+	const query = {
+		matches: false,
+		addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+		removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+		change(to: boolean) {
+			query.matches = to;
+			listeners.forEach((fn) => fn());
+		},
+		listeners
+	};
+	return query;
+}
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -19,7 +36,9 @@ beforeEach(() => {
 	zoom = 13;
 	lon = 8;
 	hidden = false;
-	vi.stubGlobal('matchMedia', () => ({ matches: false }));
+	const reduced = motionSetting();
+	motion = reduced;
+	vi.stubGlobal('matchMedia', (q: string) => (q.includes('motion') ? reduced : { matches: false }));
 	vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
 	vi.stubGlobal('fetch', async (url: string) => {
 		urls.push(url);
@@ -104,7 +123,7 @@ describe('mountFlow', () => {
 		flow.destroy();
 	});
 
-	it('stands still while paused or hidden, and after destroy', async () => {
+	it('stands still while motion is reduced or the page hidden, and after destroy', async () => {
 		const { flow, map, layers, handlers } = mount();
 		await settle();
 		const clock = layers().find((l) => l.clock)!.clock!;
@@ -115,9 +134,9 @@ describe('mountFlow', () => {
 			expect(clock.seconds()).toBe(t);
 			expect(map.triggerRepaint).not.toHaveBeenCalled();
 		};
-		flow.setPaused(true);
+		motion.change(true);
 		await still();
-		flow.setPaused(false);
+		motion.change(false);
 		hidden = true;
 		document.dispatchEvent(new Event('visibilitychange'));
 		await still();
@@ -128,6 +147,19 @@ describe('mountFlow', () => {
 		flow.destroy();
 		await still();
 		expect(handlers).toEqual({});
+	});
+
+	it('asks for no frame from the start where motion is reduced', async () => {
+		motion.matches = true;
+		const frames = vi.spyOn(window, 'requestAnimationFrame');
+		const { flow, map, layers, state } = mount();
+		await settle();
+		await vi.advanceTimersByTimeAsync(500);
+		expect(state()?.status).toBe('ready');
+		expect(layers().map((l) => l.type)).toContain('TripsLayer');
+		expect(frames).not.toHaveBeenCalled();
+		expect(map.triggerRepaint).not.toHaveBeenCalled();
+		flow.destroy();
 	});
 
 	it('keeps the streams over a small pan and builds anew, under new ids, when the view leaves them', async () => {

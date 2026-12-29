@@ -1,16 +1,15 @@
 <!--
   The Traffic map overlay's furniture on the map: the cell inspector cards (pinned, and the hovered
-  cell beside it), and for the flow its pause button and the line that says why there is none.
+  cell beside it), and for the flow the line that says why there is none.
 -->
 <script lang="ts">
 	import type { TrafficState } from '$lib/utils/trafficLayer';
-	import { flowPaused } from '$lib/stores/h3HeatmapStore';
 	import CellInspectorCard from '$lib/components/stats/CellInspectorCard.svelte';
 
 	let { view = null, onunpin }: { view?: TrafficState | null; onunpin: () => void } = $props();
 </script>
 
-{#if view?.flow}
+{#if view?.flow && view.flow.status !== 'ready'}
 	<div class="flow-bar">
 		{#if view.flow.status === 'zoom'}
 			<span class="flow-note">Zoom in to see the flow</span>
@@ -18,17 +17,8 @@
 			<span class="flow-note">Loading the flow…</span>
 		{:else if view.flow.status === 'failed'}
 			<span class="flow-note">The flow could not be drawn</span>
-		{:else if view.flow.status === 'empty'}
-			<span class="flow-note">No traffic recorded here</span>
 		{:else}
-			<button
-				class="flow-pause"
-				aria-label={$flowPaused ? 'Move the streams' : 'Pause the streams'}
-				title={$flowPaused ? 'Move' : 'Pause'}
-				onclick={() => flowPaused.set(!$flowPaused)}
-			>
-				<span class="material-icons">{$flowPaused ? 'play_arrow' : 'pause'}</span>
-			</button>
+			<span class="flow-note">No traffic recorded here</span>
 		{/if}
 	</div>
 {/if}
@@ -62,27 +52,15 @@
 			top: 64px;
 		}
 	}
-	.flow-note,
-	.flow-pause {
+	.flow-note {
 		background: var(--km-surface-deep);
 		color: var(--km-text);
 		box-shadow: 0 1px 6px var(--km-shadow-60);
-	}
-	.flow-note {
 		display: block;
 		padding: 7px 14px;
 		border-radius: 999px;
 		font-size: 13px;
 		white-space: nowrap;
-	}
-	.flow-pause {
-		display: grid;
-		place-items: center;
-		width: 40px;
-		height: 40px;
-		border: 0;
-		border-radius: 50%;
-		cursor: pointer;
 	}
 
 	/* Top right, clear of the zoom stack (desktop) or below the top bar (phone).

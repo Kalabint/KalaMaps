@@ -10,11 +10,11 @@ import { PathLayer } from '@deck.gl/layers';
 /** How long a particle's tail is, s: its length is this times its speed. */
 const TAIL_S = 0.85;
 /** Standing still, the tails are longer, so that each stroke shows which way it goes. */
-const PAUSED_TAIL_S = 1.5;
+const STILL_TAIL_S = 1.5;
 
 export interface FlowClock {
 	seconds(): number;
-	paused(): boolean;
+	still(): boolean;
 }
 
 export class FlowTripsLayer extends TripsLayer {
@@ -43,7 +43,7 @@ color.a *= pow(head, 0.7) * (1.0 - smoothstep(width * 0.45, width + 0.001, acros
 
 	draw(params: Parameters<PathLayer['draw']>[0]) {
 		const { clock, periodS } = this.props as unknown as { clock: FlowClock; periodS: number };
-		const tail = clock.paused() ? PAUSED_TAIL_S : TAIL_S;
+		const tail = clock.still() ? STILL_TAIL_S : TAIL_S;
 		const model = (
 			this.state as unknown as { model: { shaderInputs: { setProps(p: unknown): void } } }
 		).model;

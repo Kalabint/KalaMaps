@@ -1,7 +1,8 @@
 /**
  * The Flow view of the Traffic map: loads the flow tiles of what the map shows, has the
  * worker walk them into streams, hands out their deck layer configs and runs the clock
- * that moves them. trafficLayer.ts mounts it while Flow is chosen.
+ * that moves them. trafficLayer.ts mounts it while Flow is chosen. Where the reader asks
+ * for reduced motion, the streams stand as strokes and no frame is asked for.
  *
  * Each build gets layer ids of its own, so DeckGLOverlay fades it in over the one before,
  * which stays on the map while it moves and until the new one is there.
@@ -69,7 +70,6 @@ export type FlowMap = Pick<
 export interface Flow {
 	/** The hour the streams are of; null for all hours. */
 	setHour(hour: number | null): void;
-	setPaused(paused: boolean): void;
 	destroy(): void;
 }
 
@@ -98,10 +98,10 @@ export function mountFlow(
 		? { maxStreams: 2500, maxPoints: 40_000 }
 		: { maxStreams: 7000, maxPoints: 120_000 };
 	const frameMs = phone ? 1000 / 30 : 1000 / 60;
+	const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 	let gone = false;
 	let hour: number | null = null;
-	let paused = false;
 	/** What the newest build is of; null while there is none to keep. */
 	let target: Built | null = null;
 	let started = false;
@@ -116,8 +116,8 @@ export function mountFlow(
 	let elapsed = 0;
 	let last: number | null = null;
 	let frame: number | null = null;
-	const clock: FlowClock = { seconds: () => elapsed, paused: () => paused };
-	const running = () => !gone && !paused && !document.hidden && state.status === 'ready';
+	const clock: FlowClock = { seconds: () => elapsed, still: () => reduced.matches };
+	const running = () => !gone && !reduced.matches && !document.hidden && state.status === 'ready';
 	function tick(now: number): void {
 		frame = null;
 		if (!running()) return;
@@ -140,6 +140,12 @@ export function mountFlow(
 	}
 	const onVisibility = () => run();
 	document.addEventListener('visibilitychange', onVisibility);
+	// The particles' tails change with it, also while none move.
+	const onMotion = () => {
+		run();
+		map.triggerRepaint();
+	};
+	reduced.addEventListener('change', onMotion);
 
 	function setState(status: FlowStatus): void {
 		state.status = status;
@@ -306,11 +312,6 @@ export function mountFlow(
 			// A slider drag asks for every hour it passes.
 			if (started) onMoveEnd();
 		},
-		setPaused(next) {
-			paused = next;
-			run();
-			map.triggerRepaint();
-		},
 		destroy() {
 			gone = true;
 			generation++;
@@ -319,6 +320,7 @@ export function mountFlow(
 			if (moveTimer) clearTimeout(moveTimer);
 			map.off('moveend', onMoveEnd);
 			document.removeEventListener('visibilitychange', onVisibility);
+			reduced.removeEventListener('change', onMotion);
 			run();
 		}
 	};

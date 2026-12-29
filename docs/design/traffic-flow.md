@@ -56,7 +56,9 @@ of the query. The r10 rollup has no movement sums and takes the centre.
 The timestamps are screen seconds (0.9 px/s per km/h at any zoom), in units of the particle's
 period, and the shader takes a particle's age modulo 1. One line so carries a particle every
 period with no repeated geometry and no seam, and a frame is a map repaint with one uniform. The
-busier half of the roads get wider lines and shorter periods.
+busier half of the roads get wider lines and shorter periods. The streams move while Flow is on,
+with no button to stop them; under `prefers-reduced-motion` they stand as strokes with longer
+tails, which still show the way, and no frame is asked for.
 
 Each build has its own layer ids, so the overlay's fade crosses it over the one before. The map
 under the streams is the dark palette, whatever the map preference says ([Map look](map-look.html)), with no

@@ -1,6 +1,6 @@
 <!--
   The Traffic map overlay's controls, under its row in the Layers panel: what is
-  shown (cells or flow; flow keeps the aggregate and the hour and adds a pause),
+  shown (cells or flow; flow keeps the aggregate and the hour),
   the aggregate, the time player with the cached-bins line under its slider, the
   colour mode, the speed band, the braking/acceleration threshold and 3D. The
   filters are the h3HeatmapStore stores; the player and the cached bins are the
@@ -14,7 +14,6 @@
 		collapseMode,
 		colorMode,
 		extruded,
-		flowPaused,
 		selectedTimeBin,
 		speedCeil,
 		speedFloor,
@@ -235,13 +234,6 @@
 	{/if}
 
 	{#if flow}
-		<div class="fld">
-			<div class="btn-group">
-				<button class="btn" aria-pressed={$flowPaused} onclick={() => flowPaused.set(!$flowPaused)}
-					>{$flowPaused ? 'Move' : 'Pause'}</button
-				>
-			</div>
-		</div>
 		<span class="fhint"
 			>Streams along the roads, one per direction, as fast as cars usually drive there.</span
 		>
