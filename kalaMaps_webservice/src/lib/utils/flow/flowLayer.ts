@@ -27,6 +27,12 @@ export interface Box {
 	north: number;
 }
 
+/**
+ * Part of every flow tile URL. Raise it whenever the shape of a mode changes: browsers keep
+ * the tiles for an hour, and cells of another shape walk as no traffic at all.
+ */
+const TILE_VERSION = 2;
+
 export function flowTileUrls(box: Box, z: number, hour: number | null): string[] {
 	const n = 2 ** z;
 	const tx = (lon: number) => Math.min(n - 1, Math.max(0, Math.floor(((lon + 180) / 360) * n)));
@@ -34,7 +40,7 @@ export function flowTileUrls(box: Box, z: number, hour: number | null): string[]
 		const r = (Math.max(-85, Math.min(85, lat)) * Math.PI) / 180;
 		return Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n);
 	};
-	const query = hour === null ? '' : `?hour=${hour}`;
+	const query = `?v=${TILE_VERSION}${hour === null ? '' : `&hour=${hour}`}`;
 	const [x0, x1] = [tx(box.west), tx(box.east)];
 	const [y0, y1] = [ty(box.north), ty(box.south)];
 	const tiles: { url: string; off: number }[] = [];

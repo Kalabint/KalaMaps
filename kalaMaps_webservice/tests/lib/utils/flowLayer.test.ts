@@ -97,10 +97,12 @@ describe('flow tiles', () => {
 		expect([10.4, 11.9, 12.99, 13, 17].map(flowTileZoom)).toEqual([10, 11, 12, 13, 13]);
 	});
 
-	it('cover the box, with the hour in the query', () => {
-		const urls = flowTileUrls({ west: 8, south: 47, east: 8.001, north: 47.001 }, 13, 7);
+	it('cover the box, with the shape version and the hour in the query', () => {
+		const box = { west: 8, south: 47, east: 8.001, north: 47.001 };
+		const urls = flowTileUrls(box, 13, 7);
 		expect(urls).toHaveLength(1);
-		expect(urls[0]).toMatch(/^\/api\/h3-flow\/13\/\d+\/\d+\?hour=7$/);
+		expect(urls[0]).toMatch(/^\/api\/h3-flow\/13\/\d+\/\d+\?v=2&hour=7$/);
+		expect(flowTileUrls(box, 13, null)[0]).toMatch(/^\/api\/h3-flow\/13\/\d+\/\d+\?v=2$/);
 	});
 });
 
@@ -149,7 +151,7 @@ describe('mountFlow', () => {
 		flow.setHour(7);
 		await vi.advanceTimersByTimeAsync(300);
 		expect(urls.length).toBeGreaterThan(0);
-		expect(urls.every((u) => u.endsWith('?hour=7'))).toBe(true);
+		expect(urls.every((u) => u.endsWith('&hour=7'))).toBe(true);
 		expect(carried).toHaveBeenCalledTimes(60);
 		expect(started).toHaveBeenCalledTimes(30);
 		flow.destroy();
@@ -200,7 +202,7 @@ describe('mountFlow', () => {
 		const { flow, move, state } = mount();
 		flow.setHour(7);
 		await settle();
-		expect(urls.every((u) => u.endsWith('?hour=7'))).toBe(true);
+		expect(urls.every((u) => u.endsWith('&hour=7'))).toBe(true);
 		expect(state()?.allHours).toBe(false);
 		urls = [];
 		zoom = 11;
@@ -240,7 +242,7 @@ describe('mountFlow under way', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		flow.setHour(9);
 		await vi.advanceTimersByTimeAsync(300);
-		expect(urls.at(-1)).toMatch(/\?hour=9$/);
+		expect(urls.at(-1)).toMatch(/&hour=9$/);
 		flow.destroy();
 	});
 
