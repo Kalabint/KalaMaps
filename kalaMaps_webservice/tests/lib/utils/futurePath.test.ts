@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
+import { MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';
+import { KNOTS_TO_KMH } from '$lib/shared/units';
 import { futurePathData, futurePathForecast } from '$lib/stores/shared';
 import { asksAgain, clearFuturePath, updateFuturePath } from '$lib/utils/future_path.js';
 
@@ -135,5 +137,106 @@ describe('updateFuturePath', () => {
 		await pending;
 		expect(get(futurePathData)).toEqual([]);
 		expect(get(futurePathForecast)).toBeNull();
+	});
+
+	describe('a car that stands', () => {
+		const fix = (n: number, kmh: number, ignition?: boolean) => {
+			const [longitude, latitude] = at(0, n);
+			return updateFuturePath({
+				longitude,
+				latitude,
+				course: 0,
+				speed: kmh / KNOTS_TO_KMH,
+				ignition
+			});
+		};
+		afterEach(() => {
+			clearFuturePath();
+			vi.useRealTimers();
+		});
+
+		it('loses the line once it is slow with the ignition off, and is not asked about', async () => {
+			await fix(0, 40, true);
+			await fix(100, 0, false);
+			expect(get(futurePathData)).toEqual([]);
+			expect(get(futurePathForecast)).toBeNull();
+			await fix(160, 0, false);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+		});
+
+		it('drops the answer under way', async () => {
+			let give = (_: Response) => {};
+			fetchMock.mockImplementation(() => new Promise<Response>((r) => (give = r)));
+			const pending = fix(0, 40, true);
+			await fix(10, 0, false);
+			give(new Response(JSON.stringify(answer())));
+			await pending;
+			expect(get(futurePathData)).toEqual([]);
+		});
+
+		it('is asked about when it drives with the ignition reported off', async () => {
+			await fix(0, 40, false);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(get(futurePathData)).toHaveLength(60);
+		});
+
+		it('without an ignition is asked about once it moves, not before', async () => {
+			await fix(0, 0);
+			await fix(10, 2);
+			expect(fetchMock).not.toHaveBeenCalled();
+			await fix(20, 20);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+		});
+
+		it('keeps the line at a red light', async () => {
+			await fix(0, 40, true);
+			await fix(110, 0, true);
+			expect(get(futurePathData)).toHaveLength(56);
+		});
+
+		it('loses the line after STOP_S at one place, also with no further fix', async () => {
+			vi.useFakeTimers();
+			await fix(0, 40, true);
+			await vi.advanceTimersByTimeAsync(STOP_S * 1000 - 1);
+			expect(get(futurePathData)).toHaveLength(60);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(get(futurePathData)).toEqual([]);
+			expect(get(futurePathForecast)).toBeNull();
+		});
+
+		it('stays without it through a jitter and gets one past MIN_TRIP_EXTENT_M', async () => {
+			vi.useFakeTimers();
+			await fix(0, 40, true);
+			await vi.advanceTimersByTimeAsync(STOP_S * 1000);
+			await fix(100, 20, true);
+			await fix(0, 20, true);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			await fix(MIN_TRIP_EXTENT_M + 10, 20, true);
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(get(futurePathData).length).toBeGreaterThan(0);
+		});
+
+		it('has a line as soon as the engine starts after a long park', async () => {
+			vi.useFakeTimers();
+			await fix(0, 40, true);
+			await fix(5, 0, false);
+			await vi.advanceTimersByTimeAsync(STOP_S * 1000 + 1);
+			await fix(5, 0, false);
+			await fix(5, 0, true);
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect(get(futurePathData).length).toBeGreaterThan(0);
+		});
+
+		it('does not write the stores again on the later fixes of a parked car', async () => {
+			await fix(0, 40, true);
+			await fix(5, 0, false);
+			let writes = 0;
+			const stop = futurePathData.subscribe(() => writes++);
+			await fix(6, 0, false);
+			await fix(5, 0, false);
+			stop();
+			// The one call a subscription makes itself.
+			expect(writes).toBe(1);
+		});
 	});
 });

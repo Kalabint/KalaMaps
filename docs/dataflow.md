@@ -215,7 +215,7 @@ Where the walk through the statistics finds no cell ahead and earlier passes jum
 
 Response: `{source, segments: [{lon, lat, speed_kmh, heading, t_s, eta_s}], horizon_s, requested_horizon_s, complete}`; `t_s` is the cumulative offset, `eta_s` the segment's own duration, `complete` is false when the way stops short of the requested horizon. A driven answer adds `share` per segment (of the earlier drives, how many went on to there), `passes` (drives it rests on), `branches: [{at, share, segments}]` (at most 2 other ways, `at` the index in `segments` where they part) and `ends: [{lon, lat, share}]` (where drives stopped for good). The statistics add `n` and `flow_heading` per segment and `tiles_loaded`.
 
-The page holds an answer rather than polling: `future_path.js` cuts off what is behind the car and asks again when the car leaves a driven way, half of its time is used up, or a fork is decided; the statistics are asked every 50 m.
+The page holds an answer rather than polling: `future_path.js` cuts off what is behind the car and asks again when the car leaves a driven way, half of its time is used up, or a fork is decided; the statistics are asked every 50 m. A car that stands gets no forecast.
 
 ### Route Stats
 

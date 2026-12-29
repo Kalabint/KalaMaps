@@ -68,6 +68,13 @@ the fixes, within 25 m and 45 deg of the car's direction. That comes from the ca
 last 300 m; when fewer than two did, any drive counts. Longer stretches (1 and 3 km) were measured
 and add nothing.
 
+**Only a trip is a way.** A track counts only if it gets `MIN_TRIP_EXTENT_M` away from the spot,
+before or after (the rule for a trip in `trips.ts`), since a phone lying near the road gives a
+zigzag. Measured on 1,500 moments of 24 days, both rules on the same tracks: on the 1,429 moments of
+a real trip, right to 120 s in 76.5 % against 76.7 % without the rule (0 gained, 3 lost); for the 71
+moments of a device that stays within 200 m, a zigzag was among the ways shown in 11 answers instead
+of 48.
+
 **One real track, never a mean.** Every drive is resampled to 25 m steps and followed beside a
 candidate; it has parted when it is over 20 m away for two steps. The answer is the track the others
 stayed on longest (the largest sum of its shares), which is the largest expected distance on the
@@ -114,6 +121,12 @@ than 50 m after the last question. Over 40 whole drives of the report half (682 
 that is 1.8 questions per km against 15.3 for one every 50 m, and the car was more than 35 m off the line
 shown at 0.5 % of the fixes. Drives of the last 15 minutes are left out: the running one, and
 any car beside it, have no "after" yet.
+
+A standing car gets no forecast. Under 3 km/h with the ignition off it goes at once, and a new
+start of the engine begins anew. A device that reports no ignition is asked nothing until it moves;
+with the ignition on the forecast stays through a red light. It also goes once a device not parked
+that way has stayed within 200 m for 5 minutes, and comes back beyond those 200 m
+(`MIN_TRIP_EXTENT_M` and `STOP_S` in `trips.ts`).
 
 **Drawing.** The way is fainter where fewer drives went, other ways are thin and dashed, the
 statistics are dashed as a whole, so that a guess looks like one.

@@ -364,7 +364,8 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 				longitude: p.longitude,
 				latitude: p.latitude,
 				course: p.course ?? undefined,
-				speed: p.speed ?? undefined
+				speed: p.speed ?? undefined,
+				ignition: typeof p.attributes?.ignition === 'boolean' ? p.attributes.ignition : undefined
 			},
 			engine.device
 		);

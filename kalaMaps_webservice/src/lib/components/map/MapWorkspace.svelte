@@ -880,7 +880,8 @@
 					longitude: p.longitude,
 					latitude: p.latitude,
 					course: p.course,
-					speed: p.speed
+					speed: p.speed,
+					ignition: typeof p.attributes?.ignition === 'boolean' ? p.attributes.ignition : undefined
 				},
 				id
 			);
