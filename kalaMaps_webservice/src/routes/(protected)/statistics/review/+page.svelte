@@ -28,7 +28,7 @@
 		type ReviewPeriod,
 		type ReviewTrack
 	} from '$lib/shared/review';
-	import { calendarShade } from '$lib/picture/calendar';
+	import { calendarShade, dayShare, longestDayM, scaleMarks } from '$lib/picture/calendar';
 	import { openShare } from '$lib/share/open';
 	import {
 		MOSTLY_TRIM,
@@ -307,18 +307,19 @@
 		if (!review) return null;
 		const days = daysBetween(review.from, dayAfter(review.to));
 		const on = new Map(review.days.map(([day, m, first]) => [day, { m, first }]));
-		const max = Math.max(1, ...review.days.map((d) => d[1]));
+		const max = longestDayM(review.days);
 		const cells = days.map((day) => {
 			const d = on.get(day);
-			const t = d?.first ? calendarShade(d.m / max) : null;
+			const t = d?.first ? calendarShade(dayShare(d.m, max)) : null;
 			return {
 				day,
 				n: Number(day.slice(8)),
 				rec: !!d,
 				future: day > review!.today,
 				rgb: t === null ? null : turboColor(t).slice(0, 3).join(' '),
-				// Turbo is dark at both ends and light in the middle.
-				light: t !== null && t > 0.28 && t < 0.72,
+				// Turbo is dark at both ends and light in the middle: between these two
+				// the dark ink reads better than the white.
+				light: t !== null && t > 0.17 && t < 0.81,
 				href: d?.first ? driveHref(d.first) : null,
 				title: `${dayName(day)}: ${!d ? 'no data' : d.first ? km(d.m) : 'no drive'}`
 			};
@@ -334,6 +335,15 @@
 				: [];
 		return { cells, lead, months, max };
 	});
+	const SCALE_PX = 240;
+	// theme-lint: data colour (Turbo distance scale)
+	const SCALE_COLOURS = `linear-gradient(to right, ${Array.from(
+		{ length: 21 },
+		(_, i) =>
+			`rgb(${turboColor(calendarShade(i / 20))
+				.slice(0, 3)
+				.join(' ')})`
+	).join(', ')})`;
 	const WEEKDAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
 
 	/** A year's strip opens on its newest weeks. */
@@ -543,7 +553,12 @@
 						{/if}
 					{/key}
 					<div class="scale" aria-hidden="true">
-						<span>short</span><i></i><span>{km(calendar.max)}</span>
+						<div style:width="{SCALE_PX}px">
+							<i style:background={SCALE_COLOURS}></i>
+							{#each scaleMarks(calendar.max, SCALE_PX) as m (m.text)}
+								<span style:left="{m.share * 100}%">{m.text}</span>
+							{/each}
+						</div>
 					</div>
 				</section>
 			{/if}
@@ -888,20 +903,33 @@
 		row-gap: 2px;
 		margin-top: 3px;
 	}
+	/* The sides hold the half of an end's number that stands past the bar. */
 	.scale {
 		display: flex;
-		align-items: center;
 		justify-content: center;
-		gap: 8px;
+		padding: 0 30px;
 		font-size: 11px;
+		line-height: 15px;
 		color: var(--km-text-muted);
 	}
+	.scale div {
+		position: relative;
+		flex: none;
+		height: 24px;
+	}
 	.scale i {
-		width: 120px;
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
 		height: 7px;
 		border-radius: 4px;
-		/* theme-lint: data colour (Turbo distance scale) */
-		background: linear-gradient(to right, #4680d8, #1accb7, #59e779, #baf735, #fa8016, #d12a0d);
+	}
+	.scale span {
+		position: absolute;
+		top: 9px;
+		transform: translateX(-50%);
+		white-space: nowrap;
 	}
 	.hours {
 		display: flex;

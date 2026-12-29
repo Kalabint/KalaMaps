@@ -7,6 +7,7 @@ import { fmtKm } from '$lib/utils/pulseCurves';
 import { dayAfter, daysBetween, periodTitle, parseReviewPeriod, weekday } from '$lib/shared/review';
 import type { ReviewData } from '$lib/shared/review';
 import { pictureEnds, splitRuns, thin, type PicturePoint, type WayPoint } from './track';
+import { dayShare, longestDayM } from './calendar';
 import { cellFor, countWays, type Bounds, type Way } from './reviewTrack';
 
 export type PictureFormat = 'story' | 'square' | 'sticker';
@@ -703,7 +704,7 @@ function calendarOf(data: ReviewData, box: Box): NonNullable<PictureModel['calen
 	const year = parseReviewPeriod(data.period)?.kind === 'year';
 	const all = daysBetween(data.from, dayAfter(data.to));
 	const driven = new Map(data.days.map(([day, m, first]) => [day, first ? m : null]));
-	const max = Math.max(1, ...data.days.map((d) => d[1]));
+	const max = longestDayM(data.days);
 	const lead = year ? weekday(all[0]) : 0;
 	const cols = year ? Math.ceil((lead + all.length) / 7) : all.length;
 	const rows = year ? 7 : 1;
@@ -717,7 +718,7 @@ function calendarOf(data: ReviewData, box: Box): NonNullable<PictureModel['calen
 		const row = year ? (lead + i) % 7 : 0;
 		const at = { x: x0 + col * step, y: y0 + row * step, w: side, h: side };
 		// A day without data stays empty.
-		return m === undefined ? at : { ...at, t: m === null ? null : m / max };
+		return m === undefined ? at : { ...at, t: m === null ? null : dayShare(m, max) };
 	});
 }
 

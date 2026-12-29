@@ -7,6 +7,7 @@ import {
 	reachesFurther,
 	type Way
 } from '$lib/picture/reviewTrack';
+import { dayShare } from '$lib/picture/calendar';
 import { buildReview } from '$lib/picture/model';
 import {
 	dayAfter,
@@ -132,6 +133,17 @@ describe('buildReview', () => {
 		expect(m.calendar![0].t).toBeUndefined();
 		expect(m.calendar![1].t).toBe(1);
 		expect(m.calendar![2].t).toBeNull();
+	});
+
+	it('shades a shorter day by the calendar’s own scale', () => {
+		const days: ReviewData['days'] = [
+			['2026-11-02', 100_000, drive],
+			['2026-11-03', 10_000, drive]
+		];
+		const m = buildReview({ ...picture, data: { ...data, days } }, off);
+		expect(m.calendar![1].t).toBe(1);
+		expect(m.calendar![2].t).toBe(dayShare(10_000, 100_000));
+		expect(m.calendar![2].t).toBeGreaterThan(0.2);
 	});
 
 	it('fits the ways inside the picture, in every format', () => {
