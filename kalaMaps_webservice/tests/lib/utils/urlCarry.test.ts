@@ -61,6 +61,16 @@ describe('carryQuery', () => {
 		expect(carryQuery('/settings', new URL('http://h/map?layers=fog')).size).toBe(0);
 	});
 
+	it('takes traffic where it takes layers', () => {
+		const url = new URL('http://h/map?layers=traffic&traffic=flow');
+		for (const path of ['/map', '/statistics/drives']) {
+			const q = carryQuery(path, url);
+			expect([q.get('layers'), q.get('traffic')]).toEqual(['traffic', 'flow']);
+		}
+		expect(carryQuery('/settings', url).size).toBe(0);
+		expect(carryQuery('/map', new URL('http://h/map?layers=traffic')).has('traffic')).toBe(false);
+	});
+
 	it('leaves out a camera that was never written and a device that is not there', () => {
 		viewStateStore.set({ longitude: 0, latitude: 0, zoom: 10, pitch: 0, bearing: 0 });
 		expect(carryQuery('/map', new URL('http://h/statistics')).size).toBe(0);

@@ -1,9 +1,10 @@
 /**
- * What a link between pages takes along: the URL's `device` and `layers`, its
+ * What a link between pages takes along: the URL's `device`, `layers` and `traffic`, its
  * trip window (`from`/`to`, only with a device and both ends) and the in-session
  * camera, for the pages that read them on arrival, and whether the followed
- * device comes along (keepsFollow). `layers` is /map's alone; it rides through
- * the other pages so that a bare link back to /map keeps what was switched on.
+ * device comes along (keepsFollow). `layers` and `traffic` are /map's alone; they
+ * ride through the other pages so that a bare link back to /map keeps what was
+ * switched on.
  * A link that has its own query keeps it.
  */
 import { get } from 'svelte/store';
@@ -41,6 +42,8 @@ export function carryQuery(path: string, from: URL): URLSearchParams {
 	// Empty is a value: everything switched off (layerSet).
 	const { layers } = urlSlice('layers').read(from);
 	if (layers !== null) q.set('layers', layers);
+	const { traffic } = urlSlice('traffic').read(from);
+	if (traffic !== null) q.set('traffic', traffic);
 	// 0/0 is viewStateStore's never-written value.
 	const v = get(viewStateStore);
 	if (v.longitude !== 0 || v.latitude !== 0)

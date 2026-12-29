@@ -8,7 +8,7 @@
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
-	import { linkedTrip, parsePeriod, urlSlice } from '$lib/utils/urlState';
+	import { linkedTrip, parsePeriod, trafficUrl, urlSlice } from '$lib/utils/urlState';
 	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { browser } from '$app/environment';
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
@@ -381,6 +381,7 @@
 
 	// Their endpoints (h3 cells, reachability) answer 403 without a device grant.
 	const STATS_TOOL_NAMES = new Set(['traffic', 'travel']);
+	const trafficLink = trafficUrl(trafficShow);
 	let tools: MapTool[];
 	$: tools = [
 		{
@@ -427,6 +428,7 @@
 			name: 'traffic',
 			label: 'Traffic map',
 			icon: 'grid_on',
+			url: trafficLink,
 			buildings3d: false,
 			darkGround: $trafficShow === 'flow',
 			layerConfigs: trafficLayers,
