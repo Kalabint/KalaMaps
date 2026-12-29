@@ -44,11 +44,11 @@ All services heartbeat into `km_workers` and claim maintenance jobs from `km_job
 
 KalaMaps serves spatial data through two independent endpoints, both auth-gated via SvelteKit's `(protected)` route group.
 
-| Endpoint | Path                          | Format         | Purpose                                                                             |
-| -------- | ----------------------------- | -------------- | ----------------------------------------------------------------------------------- |
-| MVT      | `/api/v1/mvt/[z]/[x]/[y].mvt` | Protobuf (MVT) | Historical GPS tracks, rendered by DeckGL MVTLayer                                  |
-| H3 Cells | `/api/h3-cells/[z]/[x]/[y]`   | JSON           | H3 speed/density statistics, rendered by DeckGL H3HexagonLayer                      |
-| H3 Flow  | `/api/h3-flow/[z]/[x]/[y]`    | JSON           | Direction modes per cell; particles walk them in the Traffic map's Flow view       |
+| Endpoint | Path                          | Format         | Purpose                                                                                                                           |
+| -------- | ----------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| MVT      | `/api/v1/mvt/[z]/[x]/[y].mvt` | Protobuf (MVT) | Historical GPS tracks, rendered by DeckGL MVTLayer                                                                                |
+| H3 Cells | `/api/h3-cells/[z]/[x]/[y]`   | JSON           | H3 speed/density statistics, rendered by DeckGL H3HexagonLayer                                                                    |
+| H3 Flow  | `/api/h3-flow/[z]/[x]/[y]`    | JSON           | Direction modes per cell; particles walk them in the Traffic map's Flow view; the page's `v=` is ignored, it retires cached tiles |
 
 All read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalamapsDb.ts` (max 30 connections; `kmQueryLong` raises the statement timeout to 30 s for heavy tiles).
 

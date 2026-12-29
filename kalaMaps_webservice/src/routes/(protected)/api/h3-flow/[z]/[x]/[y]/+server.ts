@@ -28,6 +28,9 @@ const DEFAULT_MIN_N_HOUR = 1;
  * distance (res 10: by time), the contribution count, the seconds per contribution (at most
  * 99) and how much the directions in the bin agree (0..1; res 10: 1). Standing time is not
  * left out here: the walk reads it from the seconds (utils/flow/swarm.ts).
+ *
+ * The page also sends `v`, which is ignored here: it only keeps tiles of another shape out of
+ * a browser's cache (flowTileUrls).
  */
 export async function GET(event: RequestEvent) {
 	await requireStatsAccess(event.locals);
