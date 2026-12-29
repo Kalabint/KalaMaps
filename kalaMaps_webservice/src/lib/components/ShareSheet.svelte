@@ -7,6 +7,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { writable } from 'svelte/store';
+	import { MediaQuery } from 'svelte/reactivity';
 	import { renderSVG } from 'uqr';
 	import Sheet from './Sheet.svelte';
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
@@ -56,10 +57,13 @@
 						? { serverId: target.serverId, deviceId: target.deviceId, ...target.drive }
 						: null))
 	);
-	/** The picture's code, its tiles and drawing, come with the first tab that needs them. */
+	/** Where there is width, the picture stands beside every tab, also the link's. */
+	const wide = new MediaQuery('min-width: 700px');
+	const pictured = $derived(!!tab && (tab !== 'link' || (wide.current && drawable)));
+	/** The picture's code, its tiles and drawing, come once it first shows. */
 	const drawing = writable(false);
 	const Picture = lazySheet(drawing, () => import('./SharePicture.svelte'));
-	$effect(() => drawing.set(!!tab && tab !== 'link'));
+	$effect(() => drawing.set(pictured));
 
 	const canSend = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
@@ -198,7 +202,7 @@
 >
 	{#if target}
 		{@const many = ways.length > 1}
-		<div class="frame">
+		<div class="frame" class:drawn={drawable}>
 			<header>
 				<div class="title" class:unseen={many}>
 					<h4 id="km-share-title">
@@ -359,10 +363,16 @@
 					{/if}
 				</form>
 			{/if}
-			{#if subject && tab && tab !== 'link' && $Picture}
+			{#if subject && tab && pictured && $Picture}
 				{@const Body = $Picture}
 				<div class="body">
-					<Body {subject} kind={tab} {choices} {choose} />
+					<Body
+						{subject}
+						kind={tab === 'link' ? 'picture' : tab}
+						only={tab === 'link'}
+						{choices}
+						{choose}
+					/>
 				</div>
 			{/if}
 		</div>
@@ -568,10 +578,42 @@
 		width: 100%;
 		height: auto;
 	}
+	/* Two columns: the picture from edge to edge, 9:16 of the dialog's height, and the
+	   choices. SharePicture puts its preview in `shot` and its choices in `body`. */
 	@media (min-width: 700px) {
 		:global(dialog.km-sheet.km-share.drawn) {
-			max-width: min(900px, calc(100vw - 24px));
-			height: min(760px, calc(100dvh - 16px));
+			--km-share-height: min(860px, calc(100dvh - 48px));
+			width: fit-content;
+			max-width: calc(100vw - 48px);
+			height: var(--km-share-height);
+			overflow: hidden;
+		}
+		.frame.drawn {
+			--side: 348px;
+			display: grid;
+			/* Stated, not sized by the picture: its code arrives after the dialog. */
+			grid-template-columns:
+				min(calc((var(--km-share-height) - 2px) * 9 / 16), calc(100vw - 50px - var(--side)))
+				var(--side);
+			grid-template-rows: auto minmax(0, 1fr);
+			grid-template-areas: 'shot head' 'shot body';
+		}
+		.drawn header {
+			grid-area: head;
+			padding: 12px 8px 0 16px;
+		}
+		.drawn .tabs {
+			max-width: none;
+			margin: 0;
+		}
+		.drawn .body {
+			display: contents;
+		}
+		.drawn form {
+			grid-area: body;
+			align-self: stretch;
+			max-width: none;
+			min-height: 0;
 		}
 	}
 </style>

@@ -12,6 +12,7 @@ The Share button beside a drive's links (`TripLinks`) opens one sheet (`ShareShe
 
 - **Drawn in the browser.** The picture goes nowhere until its maker sends it.
 - **What it carries is its maker's choice,** remembered on the device: "Device name", "Names of my places" and "Map" are on at first, "Coordinates" off. Every switch is offered in every format and does what it says. The first two are one value each with the link's switches of the same words.
+- **From 700 px the sheet is two columns:** the preview edge to edge, 9:16 of the dialog's height so that no format moves anything, and the choices beside it, on the Link tab too (which drive the link is for). Its notes stand under the buttons at every width: over the preview they hid the mark and the credits.
 - **The device's name is the headline,** with date and time in one line under it; switched off, the date is. A long name takes two lines and shrinks, it is never cut. The time is the drive's start and end (an end on another day names it), and that line shrinks too, so the end is never cut off.
 - **The device's name leads the file name** of picture, video and GPX ("Van 2026-11-14.gpx"); place names follow the date. Switched off, none of it is in the pixels, the file name or metadata.
 - **Place and coordinates are those of the drawn line's ends** (`pictureEnds`).
