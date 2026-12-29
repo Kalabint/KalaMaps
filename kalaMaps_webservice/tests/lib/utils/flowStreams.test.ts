@@ -138,9 +138,20 @@ describe('buildStreams', () => {
 		for (const s of streams) expect(length(s)).toBeLessThan(380);
 	});
 
-	it('gives nothing for a lone patch of cells, or a road driven less than three times', () => {
+	it('keeps a road with one missing cell in one line', () => {
+		const cells = road(0, 0, 90, 900, [90, 50, 10]).filter((_, i) => i !== 25);
+		const streams = buildStreams(cells, OPTIONS);
+		expect(streams).toHaveLength(1);
+		expect(length(streams[0])).toBeGreaterThan(820);
+	});
+
+	it('draws a road driven twice, not one driven once', () => {
+		expect(buildStreams(road(0, 0, 90, 900, [90, 30, 2]), OPTIONS)).toHaveLength(1);
+		expect(buildStreams(road(0, 0, 90, 900, [90, 30, 1]), OPTIONS)).toEqual([]);
+	});
+
+	it('gives nothing for a lone patch of cells', () => {
 		expect(buildStreams(road(0, 0, 90, 36, [90, 30, 50]), OPTIONS)).toEqual([]);
-		expect(buildStreams(road(0, 0, 90, 900, [90, 30, 2]), OPTIONS)).toEqual([]);
 		expect(buildStreams([], OPTIONS)).toEqual([]);
 	});
 

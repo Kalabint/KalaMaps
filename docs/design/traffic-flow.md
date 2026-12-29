@@ -30,11 +30,13 @@ The [predictor](path-prediction.html)'s walk. A step looks into a fan of 60 degr
 takes in each cell there every mode that points towards it, and chooses **one**: by agreement,
 count, little turn and a speed like the walker's. A mean of the modes around a step bends a
 motorway towards the ramp beside it and draws straight strokes across an interchange. Modes of
-three contributions or more lead; thinner ones only where no such mode answers. Only modes of the
+three contributions or more lead; thinner ones only where no such mode answers. On the res-12
+cells a fan that finds nothing looks twice as far, so one missing cell does not end a road; on
+res 10 that lands on neighbouring roads and is left out. Only modes of the
 same direction and speed then pull the line towards the middle of the road. A road that ends on a
 through road turns into it. The line ends where nothing answers, where two steps in a row are on
-lines already drawn, or where it comes round. Seeds go busiest first, so a cap drops the quietest
-roads. Where an opposite mode runs within one spacing, each direction is moved to its right: GPS
+lines already drawn, or where it comes round. A line starts on a mode of two contributions or more, the
+busiest first, so a cap drops the quietest roads. Where an opposite mode runs within one spacing, each direction is moved to its right: GPS
 scatter is wider than the lanes are apart. Every length scales with the cell spacing, so the same
 walk serves the zoomed-out cells.
 
@@ -43,9 +45,10 @@ One interchange, lines against the fixes driven through it:
 | walk | streams | within 6 m of a driven line | driven lines covered |
 |---|---|---|---|
 | mean of the cells around each step | 109 | 94.8 % | 98.8 % |
-| one mode per step | 43 | 96.9 % | 96.6 % |
+| one mode per step | 43 | 94.2 % | 96.8 % |
 
-The lost coverage is mostly roads driven too rarely to seed a line.
+Quiet roads have too few fixes close enough together to compare a line with, so their lines lower
+the share on a driven line without being off the road.
 
 At street zooms the bearing is the mean of the movement in the bin, not the bin's centre: bins are
 25 to 33 degrees wide, which shows as kinks, and `km_dir_bins` per cell costs more than the rest

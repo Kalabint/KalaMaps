@@ -38,6 +38,8 @@ const RAD = Math.PI / 180;
 
 // Lengths in cell spacings.
 const STEP = 5 / 6;
+/** Up to this cell spacing, m, a step that finds nothing looks twice as far. */
+const BRIDGE_MAX_SPACING_M = 50;
 /** A step's bearing is answered by the cell whose centre lies this close to its end. */
 const CELL_REACH = 2 / 3;
 /** The modes that pull the line onto the road's middle lie this close. */
@@ -47,8 +49,10 @@ const MIDDLE_REACH = 1.2;
 const FAN = [-60, -50, -40, -30, -20, -10, 0, 10, 20, 30, 40, 50, 60].map((d) => d * RAD);
 /** A mode leads on within this angle of the bearing to its cell. */
 const AHEAD_COS = Math.cos(40 * RAD);
-/** Contributions for a mode to start a line or lead it on; where none has them, one leads. */
+/** Contributions for a mode to lead a line on; where none has them, one does. */
 const FIRM = 3;
+/** Contributions for a mode to start a line: fewer than to lead, or quiet streets get none. */
+const SEED = 2;
 /** How far the heading turns towards the bearing chosen. */
 const TURN_SHARE = 0.45;
 /** A mode's speed fits within this share of the walker's, taken as at least the floor. */
@@ -177,37 +181,55 @@ class Field {
 	}
 
 	/**
-	 * The one mode ahead that a walker takes: busy, little of a turn, its speed like the
-	 * walker's. `sign` -1 walks against the traffic, so the modes run the other way.
+	 * The one mode ahead that a walker takes, a firm one before a thin one. Where the fan
+	 * finds nothing on fine cells it looks twice as far: one missing cell does not end a
+	 * road. Across coarse cells that reaches the next road.
 	 */
 	choose(x: number, y: number, heading: number, kmh: number, sign: 1 | -1): Choice | null {
-		const ahead = FAN.flatMap((turn) => {
+		return (
+			this.look(x, y, heading, kmh, sign, this.step, FIRM) ??
+			this.look(x, y, heading, kmh, sign, this.step, 1) ??
+			(this.spacing <= BRIDGE_MAX_SPACING_M
+				? this.look(x, y, heading, kmh, sign, 2 * this.step, 1)
+				: null)
+		);
+	}
+
+	/**
+	 * The best mode a fan of steps of `reach` metres ends on: busy, little of a turn, its
+	 * speed like the walker's. `sign` -1 walks against the traffic, so the modes run the
+	 * other way.
+	 */
+	private look(
+		x: number,
+		y: number,
+		heading: number,
+		kmh: number,
+		sign: 1 | -1,
+		reach: number,
+		least: number
+	): Choice | null {
+		const spread = SPEED_SPREAD * Math.max(kmh, SPEED_FLOOR_KMH);
+		let best: Choice | null = null;
+		let bestScore = 0;
+		for (const turn of FAN) {
 			const bearing = heading + turn;
 			const e = Math.sin(bearing);
 			const n = Math.cos(bearing);
-			const ax = x + e * this.step;
-			const ay = y + n * this.step;
-			const node = this.cellAt(ax, ay);
-			return node ? [{ x: ax, y: ay, e, n, bearing, ease: Math.cos(turn), node }] : [];
-		});
-		const spread = SPEED_SPREAD * Math.max(kmh, SPEED_FLOOR_KMH);
-		for (const least of [FIRM, 1]) {
-			let best: Choice | null = null;
-			let bestScore = 0;
-			for (const a of ahead)
-				for (const mode of a.node.modes) {
-					const agrees = sign * (mode.e * a.e + mode.n * a.n);
-					if (agrees < AHEAD_COS || mode.count < least) continue;
-					const fits = Math.exp(-(((mode.kmh - kmh) / spread) ** 2));
-					const score = agrees * Math.log1p(mode.count) * a.ease * fits;
-					if (score > bestScore) {
-						best = { x: a.x, y: a.y, bearing: a.bearing, mode };
-						bestScore = score;
-					}
+			const ax = x + e * reach;
+			const ay = y + n * reach;
+			for (const mode of this.cellAt(ax, ay)?.modes ?? []) {
+				const agrees = sign * (mode.e * e + mode.n * n);
+				if (agrees < AHEAD_COS || mode.count < least) continue;
+				const fits = Math.exp(-(((mode.kmh - kmh) / spread) ** 2));
+				const score = agrees * Math.log1p(mode.count) * Math.cos(turn) * fits;
+				if (score > bestScore) {
+					best = { x: ax, y: ay, bearing, mode };
+					bestScore = score;
 				}
-			if (best) return best;
+			}
 		}
-		return null;
+		return best;
 	}
 
 	/**
@@ -325,7 +347,7 @@ export function buildStreams(cells: FlowCell[], opt: WalkOptions): Stream[] {
 	const field = new Field(cells, opt.spacingM);
 	const seeds: { node: Node; mode: Mode }[] = [];
 	for (const node of field.nodes)
-		for (const mode of node.modes) if (mode.count >= FIRM) seeds.push({ node, mode });
+		for (const mode of node.modes) if (mode.count >= SEED) seeds.push({ node, mode });
 	seeds.sort((a, b) => b.mode.count - a.mode.count);
 
 	const streams: Stream[] = [];
