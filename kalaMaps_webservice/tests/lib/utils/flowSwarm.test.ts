@@ -225,3 +225,52 @@ describe('flowColor', () => {
 		expect(flowColor(120)).toEqual(expect.arrayContaining([248]));
 	});
 });
+
+describe('the longer ways', () => {
+	const road90 = (x: number, length: number, kmh = 80) => road(x, 0, 90, length, [90, kmh, 9]);
+
+	it('goes over a gap in the time it takes, and comes out on the same heading', () => {
+		const f = field([...road90(0, 400), ...road90(2300, 400)]);
+		const p = particle(400, 0, 90, 80);
+		expect(f.advance(p)).toBeNull();
+		const seconds = f.across(p)!;
+		const at = metres(p);
+		expect(at.x).toBeGreaterThan(2250);
+		expect(at.x).toBeLessThan(2350);
+		expect(Math.abs(at.y)).toBeLessThan(15);
+		expect(p.heading).toBeCloseTo(Math.PI / 2);
+		expect(seconds).toBeCloseTo(((at.x - 400) / 80) * 3.6, 0);
+		expect(p.age).toBe(seconds);
+	});
+
+	it('goes over none to the side, none too long for its speed, none onto a much slower road', () => {
+		const aside = field([...road90(0, 400), ...road(900, 250, 90, 400, [90, 80, 9])]);
+		expect(aside.across(particle(400, 0, 90, 80))).toBeNull();
+		const far = field([...road90(0, 400), ...road90(3600, 400)]);
+		expect(far.across(particle(400, 0, 90, 80))).toBeNull();
+		const slow = field([...road90(0, 400, 30), ...road90(900, 400, 30)]);
+		expect(slow.across(particle(400, 0, 90, 30))).toBeNull();
+		const crawling = field([...road90(0, 400), ...road90(900, 400, 20)]);
+		expect(crawling.across(particle(400, 0, 90, 80))).toBeNull();
+	});
+
+	it('moves a new particle back to where its road begins, but not out of the area', () => {
+		const f = field(road90(0, 900));
+		const p = particle(600, 0, 90, 80);
+		const everywhere = [0, 0, 1, 0, 1, 1, 0, 1];
+		const way = f.upstream(p, everywhere);
+		// The way there leads back over the point it was started on.
+		expect(metres(way[0]).x).toBeCloseTo(600);
+		expect(metres(way.at(-1)!).x).toBeLessThan(80);
+		expect(metres(p).x).toBeLessThan(40);
+		expect(metres(p).x).toBeGreaterThan(-20);
+		expect(p.heading).toBeCloseTo(Math.PI / 2);
+		expect(p.age).toBe(0);
+		const q = particle(600, 0, 90, 80);
+		const west = world(300, 500);
+		const east = world(1000, -500);
+		f.upstream(q, [west.x, west.y, east.x, west.y, east.x, east.y, west.x, east.y]);
+		expect(metres(q).x).toBeGreaterThan(299);
+		expect(metres(q).x).toBeLessThan(340);
+	});
+});

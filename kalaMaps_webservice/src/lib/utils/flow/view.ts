@@ -20,7 +20,7 @@ const EARTH_M = 111_320 * 360;
  * Part of every flow tile URL. Raise it whenever the shape of a mode changes: browsers keep
  * the tiles for an hour, and cells of another shape walk as no traffic at all.
  */
-const TILE_VERSION = 2;
+const TILE_VERSION = 3;
 
 export const worldX = (lon: number) => (lon + 180) / 360;
 export const worldY = (lat: number) =>
