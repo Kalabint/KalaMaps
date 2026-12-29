@@ -25,6 +25,7 @@
 		weekday,
 		type ReviewData,
 		type ReviewDrive,
+		type ReviewPeriod,
 		type ReviewTrack
 	} from '$lib/shared/review';
 	import { calendarShade } from '$lib/picture/calendar';
@@ -79,8 +80,15 @@
 	let mainDevice = $state(untrack(() => data.user?.prefs?.mainDevice ?? null));
 	let noDevices = $state(false);
 	let period = $state(parseReviewPeriod(periodUrl.read($page.url).period) ?? thisMonth);
-	let review = $state.raw<ReviewData | null>(null);
-	let ways = $state.raw<Way[] | null>(null);
+	/** An answer and what it was asked for: it stays up until its successor is there. */
+	interface Answer<T> {
+		device: string;
+		period: ReviewPeriod;
+		key: string;
+		data: T;
+	}
+	let figuresAnswer = $state.raw<Answer<ReviewData> | null>(null);
+	let trackAnswer = $state.raw<Answer<Way[]> | null>(null);
 	let failed = $state(false);
 	let all = $state(false);
 	let headH = $state(0);
@@ -123,6 +131,15 @@
 			tripUrl.write({ device, from: null, to: null });
 			periodUrl.write({ period: key });
 		});
+		const asked = { device, period, key: `${device}|${key}` };
+		// Another device is a first load: nothing of the former one stands in for it.
+		untrack(() => {
+			if (figuresAnswer?.device !== device) figuresAnswer = null;
+			if (trackAnswer?.device !== device) {
+				trackAnswer = null;
+				all = false;
+			}
+		});
 		const ctl = new AbortController();
 		const q = new URLSearchParams({ device, period: key, tz });
 		const get = async (path: string) => {
@@ -130,21 +147,33 @@
 			if (!res.ok) throw new Error(`${path} ${res.status}`);
 			return res.json();
 		};
-		review = null;
-		ways = null;
 		failed = false;
-		all = false;
 		const fail = () => {
-			if (!ctl.signal.aborted) failed = true;
+			if (ctl.signal.aborted) return;
+			// The other answer must not come back beside the message.
+			ctl.abort();
+			failed = true;
+			figuresAnswer = null;
+			trackAnswer = null;
 		};
 		get('/api/review').then((r: ReviewData) => {
-			if (!ctl.signal.aborted) review = r;
+			if (!ctl.signal.aborted) figuresAnswer = { ...asked, data: r };
 		}, fail);
 		get('/api/review/track').then((t: ReviewTrack) => {
-			if (!ctl.signal.aborted) ways = decodeTrack(t);
+			if (ctl.signal.aborted) return;
+			trackAnswer = { ...asked, data: decodeTrack(t) };
+			all = false;
 		}, fail);
 		return () => ctl.abort();
 	});
+
+	const wanted = $derived(`${selected}|${periodKey(period)}`);
+	const review = $derived(figuresAnswer?.data ?? null);
+	const ways = $derived(trackAnswer?.data ?? null);
+	/** What the figures on screen are about; the heading names the one asked for. */
+	const shown = $derived(figuresAnswer?.period ?? period);
+	const oldFigures = $derived(!!figuresAnswer && figuresAnswer.key !== wanted);
+	const oldTrack = $derived(!!trackAnswer && trackAnswer.key !== wanted);
 
 	const mostly = $derived(ways && boundsOf(ways, MOSTLY_TRIM));
 	const everywhere = $derived(ways && boundsOf(ways));
@@ -161,9 +190,10 @@
 		return at ? placeAt($places, at[1], at[0])?.name : undefined;
 	});
 	const title = $derived(periodTitle(period));
+	const shownTitle = $derived(periodTitle(shown));
 	const beforeTitle = $derived(
-		periodTitle(shiftPeriod(period, -1)).replace(
-			period.kind === 'month' && period.month > 1 ? ` ${period.year}` : '',
+		periodTitle(shiftPeriod(shown, -1)).replace(
+			shown.kind === 'month' && shown.month > 1 ? ` ${shown.year}` : '',
 			''
 		)
 	);
@@ -195,7 +225,7 @@
 		});
 	const km = (m: number) => `${fmtKm(m / 1000)} km`;
 	const driveHref = (d: ReviewDrive) => {
-		const ref = parseDeviceRefKey(selected ?? '');
+		const ref = parseDeviceRefKey(figuresAnswer?.device ?? '');
 		return ref ? tripHref('/statistics/drives', { ...ref, from: d.startedAt, to: d.endedAt }) : '';
 	};
 
@@ -295,7 +325,7 @@
 		});
 		const lead = weekday(days[0]);
 		const months =
-			period.kind === 'year'
+			shown.kind === 'year'
 				? days.flatMap((day, i) =>
 						day.endsWith('-01')
 							? [{ col: Math.floor((lead + i) / 7) + 1, label: date(day, { month: 'short' }) }]
@@ -327,9 +357,14 @@
 		return { rows, max };
 	});
 
+	/** Figures and ways of the period asked for, both: a picture is never a mixture. */
+	const current = $derived(figuresAnswer?.key === wanted && trackAnswer?.key === wanted);
+
 	function openPictureSheet() {
 		const ref = parseDeviceRefKey(selected ?? '');
-		if (ref && review && ways) openShare({ ...ref, period: { ...ref, review, ways, all } });
+		if (ref && current && review && ways) {
+			openShare({ ...ref, period: { ...ref, review, ways, all } });
+		}
 	}
 </script>
 
@@ -346,7 +381,13 @@
 	style:bottom="{insetBottom}px"
 >
 	<section class="hero">
-		<ReviewMap ways={ways ?? []} {bounds} {padding} />
+		<ReviewMap
+			ways={ways ?? []}
+			{bounds}
+			{padding}
+			of={trackAnswer?.device ?? null}
+			dim={oldTrack}
+		/>
 		<div class="head" bind:clientHeight={headH}>
 			<div class="row">
 				<DevicePicker {devices} {selected} onpick={(key) => (selected = key)} bind:mainDevice />
@@ -388,34 +429,41 @@
 			</div>
 		</div>
 		<div class="foot" bind:clientHeight={footH}>
-			{#if failed}
-				<p class="quiet" role="alert">The review could not be loaded.</p>
-			{:else if noDevices}
-				<p class="quiet">No device to show.</p>
-			{:else if !review || !f}
-				<p class="quiet">Loading…</p>
-			{:else if !f.drives}
-				<p class="quiet">
-					{review.days.length ? 'No drives' : 'Nothing recorded'} in {title}.
-				</p>
-			{:else}
-				<div class="big">
-					{fmtKm(f.distanceM / 1000)}<span>km{review.running ? ' so far' : ''}</span>
-				</div>
-				<p class="sum">
-					{f.drives}
-					{f.drives === 1 ? 'drive' : 'drives'} · {fmtDuration(f.drivingS)} at the wheel ·
-					{f.daysDriven}
-					{f.daysDriven === 1 ? 'day' : 'days'}
-				</p>
-			{/if}
+			<div class="sums" class:stale={oldFigures} aria-busy={oldFigures}>
+				{#if failed}
+					<p class="quiet" role="alert">The review could not be loaded.</p>
+				{:else if noDevices}
+					<p class="quiet">No device to show.</p>
+				{:else if !review || !f}
+					<p class="quiet">Loading…</p>
+				{:else if !f.drives}
+					<p class="quiet">
+						{review.days.length ? 'No drives' : 'Nothing recorded'} in {shownTitle}.
+					</p>
+				{:else}
+					<div class="big">
+						{fmtKm(f.distanceM / 1000)}<span>km{review.running ? ' so far' : ''}</span>
+					</div>
+					<p class="sum">
+						{f.drives}
+						{f.drives === 1 ? 'drive' : 'drives'} · {fmtDuration(f.drivingS)} at the wheel ·
+						{f.daysDriven}
+						{f.daysDriven === 1 ? 'day' : 'days'}
+					</p>
+				{/if}
+			</div>
 			<div class="acts">
 				{#if further}
-					<button type="button" aria-pressed={all} onclick={() => (all = !all)}>
+					<button type="button" aria-pressed={all} disabled={!current} onclick={() => (all = !all)}>
 						<span class="material-icons">{all ? 'zoom_in_map' : 'zoom_out_map'}</span>All
 					</button>
 				{/if}
-				<button type="button" class="go" disabled={!f?.drives || !ways} onclick={openPictureSheet}>
+				<button
+					type="button"
+					class="go"
+					disabled={!current || !f?.drives}
+					onclick={openPictureSheet}
+				>
 					<span class="material-icons">photo_camera</span>Picture
 				</button>
 			</div>
@@ -423,7 +471,7 @@
 	</section>
 
 	{#if review && f && filled}
-		<div class="wrap">
+		<div class="wrap" class:stale={oldFigures} aria-busy={oldFigures}>
 			<section class="tiles">
 				{#each tiles as t (t.label)}
 					<svelte:element this={t.href ? 'a' : 'div'} class="tile" href={t.href}>
@@ -446,51 +494,54 @@
 			{#if calendar}
 				<section class="card">
 					<h2>Days</h2>
-					{#if period.kind === 'month'}
-						<div class="month">
-							{#each WEEKDAYS as w (w)}<span class="dow">{w}</span>{/each}
-							{#each { length: calendar.lead }, i (i)}<span></span>{/each}
-							{#each calendar.cells as c (c.day)}
-								<svelte:element
-									this={c.href ? 'a' : 'span'}
-									class="day"
-									class:rec={c.rec}
-									class:light={c.light}
-									class:on={c.rgb}
-									class:future={c.future}
-									style:--c={c.rgb}
-									href={c.href}
-									title={c.title}
-									aria-label={c.title}>{c.n}</svelte:element
-								>
-							{/each}
-						</div>
-					{:else}
-						<div class="year km-scroll" use:toNewest>
-							<div class="months">
-								{#each calendar.months as m (m.col)}
-									<span style:grid-column={m.col}>{m.label}</span>
-								{/each}
-							</div>
-							<div class="weeks">
+					<!-- Anew per answer, so a year's strip opens on its own newest weeks. -->
+					{#key figuresAnswer?.key}
+						{#if shown.kind === 'month'}
+							<div class="month">
+								{#each WEEKDAYS as w (w)}<span class="dow">{w}</span>{/each}
 								{#each { length: calendar.lead }, i (i)}<span></span>{/each}
 								{#each calendar.cells as c (c.day)}
 									<svelte:element
 										this={c.href ? 'a' : 'span'}
 										class="day"
 										class:rec={c.rec}
+										class:light={c.light}
 										class:on={c.rgb}
 										class:future={c.future}
 										style:--c={c.rgb}
-										data-today={c.day === review.today ? true : undefined}
 										href={c.href}
 										title={c.title}
-										aria-label={c.title}
-									></svelte:element>
+										aria-label={c.title}>{c.n}</svelte:element
+									>
 								{/each}
 							</div>
-						</div>
-					{/if}
+						{:else}
+							<div class="year km-scroll" use:toNewest>
+								<div class="months">
+									{#each calendar.months as m (m.col)}
+										<span style:grid-column={m.col}>{m.label}</span>
+									{/each}
+								</div>
+								<div class="weeks">
+									{#each { length: calendar.lead }, i (i)}<span></span>{/each}
+									{#each calendar.cells as c (c.day)}
+										<svelte:element
+											this={c.href ? 'a' : 'span'}
+											class="day"
+											class:rec={c.rec}
+											class:on={c.rgb}
+											class:future={c.future}
+											style:--c={c.rgb}
+											data-today={c.day === review.today ? true : undefined}
+											href={c.href}
+											title={c.title}
+											aria-label={c.title}
+										></svelte:element>
+									{/each}
+								</div>
+							</div>
+						{/if}
+					{/key}
 					<div class="scale" aria-hidden="true">
 						<span>short</span><i></i><span>{km(calendar.max)}</span>
 					</div>
@@ -498,11 +549,11 @@
 			{/if}
 
 			{#if review.stays.length}
-				{#key `${selected}|${review.period}`}
+				{#key figuresAnswer?.key}
 					<PlaceTimes
 						stays={review.stays}
 						period={{ from: review.from, to: review.to, tz: review.tz }}
-						{title}
+						title={shownTitle}
 						{driveHref}
 					/>
 				{/key}
@@ -541,6 +592,8 @@
 		top: 0;
 		right: 0;
 		overflow-y: auto;
+		/* The map keeps its width whether or not there are cards under it. */
+		scrollbar-gutter: stable;
 		background: var(--km-surface-deep);
 		color: var(--km-text);
 	}
@@ -621,6 +674,18 @@
 		background: linear-gradient(transparent, var(--km-glass) 40%);
 		text-align: center;
 	}
+	/* The room of the number and the line under it, so a message is as high. */
+	.sums {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: flex-end;
+		max-width: 100%;
+		min-height: 80px;
+	}
+	.stale {
+		opacity: 0.4;
+	}
 	.big {
 		font-size: 54px;
 		font-weight: 700;
@@ -635,8 +700,13 @@
 		color: var(--km-text-muted);
 	}
 	.sum {
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		margin: 2px 0 0;
 		font-size: 14px;
+		line-height: 21px;
 		color: var(--km-text-2);
 	}
 	.quiet {

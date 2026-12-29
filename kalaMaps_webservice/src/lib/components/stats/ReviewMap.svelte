@@ -1,10 +1,10 @@
 <!--
   The ways of a period over a quiet map: brighter and wider the more often they
-  were driven (countWays). One finger scrolls the page, two move the map; "All"
-  and a new period refit the camera, a theme change redraws.
+  were driven (countWays). One finger scrolls the page, two move the map; new
+  bounds and a new size refit the camera, a theme change redraws.
 -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { get } from 'svelte/store';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	// Static on purpose: preloaded beside the page's code. An import() on mount lands
@@ -19,15 +19,22 @@
 	let {
 		ways,
 		bounds,
-		padding
+		padding,
+		of,
+		dim
 	}: {
 		ways: readonly Way[];
 		bounds: Bounds | null;
 		/** What the page lays over the map at its head and foot, px. */
 		padding: { top: number; bottom: number };
+		/** Whose ways these are: the first fit of each is at once. */
+		of: string | null;
+		/** The ways are those of the period before the one asked for. */
+		dim: boolean;
 	} = $props();
 
 	const WIDTHS = [2.2, 2.6, 3.2, 4];
+	const GLIDE_MS = 350;
 
 	let el: HTMLDivElement | undefined = $state();
 	let map = $state.raw<maplibregl.Map | null>(null);
@@ -117,17 +124,45 @@
 		});
 	});
 
-	/** The camera moves when what to show changes, never against a gesture in between. */
-	const fitKey = $derived(JSON.stringify([bounds, padding]));
 	$effect(() => {
-		const [b, pad] = JSON.parse(fitKey) as [Bounds | null, { top: number; bottom: number }];
-		if (!map || !b) return;
+		void drawn;
+		const opacity = dim ? 0.35 : 1;
+		for (let i = 0; i < LEVELS; i++)
+			for (const id of [`rim-${i}`, `way-${i}`])
+				if (map?.getLayer(id)) map.setPaintProperty(id, 'line-opacity', opacity);
+	});
+
+	function fit(m: maplibregl.Map, b: Bounds, duration: number) {
 		// eslint-disable-next-line no-restricted-syntax -- standalone card map, no ViewportManager or followed camera
-		map.fitBounds(b, {
-			padding: { top: pad.top + 16, bottom: pad.bottom + 16, left: 28, right: 28 },
+		m.fitBounds(b, {
+			padding: { top: padding.top + 16, bottom: padding.bottom + 16, left: 28, right: 28 },
 			maxZoom: 15,
-			duration: 0
+			duration
 		});
+	}
+
+	/** The camera moves when what to show or the map's size changes, never against a gesture in between. */
+	const fitKey = $derived(JSON.stringify(bounds));
+	let fittedFor: string | null = null;
+	$effect(() => {
+		const b = JSON.parse(fitKey) as Bounds | null;
+		const m = map;
+		if (!m || !b) return;
+		untrack(() => {
+			const still = fittedFor !== of || matchMedia('(prefers-reduced-motion: reduce)').matches;
+			fittedFor = of;
+			fit(m, b, still ? 0 : GLIDE_MS);
+		});
+	});
+	$effect(() => {
+		const m = map;
+		if (!m) return;
+		// The padding is read at that moment; alone it does not move the camera.
+		const refit = () => {
+			if (bounds) fit(m, bounds, 0);
+		};
+		m.on('resize', refit);
+		return () => void m.off('resize', refit);
 	});
 </script>
 
