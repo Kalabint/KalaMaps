@@ -37,6 +37,8 @@ export interface SourceSwapOptions {
 export interface SourceSwap {
 	/** The tile URL to show; '' fades the layer out (fade.ts) and removes it. */
 	set(url: string): void;
+	/** The layer being shown; null while there is none. */
+	readonly shown: string | null;
 	paint(p: Paint): void;
 	destroy(): void;
 }
@@ -109,6 +111,9 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 	map.on('idle', settle);
 
 	return {
+		get shown() {
+			return shown?.id ?? null;
+		},
 		set(url) {
 			if (url === (pending ?? shown)?.url) return;
 			drop(pending);

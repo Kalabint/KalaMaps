@@ -6,7 +6,6 @@ import { placeSheet } from '$lib/stores/places';
 import { cellToLatLng, latLngToCell } from 'h3-js';
 import PlacesMap from '$lib/components/pulse/widgets/PlacesMap.svelte';
 import { trackPointsUrl } from '$lib/utils/trackPoints';
-import { DARKEN } from '$lib/utils/darkening';
 import { createKalaMap } from '$lib/utils/mapInit';
 import RangeTotals from '$lib/components/pulse/widgets/RangeTotals.svelte';
 import RoutineBlocks from '$lib/components/pulse/widgets/RoutineBlocks.svelte';
@@ -661,6 +660,7 @@ describe('places map camera', () => {
 				if (ev === 'load') queueMicrotask(a as () => void);
 			},
 			addSource: vi.fn(),
+			removeSource: vi.fn(),
 			addLayer: vi.fn(),
 			getSource: () => ({ setData: vi.fn() }),
 			getStyle: () => ({
@@ -675,6 +675,7 @@ describe('places map camera', () => {
 			setLayoutProperty: vi.fn(),
 			removeLayer: vi.fn(),
 			off: vi.fn(),
+			areTilesLoaded: () => false,
 			getCanvas: () => ({ style: {} }),
 			resize: vi.fn(),
 			remove: vi.fn(),
@@ -750,8 +751,8 @@ describe('places map camera', () => {
 		const [[, refs, from]] = vi.mocked(trackPointsUrl).mock.calls;
 		expect(refs).toEqual([{ serverId: 's', deviceId: 1 }]);
 		expect(from).toEqual(new Date(0));
-		const veil = map.addLayer.mock.calls.find(([l]) => l.id === DARKEN);
-		expect(veil?.[1]).toBe('town');
+		const cover = map.addLayer.mock.calls.find(([l]) => l.id === 'fog-cover');
+		expect(cover?.[1]).toBe('town');
 	});
 
 	it('shows the suggested word in italics, never a number, and fills the sheet with it', async () => {

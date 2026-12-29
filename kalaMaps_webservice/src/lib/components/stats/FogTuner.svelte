@@ -1,12 +1,22 @@
 <!--
-  Temporary tuning for the fog layer: radius per zoom stop, intensity, veil and
-  the density where it clears. "Copy values" puts the settings on the clipboard
-  as JSON.
+  Temporary tuning for the fog: the heatmap's radius per zoom stop and intensity,
+  and the cover's look (fogCover.ts). "Copy values" puts the settings on the
+  clipboard as JSON.
 -->
 <script lang="ts">
 	import { FOG_DEFAULTS, type FogSettings } from '$lib/utils/fogLayer';
 
 	let { settings = $bindable() }: { settings: FogSettings } = $props();
+
+	/** [setting, label, min, max, step] */
+	const KNOBS = [
+		['intensity', 'intensity', 0.1, 5, 0.1],
+		['thick', 'thick', 0, 1, 0.05],
+		['clearAt', 'clear at', 0.05, 3, 0.05],
+		['swell', 'swell', 80, 600, 10],
+		['edge', 'edge', 0, 100, 1],
+		['lift', 'lift', 0, 1, 0.05]
+	] as const;
 
 	let copied = $state(false);
 
@@ -29,28 +39,20 @@
 			<input
 				type="range"
 				min="1"
-				max="300"
+				max="600"
 				value={px}
 				oninput={(e) => setRadius(i, +e.currentTarget.value)}
 			/>
 			<b>{px} px</b>
 		</label>
 	{/each}
-	<label>
-		<span>intensity</span>
-		<input type="range" min="0.1" max="5" step="0.1" bind:value={settings.intensity} />
-		<b>{settings.intensity}</b>
-	</label>
-	<label>
-		<span>veil</span>
-		<input type="range" min="0" max="1" step="0.05" bind:value={settings.veil} />
-		<b>{settings.veil}</b>
-	</label>
-	<label>
-		<span>clear at</span>
-		<input type="range" min="0.01" max="0.9" step="0.01" bind:value={settings.clearAt} />
-		<b>{settings.clearAt}</b>
-	</label>
+	{#each KNOBS as [key, label, min, max, step] (key)}
+		<label>
+			<span>{label}</span>
+			<input type="range" {min} {max} {step} bind:value={settings[key]} />
+			<b>{settings[key]}</b>
+		</label>
+	{/each}
 	<div class="ft-actions">
 		<button onclick={copy}>{copied ? 'Copied' : 'Copy values'}</button>
 		<button onclick={() => (settings = structuredClone(FOG_DEFAULTS))}>Reset</button>

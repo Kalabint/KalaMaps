@@ -1,41 +1,35 @@
 /**
- * The fog-of-war layer: a MapLibre heatmap over the track tiles whose colour
- * ramp is a dark veil at zero density and clear from `clearAt` up.
+ * The fog of war: a MapLibre heatmap over the track tiles that only counts, and
+ * the cover over the ground that its density opens (fogCover.ts).
  */
 import type maplibregl from 'maplibre-gl';
-import { createSourceSwap, type SwapMap } from '$lib/utils/sourceSwap';
-import { FADE } from '$lib/utils/fade';
-import { DARK_RGB, type Darkening } from '$lib/utils/darkening';
+import { createSourceSwap } from '$lib/utils/sourceSwap';
+import { mountCover, type Cover, type CoverLook, type Ground } from '$lib/utils/fogCover';
 
-export interface FogSettings {
+export interface FogSettings extends CoverLook {
 	/** [zoom, radius px] stops, interpolated exponentially (base 2) between them. */
 	radius: [number, number][];
 	intensity: number;
-	/** Veil opacity where nothing was recorded, 0..1. */
-	veil: number;
-	/** Heatmap density at which the veil is gone, 0..1. */
-	clearAt: number;
 }
 
 export const FOG_DEFAULTS: FogSettings = {
 	radius: [
-		[4, 3],
-		[8, 4],
-		[12, 8],
-		[16, 30],
-		[20, 200]
+		[4, 15],
+		[8, 31],
+		[12, 50],
+		[16, 118],
+		[20, 320]
 	],
 	intensity: 1,
-	veil: 0.75,
-	clearAt: 0.15
+	thick: 0.95,
+	clearAt: 0.9,
+	swell: 260,
+	edge: 34,
+	lift: 0.9
 };
 
-/** What has been seen on the dark map: lifted a little, a veil alone does not part it there. */
-const SEEN_ON_DARK = 'rgba(190, 204, 232, 0.16)'; // theme-lint: data colour (map paint)
-
-export function fogPaint(s: FogSettings, onDark = false): Record<string, unknown> {
-	const seen = onDark ? SEEN_ON_DARK : `rgba(${DARK_RGB}, 0)`;
-	const clearAt = Math.min(Math.max(s.clearAt, 0.001), 0.999);
+/** The density alone: the heatmap's own colours stay out of sight, fogCover.ts reads what it counted. */
+export function fogPaint(s: FogSettings): Record<string, unknown> {
 	return {
 		'heatmap-weight': 1,
 		'heatmap-intensity': s.intensity,
@@ -45,11 +39,9 @@ export function fogPaint(s: FogSettings, onDark = false): Record<string, unknown
 			['linear'],
 			['heatmap-density'],
 			0,
-			`rgba(${DARK_RGB}, ${s.veil})`,
-			clearAt,
-			seen,
+			'rgba(0, 0, 0, 0)',
 			1,
-			seen
+			'rgba(0, 0, 0, 0)'
 		],
 		'heatmap-opacity': 1
 	};
@@ -57,13 +49,13 @@ export function fogPaint(s: FogSettings, onDark = false): Record<string, unknown
 
 /** The track tiles' MVT layer (queries/mvt.ts). */
 const SOURCE_LAYER = 'base_features';
-export type FogMap = SwapMap & Pick<maplibregl.Map, 'getStyle'>;
+const COVER = 'fog-cover';
 
 export interface Fog {
-	/** The track tile URL the fog is drawn from; '' leaves the shared darkening alone. */
+	/** The track tile URL that opens the fog; '' closes it. */
 	set(url: string): void;
 	paint(s: FogSettings): void;
-	/** Removes the heatmap layers and their sources. */
+	/** Takes the cover and the heatmap off at once. */
 	destroy(): void;
 }
 
@@ -72,65 +64,46 @@ export interface Fog {
  * once, else on style.load (before any basemap tile draws). getStyle is
  * undefined until then; isStyleLoaded is also false while any tile is arriving,
  * and `idle` then comes seconds late. `set` and `paint` before that are kept and
- * applied then.
- *
- * The darkness is the map's (darkening.ts), not the fog's: until the heatmap
- * shows, the shared layer is the veil. Once it shows it covers that layer and
- * paints the same level itself, cleared along the tracks.
+ * applied then. A map still loading has the fog from its first picture.
  */
-export function mountFog(m: FogMap, initial: FogSettings, dark: Darkening): Fog {
+export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground): Fog {
 	let settings = initial;
 	let url = '';
 	let swap: ReturnType<typeof createSourceSwap> | null = null;
-	let timer: ReturnType<typeof setTimeout> | null = null;
-	let fadeEnd = 0;
-	const paint = () => fogPaint({ ...settings, veil: dark.wanted }, dark.onDark);
-	const unlevel = dark.onlevel(() => swap?.paint(paint()));
-	// The heatmap replaces the shared layer at its full opacity, so it waits for that layer's fade-in.
-	const apply = () => {
-		timer = null;
-		swap?.set(url);
-	};
-	const schedule = () => {
-		if (!swap || timer) return;
-		const wait = fadeEnd - performance.now();
-		if (wait > 0) timer = setTimeout(apply, wait);
-		else apply();
-	};
+	let cover: Cover | null = null;
 	const ready = () => {
 		if (swap || !m.getStyle()) return;
 		m.off('style.load', ready);
+		cover = mountCover(m, COVER, { look: settings, ground, atOnce: !m.areTilesLoaded() });
 		swap = createSourceSwap(m, {
 			id: 'fog',
 			layer: { type: 'heatmap', 'source-layer': SOURCE_LAYER },
-			paint: paint(),
+			paint: fogPaint(settings),
 			opacity: 'heatmap-opacity',
 			maxzoom: 19,
-			before: dark.before,
-			onshown: dark.cover
+			before: COVER,
+			onshown: () => cover?.open(swap?.shown ?? null)
 		});
-		fadeEnd = performance.now() + FADE.ms;
-		schedule();
+		swap.set(url);
 	};
 	m.on('style.load', ready);
 	ready();
 	return {
 		set(u) {
 			url = u;
-			schedule();
+			swap?.set(url);
 		},
 		paint(s) {
 			settings = s;
-			swap?.paint(paint());
+			swap?.paint(fogPaint(s));
+			cover?.look(s);
 		},
 		destroy() {
 			m.off('style.load', ready);
-			unlevel();
-			if (timer) clearTimeout(timer);
-			timer = null;
 			swap?.destroy();
 			swap = null;
-			dark.cover(false);
+			cover?.destroy();
+			cover = null;
 		}
 	};
 }

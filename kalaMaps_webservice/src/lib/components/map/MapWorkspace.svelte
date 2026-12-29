@@ -557,8 +557,6 @@
 	type Mounted = {
 		scope: LayerScope<MapLike>;
 		cleanup: (() => void) | void;
-		/** It hid the shared darkening under its own (Darkening.cover). */
-		covered: boolean;
 		leaving: boolean;
 	};
 	let mapUp = $state<Up | null>(null);
@@ -571,38 +569,21 @@
 		mountedTools.clear();
 	}
 	function mountTool(t: MapTool, up: Up): void {
-		const mt: Mounted = {
-			scope: layerScope(up.m),
-			cleanup: undefined,
-			covered: false,
-			leaving: false
-		};
-		// The shared darkening as this tool sees it: its cover is kept here, so the
-		// darkening can come back under the tool's own as that fades out.
-		const dark: Darkening = Object.create(up.darkening, {
-			cover: {
-				value: (on: boolean) => {
-					mt.covered = on;
-					if (!mt.leaving) up.darkening.cover(on);
-				}
-			}
-		});
+		const mt: Mounted = { scope: layerScope(up.m), cleanup: undefined, leaving: false };
 		mountedTools.set(t.name, mt);
-		mt.cleanup = t.onmapready?.(mt.scope.map, up.container, dark);
+		mt.cleanup = t.onmapready?.(mt.scope.map, up.container, up.darkening);
 	}
-	function leaveTool(t: MapTool | undefined, name: string, mt: Mounted, up: Up): void {
+	function leaveTool(t: MapTool | undefined, name: string, mt: Mounted): void {
 		mt.leaving = true;
-		if (mt.covered) up.darkening.cover(false);
 		if (t?.mode && get(activeMapMode) === t.mode) setMapMode(null);
 		mt.scope.out(() => {
 			mountedTools.delete(name);
 			mt.cleanup?.();
 		});
 	}
-	function returnTool(t: MapTool, mt: Mounted, up: Up): void {
+	function returnTool(t: MapTool, mt: Mounted): void {
 		mt.leaving = false;
 		mt.scope.back();
-		if (mt.covered) up.darkening.cover(true);
 		if (t.mode) setMapMode(t.mode);
 	}
 	$effect(() => {
@@ -616,13 +597,12 @@
 					leaveTool(
 						tools.find((t) => t.name === name),
 						name,
-						mt,
-						up
+						mt
 					);
 			for (const t of on) {
 				const mt = mountedTools.get(t.name);
 				if (!mt) mountTool(t, up);
-				else if (mt.leaving) returnTool(t, mt, up);
+				else if (mt.leaving) returnTool(t, mt);
 			}
 		});
 	});

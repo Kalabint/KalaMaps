@@ -110,6 +110,34 @@ describe('layerScope', () => {
 		}
 	});
 
+	it('tells a layer that draws itself how to fade, out, back, and added while fading', () => {
+		vi.useFakeTimers();
+		try {
+			const f = fakeMap(true);
+			const s = layerScope(f.map);
+			const own = (id: string) => ({ id, type: 'custom' as const, render: () => {}, fadeTo: vi.fn() });
+			const a = own('a');
+			s.map.addLayer(a as never);
+			expect(a.fadeTo).not.toHaveBeenCalled();
+			s.out(() => {});
+			expect(a.fadeTo.mock.calls).toEqual([[0, FADE.ms]]);
+			const late = own('late');
+			s.map.addLayer(late as never);
+			expect(late.fadeTo.mock.calls).toEqual([[0, 0]]);
+			s.back();
+			expect(a.fadeTo).toHaveBeenLastCalledWith(1, FADE.ms);
+			expect(late.fadeTo).toHaveBeenLastCalledWith(1, FADE.ms);
+			s.map.removeLayer('a');
+			s.out(() => {});
+			expect(a.fadeTo).toHaveBeenCalledTimes(2);
+			// It has no paint: nothing is set on it.
+			expect(f.layers.get('late')).toEqual({});
+			s.cancel();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('cancel() drops a pending done; a layer removed is not restored', () => {
 		vi.useFakeTimers();
 		try {

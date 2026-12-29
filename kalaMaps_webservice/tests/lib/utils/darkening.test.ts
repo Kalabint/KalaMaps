@@ -23,14 +23,11 @@ describe('mountDarkening', () => {
 	it('lays only a share of the level on the dark map, and the whole of it on the bright one', () => {
 		const f = fakeMap(true);
 		const d = mountDarkening(f.map);
-		const seen: number[] = [];
-		d.onlevel((l) => seen.push(l));
 		d.ground(true);
 		d.set(0.8);
 		expect(f.layers.get(DARKEN)!['background-opacity']).toBeCloseTo(0.8 * DARK_SHARE);
 		d.ground(false);
 		expect(f.layers.get(DARKEN)!['background-opacity']).toBe(0.8);
-		expect(seen).toEqual([0.8 * DARK_SHARE, 0.8]);
 		d.destroy();
 	});
 
@@ -82,30 +79,13 @@ describe('mountDarkening', () => {
 		}
 	});
 
-	it('hides under a tool that paints it, tells listeners the level, waits for the style', () => {
+	it('waits for the style', () => {
 		const f = fakeMap(false);
 		const d = mountDarkening(f.map);
-		const seen: number[] = [];
-		d.onlevel((l) => seen.push(l));
 		d.set(0.5);
-		d.cover(true);
 		expect(f.layers.size).toBe(0);
 		f.fire('style.load');
-		expect(f.layers.get(DARKEN)!['layout:visibility']).toBe('none');
-		d.cover(false);
-		// Uncovered from 0, then to the level once that frame is drawn.
-		expect(f.layers.get(DARKEN)).toMatchObject({
-			'layout:visibility': 'visible',
-			'background-opacity': 0,
-			'background-opacity-transition': { duration: 0, delay: 0 }
-		});
-		f.fire('render');
-		expect(f.layers.get(DARKEN)).toMatchObject({
-			'background-opacity': 0.5,
-			'background-opacity-transition': { duration: FADE.ms, delay: 0 }
-		});
-		d.set(0.5);
-		expect(seen).toEqual([0.5]);
+		expect(f.layers.get(DARKEN)!['background-opacity']).toBe(0.5);
 		d.destroy();
 		expect(f.layers.size).toBe(0);
 	});
@@ -113,7 +93,7 @@ describe('mountDarkening', () => {
 
 describe('groundHold', () => {
 	const heat = { dim: 0.75, darkGround: true };
-	const fog = { dim: 0.75, darkGround: false };
+	const dimmed = { dim: 0.75, darkGround: false };
 	const flow = { darkGround: true };
 
 	beforeEach(() => applyMapLook('bright'));
@@ -129,13 +109,13 @@ describe('groundHold', () => {
 		}
 	});
 
-	it('leaves the preference under a dim alone, the fog', () => {
+	it('leaves the preference under a dim alone', () => {
 		const hold = groundHold();
-		hold([fog]);
+		hold([dimmed]);
 		expect(get(mapDark)).toBe(false);
-		hold([fog, heat]);
+		hold([dimmed, heat]);
 		expect(get(mapDark)).toBe(true);
-		hold([fog]);
+		hold([dimmed]);
 		expect(get(mapDark)).toBe(false);
 	});
 

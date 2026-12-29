@@ -304,7 +304,7 @@
 	$: placeLabels?.set($places);
 
 	// ── Fog of war: an overlay (MapTool) over the map's devices and range ─────
-	const FOG_TUNING_KEY = 'km_fog_tuning';
+	const FOG_TUNING_KEY = 'km_fog_cover_tuning';
 	let fogSettings: FogSettings = { ...FOG_DEFAULTS, ...readSavedTuning(FOG_TUNING_KEY) };
 	$: writeSavedTuning(FOG_TUNING_KEY, fogSettings);
 	let fog: Fog | null = null;
@@ -388,7 +388,6 @@
 			label: 'Fog of war',
 			icon: 'cloud',
 			buildings3d: false,
-			dim: fogSettings.veil,
 			// The tuner is dev-only: no controls otherwise.
 			controls: import.meta.env.DEV ? fogControls : undefined,
 			onmapready: (m, _container, dark) => {

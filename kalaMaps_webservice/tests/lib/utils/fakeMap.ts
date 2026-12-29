@@ -31,6 +31,7 @@ export function fakeMap(styleLoaded: boolean) {
 		},
 		getStyle: () => (styleLoaded ? {} : undefined),
 		isSourceLoaded: () => false,
+		areTilesLoaded: () => true,
 		getZoom: () => 12,
 		on: (ev: string, fn: () => void) => handlers.set(ev, [...(handlers.get(ev) ?? []), fn]),
 		once: (ev: string, fn: () => void) => {
