@@ -8,6 +8,7 @@
  *      fadePaint / addFaded: added hidden, then fading in (the darkening, the heat raster);
  *      fadeTo: an existing layer's opacity to a value over the fade;
  *      layerScope: one owner's layers, faded out together and back (MapWorkspace's tools).
+ *      A custom layer has no paint and fades itself (SelfFading).
  *  - deck layers: deckFader, an opacity factor per layer id (DeckGLOverlay).
  */
 import type maplibregl from 'maplibre-gl';
@@ -66,6 +67,8 @@ export type LayerMap = Pick<maplibregl.Map, 'getLayer' | 'getPaintProperty' | 's
 export function opacityOf(m: Pick<LayerMap, 'getLayer'>, id: string): string | null {
 	const type = m.getLayer(id)?.type;
 	// A symbol layer has no symbol-opacity; ours carry text alone.
+	// A custom layer draws itself and has no paint.
+	if (type === ('custom' as string)) return null;
 	return type ? `${type === 'symbol' ? 'text' : type}-opacity` : null;
 }
 
@@ -76,6 +79,11 @@ export function fadeTo(m: LayerMap, id: string, value: unknown, ms: number = FAD
 	m.setPaintProperty(id, `${p}-transition`, { duration: ms, delay: 0 });
 	m.setPaintProperty(id, p, value);
 }
+
+/** A custom layer that says how it fades: its opacity, 0..1 of its own, moves there over ms. */
+export type SelfFading = maplibregl.CustomLayerInterface & {
+	fadeTo?(opacity: number, ms: number): void;
+};
 
 export interface LayerScope<M> {
 	/** The map as the owner uses it: the same map, which records the layers the owner adds. */
@@ -96,10 +104,12 @@ type ScopeMap = LayerMap & Pick<maplibregl.Map, 'addLayer' | 'removeLayer'>;
 /** One owner's MapLibre layers, faded out together and back (MapWorkspace's tools). */
 export function layerScope<M extends ScopeMap>(m: M): LayerScope<M> {
 	const ids = new Set<string>();
+	const selfFading = new Map<string, SelfFading>();
 	/** While fading out: each layer's opacity to go back to. */
 	let held: Map<string, unknown> | null = null;
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	const hide = (id: string, ms: number) => {
+		if (held) selfFading.get(id)?.fadeTo?.(0, ms);
 		const p = opacityOf(m, id);
 		if (!p || !held) return;
 		const v = m.getPaintProperty(id, p) ?? 1;
@@ -113,12 +123,15 @@ export function layerScope<M extends ScopeMap>(m: M): LayerScope<M> {
 				return (spec: maplibregl.LayerSpecification, before?: string) => {
 					t.addLayer(spec, before);
 					ids.add(spec.id);
+					if ((spec.type as string) === 'custom')
+						selfFading.set(spec.id, spec as unknown as SelfFading);
 					hide(spec.id, 0);
 					return map;
 				};
 			if (k === 'removeLayer')
 				return (id: string) => {
 					ids.delete(id);
+					selfFading.delete(id);
 					held?.delete(id);
 					t.removeLayer(id);
 					return map;
@@ -153,6 +166,7 @@ export function layerScope<M extends ScopeMap>(m: M): LayerScope<M> {
 			stop();
 			const h = held;
 			held = null;
+			for (const layer of selfFading.values()) layer.fadeTo?.(1, FADE.ms);
 			for (const [id, v] of h) {
 				const p = opacityOf(m, id);
 				if (p && m.getPaintProperty(id, p) !== v) fadeTo(m, id, v);

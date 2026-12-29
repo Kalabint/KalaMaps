@@ -54,6 +54,25 @@ describe('createSourceSwap', () => {
 		expect(shown).toEqual([true]);
 	});
 
+	it('names the layer being shown, and none before it loads or once it is put away', () => {
+		vi.useFakeTimers();
+		try {
+			const f = fakeMap();
+			const swap = createSourceSwap(f.map, OPTS);
+			swap.set('a');
+			expect(swap.shown).toBeNull();
+			f.load('fog-1');
+			swap.set('b');
+			expect(swap.shown).toBe('fog-1');
+			f.load('fog-2');
+			expect(swap.shown).toBe('fog-2');
+			swap.set('');
+			expect(swap.shown).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('keeps the shown layer until the next one has loaded', () => {
 		const f = fakeMap();
 		const swap = createSourceSwap(f.map, OPTS);

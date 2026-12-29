@@ -16,7 +16,7 @@ const RECORD = process.argv.includes('--record');
 if (RECORD) process.argv.splice(process.argv.indexOf('--record'), 1);
 const { BASE, DEVICE_IDS, run, sql, sleep, newestDrive, tripEnds, tripQuery, cameraSettled, traceOpacity, fadeOutOf, fadeCheck } = require('./harness.cjs');
 
-/** The map's one darkening layer (darkening.ts): both overlays ask it, neither draws its own. */
+/** The map's one darkening layer (darkening.ts), Heatmap's. */
 const DARKEN = 'map-darkening';
 /** FADE.ms in src/lib/utils/fade.ts. */
 const FADE_MS = 400;
@@ -29,7 +29,7 @@ const TRACKS_BOX = '.layers-panel [data-layer="tracks"] input';
  * layer, for one that draws with deck only), the prefix of their style layers,
  * their controls (none for Fog of war: its tuner is dev-only), and the page each replaced.
  */
-const FOG = { name: 'fog', label: 'Fog of war', mark: DARKEN, prefix: [DARKEN, 'fog-'], controls: null, old: '/statistics/fog', fade: [{ name: 'fog heatmap', style: 'fog-' }] };
+const FOG = { name: 'fog', label: 'Fog of war', mark: 'fog-cover', prefix: ['fog-'], controls: null, old: '/statistics/fog', fade: [{ name: 'fog heatmap', style: 'fog-' }] };
 const HEAT = { name: 'heat', label: 'Heatmap', mark: DARKEN, prefix: [DARKEN, 'trackheat'], controls: '.heat-controls', old: '/statistics/heat', fade: [{ name: 'heat raster', style: 'trackheat' }, { name: 'darkening', style: DARKEN }] };
 const TRAFFIC = { name: 'traffic', label: 'Traffic map', deck: 'h3-heatmap', prefix: [], controls: '.traffic-controls', old: '/statistics/heatmap', fade: [{ name: 'cells', deck: 'h3-heatmap' }] };
 const OVERLAYS = [FOG, HEAT, TRAFFIC];
@@ -237,7 +237,7 @@ function recordVeil(mark) {
 	});
 }
 
-/** The veil/dim fades in when its row goes on: the opacity per frame rises over FADE.ms instead of starting at its target. */
+/** The dim fades in when its row goes on: the opacity per frame rises over FADE.ms instead of starting at its target. */
 async function veilFade(page, check, id, t) {
 	if (!(await openAtDrive(page, check, id))) return;
 	await openLayersPanel(page);
@@ -492,16 +492,12 @@ async function allOn(page, check, id) {
 		await sleep(800);
 		// The cloud stays in deck's list, drawn on unpickable, until its fade has ended (a frame can take over a second).
 		if (name === 'tracks') await waitDeck(page, CLOUD, false);
-		// Fog of war off uncovers the darkening: at 0 for one drawn frame, then to the
-		// level, and a frame here can take over a second.
-		if (name !== 'tracks')
-			await page
-				.waitForFunction((d, l) => window.__kalaMap.getLayer(d) && window.__kalaMap.getPaintProperty(d, 'background-opacity') === l, { timeout: 5000 }, DARKEN, level)
-				.catch(() => {});
 		const s = await state();
 		const others = KEYS.filter((k) => k !== name);
 		check(!s[name] && others.every((k) => s[k]), `device ${id}: ${name} off leaves the others`, JSON.stringify(s));
-		if (name !== 'tracks')
+		if (name === 'heat')
+			check(s.darkLayers === 0, `device ${id}: ${name} off takes the darkening with it`, JSON.stringify(s));
+		else if (name !== 'tracks')
 			check(s.darkLayers === 1 && s.level === level, `device ${id}: ${name} off keeps the darkening, one layer at ${level}`, JSON.stringify(s));
 		await page.click(sel);
 		await sleep(800);
@@ -523,7 +519,7 @@ function readPixel(x, y) {
 	});
 }
 
-/** Open sea, no track in sight: the darkening alone, once per layers= set, as the brightness of one canvas pixel. */
+/** Open sea, no track in sight: the overlay alone, as the brightness of one canvas pixel. */
 async function seaBrightness(page, layers) {
 	await openMap(page, `longitude=-30&latitude=30&zoom=5&pitch=0&bearing=0&layers=${layers}`);
 	await cameraSettled(page);
@@ -531,20 +527,16 @@ async function seaBrightness(page, layers) {
 	return page.evaluate(readPixel, 600, 400);
 }
 
-/** Fog and Heatmap together darken as much as the darker one alone, not twice; fast toggling leaves one layer or none. */
+/** Heatmap darkens with one layer or none under fast toggling; Fog of war lays no darkening. */
 async function darkness(page, check) {
 	const off = await seaBrightness(page, 'tracks');
-	const fog = await seaBrightness(page, 'fog');
 	const heat = await seaBrightness(page, 'heat');
-	const both = await seaBrightness(page, 'fog,heat');
-	const summary = `none ${off}, fog ${fog}, heat ${heat}, both ${both}`;
-	check(fog < off && heat < off, 'each overlay alone darkens the sea', summary);
-	check(Math.abs(both - Math.min(fog, heat)) <= 6, 'Fog of war and Heatmap together: the darker one alone, not twice', summary);
+	check(heat < off, 'Heatmap darkens the sea', `none ${off}, heat ${heat}`);
 
 	await openMap(page, 'longitude=-30&latitude=30&zoom=5&pitch=0&bearing=0&layers=tracks');
 	await openLayersPanel(page);
 	const count = () => page.evaluate((d) => window.__kalaMap.getStyle().layers.filter((l) => l.id === d).length, DARKEN);
-	for (const t of [FOG, HEAT]) {
+	for (const t of [HEAT]) {
 		for (const n of [8, 9]) {
 			for (let i = 0; i < n; i++) {
 				await page.click(boxOf(t));
@@ -557,6 +549,9 @@ async function darkness(page, check) {
 		await sleep(600);
 		check((await count()) === 0, `${t.label}: off again leaves no darkening layer`);
 	}
+	await page.click(boxOf(FOG));
+	await waitMarked(page, FOG);
+	check((await count()) === 0, `${FOG.label} lays no darkening`);
 }
 
 /** After Heatmap is switched off, panning sends no /api/heat request; while on, it does. */
@@ -1087,7 +1082,7 @@ run(async ({ page, check }) => {
 	await baseline(page, check);
 	for (const id of DEVICE_IDS) await tracksRow(page, check, id);
 	for (const t of OVERLAYS) for (const id of DEVICE_IDS) await overlayRow(page, check, id, t);
-	for (const t of [FOG, HEAT]) for (const id of DEVICE_IDS) await veilFade(page, check, id, t);
+	for (const id of DEVICE_IDS) await veilFade(page, check, id, HEAT);
 	for (const t of OVERLAYS) for (const id of DEVICE_IDS) await fadeOut(page, check, id, t);
 	for (const t of [...OVERLAYS, TRAVEL]) for (const id of DEVICE_IDS) await bursts(page, check, id, t);
 	for (const id of DEVICE_IDS) await allOn(page, check, id);

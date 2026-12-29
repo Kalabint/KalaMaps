@@ -47,7 +47,6 @@
 	import { mountPlaceLabels, type PlaceLabels } from '$lib/utils/placeLabels';
 	import { cssColour, mapDark, themeVersion } from '$lib/theme';
 	import { parseDeviceRefKey } from '$lib/deviceRef';
-	import { mountDarkening, type Darkening } from '$lib/utils/darkening';
 	import { FOG_DEFAULTS, mountFog, type Fog } from '$lib/utils/fogLayer';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
@@ -89,8 +88,6 @@
 	$effect(() => labels?.set($places));
 	// Where the device has ever been, as Fog of war on /map draws it.
 	let fog = $state.raw<{ layer: Fog; tiles: typeof import('$lib/utils/trackPoints') } | null>(null);
-	let darkening = $state.raw<Darkening | null>(null);
-	$effect(() => darkening?.ground($mapDark));
 	const deviceKey = $derived(ctx.device.key);
 	$effect(() => {
 		const ref = parseDeviceRefKey(deviceKey);
@@ -244,13 +241,16 @@
 			setGestures(m, full);
 			m.on('load', () => {
 				if (dead) return;
-				// The veil lies under the base map's closing run of labels, so place names stay.
+				// The fog lies under the base map's closing run of labels, so place names stay.
 				const layers = m.getStyle().layers;
 				const names = layers.findLastIndex((l) => l.type !== 'symbol') + 1;
-				const dark = mountDarkening(m, layers[names]?.id);
-				dark.set(FOG_DEFAULTS.veil);
-				darkening = dark;
-				fog = { layer: mountFog(m, FOG_DEFAULTS, dark), tiles };
+				const ground = {
+					before: layers[names]?.id,
+					get onDark() {
+						return $mapDark;
+					}
+				};
+				fog = { layer: mountFog(m, FOG_DEFAULTS, ground), tiles };
 				const blue = cssColour('--km-accent');
 				m.addSource('pm-new', { type: 'geojson', data: empty() });
 				m.addSource('pm-links', { type: 'geojson', data: empty() });
@@ -300,8 +300,6 @@
 			labels = null;
 			fog?.layer.destroy();
 			fog = null;
-			darkening?.destroy();
-			darkening = null;
 			made?.remove();
 			map = null;
 		};

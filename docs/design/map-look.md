@@ -41,13 +41,24 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
 - **The place dots** of villages, towns and cities are a black image in the style; the dark map
   names a light one of its own (contrast 7.4; black has 1.3).
 - **Darkening by tools** (`darkening.ts`) is chosen on the bright map; the dark one gets a share
-  of the level. Fog of war takes the whole level and lifts what has been seen, as a veil alone
-  does not part it from a dark ground. The Pulse places card lays the same veil under the base
-  map's labels (`mountDarkening`'s `before`): the card is small and its place names orient.
+  of the level.
+- **Fog of war is a light fog, not a dark veil** (`fogCover.ts`): a dark one cannot be told from
+  the dark map. Only there the ground in its opening is brighter, in its own colours; the bright
+  map needs no lift.
+  - The opening follows the logarithm of the heatmap's density, so its edge stays soft however
+    many drives lie on a road.
+  - The drift draws 15 pictures a second past MapLibre's own loop (asked through
+    `triggerRepaint` it gave 54, as MapLibre answers a picture within 300 ms of a label placement
+    with full speed), without counting the density again. It stops on a hidden page and with
+    reduced motion.
+  - Measured on real data at 2560 x 1272 while zooming: 53 pictures a second with the fog, 55
+    without.
+  - The Pulse places card lays it under the base map's closing labels: the card is small and its
+    place names orient.
 - **A tool that draws light holds the map dark** while it is on, whatever the preference: Heatmap
   and Flow ([Traffic flow](traffic-flow.html)). A washed bright map keeps black place names on dark
   grey. `groundHold` in `darkening.ts` decides it for both. Fog of war keeps the preference: its
-  bright corridor against the veil is what says "explored", and the dark palette loses that contrast.
+  fog is told from either map.
 - **Controls on the map follow the map**, not the app: zoom, scale, attribution and the address
   search. The search is the app's own and takes its colours from the theme, so `theme.css` sets
   its `color-scheme` from the map.
