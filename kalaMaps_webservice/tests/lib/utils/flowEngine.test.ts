@@ -94,7 +94,7 @@ async function answer(cells: number, from = 0) {
 }
 const request = (dx: number, hour: number | null = null) =>
 	requests.find(
-		(r) => r.url === `/api/h3-flow/${Z}/${TX + dx}/${TY}?v=2${hour === null ? '' : `&hour=${hour}`}`
+		(r) => r.url === `/api/h3-flow/${Z}/${TX + dx}/${TY}?v=3${hour === null ? '' : `&hour=${hour}`}`
 	)!;
 /** The tile a step begins in, from TX. */
 const tileOf = (step: number[]) => Math.floor((step[0] / SCALE + origin[0]) * N) - TX;
@@ -264,6 +264,25 @@ describe('the flow engine', () => {
 		const many = all(e, 1).length;
 		expect(many).toBeGreaterThan(90);
 		expect(many).toBeLessThanOrEqual(100);
+	});
+
+	it('draws nothing across a gap in the road', async () => {
+		const e = engine();
+		// Both ends of a road of 3.3 km, the 1.3 km between them never recorded.
+		const road = cellsOf(TX, TY, 600).filter((_, i) => i < 180 || i >= 420);
+		await requests[0].answer(road);
+		let first = 0;
+		let second = 0;
+		for (let t = 0; t < 30; t += 0.5)
+			for (const s of steps(e, t, t + 0.5)) {
+				const [a, b] = [s[0], s[2]].map((x) => (x / SCALE + origin[0]) * N - TX);
+				expect(b - a).toBeLessThan(0.05);
+				expect(b > 0.32 && a < 0.68).toBe(false);
+				if (b < 0.32) first++;
+				else second++;
+			}
+		expect(first).toBeGreaterThan(100);
+		expect(second).toBeGreaterThan(100);
 	});
 
 	it('lets go of everything when the flow is off', async () => {

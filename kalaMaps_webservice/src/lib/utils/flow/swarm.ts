@@ -43,8 +43,18 @@ const MIDDLE_PULL = 0.5;
  *  field has not STARTS of them the next figure counts, and at last any mode does. */
 const SEEDS = [5, 3];
 const STARTS = 20;
-/** How long a particle walks before it starts elsewhere, s of driving. */
-export const LIFE_S = 600;
+/** How long a particle walks before it starts elsewhere, s of driving: only to end those that
+ *  go in circles. */
+export const LIFE_S = 3600;
+/** How far back a new particle is walked to the beginning of its road, s of driving. */
+const UPSTREAM_S = 1800;
+/** Where the road breaks off, as in a tunnel, it is looked for further ahead: this far in m,
+ *  from this speed on and below it, at these angles, driven at this share of the speed. */
+const GAP_KMH = 50;
+const GAP_M = 3000;
+const SLOW_GAP_M = 150;
+const GAP_FAN = [0, -7, 7, -14, 14];
+const GAP_SPEEDS = [0.5, 2];
 
 export interface Particle {
 	x: number;
@@ -151,6 +161,8 @@ export class Field {
 	/** The cell cellAt found. */
 	private hit: Tile | null = null;
 	private cell = 0;
+	/** Cells looked for so far: the measure of what a walk back or over a gap costs. */
+	probes = 0;
 
 	constructor(
 		z: number,
@@ -249,6 +261,7 @@ export class Field {
 		const w = this.world;
 		let near = reach * reach;
 		this.hit = null;
+		this.probes++;
 		const x1 = Math.floor((x + reach) * w);
 		const y1 = Math.floor((y + reach) * w);
 		for (let by = Math.floor((y - reach) * w); by <= y1; by++)
@@ -293,8 +306,23 @@ export class Field {
 		};
 	}
 
-	private look(p: Particle, fan: number[], windowCos: number, least: number, scale: number) {
-		let best: { x: number; y: number; bearing: number; tile: Tile; cell: number } | null = null;
+	/** `way` -1 looks behind, for where the particle has come from: the modes stay as they are. */
+	private look(
+		p: Particle,
+		fan: number[],
+		windowCos: number,
+		least: number,
+		scale: number,
+		way = 1
+	) {
+		let best: {
+			x: number;
+			y: number;
+			bearing: number;
+			tile: Tile;
+			cell: number;
+			kmh: number | null;
+		} | null = null;
 		let bestScore = 0;
 		const spread = SPEED_SPREAD * Math.max(p.kmh, 15);
 		const length = this.step / scale;
@@ -303,8 +331,8 @@ export class Field {
 			const bearing = p.heading + turn * RAD;
 			const e = Math.sin(bearing);
 			const n = Math.cos(bearing);
-			const x = p.x + e * length;
-			const y = p.y - n * length;
+			const x = p.x + way * e * length;
+			const y = p.y - way * n * length;
 			if (!this.cellAt(x, y, reach)) continue;
 			const { modes, first } = this.hit!;
 			// Summed before it is weighed: a road that crosses the border of two direction bins has
@@ -332,11 +360,12 @@ export class Field {
 			const agrees = (se * e + sn * n) / t;
 			if (agrees <= 0) continue;
 			const paced = t <= MAX_S_PER_FIX * count && vt > 0;
-			const fits = paced ? Math.exp(-(((v2t / vt - p.kmh) / spread) ** 2)) : 1;
+			const kmh = paced ? v2t / vt : null;
+			const fits = kmh === null ? 1 : Math.exp(-(((kmh - p.kmh) / spread) ** 2));
 			const score = agrees * Math.log1p(count) * Math.max(0, Math.cos(turn * RAD)) * fits;
 			if (score > bestScore) {
 				bestScore = score;
-				best = { x, y, bearing, tile: this.hit!, cell: this.cell };
+				best = { x, y, bearing, tile: this.hit!, cell: this.cell, kmh };
 			}
 		}
 		return best;
@@ -374,12 +403,49 @@ export class Field {
 		return total ? lateral / total : 0;
 	}
 
-	/** One step on; the seconds of driving it took, or null where the field ends or its life is over. */
-	advance(p: Particle): number | null {
+	/** Moves a particle just started back to where its road begins, or comes into the area. */
+	upstream(p: Particle, area: Polygon): void {
+		const q = { ...p };
+		while (q.age < UPSTREAM_S && this.advance(q, -1) !== null && inPolygon(area, q.x, q.y))
+			Object.assign(p, q, { age: 0 });
+	}
+
+	/**
+	 * Over a break in the road: moves the particle to where it goes on ahead and returns the
+	 * seconds of driving that takes, or null where nothing does. Nothing is to be drawn for it.
+	 */
+	across(p: Particle): number | null {
+		if (p.age > LIFE_S) return null;
+		const scale = metresPerWorld(p.y);
+		const most = p.kmh >= GAP_KMH ? GAP_M : SLOW_GAP_M;
+		const reach = (this.spacing * CELL_REACH) / scale;
+		for (let d = this.step + this.spacing; d <= most; d += this.spacing)
+			for (const turn of GAP_FAN) {
+				const bearing = p.heading + turn * RAD;
+				const x = p.x + (Math.sin(bearing) * d) / scale;
+				const y = p.y - (Math.cos(bearing) * d) / scale;
+				if (!this.cellAt(x, y, reach)) continue;
+				const on = this.look({ ...p, x, y }, FAN, WINDOW_COS, FIRM, scale)?.kmh;
+				if (on == null || on < GAP_SPEEDS[0] * p.kmh || on > GAP_SPEEDS[1] * p.kmh) continue;
+				const seconds = (d / Math.max(p.kmh, SLOWEST_KMH)) * 3.6;
+				p.x = x;
+				p.y = y;
+				p.age += seconds;
+				return seconds;
+			}
+		return null;
+	}
+
+	/**
+	 * One step on, or back with `way` -1; the seconds of driving it took, or null where the
+	 * field ends or its life is over.
+	 */
+	advance(p: Particle, way = 1): number | null {
 		if (p.age > LIFE_S) return null;
 		const scale = metresPerWorld(p.y);
 		const next =
-			this.look(p, FAN, WINDOW_COS, FIRM, scale) ?? this.look(p, WIDE, WIDE_WINDOW_COS, 1, scale);
+			this.look(p, FAN, WINDOW_COS, FIRM, scale, way) ??
+			this.look(p, WIDE, WIDE_WINDOW_COS, 1, scale, way);
 		if (!next) return null;
 		const turn = next.bearing - p.heading;
 		p.heading += TURN_SHARE * Math.atan2(Math.sin(turn), Math.cos(turn));

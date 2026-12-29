@@ -14,11 +14,10 @@ const MAX_Z = 16;
 /** From this tile zoom on the cells are res 12 (with the hour), below it res 10 (all hours). */
 const FINE_Z = 12;
 /**
- * A bin with fewer contributions is left out, unless min_n says otherwise. One hour of the
- * day holds few of them, and the walk takes a single one where nothing better answers.
+ * A bin with fewer contributions is left out, unless min_n says otherwise: every bin goes, as
+ * the walk takes a single one where nothing better answers.
  */
-const DEFAULT_MIN_N = 3;
-const DEFAULT_MIN_N_HOUR = 1;
+const DEFAULT_MIN_N = 1;
 
 /**
  * GET /api/h3-flow/[z]/[x]/[y]?hour=0..23&min_n=
@@ -50,11 +49,7 @@ export async function GET(event: RequestEvent) {
 	const fine = z >= FINE_Z;
 	const byHour = fine && hour !== null;
 	const minNParam = parseInt(url.searchParams.get('min_n') ?? '');
-	const minN = Number.isFinite(minNParam)
-		? Math.max(1, Math.min(1000, minNParam))
-		: byHour
-			? DEFAULT_MIN_N_HOUR
-			: DEFAULT_MIN_N;
+	const minN = Number.isFinite(minNParam) ? Math.max(1, Math.min(1000, minNParam)) : DEFAULT_MIN_N;
 
 	// The fine table has each bin's own movement sums, so its bearing is the mean of what
 	// was driven. The r10 rollup has none: there it is the bin's centre, from the cell's

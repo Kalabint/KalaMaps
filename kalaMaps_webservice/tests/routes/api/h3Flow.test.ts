@@ -50,7 +50,7 @@ describe('GET /api/h3-flow', () => {
 		expect(sqlOf()).toContain('km_dir_bins(p.cell::h3index)');
 		expect(sqlOf()).not.toContain('hour_of_day');
 		expect(sqlOf()).not.toContain('h3_cell_to_children');
-		expect(paramsOf()).toEqual([11, 4290, 2867, 3]);
+		expect(paramsOf()).toEqual([11, 4290, 2867, 1]);
 	});
 
 	it('gives each mode its speed by distance, its dwell and how much it agrees', async () => {
@@ -73,9 +73,9 @@ describe('GET /api/h3-flow', () => {
 	});
 
 	it.each([
-		['', 3],
-		['?min_n=', 3],
-		['?min_n=many', 3],
+		['', 1],
+		['?min_n=', 1],
+		['?min_n=many', 1],
 		['?hour=8', 1],
 		['?hour=8&min_n=4', 4]
 	])('takes min_n for "%s": %i', async (query, minN) => {

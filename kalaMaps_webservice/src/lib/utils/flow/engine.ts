@@ -47,6 +47,8 @@ const KEPT = 120;
 const PER_FINE = 110;
 const PER_COARSE = 38;
 const FEWEST = 30;
+/** Cells looked for in one answer by walks back and over gaps, some 15 ms; the rest waits. */
+const PROBES = 60_000;
 
 interface Wanted extends TileAt {
 	url: string;
@@ -61,6 +63,8 @@ interface Walker {
 	p: Particle;
 	/** When its step ends, on the clock. */
 	free: number;
+	/** Has yet to be moved to the beginning of its road. */
+	back?: boolean;
 }
 interface Loaded {
 	field: Field;
@@ -135,6 +139,7 @@ export function createEngine(
 		p.age = one.p.age;
 		one.p = p;
 		one.free = now;
+		one.back = false;
 	}
 
 	/**
@@ -156,7 +161,7 @@ export function createEngine(
 			const p = field.start(random, fresh < share ? arrived : undefined);
 			if (!p) break;
 			// Of all ages, or they would end their lives together.
-			p.age = (random() * LIFE_S) / 2;
+			p.age = random() * LIFE_S;
 			// Not all at once: the very first set out over half a second.
 			swarm.push({ p, free: now + (first ? random() * 0.5 : 0) });
 			fresh++;
@@ -193,7 +198,8 @@ export function createEngine(
 				return false;
 			}
 			const p = field?.start(random);
-			if (p) one.p = p;
+			// Not left waiting out a gap that the one before drove into.
+			if (p) move(one, p);
 			return !!p;
 		});
 	}
@@ -317,12 +323,25 @@ export function createEngine(
 	function walk(until: number, guard: number): number {
 		let n = 0;
 		let over = spare();
+		// A still moment is one answer: nothing can wait.
+		let probes = guard > 40 ? Infinity : PROBES;
+		const counted = <T>(field: Field, work: () => T) => {
+			const had = field.probes;
+			const result = work();
+			probes -= field.probes - had;
+			return result;
+		};
 		for (let i = 0; i < swarm.length; i++) {
 			const one = swarm[i];
 			if (one.free < now) one.free = now;
 			for (let k = 0; one.free <= until && k < guard; k++) {
 				const field =
 					before && !current!.field.covers(one.p.x, one.p.y) ? before.field : current!.field;
+				if (one.back) {
+					if (probes <= 0) break;
+					counted(field, () => field.upstream(one.p, poly));
+					one.back = false;
+				}
 				const ax = one.p.x;
 				const ay = one.p.y;
 				const s = field.advance(one.p);
@@ -349,12 +368,21 @@ export function createEngine(
 						n++ * FLOATS
 					);
 					one.free += takes;
+					if (inPolygon(poly, one.p.x, one.p.y)) continue;
+				} else {
+					if (probes <= 0) break;
+					// Unseen: the time passes and nothing is drawn.
+					const gap = counted(field, () => field.across(one.p));
+					if (gap !== null) {
+						one.free += gap / rate;
+						if (inPolygon(poly, one.p.x, one.p.y)) continue;
+					}
 				}
-				if (s !== null && inPolygon(poly, one.p.x, one.p.y)) continue;
 				const fresh = over ? null : pool()?.start(random);
 				if (over) over--;
 				if (fresh) {
 					one.p = fresh;
+					one.back = true;
 					one.free = Math.max(one.free, until);
 				} else swarm.splice(i--, 1);
 				break;

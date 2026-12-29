@@ -30,8 +30,8 @@ describe('flow tiles', () => {
 	});
 
 	it('have the shape version and the hour in the query', () => {
-		expect(flowTileUrl(13, 1, 2, 7)).toBe('/api/h3-flow/13/1/2?v=2&hour=7');
-		expect(flowTileUrl(13, 1, 2, null)).toBe('/api/h3-flow/13/1/2?v=2');
+		expect(flowTileUrl(13, 1, 2, 7)).toBe('/api/h3-flow/13/1/2?v=3&hour=7');
+		expect(flowTileUrl(13, 1, 2, null)).toBe('/api/h3-flow/13/1/2?v=3');
 	});
 
 	it('are those of the view from its middle outwards, then one ring around', () => {
