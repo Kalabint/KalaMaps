@@ -1,7 +1,8 @@
 <!--
   The picture half of the share sheet: a drive as a picture, a short video or a GPX
   file, or a review of a month or year as a picture. A large preview, format, ground
-  and switches for what it carries, then Share and Save. Pictures are drawn here on a
+  and switches for what it carries, then Share and Save; where the sheet is wide the
+  preview and the choices are two columns of its grid (areas `shot` and `body`). Pictures are drawn here on a
   canvas at output size and only scaled for the preview; the video is recorded from
   that canvas. Only the places' names and the map ask another server
   (lib/picture/places, basemap). ShareSheet loads it when one of its tabs is opened.
@@ -58,12 +59,15 @@
 		subject,
 		kind,
 		choices,
-		choose
+		choose,
+		only = false
 	}: {
 		subject: PictureDrive | PictureReview;
 		kind: PictureKind;
 		choices: ShareChoices;
 		choose: (patch: Partial<ShareChoices>) => void;
+		/** The preview alone: the sheet's Link tab has its own choices beside it. */
+		only?: boolean;
 	} = $props();
 
 	let canvas: HTMLCanvasElement | undefined = $state();
@@ -444,11 +448,9 @@
 		{:else if empty}
 			<p>{review ? 'No drives to draw.' : 'This drive has no track to draw.'}</p>
 		{/if}
-		<!-- Over the preview's foot, so it never moves the choices. -->
-		<p class="note" role="status" hidden={!note}>{note}</p>
 	</div>
 
-	<div class="controls">
+	<div class="controls" hidden={only}>
 		{#if !gpx}
 			<div class="seg" role="group" aria-label="Format">
 				{#each FORMATS.filter(([f]) => !video || f !== 'sticker') as [value, label] (value)}
@@ -496,6 +498,8 @@
 				<span class="material-icons">download</span>Save
 			</button>
 		</div>
+		<!-- Under the buttons, its line held free: over the picture it hid the credits. -->
+		<p class="note" role="status">{note}</p>
 	</div>
 </div>
 
@@ -507,7 +511,6 @@
 		height: 100%;
 	}
 	.preview {
-		position: relative;
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -539,6 +542,9 @@
 		gap: 8px;
 		padding-bottom: max(12px, env(safe-area-inset-bottom));
 	}
+	.controls[hidden] {
+		display: none;
+	}
 	.seg {
 		margin: 0 16px;
 	}
@@ -547,12 +553,10 @@
 		min-height: 44px;
 	}
 	.note {
-		position: absolute;
-		bottom: 14px;
-		margin: 0;
-		padding: 4px 10px;
-		border-radius: 6px;
-		background: var(--km-glass);
+		min-height: 16px;
+		margin: -4px 16px -8px;
+		line-height: 16px;
+		text-align: center;
 		color: var(--km-text);
 		font-size: 12px;
 	}
@@ -582,18 +586,33 @@
 	.actions button {
 		min-height: 46px;
 	}
-	/* Preview beside the choices: a desktop, and a phone on its side. */
+	/* A column each of the sheet's grid: a desktop, and a phone on its side. */
 	@media (min-width: 700px) {
 		.picture {
-			grid-template-rows: minmax(0, 1fr);
-			grid-template-columns: minmax(0, 1fr) 300px;
+			display: contents;
 		}
 		.preview {
-			padding-bottom: 16px;
+			grid-area: shot;
+			min-width: 0;
+			padding: 0;
+			border-right: 1px solid var(--km-divider-soft);
+			background: var(--km-surface-deep);
+		}
+		canvas,
+		video {
+			border-radius: 0;
+			box-shadow: none;
 		}
 		.controls {
-			justify-content: center;
+			grid-area: body;
+			min-height: 0;
 			overflow-y: auto;
+			gap: 12px;
+			padding-top: 14px;
+		}
+		/* A column that runs out of height scrolls; its rows keep theirs. */
+		.controls > * {
+			flex: none;
 		}
 	}
 </style>

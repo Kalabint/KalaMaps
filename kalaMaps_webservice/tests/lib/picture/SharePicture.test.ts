@@ -430,6 +430,28 @@ describe('SharePicture', () => {
 		expect(view.getByRole('button', { name: /Save/ })).toBeDisabled();
 	});
 
+	it.each([
+		['beside the link’s choices where the sheet is wide', true],
+		['not at all on a phone’s Link tab', false]
+	])('shows the preview %s', async (_, wide) => {
+		vi.spyOn(window, 'matchMedia').mockImplementation(
+			(media) =>
+				({
+					media,
+					matches: wide,
+					addEventListener: () => {},
+					removeEventListener: () => {}
+				}) as unknown as MediaQueryList
+		);
+		const view = await open();
+		await fireEvent.click(view.getByRole('button', { name: 'Link' }));
+		expect(!!view.queryByLabelText('Preview of the picture')).toBe(wide);
+		// The picture's own choices stay with its tab.
+		expect(view.queryByRole('button', { name: 'Sticker' })).toBeNull();
+		expect(view.queryByRole('button', { name: /Save/ })).toBeNull();
+		expect(view.getByRole('button', { name: /Create link/ })).toBeVisible();
+	});
+
 	it('closes on the back button without going back again', async () => {
 		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
 		await open();
