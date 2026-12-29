@@ -32,7 +32,6 @@ describe('GET /api/h3-flow', () => {
 		expect(sqlOf()).toContain('FROM km_h3_agg\n');
 		expect(sqlOf()).toContain('hour_of_day = $5');
 		expect(sqlOf()).toContain('atan2(SUM(sum_sin), SUM(sum_cos))');
-		expect(sqlOf()).not.toContain('km_h3_agg_by_dir');
 		expect(paramsOf()).toEqual([13, 4290, 2867, 1, 8]);
 		expect(res.headers.get('Cache-Control')).toBe('private, max-age=300');
 		expect(await res.json()).toEqual([[8, 47, [[90, 50, 7, 1.2, 0.98]]]]);
@@ -50,6 +49,7 @@ describe('GET /api/h3-flow', () => {
 		expect(sqlOf()).toContain('km_h3_agg_by_dir');
 		expect(sqlOf()).toContain('km_dir_bins(p.cell::h3index)');
 		expect(sqlOf()).not.toContain('hour_of_day');
+		expect(sqlOf()).not.toContain('h3_cell_to_children');
 		expect(paramsOf()).toEqual([11, 4290, 2867, 3]);
 	});
 
@@ -59,7 +59,17 @@ describe('GET /api/h3-flow', () => {
 		expect(sqlOf()).toContain('SUM(t) / SUM(n) AS per_fix');
 		expect(sqlOf()).toContain('/ SUM(t) AS r');
 		expect(sqlOf()).toContain('round(least(per_fix, 99)::numeric, 1), round(r::numeric, 2)');
-		expect(sqlOf()).not.toContain('km_h3_agg_by_dir');
+	});
+
+	it('probes at res 12 only the children of the r10 cells the rollup knows', async () => {
+		await call('13', '?hour=8');
+		expect(sqlOf()).toContain('SELECT DISTINCT cell FROM km_h3_agg_by_dir');
+		expect(sqlOf()).toContain('h3_cell_to_children(d.cell::h3index, 12)');
+		// The parents are looked for around the tile, the children kept by their centre in it.
+		expect(sqlOf()).toContain('min_lat - d AS s');
+		expect(sqlOf()).toContain('(c.ll)[0] >= b.min_lon AND (c.ll)[0] < b.max_lon');
+		expect(sqlOf().match(/h3_polygon_to_cells/g)).toHaveLength(1);
+		expect(sqlOf()).toContain('ARRAY[]::polygon[], 10) AS c');
 	});
 
 	it.each([

@@ -168,7 +168,7 @@ Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at
 | 12-16     | `km_h3_agg`, res 12        | filters `hour_of_day`; all hours without it | mean of what the bin drove (`sum_sin`, `sum_cos`) |
 | 10-11     | `km_h3_agg_by_dir`, res 10 | ignored (the rollup has none)               | the bin's centre (`km_dir_bins`)                  |
 
-Other zooms answer 400. Response: `[[lon, lat, [[bearing, kmh, n, s, r], ...]], ...]`, the cell centre, then per direction bin the true bearing in degrees, the mean km/h (res 12 by distance, res 10 by time), the contribution count, the seconds per contribution (at most 99) and how much its directions agree (0..1; res 10: 1). Standing time is not filtered here: the walk reads it from `s`. Bins with `n < min_n` (default 3, and 1 when an hour is applied) or without speed are left out. `max-age=300` with an hour, else 3600. 503 while fuposta has not created `km_dir_bins` (zooms 10-11).
+At res 12 only the children of the res-10 cells in `km_h3_agg_by_dir` are looked up, those whose centre is in the tile: nearly all of a tile's res-12 cells were never driven. Other zooms answer 400. Response: `[[lon, lat, [[bearing, kmh, n, s, r], ...]], ...]`, the cell centre, then per direction bin the true bearing in degrees, the mean km/h (res 12 by distance, res 10 by time), the contribution count, the seconds per contribution (at most 99) and how much its directions agree (0..1; res 10: 1). Standing time is not filtered here: the walk reads it from `s`. Bins with `n < min_n` (default 3, and 1 when an hour is applied) or without speed are left out. `max-age=300` with an hour, else 3600. 503 while fuposta has not created `km_dir_bins` (zooms 10-11).
 
 ---
 

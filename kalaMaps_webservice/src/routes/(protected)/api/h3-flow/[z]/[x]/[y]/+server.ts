@@ -55,7 +55,6 @@ export async function GET(event: RequestEvent) {
 		: byHour
 			? DEFAULT_MIN_N_HOUR
 			: DEFAULT_MIN_N;
-	const resolution = fine ? 12 : 10;
 
 	// The fine table has each bin's own movement sums, so its bearing is the mean of what
 	// was driven. The r10 rollup has none: there it is the bin's centre, from the cell's
@@ -96,11 +95,9 @@ export async function GET(event: RequestEvent) {
       WHERE d.bin = ANY(p.ids)
     )`;
 
-	const sql = `
-    WITH bbox AS (
-      SELECT ST_XMin(g) AS min_lon, ST_YMin(g) AS min_lat, ST_XMax(g) AS max_lon, ST_YMax(g) AS max_lat
-      FROM (SELECT ST_Transform(ST_TileEnvelope($1::int, $2::int, $3::int), 4326) AS g) e
-    ),
+	// Every cell of the tile's polygon. At res 10 that is the list itself; at res 12 there are
+	// some 150,000 a tile, nearly all never driven.
+	const inTile = `
     viewport_cells AS (
       SELECT vc
       FROM bbox b,
@@ -110,9 +107,45 @@ export async function GET(event: RequestEvent) {
                b.max_lon, b.max_lat, b.min_lon, b.max_lat
              )::polygon,
              ARRAY[]::polygon[],
-             ${resolution}::int
+             10::int
            ) AS vc
+    )`;
+	// So at res 12 only the children of the res-10 cells the rollup knows. A child can lie
+	// outside its parent's outline, hence the parents of a box some 170 m wider, and then the
+	// children whose centre is in the tile. The ingest writes the rollup in the transaction that
+	// writes the statistics, so a road driven for the first time shows with its chunk; only after
+	// a change made past the ingest (a restore) is it missing until fuposta has rebuilt the rollup.
+	const driven = `
+    around AS (
+      SELECT min_lon - d / cos(radians(min_lat)) AS w, min_lat - d AS s,
+             max_lon + d / cos(radians(max_lat)) AS e, max_lat + d AS n
+      FROM bbox, (SELECT 0.0015 AS d) pad
     ),
+    parents AS (
+      SELECT h3_polygon_to_cells(
+               format('((%s,%s),(%s,%s),(%s,%s),(%s,%s))', w, s, e, s, e, n, w, n)::polygon,
+               ARRAY[]::polygon[], 10) AS c
+      FROM around
+    ),
+    driven AS MATERIALIZED (
+      SELECT DISTINCT cell FROM km_h3_agg_by_dir
+      WHERE resolution = 10::smallint AND direction_bin IN (0,1,2,3,4,5,6,7,8,9,10,11)
+        AND cell = ANY(ARRAY(SELECT c::bigint FROM parents))
+    ),
+    viewport_cells AS (
+      SELECT k.vc
+      FROM driven d CROSS JOIN LATERAL h3_cell_to_children(d.cell::h3index, 12) AS k(vc),
+           bbox b, LATERAL (SELECT h3_cell_to_latlng(k.vc) AS ll) c
+      WHERE (c.ll)[0] >= b.min_lon AND (c.ll)[0] < b.max_lon
+        AND (c.ll)[1] >= b.min_lat AND (c.ll)[1] < b.max_lat
+    )`;
+
+	const sql = `
+    WITH bbox AS (
+      SELECT ST_XMin(g) AS min_lon, ST_YMin(g) AS min_lat, ST_XMax(g) AS max_lon, ST_YMax(g) AS max_lat
+      FROM (SELECT ST_Transform(ST_TileEnvelope($1::int, $2::int, $3::int), 4326) AS g) e
+    ),
+    ${fine ? driven : inTile},
     ${modes},
     cells AS (
       SELECT cell, json_agg(json_build_array(
