@@ -97,11 +97,57 @@ describe('buildStreams', () => {
 		for (const p of streams[0].path.slice(3, -3)) expect(Math.abs(metres(p)[1])).toBeLessThan(6);
 	});
 
-	it('ends at a dead end and where only crossing traffic goes on', () => {
-		const cells = [...road(0, 0, 90, 360, [90, 50, 10]), ...road(378, -360, 0, 720, [0, 50, 2])];
+	it('goes all the way round a small loop beside a fast road, not out onto it', () => {
+		const loop: FlowCell[] = [];
+		const radius = 40;
+		// A full turn, its cells a step apart, driven at 30; the road passes 25 m beside it.
+		for (let a = 0; a < 360; a += 22.5) {
+			const r = (a * Math.PI) / 180;
+			loop.push(cell(radius * Math.sin(r), radius * Math.cos(r), [(a + 90) % 360, 30, 6]));
+		}
+		const fast = road(-450, radius + 25, 90, 900, [90, 120, 80]);
+		const streams = buildStreams([...loop, ...fast], OPTIONS);
+		const round = streams.filter((s) => s.speeds[0] < 60);
+		expect(round).toHaveLength(1);
+		expect(new Set(round[0].speeds)).toEqual(new Set([30]));
+		expect(length(round[0])).toBeGreaterThan(2 * Math.PI * radius * 0.8);
+		expect(length(round[0])).toBeLessThan(2 * Math.PI * radius * 1.2);
+		const quadrants = new Set(
+			round[0].path.map(metres).map(([x, y]) => `${x > 0},${y > 0}`)
+		);
+		expect(quadrants.size).toBe(4);
+		for (const s of streams.filter((s) => s.speeds[0] >= 60))
+			for (const p of s.path) expect(Math.abs(metres(p)[1] - radius - 25)).toBeLessThan(2);
+	});
+
+	it('gives each way of a fork its line', () => {
+		const cells = [
+			...road(0, 0, 90, 450, [90, 60, 30]),
+			...road(466, 9, 60, 450, [60, 60, 20]),
+			...road(466, -9, 120, 450, [120, 60, 12])
+		];
 		const streams = buildStreams(cells, OPTIONS);
-		const eastbound = streams.find((s) => Math.abs(metres(s.path[0])[1]) < 20 && length(s) < 500)!;
-		expect(ends(eastbound)[1][0]).toBeLessThan(400);
+		const far = streams.map((s) => ends(s)[1]).filter(([x]) => x > 750);
+		expect(far.map(([, y]) => Math.sign(y)).sort()).toEqual([-1, 1]);
+	});
+
+	it('ends at a dead end, and does not leap to the road beyond it', () => {
+		const cells = [...road(0, 0, 90, 360, [90, 50, 10]), ...road(450, 0, 90, 360, [90, 50, 8])];
+		const streams = buildStreams(cells, OPTIONS);
+		expect(streams).toHaveLength(2);
+		for (const s of streams) expect(length(s)).toBeLessThan(380);
+	});
+
+	it('keeps a road with one missing cell in one line', () => {
+		const cells = road(0, 0, 90, 900, [90, 50, 10]).filter((_, i) => i !== 25);
+		const streams = buildStreams(cells, OPTIONS);
+		expect(streams).toHaveLength(1);
+		expect(length(streams[0])).toBeGreaterThan(820);
+	});
+
+	it('draws a road driven twice, not one driven once', () => {
+		expect(buildStreams(road(0, 0, 90, 900, [90, 30, 2]), OPTIONS)).toHaveLength(1);
+		expect(buildStreams(road(0, 0, 90, 900, [90, 30, 1]), OPTIONS)).toEqual([]);
 	});
 
 	it('gives nothing for a lone patch of cells', () => {
@@ -109,19 +155,19 @@ describe('buildStreams', () => {
 		expect(buildStreams([], OPTIONS)).toEqual([]);
 	});
 
-	it('comes to an end on a ring road', () => {
+	it('draws a ring road once round', () => {
 		const cells: FlowCell[] = [];
 		for (let a = 0; a < 360; a += 10) {
 			const r = (a * Math.PI) / 180;
 			cells.push(cell(100 * Math.sin(r), 100 * Math.cos(r), [(a + 90) % 360, 30, 4]));
 		}
 		const streams = buildStreams(cells, OPTIONS);
-		expect(streams.length).toBeGreaterThan(0);
-		for (const s of streams) expect(length(s)).toBeLessThan(2 * Math.PI * 100 * 1.4);
+		expect(streams).toHaveLength(1);
+		expect(length(streams[0])).toBeLessThan(2 * Math.PI * 100 * 1.2);
 	});
 
 	it('holds the caps and keeps the busiest roads', () => {
-		const cells = [0, 1, 2, 3, 4].flatMap((i) => road(0, i * 200, 90, 900, [90, 50, 2 + i * 10]));
+		const cells = [0, 1, 2, 3, 4].flatMap((i) => road(0, i * 200, 90, 900, [90, 50, 3 + i * 10]));
 		const two = buildStreams(cells, { ...OPTIONS, maxStreams: 2 });
 		expect(two).toHaveLength(2);
 		expect(two.map((s) => Math.round(metres(s.path[0])[1] / 200))).toEqual([4, 3]);

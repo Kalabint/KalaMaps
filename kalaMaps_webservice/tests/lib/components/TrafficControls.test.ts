@@ -3,12 +3,11 @@ import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it } from 'vitest';
 import TrafficControls from '$lib/components/stats/TrafficControls.svelte';
 import TrafficOverlay from '$lib/components/stats/TrafficOverlay.svelte';
-import { collapseMode, flowPaused, trafficShow } from '$lib/stores/h3HeatmapStore';
+import { collapseMode, trafficShow } from '$lib/stores/h3HeatmapStore';
 import type { TrafficState } from '$lib/utils/trafficLayer';
 
 beforeEach(() => {
 	trafficShow.set('cells');
-	flowPaused.set(false);
 	collapseMode.set('day');
 });
 
@@ -24,19 +23,16 @@ describe('TrafficControls', () => {
 		expect(get(trafficShow)).toBe('cells');
 		expect(queryByText('Speed P50')).not.toBeNull();
 		expect(queryByText('3D')).not.toBeNull();
-		expect(queryByText('Pause')).toBeNull();
 	});
 
-	it('under Flow keeps the hour, drops the cell choices and pauses', async () => {
+	it('under Flow keeps the hour and drops the cell choices, with nothing to pause', async () => {
 		const { getByText, queryByText, queryByTitle, getByLabelText } = controls();
 		await fireEvent.click(getByText('Flow'));
 		expect(get(trafficShow)).toBe('flow');
 		expect(getByLabelText('Hour of day')).toBeTruthy();
 		for (const gone of ['Speed P50', '3D', 'Speed band']) expect(queryByText(gone)).toBeNull();
 		expect(queryByTitle('Play')).toBeNull();
-		await fireEvent.click(getByText('Pause'));
-		expect(get(flowPaused)).toBe(true);
-		expect(getByText('Move')).toBeTruthy();
+		expect(queryByText('Pause')).toBeNull();
 	});
 
 	it('says to zoom in where there is no flow', () => {
@@ -46,13 +42,12 @@ describe('TrafficControls', () => {
 });
 
 describe('TrafficOverlay', () => {
-	it('offers pause on the map while the streams run, and the reason when there are none', async () => {
+	it('puts nothing on the map while the streams run, and the reason when there are none', () => {
 		const ready = render(TrafficOverlay, { props: { view: view('ready'), onunpin: () => {} } });
-		await fireEvent.click(ready.getByLabelText('Pause the streams'));
-		expect(get(flowPaused)).toBe(true);
+		expect(ready.queryByRole('button')).toBeNull();
+		expect(ready.container.querySelector('.flow-bar')).toBeNull();
 		ready.unmount();
 		const out = render(TrafficOverlay, { props: { view: view('zoom'), onunpin: () => {} } });
 		expect(out.getByText('Zoom in to see the flow')).toBeTruthy();
-		expect(out.queryByLabelText('Pause the streams')).toBeNull();
 	});
 });

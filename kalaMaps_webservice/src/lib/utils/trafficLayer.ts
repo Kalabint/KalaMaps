@@ -23,7 +23,6 @@ import {
 	collapseMode,
 	colorMode,
 	extruded,
-	flowPaused,
 	selectedTimeBin,
 	speedCeil,
 	speedFloor,
@@ -69,7 +68,6 @@ interface Filters {
 	ceil: number;
 	thresh: number;
 	show: TrafficShow;
-	paused: boolean;
 }
 
 const filters = derived(
@@ -81,10 +79,9 @@ const filters = derived(
 		speedFloor,
 		speedCeil,
 		accelThresh,
-		trafficShow,
-		flowPaused
+		trafficShow
 	],
-	([bin, collapse, color, ext, floor, ceil, thresh, show, paused]): Filters => ({
+	([bin, collapse, color, ext, floor, ceil, thresh, show]): Filters => ({
 		bin,
 		collapse,
 		color,
@@ -92,8 +89,7 @@ const filters = derived(
 		floor,
 		ceil,
 		thresh,
-		show,
-		paused
+		show
 	})
 );
 
@@ -473,7 +469,6 @@ export function mountTraffic(
 			});
 		}
 		flow.setHour(f.collapse === 'all' ? null : f.bin % 24);
-		flow.setPaused(f.paused);
 	}
 
 	/** Returns whether there was a flow to end. */
