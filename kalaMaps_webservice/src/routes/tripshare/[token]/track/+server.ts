@@ -232,7 +232,7 @@ export async function GET(event: RequestEvent) {
 					[scope.shows.to, scope.createdBy]
 				);
 				const to = place.rows[0];
-				const found = to && (await aheadTo(serverId, scope.deviceId, to));
+				const found = to && (await aheadTo(serverId, scope.deviceId, to, relay));
 				// Computed for the car's newest position, perhaps for another link of the car:
 				// sent only when this one may show that position.
 				if (

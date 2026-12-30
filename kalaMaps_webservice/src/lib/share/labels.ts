@@ -8,6 +8,17 @@ export function shareTime(ms: number, now: number = Date.now()): string {
 	return `${shortDate(ms)} ${clockAt(ms)}`;
 }
 
+/**
+ * A live link's arrival; `arrivesAt` null = at the place. A minute either side of
+ * it is "arriving"; an estimate over for longer says nothing until the next one.
+ */
+export function arrivalText(arrivesAt: number | null, now: number): string {
+	if (arrivesAt === null) return 'arrived';
+	const left = arrivesAt - now;
+	if (left > 60_000) return `arrives about ${shareTime(arrivesAt, now)}`;
+	return left >= -60_000 ? 'arriving' : '';
+}
+
 /** How old a position is: "5 min ago", "3 d ago". */
 export function ageText(ms: number): string {
 	const m = Math.floor(ms / 60_000);
