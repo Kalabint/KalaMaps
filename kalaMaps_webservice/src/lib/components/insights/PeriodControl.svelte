@@ -127,6 +127,9 @@
 		gap: 2px;
 	}
 	.both .step button {
+		display: flex;
+		align-items: center;
+		justify-content: center;
 		min-width: 32px;
 		padding: 0;
 	}

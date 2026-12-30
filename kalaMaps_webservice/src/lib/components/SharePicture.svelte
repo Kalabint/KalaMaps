@@ -497,17 +497,6 @@
 				{/each}
 			</div>
 		{/if}
-		{#if frames?.main}
-			<div class="seg" role="group" aria-label="Area">
-				{#each [[false, 'Main area'], [true, 'Everything']] as const as [value, label] (label)}
-					<button
-						type="button"
-						aria-pressed={everything === value}
-						onclick={() => (everything = value)}>{label}</button
-					>
-				{/each}
-			</div>
-		{/if}
 		<div class="switches">
 			{#each gpx ? GPX_SWITCHES : drive ? SWITCHES : REVIEW_SWITCHES as [key, label] (key)}
 				<label>
@@ -519,6 +508,18 @@
 					{label}
 				</label>
 			{/each}
+			{#if frames?.main}
+				<!-- In the switches' free cell: a row of its own would come off the preview. -->
+				<div class="seg area" role="group" aria-label="Area">
+					{#each [[false, 'Main area'], [true, 'Everything']] as const as [value, label] (label)}
+						<button
+							type="button"
+							aria-pressed={everything === value}
+							onclick={() => (everything = value)}>{label}</button
+						>
+					{/each}
+				</div>
+			{/if}
 		</div>
 		<div class="actions">
 			{#if shareable}
@@ -605,6 +606,15 @@
 		grid-template-columns: 1fr 1fr;
 		column-gap: 8px;
 		padding: 0 16px;
+	}
+	.switches .area {
+		margin: 0;
+		align-self: center;
+	}
+	.area > button {
+		padding: 0 4px;
+		font-size: 12px;
+		white-space: nowrap;
 	}
 	label {
 		display: flex;
