@@ -208,23 +208,17 @@ describe('stored and live positions of one device', () => {
 		expect(held().stored).toBeUndefined();
 	});
 
-	it('keeps the stored fix over an older live one', () => {
-		send(at(1, NEW, true));
-		send(at(2, OLD));
-		expect(held().id).toBe(1);
-	});
-
-	it('follows the later frame between two live fixes, also with the clock set back', () => {
-		send(at(1, NEW));
+	it('takes a live fix over a stored one stamped hours ahead of it', () => {
+		send(at(1, '2030-01-01T05:00:00Z', true));
 		send(at(2, OLD));
 		expect(held().id).toBe(2);
 	});
 
-	it('takes the live one of the same fix time, in either order', () => {
-		send(at(1, OLD, true));
-		send(at(2, OLD));
+	it('never puts a stored fix in the place of a live one, whatever their times', () => {
+		send(at(1, OLD));
+		send(at(2, NEW, true));
 		send(at(3, OLD, true));
-		expect(held().id).toBe(2);
+		expect(held().id).toBe(1);
 	});
 
 	it('has the followed device live only with a fix that comes in from it', async () => {

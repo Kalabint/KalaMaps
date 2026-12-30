@@ -272,9 +272,6 @@ const PUSH_DEVICE_SQL = `NOT d.disabled AND d.source <> 'traccar'
 /** A naive-UTC timestamp column as ISO 8601 with Z. */
 const isoSql = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
-/** A fix stamped further ahead than the device's clock may run is no place it has been. */
-const notFutureSql = (c: string) => `${c} <= (now() AT TIME ZONE 'UTC') + interval '5 minutes'`;
-
 /**
  * The newest clean stored fix of every device, or with `only` of that one: from
  * km_positions, and for a device whose rows have rolled out of it from km_pruned
@@ -299,7 +296,6 @@ export async function latestStoredPositions(only?: {
 		           FROM km_positions q
 		          WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
 		            AND q.is_spike IS NOT TRUE AND NOT (q.lat = 0 AND q.lon = 0)
-		            AND ${notFutureSql('q.fixtime')}
 		          ORDER BY q.fixtime DESC LIMIT 1)
 		        UNION ALL
 		        (SELECT a.id, a.fixtime, NULL, ST_Y(a.geom), ST_X(a.geom),
@@ -307,7 +303,6 @@ export async function latestStoredPositions(only?: {
 		           FROM km_pruned a
 		          WHERE a.server_id = d.server_id AND a.deviceid = d.device_id
 		            AND NOT (ST_X(a.geom) = 0 AND ST_Y(a.geom) = 0)
-		            AND ${notFutureSql('a.fixtime')}
 		          ORDER BY a.fixtime DESC LIMIT 1)
 		        LIMIT 1) p ON true
 		  ${only ? 'WHERE d.server_id = $1 AND d.device_id = $2' : ''}

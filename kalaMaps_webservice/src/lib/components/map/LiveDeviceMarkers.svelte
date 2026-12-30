@@ -24,7 +24,6 @@
 		followDevice,
 		followPoint,
 		iconLayer_data,
-		LiveData,
 		type IconEntry
 	} from '$lib/stores/shared';
 	import { haversineM } from '$lib/utils/flybyCorridor';
@@ -289,7 +288,6 @@
 		const m = map;
 		if (!m) return;
 		const entries = $iconLayer_data;
-		const status = $LiveData.devices;
 		const listed = $deviceData;
 		const followed = $followDevice;
 		followedId = followed;

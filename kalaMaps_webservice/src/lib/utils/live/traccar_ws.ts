@@ -161,18 +161,6 @@ function onWebSocketMessage(event: MessageEvent): void {
 	}
 }
 
-/**
- * The one rule between a stored position and another one of a device: the newer
- * fix wins; of one fix time, the live one. Between two live ones the later frame
- * stands: a device whose clock is set back goes on moving.
- */
-function outdated(p: TraccarPosition, held: TraccarPosition): boolean {
-	if (!p.stored && !held.stored) return false;
-	const t = Date.parse(p.fixTime ?? '');
-	const was = Date.parse(held.fixTime ?? '');
-	return t < was || (t === was && !!p.stored && !held.stored);
-}
-
 // Helper function to process the parsed data
 function processParsedData(data: TraccarWSData): void {
 	if (data.devicesChanged) {
@@ -215,7 +203,9 @@ function processParsedData(data: TraccarWSData): void {
 					fixes.sort((a, b) => Date.parse(a.fixTime ?? '') - Date.parse(b.fixTime ?? ''));
 					const newest = fixes[fixes.length - 1];
 					const held = updatedPositions[key];
-					if (held && outdated(newest, held)) continue;
+					// A live position always takes the place of a stored one, never the other way
+					// round. No fix times are compared: a tracker's clock can be hours off.
+					if (newest.stored && held && !held.stored) continue;
 					updatedPositions[key] = fixes.length > 1 ? { ...newest, fixes } : newest;
 
 					// Update positionId on the corresponding device (if it exists)
