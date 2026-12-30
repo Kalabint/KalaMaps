@@ -102,13 +102,14 @@ describe('DemoData', () => {
 		expect(getByText('Loading 0 %')).toBeInTheDocument();
 		expect(resyncTRCWebSocket).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(1000);
-		expect(resyncTRCWebSocket).toHaveBeenCalledTimes(1);
+		// the first week: other tile addresses, the live socket left alone
+		expect(get(tileRevision)).toBe(before + 1);
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(getByText('Loading 45 %')).toBeInTheDocument();
-		expect(resyncTRCWebSocket).toHaveBeenCalledTimes(1);
+		expect(resyncTRCWebSocket).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(queryByText(/^Loading/)).toBeNull();
-		expect(resyncTRCWebSocket).toHaveBeenCalledTimes(2);
+		expect(resyncTRCWebSocket).toHaveBeenCalledTimes(1);
 		// other tile addresses each time, and the selection is left alone
 		expect(get(tileRevision)).toBe(before + 2);
 		expect(get(selectedDevices)).toEqual([{ serverId: 'osmand', deviceId: 2 }]);

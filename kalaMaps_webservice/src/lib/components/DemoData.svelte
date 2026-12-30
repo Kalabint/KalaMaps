@@ -107,11 +107,12 @@
 		report();
 	}
 
-	/** More of the history is in: the tracks and the newest fixes are asked for again. */
-	async function redraw() {
+	/** More of the history is in: the tracks are asked for again, and at the end, when the
+	 *  newest fixes are written, those too. */
+	async function redraw(ended: boolean) {
 		await invalidateAll();
 		tileRevision.update((n) => n + 1);
-		resyncTRCWebSocket();
+		if (ended) resyncTRCWebSocket();
 		onchange();
 	}
 
@@ -124,7 +125,7 @@
 				// after the first week, and at the end
 				const moved = next.loading ? next.pct > 0 && !status?.pct : status?.loading === true;
 				status = next;
-				if (moved) await redraw();
+				if (moved) await redraw(!next.loading);
 			}
 		} catch {
 			// asked again below

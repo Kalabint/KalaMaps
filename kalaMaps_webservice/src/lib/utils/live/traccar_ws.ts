@@ -60,9 +60,16 @@ export function openTRCWebSocket(): void {
 	}
 }
 
-/** Opens the socket anew, so that the relay sends every device's newest fix again. */
+/**
+ * Opens the socket anew, so that the relay sends every device's newest fix again. The old one
+ * is let go unheard: its close is no lost connection, and the new one waits out no backoff.
+ */
 export function resyncTRCWebSocket(): void {
-	socket?.close();
+	if (!socket) return;
+	socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+	socket.close();
+	socket = null;
+	openTRCWebSocket();
 }
 
 /**

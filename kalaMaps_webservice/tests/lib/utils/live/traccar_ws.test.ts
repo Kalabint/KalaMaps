@@ -26,6 +26,10 @@ class FakeSocket {
 	send(m: string) {
 		this.sent.push(m);
 	}
+	close() {
+		this.readyState = 3;
+		this.onclose?.({ code: 1005 });
+	}
 }
 
 beforeEach(async () => {
@@ -154,5 +158,20 @@ describe('traccar_ws follow frame', () => {
 		sockets[0].readyState = 0;
 		stores.followDevice.set('osmand:3');
 		expect(sockets[0].sent).toEqual([]);
+	});
+});
+
+describe('resyncTRCWebSocket', () => {
+	it('opens anew at once without a lost connection, and a loss right after still says so', () => {
+		const seen: boolean[] = [];
+		const stop = stores.websocket_connection_lost.subscribe((lost) => seen.push(lost));
+		ws.resyncTRCWebSocket();
+		expect(sockets).toHaveLength(2);
+		expect(sockets[0].readyState).toBe(3);
+		expect(seen).not.toContain(true);
+		sockets[1].onopen?.();
+		sockets[1].close();
+		expect(get(stores.websocket_connection_lost)).toBe(true);
+		stop();
 	});
 });
