@@ -48,3 +48,22 @@ export interface OwnShare {
 	protected: boolean;
 	url: string;
 }
+
+/** An existing link's switches, as GET and PATCH /api/shares/{id} answer. */
+export interface ShareSettings {
+	live: boolean;
+	/** Whose link: the caller's, another account's, or no account's (machine API). */
+	maker: 'me' | 'other' | 'none';
+	name: boolean;
+	speed: boolean;
+	places: boolean;
+	/** The destination's place id, one of the maker's. */
+	to: number | null;
+	last: boolean;
+	/** Epoch ms of the position "last known" shows or would show; null = not to be switched. */
+	lastFix: number | null;
+	protected: boolean;
+}
+
+/** PATCH /api/shares/{id}: only what changes. */
+export type ShareChange = Partial<ShareRequest['shows']> & { password?: string | null };

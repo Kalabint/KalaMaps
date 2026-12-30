@@ -15,6 +15,7 @@
 	import { showBackLink } from './backLink';
 	import * as maplibregl from 'maplibre-gl';
 	import { page } from '$app/state';
+	import { invalidateAll } from '$app/navigation';
 	import MapShell from '$lib/components/map/MapShell.svelte';
 	import { mountPlaceLabels } from '$lib/utils/placeLabels';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
@@ -1039,11 +1040,39 @@
 		}
 	}
 
+	// ── A changed link ──────────────────────────────────────────────────────────
+	// Its sharer switched something: the page's own data, the track and the way
+	// ahead are read anew, and the camera stays where it is.
+	async function refresh(): Promise<void> {
+		try {
+			await invalidateAll();
+			if (destroyed) return;
+			sentLast = null;
+			if (data.live) void readAhead();
+			await loadOverview();
+			if (latest) loader.requestInner(latest.ts, mapZoom());
+			refineScheduler.schedule();
+		} catch {
+			// Offline: the poll keeps the track, the next socket asks again.
+		}
+	}
+
+	// The link owner's names, when the link shows them.
+	let labelMap = $state.raw<maplibregl.Map | null>(null);
+	let labels: ReturnType<typeof mountPlaceLabels> | null = null;
+	$effect(() => {
+		if (!labelMap) return;
+		const names = data.places;
+		if (names.length) labels ??= mountPlaceLabels(labelMap);
+		labels?.set(names);
+	});
+
 	// ── Live WebSocket (?token=…) with poll fallback ────────────────────────────
 	let ws: WebSocket | null = null;
 	let wsRetry: ReturnType<typeof setTimeout> | null = null;
 	let poll: ReturnType<typeof setInterval> | null = null;
 	let destroyed = false;
+	let socketLost = false;
 
 	function wsUrl(): string {
 		const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1051,12 +1080,13 @@
 	}
 
 	function ingestFrame(text: string): void {
-		let frame: { positions?: unknown };
+		let frame: { positions?: unknown; changed?: unknown };
 		try {
 			frame = JSON.parse(text);
 		} catch {
 			return;
 		}
+		if (frame.changed) return void refresh();
 		const list = Array.isArray(frame.positions) ? frame.positions : [];
 		const appended: Pos[] = [];
 		for (const p of list as Record<string, unknown>[]) {
@@ -1126,6 +1156,11 @@
 			scheduleReconnect();
 			return;
 		}
+		// A socket after a lost one: a change may have gone by unheard.
+		ws.onopen = () => {
+			if (socketLost) void refresh();
+			socketLost = false;
+		};
 		ws.onmessage = (e: MessageEvent) => {
 			if (typeof e.data === 'string') ingestFrame(e.data);
 			else if (e.data instanceof Blob) void e.data.text().then(ingestFrame);
@@ -1139,6 +1174,7 @@
 		};
 		ws.onclose = (e: CloseEvent) => {
 			ws = null;
+			socketLost = true;
 			// 1008: the relay ended the socket because the link was revoked or has
 			// expired. A reconnect would be refused.
 			if (e.code === 1008) leave();
@@ -1170,9 +1206,7 @@
 		container.classList.add('tripshare-map');
 		applyCtrlOffset();
 		const hideBackLink = data.back ? showBackLink(container) : null;
-		// The link owner's names, when the link shows them.
-		const labels = data.places.length ? mountPlaceLabels(m) : null;
-		labels?.set(data.places);
+		labelMap = m;
 		m.on('load', () => {
 			m.resize();
 			framing.map();
@@ -1181,6 +1215,8 @@
 		return () => {
 			hideBackLink?.();
 			labels?.destroy();
+			labels = null;
+			labelMap = null;
 			refineScheduler.cancel();
 			viewportManager?.destroy();
 			viewportManager = null;

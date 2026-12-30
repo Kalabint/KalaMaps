@@ -1,12 +1,23 @@
-/** Making a share link from the app: a signed-in user, for a device they hold. */
+/** Making and changing a share link from the app: a signed-in user, for a device they hold. */
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { queryDrives } from '$lib/server/storage/drives';
 import { TRIP_GAP_S } from '$lib/server/storage/pulse';
-import { createShareToken } from '$lib/server/security/shareToken';
+import { createShareToken, setShareTokenSecret } from '$lib/server/security/shareToken';
 import { queryLastFix } from '$lib/server/storage/lastFix';
 import { fetchTraccarWindow, resolveShareRelay } from '$lib/shared/relayDb';
-import { KEEP_DAYS, type ShareRequest } from '$lib/shared/shareRequest';
-import type { KnownPosition } from '$lib/shared/shareRules';
+import {
+	KEEP_DAYS,
+	type ShareChange,
+	type ShareRequest,
+	type ShareSettings
+} from '$lib/shared/shareRequest';
+import {
+	isLiveWindow,
+	parseShows,
+	SHARE_ALIVE_SQL,
+	type KnownPosition
+} from '$lib/shared/shareRules';
+import { publishShareChange } from '$lib/shared/shareBus';
 
 const DAY_MS = 86_400_000;
 /** A drive older at its start than this is not offered as "this drive". */
@@ -104,19 +115,18 @@ export function parseShareRequest(body: unknown): ShareRequest | string {
 	};
 }
 
+const ownPlace = async (placeId: number, userId: number): Promise<boolean> =>
+	!!(
+		await kmQuery('SELECT 1 FROM km_user_places WHERE id = $1 AND user_id = $2', [placeId, userId])
+	).rowCount;
+
 /** The new link's token and end. The caller has checked the right to the device. */
 export async function makeShare(
 	userId: number,
 	req: ShareRequest
 ): Promise<{ token: string; expiresAt: Date | null } | string> {
 	const { serverId, deviceId, window: w, shows } = req;
-	if (shows.to !== null) {
-		const own = await kmQuery('SELECT 1 FROM km_user_places WHERE id = $1 AND user_id = $2', [
-			shows.to,
-			userId
-		]);
-		if (!own.rowCount) return 'That place does not exist.';
-	}
+	if (shows.to !== null && !(await ownPlace(shows.to, userId))) return 'That place does not exist.';
 	let viewFrom: Date;
 	let viewTo: Date | null;
 	let expiresAt: Date | null;
@@ -145,4 +155,142 @@ export async function makeShare(
 		createdBy: userId,
 		shows: { name: shows.name, speed: shows.speed, to: shows.to, ...(last ? { last } : {}) }
 	});
+}
+
+/** The change asked for, or why it is none. */
+export function parseShareChange(body: unknown): ShareChange | string {
+	const b = (body ?? {}) as Record<string, unknown>;
+	const change: ShareChange = {};
+	for (const key of ['name', 'speed', 'places', 'last'] as const) {
+		if (b[key] === undefined) continue;
+		if (typeof b[key] !== 'boolean') return 'A switch is on or off.';
+		change[key] = b[key];
+	}
+	if (b.to !== undefined) {
+		if (b.to !== null && !Number.isSafeInteger(b.to)) return 'That place does not exist.';
+		change.to = b.to as number | null;
+	}
+	if (b.password !== undefined) {
+		if (b.password !== null && (typeof b.password !== 'string' || !b.password))
+			return 'Enter a password.';
+		change.password = b.password as string | null;
+	}
+	return Object.keys(change).length ? change : 'Nothing to change.';
+}
+
+/** Who asks: the maker of a link, or an administrator, who reaches every link. */
+export interface Asker {
+	id: number;
+	isAdmin: boolean;
+}
+
+interface EditedRow {
+	server_id: string | null;
+	device_id: string;
+	view_from: Date;
+	view_to: Date | null;
+	created_by: string | null;
+	places_user_id: string | null;
+	shows: unknown;
+	protected: boolean;
+}
+
+/** A link that still runs and that the asker may change; null otherwise. */
+async function editedRow(asker: Asker, id: string): Promise<EditedRow | null> {
+	const r = await kmQuery<EditedRow>(
+		`SELECT t.server_id, t.device_id, t.view_from, t.view_to, t.created_by, t.places_user_id,
+		        t.shows, (t.secret_hash IS NOT NULL) AS protected
+		   FROM km_share_tokens t
+		  WHERE t.token_hash = $1 AND (t.created_by = $2 OR $3) AND ${SHARE_ALIVE_SQL}`,
+		[id, asker.id, asker.isAdmin]
+	);
+	return r.rows[0] ?? null;
+}
+
+const makerOf = (row: EditedRow) => (row.created_by === null ? null : Number(row.created_by));
+
+/**
+ * The position a live link could show as last known: the device's newest, while
+ * it is from before the window. One in the window takes its place for good.
+ */
+async function lastBefore(row: EditedRow): Promise<KnownPosition | null> {
+	if (!isLiveWindow(row.view_to) || row.server_id === null) return null;
+	const last = await lastPosition(row.server_id, Number(row.device_id));
+	return last && last.ts <= row.view_from.getTime() ? last : null;
+}
+
+async function settings(asker: Asker, row: EditedRow): Promise<ShareSettings> {
+	const shows = parseShows(row.shows);
+	const maker = makerOf(row);
+	const before = await lastBefore(row);
+	return {
+		live: isLiveWindow(row.view_to),
+		maker: maker === null ? 'none' : maker === asker.id ? 'me' : 'other',
+		name: shows.name,
+		speed: shows.speed,
+		places: row.places_user_id !== null,
+		to: shows.to,
+		last: !!shows.last,
+		lastFix: before ? (shows.last?.ts ?? before.ts) : null,
+		protected: row.protected
+	};
+}
+
+export async function readShare(asker: Asker, id: string): Promise<ShareSettings | null> {
+	const row = await editedRow(asker, id);
+	return row && settings(asker, row);
+}
+
+/**
+ * Change what a link shows, as far as the request names it; null when the asker
+ * has no running link of this id. Place names and the destination are the
+ * maker's, never those of an administrator changing another's link. A link
+ * without a maker has no destination, and its place names are the asker's.
+ */
+export async function changeShare(
+	asker: Asker,
+	id: string,
+	change: ShareChange
+): Promise<{ deviceId: number; serverId: string | null; now: ShareSettings } | string | null> {
+	const row = await editedRow(asker, id);
+	if (!row) return null;
+	const maker = makerOf(row);
+	const { to, last, places, password } = change;
+	if (to !== undefined && to !== null) {
+		if (!isLiveWindow(row.view_to)) return 'Only a live link has a destination.';
+		if (maker !== asker.id) return 'Only who made the link chooses its destination.';
+		if (!(await ownPlace(to, asker.id))) return 'That place does not exist.';
+	}
+	const patch: Record<string, unknown> = {};
+	if (change.name !== undefined) patch.name = change.name;
+	if (change.speed !== undefined) patch.speed = change.speed;
+	if (to !== undefined) patch.to = to;
+	if (last) {
+		const position = await lastBefore(row);
+		if (position) patch.last = position;
+	}
+	// Merged in the database: two switches saved at once both stay.
+	await kmQuery(
+		`UPDATE km_share_tokens t
+		    SET shows = (COALESCE(t.shows, '{}'::jsonb) - $2::text[]) || $3::jsonb,
+		        places_user_id = CASE WHEN $4 THEN $5::bigint ELSE t.places_user_id END
+		  WHERE t.token_hash = $1 AND ${SHARE_ALIVE_SQL}`,
+		[
+			id,
+			last === false ? ['last'] : [],
+			JSON.stringify(patch),
+			places !== undefined,
+			places ? (maker ?? asker.id) : null
+		]
+	);
+	// Both tell the open share sockets.
+	if (password !== undefined) await setShareTokenSecret(id, password);
+	else publishShareChange();
+	const after = await editedRow(asker, id);
+	if (!after) return null;
+	return {
+		deviceId: Number(row.device_id),
+		serverId: row.server_id,
+		now: await settings(asker, after)
+	};
 }

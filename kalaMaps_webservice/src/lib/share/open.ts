@@ -34,8 +34,13 @@ export interface ShareTarget {
 	name?: string;
 	/** A drive's window. */
 	drive?: { from: number; to: number };
-	/** A link that exists: the sheet opens on it, to hand it to someone else. */
-	share?: OwnShare;
+	/** A link that exists: the sheet opens on it, to hand it on or to change it. */
+	share?: Pick<OwnShare, 'id' | 'live' | 'expiresAt'> & {
+		/** null = not kept in plain text: nothing to hand on. */
+		url: string | null;
+	};
+	/** Opened to change the link: what it shows comes first. */
+	edit?: boolean;
 	period?: PictureReview;
 	/** What of a review was asked for; a drive opens on the tab it was left on. */
 	as?: 'picture' | 'video';

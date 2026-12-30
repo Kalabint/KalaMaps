@@ -3,7 +3,7 @@ import { fail } from '@sveltejs/kit';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
-import { createShareToken, setShareTokenSecret, shareBase } from '$lib/server/security/shareToken';
+import { createShareToken, shareBase } from '$lib/server/security/shareToken';
 import { listDevices, serverNames } from '$lib/server/devices';
 import { enabledRelayServerIds } from '$lib/shared/relayDb';
 import { publishShareChange } from '$lib/shared/shareBus';
@@ -35,12 +35,11 @@ interface ShareRow {
 	expired: boolean;
 	revoked: boolean;
 	secret_set: boolean;
-	places_user_id: string | null;
 	made_by: string | null;
 }
 
 export const load: PageServerLoad = async ({ locals }) => {
-	const viewer = requireAdmin(locals);
+	requireAdmin(locals);
 	const base = shareBase();
 	const r = await kmQuery<ShareRow>(
 		// The device name of (server, device). A link without a server names its device
@@ -58,7 +57,6 @@ export const load: PageServerLoad = async ({ locals }) => {
 		        (t.expires_at IS NOT NULL AND t.expires_at <= now()) AS expired,
 		        (t.revoked_at IS NOT NULL) AS revoked,
 		        (t.secret_hash IS NOT NULL) AS secret_set,
-		        t.places_user_id,
 		        (SELECT u.username FROM km_users u WHERE u.id = t.created_by) AS made_by
 		   FROM km_share_tokens t
 		  ORDER BY t.created_at DESC`
@@ -88,13 +86,6 @@ export const load: PageServerLoad = async ({ locals }) => {
 			revoked: row.revoked,
 			// whether the link asks for a secret; the secret itself is never readable
 			protected: row.secret_set,
-			// whose place names the link shows: the viewer's own, another account's, or none
-			places:
-				row.places_user_id === null
-					? null
-					: Number(row.places_user_id) === viewer.id
-						? ('mine' as const)
-						: ('other' as const),
 			// null when the row predates raw-token storage (nothing copyable to show)
 			url: row.token ? `${base}/tripshare/${row.token}` : null
 		})),
@@ -259,25 +250,6 @@ export const actions: Actions = {
 		return { deleted: true };
 	},
 
-	// "Show place names": on shows the names of whoever switches it on, never another's.
-	setPlaces: async ({ request, locals }) => {
-		const admin = requireAdmin(locals);
-		const form = await request.formData();
-		const tokenHash = String(form.get('tokenHash') ?? '').trim();
-		if (!tokenHash) return fail(400, { placesError: 'Missing token reference' });
-		const on = form.get('places') === 'on';
-		const r = await kmQuery<{ device_id: string }>(
-			`UPDATE km_share_tokens SET places_user_id = $2 WHERE token_hash = $1 RETURNING device_id`,
-			[tokenHash, on ? admin.id : null]
-		);
-		if (r.rowCount === 0) return fail(404, { placesError: 'Share link not found' });
-		await audit(admin, 'share.setplaces', `device:${r.rows[0].device_id}`, {
-			token_hash_prefix: tokenHash.slice(0, 12),
-			on
-		});
-		return { placesSet: true };
-	},
-
 	// Change an existing link's validity in place (same token/URL): a preset ttl
 	// sets expires_at = now + ttl; 'unlimited' clears it (NULL). Nothing chosen is
 	// refused, so an untouched select cannot make a link unlimited.
@@ -344,36 +316,5 @@ export const actions: Actions = {
 		});
 		publishShareChange();
 		return { windowSet: true };
-	},
-
-	// Set (or replace) a link's secret in place. Changing it signs every viewer out
-	// of that link. Empty is refused; clearing is its own action.
-	setSecret: async ({ request, locals }) => {
-		const admin = requireAdmin(locals);
-		const form = await request.formData();
-		const tokenHash = String(form.get('tokenHash') ?? '').trim();
-		if (!tokenHash) return fail(400, { secretError: 'Missing token reference' });
-		const secret = String(form.get('secret') ?? '');
-		if (!secret) return fail(400, { secretError: 'Enter a password.' });
-		if (!(await setShareTokenSecret(tokenHash, secret)))
-			return fail(404, { secretError: 'Share link not found' });
-		await audit(admin, 'share.setsecret', 'share-link', {
-			token_hash_prefix: tokenHash.slice(0, 12)
-		});
-		return { secretSet: true };
-	},
-
-	// Remove a link's secret: the link is open to anyone holding it again.
-	clearSecret: async ({ request, locals }) => {
-		const admin = requireAdmin(locals);
-		const form = await request.formData();
-		const tokenHash = String(form.get('tokenHash') ?? '').trim();
-		if (!tokenHash) return fail(400, { secretError: 'Missing token reference' });
-		if (!(await setShareTokenSecret(tokenHash, null)))
-			return fail(404, { secretError: 'Share link not found' });
-		await audit(admin, 'share.clearsecret', 'share-link', {
-			token_hash_prefix: tokenHash.slice(0, 12)
-		});
-		return { secretCleared: true };
 	}
 };
