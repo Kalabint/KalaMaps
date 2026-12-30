@@ -55,10 +55,6 @@ Open `http://<your-host>:27155`, log in as the seeded admin, and add your Tracca
 
 Directions on the map, and Route analysis along them, need your own OSRM server: set `PUBLIC_OSRM_BASE_URL` in `.env` to the address that serves `/routed-car`, `/routed-bike` and `/routed-foot`.
 
-## What leaves your network
-
-The browser loads the base map from `tiles.openfreemap.org`, which sees the area looked at, mostly where your devices are, and sends the text of an address search to `nominatim.openstreetmap.org`. Both also see the browser's IP address and the page's origin. Both hosts are fixed: no setting changes or switches off either. Details: [Deployment](docs/deployment.md#what-leaves-your-network).
-
 ## Documentation
 
 See the [documentation site](https://kalabint.github.io/KalaMaps/) (source in [`docs/`](./docs/)) for installation, deployment, data flow, and architecture.
