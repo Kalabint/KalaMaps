@@ -51,7 +51,7 @@ describe('TrafficOverlay', () => {
 		const out = overlay('zoom');
 		await tick();
 		expect(get(activeNotice)).toMatchObject({
-			severity: 'local',
+			severity: 'hint',
 			message: 'Zoom in to see the flow'
 		});
 		await out.rerender({ view: view('empty') });

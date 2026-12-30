@@ -22,7 +22,7 @@
 	// Raised only as the words change: a raise brings a notice hidden by a double click back.
 	$effect(() => {
 		if (!flowNote) return;
-		raiseNotice({ id: 'traffic-flow', severity: 'local', message: flowNote });
+		raiseNotice({ id: 'traffic-flow', severity: 'hint', message: flowNote });
 		return () => clearNotice('traffic-flow');
 	});
 </script>

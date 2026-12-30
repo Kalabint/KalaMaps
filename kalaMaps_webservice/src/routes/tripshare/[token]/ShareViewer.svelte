@@ -35,6 +35,7 @@
 	import { driveGoesOn } from '$lib/shared/trips';
 	import { shareTime } from '$lib/share/labels';
 	import { knownHeights } from '$lib/shared/height';
+	import { noticeClear } from '$lib/notices/place';
 	import Banner from '$lib/notices/Banner.svelte';
 	import { clearNotice, raiseNotice } from '$lib/notices/store';
 	import type { PageData } from './$types';
@@ -114,7 +115,7 @@
 	);
 	$effect(() => {
 		if (!missing) return;
-		raiseNotice({ id: 'share-track', severity: 'local', message: missing });
+		raiseNotice({ id: 'share-track', severity: 'hint', message: missing });
 		return () => clearNotice('share-track');
 	});
 	let now = $state(Date.now()); // ticking clock so the "age" label stays fresh
@@ -1470,7 +1471,7 @@
 		     right. Container is click-through except the track/button (map stays
 		     draggable); it sits below the bottom-right gauge with no overlap. -->
 		{#if positions.length}
-			<div class="timeline" bind:this={playbarEl}>
+			<div class="timeline" bind:this={playbarEl} use:noticeClear>
 				<div
 					class="tl-track"
 					bind:this={timelineEl}

@@ -4,6 +4,7 @@
   (MapShell's rule), of the BottomMenu on a phone. Click-through.
 -->
 <script lang="ts">
+	import { noticeClear } from '$lib/notices/place';
 	import { fade } from 'svelte/transition';
 	import { flip } from 'svelte/animate';
 	import { FADE } from '$lib/utils/fade';
@@ -12,7 +13,7 @@
 </script>
 
 {#if $legends.length}
-	<div class="legend-stack" data-testid="legend-stack">
+	<div class="legend-stack" data-testid="legend-stack" use:noticeClear>
 		{#each $legends as lg (lg.id)}
 			<div
 				class="map-legend"

@@ -7,7 +7,8 @@ import { derived, writable, type Readable } from 'svelte/store';
  * but this store.
  */
 
-export type NoticeSeverity = 'blocking' | 'degraded' | 'local';
+/** `hint`: no alarm, what would help. `loading`: what the map is loading. */
+export type NoticeSeverity = 'blocking' | 'degraded' | 'local' | 'hint' | 'loading';
 
 export interface AppNotice {
 	/** Stable key — raising the same id replaces it, clearNotice(id) removes it. */
@@ -18,8 +19,14 @@ export interface AppNotice {
 	action?: { label: string; href: string };
 }
 
-/** Lower rank = worse. blocking outranks degraded outranks local. */
-const RANK: Record<NoticeSeverity, number> = { blocking: 0, degraded: 1, local: 2 };
+/** Lower rank = worse: the one that gets the pill. */
+const RANK: Record<NoticeSeverity, number> = {
+	blocking: 0,
+	degraded: 1,
+	local: 2,
+	hint: 3,
+	loading: 4
+};
 
 const notices = writable<Record<string, AppNotice>>({});
 

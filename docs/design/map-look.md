@@ -105,6 +105,14 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
 
 One indicator names the layers that are loading (`MapLoadingChip`), Flow's among them as Traffic.
 It sits in the free middle of the top bar, by what was just touched, and is cut with an ellipsis
-so that the icons never move. The Insights layout has no top bar: there it lies over the map.
+so that the icons never move. The Insights layout has no top bar: there it is in the notice pill.
 Track points and fog of war come from the same tiles and have one name, "Tracks", while either
 waits for tiles of the view; "Fog of war" while the fog is on alone.
+
+## Notice pill
+
+One message at a time (`lib/notices`): blocking, degraded, local, hint, loading, the worst first.
+Hints and loading are no alarm: the surface's own colours and `role="status"`. A double click
+hides a message until it is raised again, the loading one stays. Over a map the pill sits in the
+lower middle of its free part and above what it would cover (`place.ts`, `use:noticeClear`);
+without a map, above where a phone has its bottom menu.

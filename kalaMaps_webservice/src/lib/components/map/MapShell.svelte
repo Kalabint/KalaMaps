@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { noticeClear } from '$lib/notices/place';
 	import { onMount, onDestroy, tick, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
 	import { get } from 'svelte/store';
@@ -53,6 +54,8 @@
 	let map = $state<maplibregl.Map | null>(null);
 	let mapReadyCleanup: (() => void) | null = null;
 	let firstSize: ResizeObserver | null = null;
+	/** The corners with the scale and the credit line, which the notice pill keeps clear of. */
+	let corners: ReturnType<typeof noticeClear>[] = [];
 
 	onMount(() => build(initialViewState));
 
@@ -74,6 +77,12 @@
 		});
 		firstSize.observe(mapContainer);
 		map = m;
+		corners.forEach((c) => c.destroy());
+		corners = [
+			...mapContainer.querySelectorAll(
+				'.maplibregl-ctrl-bottom-left, .maplibregl-ctrl-bottom-right'
+			)
+		].map((el) => noticeClear(el));
 		// Verification hook: headless checks (puppeteer) read camera
 		// state through this handle; nothing in the app itself uses it.
 		(window as unknown as Record<string, unknown>).__kalaMap = m;
@@ -163,6 +172,7 @@
 
 	onDestroy(() => {
 		firstSize?.disconnect();
+		corners.forEach((c) => c.destroy());
 		mapReadyCleanup?.();
 		map?.remove();
 		map = null;
@@ -213,6 +223,7 @@
 		style:left="{insetLeft}px"
 		style:background
 		bind:this={mapContainer}
+		use:noticeClear={'map'}
 	>
 		{#if overlay}
 			{@render overlay(map)}
