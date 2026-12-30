@@ -9,9 +9,11 @@
  *
  * COST. The probe is two GiST lookups on km_pruned_geom_idx (all devices) with
  * the device, time and speed checked on the rows they return. The second read
- * goes by km_pruned_fix_idx (server_id, deviceid, fixtime) and costs the fixes
- * of the paired spans. History stops at the drive's own start: its anchor fixes
- * are not their own past.
+ * goes span by span through km_pruned_fix_idx (server_id, deviceid, fixtime)
+ * and costs the fixes of the paired spans. OFFSET 0 in its LATERAL holds it to
+ * that for any number of spans: as a plain join on the times, ten spans can be
+ * enough for Postgres to scan the whole table instead. History stops at the
+ * drive's own start: its anchor fixes are not their own past.
  */
 
 import { kmQueryLong } from './kalamapsDb';
@@ -54,10 +56,13 @@ const RECORD_SQL = `
 	       ST_X(k.geom) AS lon,
 	       ST_Y(k.geom) AS lat,
 	       (k.speed * ${KNOTS_TO_KMH})::float8 AS kmh
-	FROM w JOIN km_pruned k
-	  ON k.server_id = $1 AND k.deviceid = $2
-	 AND k.fixtime BETWEEN w.lo AND w.hi
-	 AND k.fixtime < to_timestamp($5::float8 / 1000) AT TIME ZONE 'UTC'
+	FROM w CROSS JOIN LATERAL (
+	  SELECT fixtime, geom, speed
+	  FROM km_pruned
+	  WHERE server_id = $1 AND deviceid = $2
+	    AND fixtime BETWEEN w.lo AND w.hi
+	    AND fixtime < to_timestamp($5::float8 / 1000) AT TIME ZONE 'UTC'
+	  OFFSET 0) k
 	ORDER BY k.fixtime`;
 
 /** Ascending times as visits [first, last]: split where more than VISIT_JOIN_S apart. */
