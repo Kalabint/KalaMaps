@@ -70,7 +70,7 @@ export interface UserPrefs {
 	positionItems: string;
 	/** deviceRefKey of the device Pulse opens on; null = pick automatically. */
 	mainDevice: string | null;
-	/** By deviceRefKey: the user's own colour, icon and "on the map at start" of a device. */
+	/** By deviceRefKey: the user's own colour, icon, start tick and card rows of a device. */
 	deviceLooks: DeviceLooks;
 	/** Home map view, copied from the user's Traccar record on OIDC login and on
 	 * connection Sync (Traccar wins); null = the KalaMaps-wide map default. */
@@ -128,6 +128,18 @@ function isPositionItems(v: unknown): v is string {
 	return typeof v === 'string' && v.length <= 300 && /^[\w.\- ,]*$/.test(v);
 }
 
+/**
+ * The keys the card of a device shows: its own list (deviceLooks), else the
+ * common one.
+ */
+export function deviceCardKeys(
+	prefs: Pick<UserPrefs, 'positionItems' | 'deviceLooks'>,
+	device: string | null
+): string[] {
+	const own = device === null ? undefined : prefs.deviceLooks[device]?.positionItems;
+	return parsePositionItems(own ?? prefs.positionItems);
+}
+
 /** A Pulse widget id: kebab-case, starts with a letter. */
 export const PULSE_WIDGET_ID = /^[a-z][a-z0-9-]{0,39}$/;
 /** A saved entry: the id alone (the definition's default width) or `id:full` / `id:col`. */
@@ -152,7 +164,9 @@ const DEVICE_LOOKS_MAX = 2000;
 const LOOK_GUARDS: { [K in keyof DeviceLook]-?: (v: unknown) => boolean } = {
 	color: (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) < SWATCH_COUNT,
 	icon: (v) => DEVICE_ICONS.includes(v as string),
-	atStart: (v) => v === false
+	atStart: (v) => v === false,
+	// An own list names a key: an empty one would read as the default.
+	positionItems: (v) => isPositionItems(v) && /[^, ]/.test(v)
 };
 
 const isObject = (v: unknown): v is Record<string, unknown> =>

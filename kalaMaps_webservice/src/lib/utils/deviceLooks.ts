@@ -58,6 +58,8 @@ export interface DeviceLook {
 	icon?: string;
 	/** false = not ticked as the map opens; absent = ticked. */
 	atStart?: false;
+	/** The device's own card rows, as the `positionItems` preference; absent = that one. */
+	positionItems?: string;
 }
 
 export type DeviceLooks = Record<string, DeviceLook>;
