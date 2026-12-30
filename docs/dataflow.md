@@ -69,7 +69,7 @@ All read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalama
 | `density_factor` | 1.0            | Multiplies snap-to-grid tolerance; increase to thin dense tiles         |
 | `device_ids`     | all authorised | CSV of `serverId:deviceId` tokens, intersected with the authorised list |
 
-**Device selection** is server-side: the requested `device_ids` are filtered against the caller's authorised (server, device) pairs, and the query unnests them as a pair set, device N on server A never matches device N on server B. A bare `deviceId` token (no server prefix) is accepted for backward compatibility but expands to _every_ authorised server carrying that id.
+**Device selection** is server-side: the requested `device_ids` are filtered against the caller's authorised (server, device) pairs, and the query unnests them as a pair set, device N on server A never matches device N on server B. A token without a server names no device; a value with no other token → 401.
 
 **Layer structure:** a single layer `base_features`:
 
@@ -349,7 +349,7 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 
 **Path:** `GET /api/heat?device_ids=&t_start=&t_end=&zr=&x0=&y0=&w=&h=&tier=[&<setting>=…]`, backs the Heatmap overlay on `/map` (`src/lib/utils/heatLayer.ts`). Per-pixel line counts for one window of a global Web Mercator pixel grid (`512 · 2^zr` px across). Normalising and colouring are client-side (`src/lib/utils/heatColor.ts`). The overlay asks for 512 px blocks; a map tile is drawn from its own block, read with a margin, and the colour scales of the blocks around it.
 
-**Auth:** Session + `authorizeDevices()`. Differs from MVT in how `device_ids` resolves: only `serverId:deviceId` tokens count, bare ids are dropped, tokens outside the grant are silently dropped, and an absent or empty `device_ids` returns an all-zero grid (200), not "all authorised". A non-empty value with no parseable token → 401 (not 400).
+**Auth:** Session + `authorizeDevices()`. Differs from MVT without a selection: an absent or empty `device_ids` returns an all-zero grid (200), not "all authorised". Only `serverId:deviceId` tokens count, those outside the grant are silently dropped; a non-empty value with no parseable token → 401 (not 400).
 
 | Param                                                                  | Default         | Description                                                                                                                |
 | ---------------------------------------------------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------- |
