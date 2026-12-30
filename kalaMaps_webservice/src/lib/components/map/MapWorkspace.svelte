@@ -27,8 +27,6 @@
 		 * that has a rank (layerRules.ts). Without one it goes with any.
 		 */
 		rank?: number;
-		/** It draws the page's date range: the Layers panel and the closed bar offer the dates. */
-		ranged?: boolean;
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		layerConfigs?: any[];
 		onmapready?: (
@@ -683,8 +681,6 @@
 		prediction: layers.prediction ?? true,
 		live: layers.live ?? true
 	});
-	// Something on the map draws the date range.
-	let rangeUsed = $derived(g.tracks !== 'off' || enabledTools.some((t) => t.ranged));
 	let tracksVisible = $derived(
 		g.tracks === 'always' || (g.tracks === 'auto' && ($pointRouteMode || $followDevice !== null))
 	);
@@ -1154,7 +1150,7 @@
 			dock={tripCard}
 			band={tabBand ? tabBandSnippet : undefined}
 			insetBottom={dock && !isMobileView ? dockH : 0}
-			line={isInitialized && !isMobileView && rangeUsed ? dateLine : undefined}
+			line={isInitialized && !isMobileView ? dateLine : undefined}
 		>
 			{#snippet header()}
 				<TopBar
@@ -1205,7 +1201,7 @@
 
 			{#snippet panel()}
 				<!-- The date range tops every panel this workspace owns, outside their scroll. -->
-				{#if devicePanelOpen || (layersPanelOpen && rangeUsed) || tabTool}
+				{#if devicePanelOpen || layersPanelOpen || tabTool}
 					<TrackRange bind:t_start bind:t_end />
 				{/if}
 				{#if devicePanelOpen}

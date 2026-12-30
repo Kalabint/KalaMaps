@@ -394,7 +394,6 @@
 			name: 'fog',
 			label: 'Fog of war',
 			icon: 'cloud',
-			ranged: true,
 			buildings3d: false,
 			// The tuner is dev-only: no controls otherwise.
 			controls: import.meta.env.DEV ? fogControls : undefined,
@@ -412,7 +411,6 @@
 			label: 'Heatmap',
 			icon: 'local_fire_department',
 			rank: 1,
-			ranged: true,
 			buildings3d: false,
 			dim: heatSettings.dim,
 			darkGround: true,
