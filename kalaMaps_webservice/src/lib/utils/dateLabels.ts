@@ -88,9 +88,13 @@ export function stamp(at: When, timeZone?: string): string {
 	return `${minuteStamp(at, timeZone)}:${fields(at, timeZone).second}`;
 }
 
-/** "15:32" in the browser's own locale/zone. */
+/** "15:32" in the browser's zone; 24 h whatever its language, as every clock time here. */
 export function clockAt(ms: number): string {
-	return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+	return new Date(ms).toLocaleTimeString(undefined, {
+		hour: '2-digit',
+		minute: '2-digit',
+		hourCycle: 'h23'
+	});
 }
 
 /** clockAt with seconds, for instants less than minutes apart. */
@@ -98,7 +102,8 @@ export function clockSecAt(ms: number): string {
 	return new Date(ms).toLocaleTimeString(undefined, {
 		hour: '2-digit',
 		minute: '2-digit',
-		second: '2-digit'
+		second: '2-digit',
+		hourCycle: 'h23'
 	});
 }
 

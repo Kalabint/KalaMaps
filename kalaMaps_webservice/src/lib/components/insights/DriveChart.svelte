@@ -7,6 +7,8 @@
   a press and the drag after it, as FlyByPanel's.
   Zoomed (chartZoom), the window is time and each row scales to the part shown.
   The time axis (timeAxis) stays at the foot of whatever scrolls the rows.
+  In a box of a given height (`fit`) the rows share it, and scroll only once
+  they are at their lowest.
 -->
 <script module lang="ts">
 	import { droveOn, TRIP_GAP_S } from '$lib/shared/trips';
@@ -50,6 +52,19 @@
 	const MIN_SPAN_MS = 20_000;
 	/** Fixes this far apart, px, are marked by dots. */
 	const DOT_APART_PX = 8;
+	/** The lowest and highest a row goes in a box: lower, its texts would meet the line. */
+	const MIN_ROW_H = 38;
+	const MAX_ROW_H = 96;
+
+	/**
+	 * A row's height where `rows` of them share `room` px, the marked speed row
+	 * counting a third more.
+	 */
+	export function rowShare(room: number, rows: number, marked: boolean): number {
+		const share = Math.floor(room / (rows + (marked ? 1 / 3 : 0)));
+		return Math.max(MIN_ROW_H, Math.min(MAX_ROW_H, share));
+	}
+
 	/** A touchpad pinch sends small steps with Ctrl, a wheel notch 100: both capped. */
 	const ctrlZoom = (dy: number) => Math.exp(Math.max(-0.2, Math.min(0.2, dy * 0.01)));
 
@@ -105,6 +120,8 @@
 		view = $bindable(null),
 		scrolls = $bindable(true),
 		bar = true,
+		fit = null,
+		offerMore,
 		onview,
 		onhover,
 		onpick
@@ -122,6 +139,13 @@
 		scrolls?: boolean;
 		/** The line above the chart with "Whole drive"; false where the page has its own. */
 		bar?: boolean;
+		/** The height of the box the chart is in, px; null = rows of their own height. */
+		fit?: number | null;
+		/**
+		 * Takes over the button for the other values, to place it itself: what it
+		 * reads and does, null while there is none.
+		 */
+		offerMore?: (more: { label: string; toggle: () => void } | null) => void;
 		/** The window each time a gesture here moves it. */
 		onview?: (view: Win | null) => void;
 		/** The fix time under the pointer, each time it moves onto another fix; null as it leaves. */
@@ -133,6 +157,8 @@
 	const ROW_H = 58;
 	/** The speed row with marks in it: taller, so that neighbouring marks keep apart. */
 	const MARKED_ROW_H = 76;
+	/** The button for the other values where it follows the rows (its min-height). */
+	const MORE_H = 36;
 	const ML = 6;
 
 	let W = $state(600);
@@ -152,6 +178,21 @@
 		const data = await driveSeries(trip!, undefined, true).catch(() => null);
 		if (data) loaded = { of, data };
 	}
+
+	const more = $derived(
+		trip && series.others?.length
+			? {
+					label: loaded?.of === series ? 'Fewer values' : `More values (${series.others.length})`,
+					toggle: toggleMore
+				}
+			: null
+	);
+	$effect(() => {
+		const hand = offerMore;
+		if (!hand) return;
+		hand(more);
+		return () => hand(null);
+	});
 
 	/** Fix times are never null (queryDriveSeries). */
 	const t = $derived((shown.t ?? []) as number[]);
@@ -247,16 +288,29 @@
 		return lo <= hi ? [lo, hi] : null;
 	}
 
+	const marked = (key: string) => key === 'kmh' && speedMarks.length > 0;
+	/** Apart from `rows`: a box that changes by less than a pixel a row redraws nothing. */
+	const share = $derived(
+		fit
+			? rowShare(
+					fit - axisH - (more && !offerMore ? MORE_H : 0),
+					listed.length,
+					listed.some((r) => marked(r.key))
+				)
+			: null
+	);
+
 	const rows = $derived.by(() => {
 		let top = 0;
 		return listed.map((r) => {
 			const seen = zoomed ? range(r.col, i0, i1 - 1) : r.all;
 			// Nothing inside: the line crossing the window sets the scale.
 			const [lo, hi] = seen ?? range(r.col, ...(reach as [number, number])) ?? r.all;
-			const marked = r.key === 'kmh' && speedMarks.length > 0;
-			const h = marked ? MARKED_ROW_H : ROW_H;
+			const tall = marked(r.key);
+			let h = tall ? MARKED_ROW_H : ROW_H;
+			if (share !== null) h = tall ? Math.floor((share * 4) / 3) : share;
 			const y = yScale(lo, hi, h);
-			const marks = marked ? speedMarkLines(speedMarks, lo, hi, y) : [];
+			const marks = tall ? speedMarkLines(speedMarks, lo, hi, y) : [];
 			const row = { ...r, seen, h, top, marks, y, d: path(r.col, y), dot: dotPath(r.col, y) };
 			top += h;
 			return row;
@@ -575,10 +629,8 @@
 				<text class="axis now" x={cx} y="14">{cursorText}</text>
 			{/if}
 		</svg>
-		{#if trip && series.others?.length}
-			<button type="button" class="more" onclick={toggleMore}>
-				{loaded?.of === series ? 'Fewer values' : `More values (${series.others.length})`}
-			</button>
+		{#if more && !offerMore}
+			<button type="button" class="more" onclick={more.toggle}>{more.label}</button>
 		{/if}
 	{/if}
 </div>

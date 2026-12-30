@@ -19,9 +19,9 @@ algorithm, and the n/t weighting model.
 `light`), re-read by the ingestor on its devscan cadence (30 s, no restart)
 and switchable from the settings UI; a change triggers `do_mode_switch`.
 
-The trade: heavy buys per-device drill-down and the exact 168-bin week-hour
-view for the price of the fine head `km_h3_stats` (per server / device /
-time_bin[168] / direction rows). Light skips the fine head entirely (smaller
+The trade: heavy buys the exact 168-bin week-hour view for the price of the
+fine head `km_h3_stats` (per server / device / time_bin[168] / direction
+rows). Light skips the fine head entirely (smaller
 and cheaper) and week-hour consumers degrade to hour-of-day (`/api/h3-cells`
 `collapse=none` silently serves `day`; `/api/query`'s week-hour tiers fall
 back in `stats.py`). The consumer-facing tables are identical in both modes;
@@ -82,26 +82,29 @@ km_h3_agg_by_hour (resolution ∈ {2,4,6}, hour_of_day, cell) Σ dir
 
 The coarse rollups are **unsuffixed** tables keyed by a `resolution` column,
 not per-resolution `_r2/_r4/…` tables. They exist because read-time rollup of
-a country-zoom viewport measured ~1–2 s, too slow for the map; res 12 and the
-day view read `km_h3_agg` directly (expression indexes on
+a country-zoom viewport measured ~1–2 s, too slow for the map; res 12, and the
+hour view from res 8 on, read `km_h3_agg` directly (expression indexes on
 `(hour_of_day, parent)` cover res 8/10). `km_h3_build_prerolls()` is a
-full rebuild of the rollups from `km_h3_agg`, used for cold
-starts and by the ingestor's start-up reconcile when the rollup sums no longer equal
-`km_h3_agg` (a restored dump, say); live chunks keep them current.
+full rebuild of the rollups from `km_h3_agg`, run by the ingestor's start-up
+reconcile when the rollup sums no longer equal `km_h3_agg` (a restored dump,
+say); live chunks keep them current.
 
 ## Consumers
 
 Mode-agnostic consumers read `km_h3_agg` + the rollups (fed directly in light,
 derived from the fine head in heavy):
 
-| consumer                          | reads                                                                                            |
-| --------------------------------- | ------------------------------------------------------------------------------------------------ |
-| map tiles `/api/h3-cells`         | low-zoom all-view: `km_h3_agg_all`; hour view up to res 6: `km_h3_agg_by_hour`; else `km_h3_agg` |
-| cell inspector `/api/h3-cell-dir` | res 10: `km_h3_agg_by_dir`; res 12: `km_h3_agg`                                                  |
-| route-eta · `/api/query`          | `km_h3_agg`, exact res-12 cell (+ neighbours)                                                    |
-| route-stats (speed mode)          | `km_h3_agg` t-digests over the route's cells                                                     |
-| speed-lookup (reachability flood) | `km_h3_agg_all` res 10/8 · `km_h3_agg_by_dir` res 10                                             |
-| status freshness                  | the h3 cursors in `system_cursors` (`last_fixtime`)                                              |
+| consumer                            | reads                                                                                                 |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| map tiles `/api/h3-cells`           | all hours up to res 10: `km_h3_agg_all`; hour view up to res 6: `km_h3_agg_by_hour`; else `km_h3_agg` |
+| flow tiles `/api/h3-flow`           | res 12: `km_h3_agg`; res 10: `km_h3_agg_by_dir`                                                       |
+| cell inspector `/api/h3-cell-dir`   | res 10: `km_h3_agg_by_dir`; res 12: `km_h3_agg`                                                       |
+| route-eta                           | `km_h3_agg`, exact res-12 cell                                                                        |
+| `/api/query`                        | `km_h3_agg`, the res-12 cell and its neighbours                                                       |
+| route-stats                         | `km_h3_agg` t-digests over the route's cells                                                          |
+| path forecast (`/api/predict-path`) | `km_h3_agg`, where no earlier drive is read ([Path prediction](path-prediction.html))                 |
+| speed-lookup (reachability flood)   | `km_h3_agg_all` res 10/8 · `km_h3_agg_by_dir` res 10                                                  |
+| status freshness                    | the h3 cursors in `system_cursors` (`last_fixtime`)                                                   |
 
 Heavy-only (read `km_h3_stats`; degrade in light): the week-hour map view
 (`collapse=none`) and `/api/query`'s exact week-hour tiers. The full
@@ -139,8 +142,9 @@ the live scheduler re-ingests chunk by chunk. TRUNCATE waits out any
 in-flight chunk (ACCESS EXCLUSIVE), and chunks serialize per device via an
 advisory lock, so a rebuild and the live worker can overlap safely. The
 statistics are empty until the re-ingest has caught up, so nothing queues
-this job by itself: a device leaving the set and a change of the
-rules are merged in cell by cell instead (below).
+this job by itself: a device leaving the set (statistics switched off,
+or the device disabled or deleted) and a change of the rules are merged in cell
+by cell instead (below).
 
 ## Remaking cells (`km_h3_remake`, the cell queue `km_h3_todo`)
 
@@ -154,7 +158,7 @@ each level from the next finer one. A move's time is shared by its pieces'
 share of its length, so cells outside the set are left out before the
 expensive cutting. Direction bins for `km_h3_agg_by_dir` are worked out only
 for the res-12 cells that hold rows: few of a res-9 cell's 343 children do, and
-for all of them the roll-up was about half of a remake.
+for all of them the roll-up is about half of a remake.
 
 Everything to remake goes through one queue, `km_h3_todo`, keyed (hour of
 the day or `-1` for all, res-9 cell): a cell is remade once however many days
@@ -178,13 +182,13 @@ or crossings touched it. Three sources feed it:
 36 km², up to `INGESTOR_TODO_BATCH`) with `FOR UPDATE SKIP LOCKED`, remakes
 them and takes them off the queue in one transaction. A whole region at once:
 the remake reads every bead within 2.1 km of its cells, and small scattered
-batches read the same beads again and again (58 s instead of 37 s
-for one worker). `INGESTOR_QUEUE_WORKERS` pool workers (default 2) work the
+batches read the same beads again and again (58 s against 37 s for
+one worker). `INGESTOR_QUEUE_WORKERS` pool workers (default 2) work the
 queue alongside the chunk workers. The queue is derived: missing at start, it
 is made again from the data (`km_h3_todo_refill`).
 
 The claim reads the queue in the order (hour of the day, `ord`): the entries
-queued outside a remake come first within an hour, in cell order as always.
+queued outside a remake come first within an hour, in cell order.
 What a change of the rules queued carries a number too (`ord`), drawn from
 that remake's seed and its res-6 region, and those follow, lowest number
 first. A change of the rules counts as a rebuild, so what is left of one lies
@@ -203,8 +207,7 @@ cannot take its region with it; after its third failure it goes to
 step done in `km_h3_prep` together with the step itself, so one cut short (a
 crash, a restart) goes on with the next device instead of starting over; the
 start step, which moves the cursors, never runs twice in one set-up. The
-instances wait for the set-up's lock in a loop that logs, not in a silent
-blocking call.
+instances wait for the set-up's lock in a loop that logs.
 
 ### Parallel workers and instances
 
@@ -259,14 +262,15 @@ Both modes store two weights per group:
   a move segment crossing four cells adds 4, and a `km_pruned` row counts once
   however many source fixes it stands for (`skipped_points` is not read). Every
   consumer threshold is count-based (route-eta's `N_FLOOR`, speed-lookup's
-  observation floors, the map's `n < 30` density fallback).
+  observation floors, the map's `min_n` and its `n < 30` density fallback).
 - **`t`** = Σ Δt dwell seconds (FLOAT8). Δt is the forward per-fix gap,
   classified per segment (`km_h3_segments`, one definition): **move** (Δt ≤ 30 s,
   implied speed 5–250 km/h) is clipped through every res-12 cell it crosses,
   sharing Δt proportional to in-cell length, at the speed interpolated to the
   middle of its piece; **dwell** (below 5 km/h) caps Δt at 300 s in the start
   cell at its own speed (chord/Δt); **gap** (the rest: the tracker sent nothing
-  usable, the path is unknown) books nothing. The direction is the true bearing
+  usable, the path is unknown) books nothing in any cell; the time of a pass
+  through a tunnel is kept apart, in `km_h3_jumps`. The direction is the true bearing
   on the sphere, the one the readers bin with.
 
 `sum_speed / m2 / sum_cos / sum_sin` are **Δt-weighted** (Σ speed·Δt, …), so
@@ -302,20 +306,8 @@ into it. Measured on the demo's 1.09 M rows, both tables freshly written:
 | speed + acceleration digest, bytes a row | 212 + 202 | 30 + 27 |
 | heap, bytes a row                        | 558       | 199     |
 
-Not done, with the reason:
-
-- **An array column and SQL functions instead of the patch**: 346 bytes a row, and
-  the tile query takes 3.5 times as long. SQL cannot hold merged entries that way,
-  so those rows (9 %) keep the digest.
-- **No digest on rows of one or two passes**: leaving it out for one pass saves
-  another 9 bytes a row, but `sum_speed / t` is the stored value bit for bit on
-  86 % of those rows only. The two values of a second pass cannot be worked out of
-  `n`, `t` and `m2` at all.
-- **`real` for the sums**: another 37 bytes a row, but 99 % of the stored means
-  change (by up to 0.00002 km/h), and every later addition rounds again.
-- **One row per cell and direction with the hours inside**: 2.6 hours would share a
-  row, by calculation a quarter less including the indexes, for an ingest that
-  rewrites all hours of a cell and an hour filter without an index.
+A patch rather than an array column with SQL functions: the array form takes 346
+bytes a row, and the tile query 3.5 times as long.
 
 The way into an existing database, and back: [Deployment](../deployment.html#updating).
 
@@ -341,24 +333,9 @@ again.
 Counts, dwell and mean speed of a cell equal the query-time sum. Its percentiles
 can differ slightly: the table merges what is merged already (see Merging digests).
 
-**One index instead of the two on the parent, built and not taken.** The res-12
-cells under any cell share its leading digits, so they are one range of
-`h3_index` (a pentagon's too), and an index on `(hour_of_day, h3_index)` answers
-for res 8 and 10 alike. On 7.45 M real rows with packed digests:
-
-|                            | two parent indexes | one on (hour, cell) |
-| -------------------------- | ------------------ | ------------------- |
-| both, freshly built        | 450 MB             | 187 MB              |
-| table with all its indexes | 2,240 MB           | 1,977 MB            |
-| tiles, median              | 22 to 647 ms       | 22 to 675 ms        |
-| ingest, remake             |                    | the same within 6 % |
-
-It saves an eighth of the disk and no time. In return the tiles need a second way
-to ask for as long as a database lacks the index, JIT off (a join on ranges is
-estimated at many times the table), and an older web service times out on the
-hour view of the changed table. Without any index for the hour, by ranges on the
-primary key alone, city tiles at res 8 took up to 4.9 s; the rollup down to res 8
-and 10 would be 385 MB.
+Two indexes on the parent rather than one on `(hour_of_day, h3_index)`: a single
+one saves an eighth of the disk and no time, and the tiles would need a second
+query for as long as a database lacks it.
 
 ## Merging digests
 
@@ -373,8 +350,7 @@ The patched aggregate `tdigest(digest)` therefore returns compression 500 whatev
 its inputs have (`MERGE_COMPRESSION`), and collects up to 20 000 entries before it
 merges any (`MERGE_STATE_COMPRESSION`). The SQL stays as it is. Up to that size the
 result is the same bit for bit in any order and with any number of workers.
-Quantiles are read from a digest as it stands, without the second compaction the
-extension did on every call.
+Quantiles are read from a digest as it stands, without a second compaction.
 
 Error of the percentiles in km/h, mean and (worst), over the 410 cells of
 resolution 8 that merge 60 rows or more at 16:00 on the demo, in ten random orders;
@@ -401,20 +377,12 @@ where 500 has 0.11. 1000 gives 0.07 for larger digests (150 cells).
 
 ## Rollup set
 
-- **Trimmed.** `km_h3_agg_all` (res 2/4/6/8/10),
-  `km_h3_agg_by_dir` (res 10) and `km_h3_agg_by_hour` (res 2/4/6) are
-  materialised; any other grain rolls up `km_h3_agg` at read time.
-- **Coarse 168 pre-roll (heavy): not built.** The `collapse=none` path reads
-  `km_h3_stats` directly, with the `n < 30` fallback re-aggregating at
-  `resolution − 2`. Revisit only if the week-hour view actually gets used at
-  country zoom.
+`km_h3_agg_all` (res 2/4/6/8/10), `km_h3_agg_by_dir` (res 10) and
+`km_h3_agg_by_hour` (res 2/4/6) are materialised; any other grain rolls up
+`km_h3_agg` at read time. The heavy week-hour view has no rollup: it reads
+`km_h3_stats`, and a cell with `n < 30` is summed again two resolutions coarser.
 
-Open knob: `sum_dist`, `sum_a_dt`, `sum_a2_dt`, `brake_t`, `lowest_fixtime` and
-`highest_fixtime` of `km_h3_agg` have no reader in this repository. Without them a
-packed row is 146 bytes instead of 199. Dropping them is a decision against the
-derivations they are kept for (`ingestor_schema.sql`): only a full rebuild from
-`km_pruned` brings them back.
-
-Open knob: `km_h3_agg_by_dir` materialises resolution 10 only; other
-resolutions are a schema-compatible insert away if a consumer needs
-directional reads at another grain.
+`sum_dist`, `sum_a_dt`, `sum_a2_dt`, `brake_t`, `lowest_fixtime` and
+`highest_fixtime` of `km_h3_agg` have no reader in this repository. They are kept
+for the derivations named in `ingestor_schema.sql`: dropped, only a full rebuild
+from `km_pruned` brings them back.

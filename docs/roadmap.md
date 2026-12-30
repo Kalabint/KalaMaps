@@ -40,8 +40,7 @@ nav_order: 9
 - Import of track files into a device's history, the files kept in the database
 - Access keys, the API description and the MCP server
 - Demo stack with simulated people, no Traccar needed
-- Pulse, Drives and Passes, the drive-level Insights tools; Passes is a
-  `/map` tool
+- Pulse and Drives under Insights, the drive-level tools; Passes on `/map`
 - Live delta and live groove, a live drive against all history on its road
 - Forecast of a live drive along the roads of earlier ones
 - Zoom in every chart of a drive or route, down to the single recorded values
@@ -52,4 +51,5 @@ nav_order: 9
 - Settings & control plane, per-service settings, job queue, LOD tier editor,
   system observability
 - Settings area works on phones; notices module (session/connection banners)
-- Per-device processing consent (opt-in pipelines, opt-out purges)
+- Per-device choice of what is loaded and whether it counts in the statistics;
+  switching the statistics off removes the device from them
