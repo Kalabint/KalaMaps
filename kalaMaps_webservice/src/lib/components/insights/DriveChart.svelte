@@ -6,6 +6,7 @@
   pointer is elsewhere. `onhover` hears each fix the pointer moves onto, `onpick`
   a press and the drag after it, as FlyByPanel's.
   Zoomed (chartZoom), the window is time and each row scales to the part shown.
+  The time axis (timeAxis) stays at the foot of whatever scrolls the rows.
 -->
 <script module lang="ts">
 	import { droveOn, TRIP_GAP_S } from '$lib/shared/trips';
@@ -49,10 +50,6 @@
 	const MIN_SPAN_MS = 20_000;
 	/** Fixes this far apart, px, are marked by dots. */
 	const DOT_APART_PX = 8;
-	/** The wheel hint is shown once per page load. */
-	let hinted = false;
-	const HINT_MS = 1800;
-
 	/** A touchpad pinch sends small steps with Ctrl, a wheel notch 100: both capped. */
 	const ctrlZoom = (dy: number) => Math.exp(Math.max(-0.2, Math.min(0.2, dy * 0.01)));
 
@@ -93,11 +90,12 @@
 
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { clockAt } from '$lib/utils/dateLabels';
+	import { clockSecAt } from '$lib/utils/dateLabels';
 	import { wheelPixels } from '$lib/utils/wheel';
 	import { SPEED_MARK_STYLE, speedMarkLines } from '$lib/shared/speedMarks';
 	import { chartZoom, claimPinch, clampWindow, type Win } from './chartZoom';
 	import WholeButton from './WholeButton.svelte';
+	import { DATE_PX, dayMarks, timeTicks } from './timeAxis';
 
 	let {
 		series,
@@ -105,6 +103,8 @@
 		speedMarks = [],
 		cursor = null,
 		view = $bindable(null),
+		scrolls = $bindable(true),
+		bar = true,
 		onview,
 		onhover,
 		onpick
@@ -118,6 +118,10 @@
 		cursor?: number | null;
 		/** The zoomed window, epoch ms; null = the whole drive. */
 		view?: Win | null;
+		/** Whether a plain wheel scrolls here, so that zooming takes Ctrl. */
+		scrolls?: boolean;
+		/** The line above the chart with "Whole drive"; false where the page has its own. */
+		bar?: boolean;
 		/** The window each time a gesture here moves it. */
 		onview?: (view: Win | null) => void;
 		/** The fix time under the pointer, each time it moves onto another fix; null as it leaves. */
@@ -203,20 +207,15 @@
 	});
 	const atShown = $derived(at !== null && within(at));
 
-	/** Seconds too, where the window is short enough for them to tell instants apart. */
-	const clock = (ms: number) =>
-		to - from >= 600_000
-			? clockAt(ms)
-			: new Date(ms).toLocaleTimeString(undefined, {
-					hour: '2-digit',
-					minute: '2-digit',
-					second: '2-digit'
-				});
-
-	/** Axis labels are ~LABEL_PX wide: the start or end one gives way while the cursor's would overlap it. */
-	const LABEL_PX = 64;
-	const nearStart = $derived(atShown && x(t[at!]) - ML < LABEL_PX);
-	const nearEnd = $derived(atShown && W - MR - x(t[at!]) < LABEL_PX);
+	const ticks = $derived(timeTicks(from, to, plotW));
+	const days = $derived(dayMarks([t0, t0 + span], [from, to], plotW));
+	/** The axis: the times, and under them the dates on a drive across midnight. */
+	const axisH = $derived(days.length ? 30 : 18);
+	const cursorText = $derived(atShown ? clockSecAt(t[at!]) : '');
+	/** Half the plate under the cursor's time: about 6 px a character. */
+	const cursorHalf = $derived(cursorText.length * 3 + 4);
+	/** `px` moved so that a label `half` wide each side stays inside the chart. */
+	const inside = (px: number, half: number) => Math.max(half, Math.min(W - half, px));
 
 	/** Each row the drive has a value for, with its range over the whole drive. */
 	const listed = $derived.by(() => {
@@ -383,12 +382,16 @@
 		scrolled: (v, u) => hoverOn(nearestIndex(t, v[0] + u * (v[1] - v[0]), Infinity))
 	});
 
-	let hint = $state(false);
-	let hintTimer: ReturnType<typeof setTimeout> | undefined;
-	onDestroy(() => {
-		clearTimeout(hintTimer);
-		zoom.destroy();
-	});
+	onDestroy(() => zoom.destroy());
+
+	/** Keeps `scrolls` right as the chart or anything around it changes size. */
+	function watchScroll(node: Element) {
+		const look = () => (scrolls = canScroll(node));
+		const sizes = new ResizeObserver(look);
+		look();
+		for (let n: Element | null = node; n; n = n.parentElement) sizes.observe(n);
+		return { destroy: () => sizes.disconnect() };
+	}
 
 	/** Ctrl zooms and Shift pans; a plain wheel scrolls where there is something to. */
 	function onWheel(e: WheelEvent): void {
@@ -396,12 +399,7 @@
 		if (!e.ctrlKey && !e.shiftKey) {
 			if (Math.abs(d.dx) > Math.abs(d.dy)) {
 				if (!zoomed) return;
-			} else if (canScroll(svg!)) {
-				if (hinted) return;
-				hinted = hint = true;
-				hintTimer = setTimeout(() => (hint = false), HINT_MS);
-				return;
-			}
+			} else if (canScroll(svg!)) return;
 		}
 		zoom.wheel(e, e.ctrlKey ? ctrlZoom : undefined);
 	}
@@ -453,26 +451,23 @@
 	{#if t.length < 2}
 		<p class="muted">Not enough fixes to draw this drive.</p>
 	{:else}
-		<!-- Held at the top of whatever scrolls the rows. -->
-		<div class="over">
-			{#if zoomed}
-				<div class="out"><WholeButton label="Whole drive" onclick={zoom.reset} /></div>
-			{/if}
-			{#if hint}
-				<div class="hint">Ctrl + wheel zooms</div>
-			{/if}
-		</div>
+		{#if bar}
+			<div class="bar">
+				<WholeButton label="Whole drive" zoomed={!!zoomed} ctrl={scrolls} onclick={zoom.reset} />
+			</div>
+		{/if}
 		<svg
 			bind:this={svg}
 			class="chart"
 			class:zoomed
 			class:dragging
 			width={W}
-			height={chartH + 16}
+			height={chartH}
 			role="img"
 			aria-label="Drive chart"
 			data-view-ms={zoomed ? `${zoomed[0]},${zoomed[1]}` : null}
 			use:claimPinch
+			use:watchScroll
 			onwheel={onWheel}
 			ondblclick={zoom.reset}
 			onpointermove={onMove}
@@ -484,6 +479,9 @@
 			onselectstart={(e) => e.preventDefault()}
 			onpointerleave={onLeave}
 		>
+			{#each ticks as k (k.ms)}
+				<line class="tick" x1={x(k.ms)} x2={x(k.ms)} y1="0" y2={chartH} />
+			{/each}
 			{#each rows as r (r.key)}
 				<g transform="translate(0 {r.top})">
 					{#each r.marks as m (m.kmh)}
@@ -526,14 +524,24 @@
 			{#if atShown}
 				<line class="cursor" x1={x(t[at!])} x2={x(t[at!])} y1="0" y2={chartH} />
 			{/if}
-			{#if !nearStart}
-				<text class="axis" x={ML} y={chartH + 12}>{clock(from)}</text>
-			{/if}
+		</svg>
+		<!-- After the rows and stuck to the foot: it covers no button, and the rows
+		     scroll under it. The pointer goes through to the rows. -->
+		<svg class="time-axis" width={W} height={axisH} aria-hidden="true">
+			{#each ticks as k (k.ms)}
+				<line class="tick" x1={x(k.ms)} x2={x(k.ms)} y1="0" y2="4" />
+				<text class="axis" x={inside(x(k.ms), k.label.length * 2.8)} y="14">{k.label}</text>
+			{/each}
+			{#each days as d (d.ms)}
+				<text class="axis day" x={Math.min(Math.max(ML, x(d.ms)), W - DATE_PX)} y="26"
+					>{d.label}</text
+				>
+			{/each}
 			{#if atShown}
-				<text class="axis" x={x(t[at!])} y={chartH + 12} text-anchor="middle">{clock(t[at!])}</text>
-			{/if}
-			{#if !nearEnd}
-				<text class="axis" x={W - MR} y={chartH + 12} text-anchor="end">{clock(to)}</text>
+				{@const cx = inside(x(t[at!]), cursorHalf)}
+				<line class="cursor" x1={x(t[at!])} x2={x(t[at!])} y1="0" y2="4" />
+				<rect class="plate" x={cx - cursorHalf} y="3" width={2 * cursorHalf} height="14" rx="3" />
+				<text class="axis now" x={cx} y="14">{cursorText}</text>
 			{/if}
 		</svg>
 		{#if trip && series.others?.length}
@@ -567,30 +575,11 @@
 		stroke-width: 4;
 		stroke-linecap: round;
 	}
-	.over {
-		position: sticky;
-		top: 0;
-		height: 0;
-		z-index: 2;
-		pointer-events: none;
-	}
-	.out {
-		position: absolute;
-		top: 2px;
-		right: 2px;
-	}
-	.hint {
-		position: absolute;
-		top: 4px;
-		left: 50%;
-		transform: translateX(-50%);
-		padding: 4px 10px;
-		background: var(--km-glass-tip);
-		color: var(--km-text-strong);
-		border: 1px solid var(--km-line-soft);
-		border-radius: 4px;
-		font-size: 12px;
-		white-space: nowrap;
+	.bar {
+		display: flex;
+		justify-content: flex-end;
+		height: 26px;
+		margin-bottom: 4px;
 	}
 	.mark-label {
 		dominant-baseline: central;
@@ -615,9 +604,34 @@
 		font-size: 11px;
 		text-anchor: end;
 	}
+	.tick {
+		stroke: var(--km-line-soft);
+	}
+	/* On the surface of the dock and of the Drives page, which the rows pass under. */
+	.time-axis {
+		display: block;
+		position: sticky;
+		bottom: 0;
+		z-index: 1;
+		background: var(--km-surface-deep);
+		pointer-events: none;
+		user-select: none;
+	}
 	.axis {
 		fill: var(--km-text-faint-2);
 		font-size: 10px;
+		text-anchor: middle;
+	}
+	.axis.day {
+		text-anchor: start;
+		font-weight: 600;
+	}
+	.plate {
+		fill: var(--km-surface-raised);
+	}
+	.axis.now {
+		fill: var(--km-text-strong);
+		font-weight: 600;
 	}
 	.more {
 		display: block;

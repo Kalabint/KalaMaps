@@ -46,7 +46,7 @@
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import TrackProgress from '$lib/components/insights/TrackProgress.svelte';
 	import { NO_TRACK, NOT_MOVING, OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
-	import { analysisCursor, kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
+	import { analysisCursor, firstTsAtKm, kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { ParkedWatch } from '$lib/utils/parked';
 	import { showDisabledDevices } from '$lib/stores/ui';
@@ -69,6 +69,8 @@
 	import FlyByPanel from '$lib/components/insights/FlyByPanel.svelte';
 	import WholeButton from '$lib/components/insights/WholeButton.svelte';
 	import { chartZoom, clampWindow, type Win } from '$lib/components/insights/chartZoom';
+	import { drawTickClocks } from '$lib/components/insights/timeAxis';
+	import ZoomHint from '$lib/components/insights/ZoomHint.svelte';
 	import DriveChart, {
 		driveSeries,
 		hasDriveRows
@@ -595,6 +597,9 @@
 		return { when, w, share: near && best.w > 0 ? w / best.w : 0, near };
 	})();
 
+	/** The drive's time at the pointer, as the speed chart's tip names it. */
+	$: foldTs = hoverKm === null ? null : (clockOf?.(hoverKm) ?? null);
+
 	let chartPtr = { x: 0, w: 0, h: 0 };
 	let foldTipW = 0;
 	let foldTipH = 0;
@@ -792,6 +797,14 @@
 					? spliceRange(trip.trail, $tripChart.trail, (p) => p.km)
 					: trip.trail
 				: [];
+	/** An open drive's clock time at a km, for the km views; a planned or live route has none. */
+	$: clockOf =
+		source === 'trip' && trip
+			? (
+					(fixes) => (km: number) =>
+						firstTsAtKm(fixes, km)
+				)(panelTrail as { km: number; ts: number }[])
+			: null;
 	// Planned route: OSRM's speed per segment, placed at the segment's midpoint km.
 	// activeCoords is routeInfo[0].coords, so segment i spans activeCum[i]..[i + 1].
 	$: panelGapSpeed =
@@ -935,7 +948,16 @@
 	$: if (browser && chartCanvas && stats) {
 		// Touch `smooth`/`hoverKm` so toggle and hover re-render the chart.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		(smooth, foldSmooth, hoverKm, hoverFoldY, $fly, clockMs, panelTrail, chartView, $themeVersion);
+		(smooth,
+			foldSmooth,
+			hoverKm,
+			hoverFoldY,
+			$fly,
+			clockMs,
+			panelTrail,
+			clockOf,
+			chartView,
+			$themeVersion);
 		drawChart();
 	}
 
@@ -1086,7 +1108,8 @@
 		ctx.textAlign = 'center';
 		ctx.textBaseline = 'top';
 		const tickText = x.tickFormat(5);
-		for (const t of x.ticks(5)) {
+		const kmTicks = x.ticks(5);
+		for (const t of kmTicks) {
 			const px = x(t);
 			ctx.beginPath();
 			ctx.moveTo(px, mT + plotH);
@@ -1094,8 +1117,11 @@
 			ctx.stroke();
 			ctx.fillText(tickText(t), px, mT + plotH + 5);
 		}
-		ctx.font = '11px sans-serif';
-		ctx.fillText('km', mL + plotW / 2, mT + plotH + 17);
+		if (clockOf) drawTickClocks(ctx, kmTicks, clockOf, x, [mT + plotH + 5, mT + plotH + 17], cssW);
+		else {
+			ctx.font = '11px sans-serif';
+			ctx.fillText('km', mL + plotW / 2, mT + plotH + 17);
+		}
 
 		ctx.font = '10px sans-serif';
 		ctx.textAlign = 'right';
@@ -1251,6 +1277,17 @@
 		}
 		chartView = syncedView = km;
 	}
+	/** Whether a plain wheel scrolls Drive's rows (DriveChart). */
+	let driveScrolls = true;
+	// A followed window is scaled by the wheel and never left for another.
+	$: chartZoomed =
+		mode === 'drive'
+			? msView !== null
+			: chartView !== null && (mode !== 'speed' || panelMode === 'whole');
+	function wholeChart(): void {
+		if (mode === 'drive') setDriveView(null);
+		else chartView = null;
+	}
 	// A new route drops the zoom; a live corridor's rebuilds are the same route.
 	$: zoomKey = source === 'live' ? `live:${$followDevice}` : routeKey;
 	let zoomedRoute = '';
@@ -1382,6 +1419,7 @@
 				speedKmh={cursorKmh}
 				playback={source === 'live' ? fly.playback : null}
 				trail={panelTrail}
+				{clockOf}
 				gapSpeed={panelGapSpeed}
 				predictionFromKm={source === 'live' ? $fly.predictionFromKm : null}
 				mode={panelMode}
@@ -1413,11 +1451,6 @@
 				on:wheel|nonpassive={foldZoom.wheel}
 				on:dblclick={foldZoom.reset}
 			></canvas>
-			{#if chartView}
-				<div class="chart-out">
-					<WholeButton label="Whole route" onclick={foldZoom.reset} />
-				</div>
-			{/if}
 			{#if foldCell && hoverKm !== null}
 				<div
 					class="fold-tip"
@@ -1428,6 +1461,10 @@
 				>
 					<b>{hoverKm.toFixed(2)} km</b>
 					<span class="k">·</span>
+					{#if foldTs !== null}
+						<b>{new Date(foldTs).toLocaleTimeString('en-GB')}</b>
+						<span class="k">·</span>
+					{/if}
 					<b>{foldCell.when}</b>
 					{#if foldCell.near}
 						<span class="k">·</span> <b>{Math.round(foldCell.w).toLocaleString()}</b>
@@ -1446,6 +1483,8 @@
 				<DriveChart
 					speedMarks={data.speedMarks}
 					{series}
+					bar={false}
+					bind:scrolls={driveScrolls}
 					trip={driveView}
 					cursor={driveAt}
 					view={msView}
@@ -1486,6 +1525,13 @@
 					title="This trip over time: speed and each value the device sent">Drive</button
 				>
 			{/if}
+			<WholeButton
+				label={mode === 'drive' ? 'Whole drive' : 'Whole route'}
+				zoomed={chartZoomed}
+				compact={$isMobile}
+				ctrl={mode === 'drive' && driveScrolls}
+				onclick={wholeChart}
+			/>
 		</div>
 		{#if mode === 'speed'}
 			<!-- The live speed corridor is priced by the fly-by's own rebuild. -->
@@ -1536,6 +1582,11 @@
 			</div>
 		{/if}
 		<div class="dock-status">
+			{#if $isMobile}
+				<div class="dock-hint" class:off={chartZoomed}>
+					<ZoomHint ctrl={mode === 'drive' && driveScrolls} />
+				</div>
+			{/if}
 			{#if standingShown}
 				<div class="status-row muted">
 					{standingShown.name} stands. Its last drive, {driveStart(standingShown.from)}.
@@ -1632,7 +1683,7 @@
 		margin-bottom: 6px;
 	}
 	.dock-bar.compact {
-		gap: 6px 8px;
+		gap: 6px;
 	}
 	.dock-bar.compact .btn {
 		padding: 4px 8px;
@@ -1646,6 +1697,24 @@
 		font-size: 12px;
 		color: var(--km-text-3);
 		white-space: nowrap;
+	}
+	/* On a phone the hint shares the status line. */
+	.dock-bar.compact .dock-status {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		align-items: center;
+		column-gap: 8px;
+		flex: 1 0 100%;
+	}
+	.dock-bar.compact .dock-status > :global(*) {
+		grid-column: 2;
+	}
+	.dock-bar.compact .dock-status > .dock-hint {
+		grid-column: 1;
+		grid-row: 1;
+	}
+	.dock-hint.off {
+		visibility: hidden;
 	}
 	.dock-status {
 		margin-left: auto;
@@ -1702,11 +1771,6 @@
 	}
 	.chart-canvas.dragging {
 		cursor: grabbing;
-	}
-	.chart-out {
-		position: absolute;
-		top: 2px;
-		right: 2px;
 	}
 	.fold-tip {
 		position: absolute;
