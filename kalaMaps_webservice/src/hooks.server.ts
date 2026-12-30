@@ -9,15 +9,18 @@ import { redactToken } from '$lib/server/security/redactToken';
 import { bearerKey } from '$lib/server/security/apiKeys';
 import { keyAuth, keyRequired } from '$lib/server/security/apiKeyAuth';
 import { MCP_ROUTE } from '$lib/server/api/catalog';
+import { startDemoTaxi } from '$lib/server/demoTaxi';
 import { startDevicePoller } from '$lib/server/devicePoller';
 import { loadDriveRules } from '$lib/server/driveRules';
 import { ensureSchema } from '$lib/server/storage/kalamapsDb';
 
 // Module load = server startup. The tables first (the workers wait for them), then the
 // background device-freshness poller (keeps km_devices.last_fixtime = the loader's
-// catch-up target current); the poller is a no-op after the first call.
+// catch-up target current); the poller is a no-op after the first call. The demo data's
+// taxi goes on sending, where there is one.
 ensureSchema();
 startDevicePoller();
+startDemoTaxi();
 
 /**
  * KalaMaps-owned session middleware.

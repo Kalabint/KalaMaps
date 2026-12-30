@@ -1,14 +1,17 @@
 /**
  * The demo data: here its devices and the loader's job. The loader writes their archived
  * positions from demo/archive.xz (loader/demo_import.py); nothing here writes positions.
+ * What the taxi sends from then on is demoTaxi.ts.
  */
 import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { insertDevice, registerLock, serverId } from '$lib/server/osmand';
-import { deleteDevice } from '$lib/server/devices';
-import { DEMO_PEOPLE, demoDeviceId, type DemoState } from '$lib/shared/demo';
+import { coverageWindowDays, deleteDevice } from '$lib/server/devices';
+import { startDemoTaxi, stopDemoTaxi } from '$lib/server/demoTaxi';
+import { DEMO_PEOPLE, DEMO_TAXI, demoDeviceId, type DemoState } from '$lib/shared/demo';
 
 /** Of km_devices (alias d). */
-const DEMO_SQL = `d.source = 'import' AND d.unique_id LIKE 'demo:%'`;
+const DEMO_SQL = `(d.source = 'import' AND d.unique_id LIKE 'demo:%'
+	OR d.source = 'osmand' AND d.unique_id = '${demoDeviceId(DEMO_TAXI.key)}')`;
 
 /**
  * How far the loader is while it writes the demo data, '' otherwise: what is drawn from the
@@ -23,9 +26,10 @@ export const archiveCacheControl = (): string => (writing ? 'no-store' : 'privat
 /** For the keys of the server's own caches, so that a part is not served for the whole. */
 export const writingStamp = (): string => writing;
 
-/** Adds the four and queues the loader's job; else the reason they cannot be. */
+/** Adds the four and the taxi and queues the loader's job; else the reason they cannot be. */
 export async function loadDemo(userId: number): Promise<{ error: string } | null> {
 	const sid = serverId();
+	const days = await coverageWindowDays(); // before the lock, as createPhone does
 	const refused = await kmTransaction(async (db) => {
 		await registerLock(db, sid);
 		const taken = await db.query(
@@ -40,7 +44,9 @@ export async function loadDemo(userId: number): Promise<{ error: string } | null
 		const ids: number[] = [];
 		for (const p of DEMO_PEOPLE)
 			ids.push(await insertDevice(db, sid, demoDeviceId(p.key), p.name, false, null, 'import'));
-		// demo_devices, not device_ids: deleting one of the four must not cancel the others' load.
+		const taxi = demoDeviceId(DEMO_TAXI.key);
+		ids.push(await insertDevice(db, sid, taxi, DEMO_TAXI.name, false, days));
+		// demo_devices, not device_ids: deleting one of them must not cancel the others' load.
 		// now: a load taken up again lays the weeks as before.
 		await db.query(
 			`INSERT INTO km_jobs (kind, params, requested_by) VALUES ('loader.demo', $1, $2)`,
@@ -48,7 +54,10 @@ export async function loadDemo(userId: number): Promise<{ error: string } | null
 		);
 		return null;
 	});
-	if (!refused) writing = '0';
+	if (!refused) {
+		writing = '0';
+		startDemoTaxi(); // sends once the job is done
+	}
 	return refused;
 }
 
@@ -77,6 +86,7 @@ export async function demoState(): Promise<DemoState> {
 
 /** Deletes the demo devices as any device is deleted; returns how many there were. */
 export async function removeDemo(userId: number): Promise<number> {
+	stopDemoTaxi();
 	const r = await kmQuery<{ server_id: string; device_id: string }>(
 		`SELECT server_id, device_id FROM km_devices d WHERE ${DEMO_SQL}`
 	);

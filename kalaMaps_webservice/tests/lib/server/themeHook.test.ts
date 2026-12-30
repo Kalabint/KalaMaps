@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ ensureSchema: vi.fn(), kmQuery: vi.fn() }));
 vi.mock('$lib/server/devicePoller', () => ({ startDevicePoller: vi.fn() }));
+vi.mock('$lib/server/demoTaxi', () => ({ startDemoTaxi: vi.fn() }));
 // The real sequence() needs SvelteKit's request store; only auth fills the page.
 vi.mock('@sveltejs/kit/hooks', () => ({ sequence: (...h: unknown[]) => h.at(-1) }));
 
