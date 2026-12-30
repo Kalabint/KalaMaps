@@ -42,6 +42,7 @@ export function quietStyle(
 ): StyleSpecification {
 	return {
 		...style,
+		projection: { type: 'mercator' },
 		layers: style.layers.flatMap<StyleSpecification['layers'][number]>((l) => {
 			if (l.type === 'raster') return [];
 			if (l.type !== 'symbol') return [l];
