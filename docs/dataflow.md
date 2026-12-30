@@ -352,9 +352,9 @@ Every `km_positions` row of the window that is not `is_spike`; a `km_pruned` row
 
 **Path:** `GET /api/devices/[id]/export?serverId=&points=`, admin only, every position of one device as GPX (`streamDeviceGpx`), with the other values as `other=1` above. 409 for an unknown or deleted device.
 
-| Param    | Default | Description                                                                                        |
-| -------- | ------- | -------------------------------------------------------------------------------------------------- |
-| `points` | `all`   | `all`: the rows the drive export takes, over the device's whole time; `thinned`: `km_pruned` alone |
+| Param    | Default | Description                                                                                                                    |
+| -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `points` | `all`   | `all`: the rows the drive export takes and those marked `is_spike`, over the device's whole time; `thinned`: `km_pruned` alone |
 
 `<metadata><desc>` says which of the two the file is, and from when to when raw positions are missing.
 

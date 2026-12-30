@@ -18,13 +18,13 @@ A device that is off or keeps only a limited history takes no file, and one stil
 
 ## Formats
 
-| File | Where it comes from |
-| --- | --- |
-| GPX 1.0 and 1.1 | Watches, sports apps (the "export GPX" of an activity), loggers |
-| KalaMaps GPX | Settings > Devices > Delete offers it under **Export**, as **All positions** or **Thinned**; `GET /api/devices/[id]/export` |
-| GeoJSON | A `LineString` with `coordTimes`, or points with a `time` or `timestamp` property |
-| Google Timeline | Android: Settings app > Location > Location services > Timeline > Export Timeline data. iPhone: Google Maps > your picture > Settings > Location & Privacy > Export Timeline data |
-| Google `Records.json` | An older [Google Takeout](https://takeout.google.com) of the Location History |
+| File                  | Where it comes from                                                                                                                                                               |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPX 1.0 and 1.1       | Watches, sports apps (the "export GPX" of an activity), loggers                                                                                                                   |
+| KalaMaps GPX          | Settings > Devices > Delete offers it under **Export**, as **All positions** (GPS errors included, the import marks them again) or **Thinned**; `GET /api/devices/[id]/export`    |
+| GeoJSON               | A `LineString` with `coordTimes`, or points with a `time` or `timestamp` property                                                                                                 |
+| Google Timeline       | Android: Settings app > Location > Location services > Timeline > Export Timeline data. iPhone: Google Maps > your picture > Settings > Location & Privacy > Export Timeline data |
+| Google `Records.json` | An older [Google Takeout](https://takeout.google.com) of the Location History                                                                                                     |
 
 The content decides the format, not the file name. Unpack a `.zip` first. FIT, TCX and KML are not read. A file holds at most 5 million points and 1 GB (200 MB gzipped).
 
