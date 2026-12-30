@@ -10,6 +10,10 @@
   MapLibre writes the place of every marker on the map in every frame that moves
   it, so only what can be seen is on the map: no grouped device, nothing outside
   the view. Texts and colours are written only when they change.
+  A marker in view never jumps. A device that is not followed glides to its
+  next fix over the time since its last one, or in a moment after a silence;
+  over a long way it fades out and in again at its new place. Out of view, and
+  where less motion is asked for, it is set there at once.
 -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
@@ -27,6 +31,7 @@
 		type IconEntry
 	} from '$lib/stores/shared';
 	import { haversineM } from '$lib/utils/flybyCorridor';
+	import { FADE } from '$lib/utils/fade';
 
 	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 
@@ -53,12 +58,19 @@
 		root: HTMLDivElement;
 	}
 	interface Shown extends Placed {
+		key: string;
+		dot: HTMLSpanElement;
 		icon: HTMLSpanElement;
 		name: HTMLSpanElement;
 		/** The newest fix. The marker's own place is moved to the world copy in view. */
 		at: [number, number];
-		/** Where the marker is: the follow's point, or on the way from it to `at`. */
+		/** Where the device is drawn: the follow's point, or on the way to `at`. */
 		away: [number, number] | null;
+		/** The screen pixel it was last drawn at on the way. */
+		px: string;
+		/** Its newest fix's time, and the local time that fix arrived. */
+		fix: string | undefined;
+		heard: number;
 		color: string;
 	}
 	/** Every device, by deviceRefKey: a device id alone is unique only within one server. */
@@ -145,28 +157,31 @@
 		return { marker: new maplibregl.Marker({ element: root, anchor: 'center' }), root };
 	}
 
+	/** The place on screen, in the world copy next to the centre, as MapLibre puts a marker. */
+	function onScreen(m: maplibregl.Map, at: [number, number]) {
+		const lng = at[0] + 360 * Math.round((m.getCenter().lng - at[0]) / 360);
+		const { x, y } = m.project([lng, at[1]]);
+		return { lng, lat: at[1], x, y };
+	}
+
+	function inView(m: maplibregl.Map, { x, y }: { x: number; y: number }): boolean {
+		const { width, height } = m.transform;
+		return x >= -MARGIN_PX && y >= -MARGIN_PX && x <= width + MARGIN_PX && y <= height + MARGIN_PX;
+	}
+
 	/** Put the devices and groups in view on the map and take everything else off it. */
 	function layout(m: maplibregl.Map): void {
-		const centre = m.getCenter().lng;
-		const points = [...shown].map(([id, s]) => {
-			const at = s.away ?? s.at;
-			// The world copy next to the centre, as MapLibre does for a marker on the map.
-			const lng = at[0] + 360 * Math.round((centre - at[0]) / 360);
-			const { x, y } = m.project([lng, at[1]]);
-			return { id, lng, lat: at[1], x, y };
-		});
+		laidAt = performance.now();
+		const points = [...shown].map(([id, s]) => ({ id, ...onScreen(m, s.away ?? s.at) }));
 		const byId = new Map(points.map((p) => [p.id, p]));
 		const sets =
 			m.getZoom() >= GROUP_MAX_ZOOM
 				? points.map((p) => [p.id])
 				: groupPoints(points, GROUP_PX, new Set(followedId === null ? [] : [followedId]));
-		const { width, height } = m.transform;
 		const want = new Map<string, Placed>();
 		for (const ids of sets) {
 			// A group's members are within GROUP_PX of its first.
-			const { x, y } = byId.get(ids[0])!;
-			if (x < -MARGIN_PX || y < -MARGIN_PX || x > width + MARGIN_PX || y > height + MARGIN_PX)
-				continue;
+			if (!inView(m, byId.get(ids[0])!)) continue;
 			if (ids.length === 1) {
 				want.set(ids[0], shown.get(ids[0])!);
 				continue;
@@ -193,6 +208,9 @@
 		}
 		for (const [key, p] of want) {
 			if (placed.has(key)) continue;
+			// A device that moved while off the map.
+			const s = shown.get(key);
+			if (s) draw(s);
 			p.marker.addTo(m);
 			placed.set(key, p);
 		}
@@ -206,60 +224,152 @@
 		if (what === 'title') el.setAttribute('aria-label', text);
 	}
 
-	// The followed device stands where the camera looks (followPoint), set in the
-	// follow's own frame. Released, it glides to its newest fix, or jumps over a long way.
-	const GLIDE_MS = 600;
+	// One frame loop moves every gliding marker. It writes a marker only when that
+	// is on the map and has reached another pixel; the groups follow a few times a
+	// second, not with every frame.
+	const RELEASE_MS = 600;
 	const GLIDE_MAX_M = 300;
-	let held: string | null = null;
-	let glide = 0;
+	/** A device heard from this long ago was silent: its way is not spread over that time. */
+	const GLIDE_MAX_MS = 15_000;
+	const LAYOUT_MS = 250;
+	/** A shorter way on screen than this is no jump. */
+	const HOP_PX = 2;
+	const gliding = new Map<Shown, { from: [number, number]; start: number; ms: number }>();
+	/** Markers fading out, to be set at their newest fix. */
+	const fading = new Map<Shown, ReturnType<typeof setTimeout>>();
+	/** With more than these on the way they are moved 15 times a second: every frame costs a phone more. */
+	const MANY = 50;
+	const MANY_STEP_MS = 66;
+	let frame = 0;
+	let laidAt = 0;
+	let steppedAt = 0;
 
-	function move(s: Shown, to: [number, number] | null): void {
-		s.away = to;
-		s.marker.setLngLat(to ?? s.at);
+	function draw(s: Shown): void {
+		s.marker.setLngLat(s.away ?? s.at);
 	}
 
-	function release(s: Shown): void {
-		const from = s.away;
-		cancelAnimationFrame(glide);
-		if (!from || haversineM(from[0], from[1], s.at[0], s.at[1]) > GLIDE_MAX_M) {
-			move(s, null);
+	/** Set the device at `to` at once; null: at its newest fix. */
+	function move(s: Shown, to: [number, number] | null): void {
+		gliding.delete(s);
+		unfade(s);
+		s.away = to;
+		draw(s);
+	}
+
+	function opacity(s: Shown, value: '0' | ''): void {
+		s.name.style.opacity = s.dot.style.opacity = value;
+	}
+
+	function unfade(s: Shown): void {
+		clearTimeout(fading.get(s));
+		if (fading.delete(s)) opacity(s, '');
+	}
+
+	/** Out at `from`, in again at the newest fix there is by then. */
+	function fadeAcross(s: Shown, from: [number, number]): void {
+		gliding.delete(s);
+		s.away = from;
+		draw(s);
+		opacity(s, '0');
+		fading.set(
+			s,
+			setTimeout(() => {
+				move(s, null);
+				if (map) layout(map);
+			}, FADE.ms)
+		);
+	}
+
+	const pixel = ({ x, y }: { x: number; y: number }) => `${Math.round(x)},${Math.round(y)}`;
+
+	/** Take the device from `from` to its newest fix in `ms`. */
+	function glide(s: Shown, from: [number, number], ms: number): void {
+		const m = map;
+		// A fade under way ends at the newest fix.
+		if (fading.has(s)) return;
+		if (!m || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+			return move(s, null);
+		const start = onScreen(m, from);
+		const end = onScreen(m, s.at);
+		if (!inView(m, start) && !inView(m, end)) return move(s, null);
+		if (haversineM(from[0], from[1], s.at[0], s.at[1]) > GLIDE_MAX_M) {
+			// A grouped one is not on the map: its group says where it is.
+			if (placed.get(s.key) !== s || Math.hypot(end.x - start.x, end.y - start.y) < HOP_PX)
+				return move(s, null);
+			return fadeAcross(s, from);
+		}
+		if (!(ms <= GLIDE_MAX_MS)) ms = RELEASE_MS;
+		s.away = from;
+		s.px = pixel(start);
+		gliding.set(s, { from, start: performance.now(), ms });
+		frame ||= requestAnimationFrame(step);
+	}
+
+	function step(now: number): void {
+		frame = 0;
+		const m = map;
+		if (!m) return;
+		if (gliding.size > MANY && now - steppedAt < MANY_STEP_MS) {
+			frame = requestAnimationFrame(step);
 			return;
 		}
-		const start = performance.now();
-		const step = (now: number) => {
-			const f = Math.min(1, Math.max(0, (now - start) / GLIDE_MS));
-			if (f === 1) return move(s, null);
-			move(s, [from[0] + (s.at[0] - from[0]) * f, from[1] + (s.at[1] - from[1]) * f]);
-			glide = requestAnimationFrame(step);
-		};
-		glide = requestAnimationFrame(step);
+		steppedAt = now;
+		for (const [s, { from, start, ms }] of gliding) {
+			const f = Math.min(1, Math.max(0, (now - start) / ms));
+			if (f === 1) {
+				move(s, null);
+				continue;
+			}
+			s.away = [from[0] + (s.at[0] - from[0]) * f, from[1] + (s.at[1] - from[1]) * f];
+			if (placed.get(s.key) !== s) continue;
+			const px = pixel(onScreen(m, s.away));
+			if (px === s.px) continue;
+			s.px = px;
+			draw(s);
+		}
+		if (!gliding.size || now - laidAt >= LAYOUT_MS) layout(m);
+		if (gliding.size) frame = requestAnimationFrame(step);
 	}
+
+	// The followed device stands where the camera looks (followPoint), set in the
+	// follow's own frame. Released, it glides to its newest fix.
+	let held: string | null = null;
+	/** How far from the follow's point a marker was when the follow took it, closed in RELEASE_MS. */
+	let taken: { lng: number; lat: number; start: number } | null = null;
 
 	const unfollow = followPoint.subscribe((point) => {
 		const key = point?.key ?? null;
 		if (held !== null && held !== key) {
 			const was = shown.get(held);
-			if (was) release(was);
+			if (was?.away) glide(was, was.away, RELEASE_MS);
 			held = null;
 		}
 		const s = key === null ? undefined : shown.get(key);
 		if (!point || !s) return;
-		if (held === null) cancelAnimationFrame(glide);
+		if (held !== key) {
+			const [lng, lat] = s.away ?? [point.lng, point.lat];
+			taken = { lng: lng - point.lng, lat: lat - point.lat, start: performance.now() };
+		}
 		held = key;
-		move(s, [point.lng, point.lat]);
+		let rest = taken ? 1 - (performance.now() - taken.start) / RELEASE_MS : 0;
+		if (rest <= 0) {
+			taken = null;
+			rest = 0;
+		}
+		move(s, [point.lng + (taken?.lng ?? 0) * rest, point.lat + (taken?.lat ?? 0) * rest]);
 	});
 
 	// A pan brings other devices into view; the rest changes screen distances.
 	$effect(() => {
 		const m = map;
 		if (!m) return;
-		let frame = 0;
+		let due = 0;
 		const schedule = () => {
-			if (!frame) frame = requestAnimationFrame(() => ((frame = 0), layout(m)));
+			if (!due) due = requestAnimationFrame(() => ((due = 0), layout(m)));
 		};
 		m.on('move', schedule);
 		return () => {
-			cancelAnimationFrame(frame);
+			cancelAnimationFrame(due);
 			m.off('move', schedule);
 		};
 	});
@@ -281,7 +391,11 @@
 		});
 		const at = e.coordinates as [number, number];
 		const marker = new maplibregl.Marker({ element: root, anchor: 'center' }).setLngLat(at);
-		return { marker, icon, name, root, at, away: null, color: '' };
+		const key = deviceRefKey({ serverId: e.serverId, deviceId: e.deviceId });
+		const heard = performance.now();
+		const fix = e.timestamp;
+		name.style.transition = dot.style.transition = `opacity ${FADE.ms}ms`;
+		return { marker, key, dot, icon, name, root, at, away: null, px: '', fix, heard, color: '' };
 	}
 
 	$effect(() => {
@@ -299,9 +413,17 @@
 			const s = shown.get(key) ?? create(e);
 			shown.set(key, s);
 			const at = e.coordinates as [number, number];
+			let since = Infinity;
+			if (s.fix !== e.timestamp) {
+				const now = performance.now();
+				since = now - s.heard;
+				s.fix = e.timestamp;
+				s.heard = now;
+			}
 			if (s.at[0] !== at[0] || s.at[1] !== at[1]) {
+				const from = s.away ?? s.at;
 				s.at = at;
-				if (!s.away) s.marker.setLngLat(at);
+				if (key !== held) glide(s, from, since);
 			}
 			const label = e.name ?? String(e.deviceId);
 			write(s.name, 'textContent', label);
@@ -317,13 +439,20 @@
 				followed === key ? `${label}: stop following (Esc)` : `${label}: follow`
 			);
 		}
-		for (const id of shown.keys()) if (!seen.has(id)) shown.delete(id);
+		for (const [id, s] of shown) {
+			if (seen.has(id)) continue;
+			gliding.delete(s);
+			unfade(s);
+			shown.delete(id);
+		}
 		layout(m);
 	});
 
 	onDestroy(() => {
 		unfollow();
-		cancelAnimationFrame(glide);
+		cancelAnimationFrame(frame);
+		gliding.clear();
+		for (const s of fading.keys()) unfade(s);
 		for (const p of placed.values()) p.marker.remove();
 		placed.clear();
 		shown.clear();
