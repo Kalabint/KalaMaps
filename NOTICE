@@ -1,5 +1,5 @@
 KalaMaps
-Copyright 2024-2026 Kalabint
+Copyright 2023-2026 Kalabint
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may not use
 this project except in compliance with the License. A copy of the License is in
@@ -14,7 +14,5 @@ This product:
   - carries, for the demo stack, simulated positions (demo/people/) on roads and
     places from OpenStreetMap data (c) OpenStreetMap contributors, Open Database
     License 1.0.
-  - carries modern-screenshot (MIT, (c) wxm), its licence beside it in
-    kalaMaps_webservice/src/lib/vendor/modern-screenshot/.
   - bundles the Material Icons font (Apache License 2.0, via the material-icons
     package) into the web client at build time.

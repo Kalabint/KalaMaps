@@ -83,6 +83,7 @@ separate privacy-unit decision, out of this phase.
 | `km_settings` (`loader.*`)               | `tick_seconds`; `coverage_window_days` (default 180, window length for now-window devices, applied when a device is next set to Window); `retention_days` (default 365) + `retention_enabled` (opt-in now-all cap)                                            | runtime knobs                                                                                                                                                              |
 | `km_devices`                             | the device list for an enabled connection                                                                                                                                                                                                                     | loader READS it; never calls `/api/devices`                                                                                                                                |
 | `km_jobs` (`loader.fetch`)               | `{server_id?, device_ids?, from?, to?, full_history?}` (whole history starts at `earliest_fixtime`; the loader's own late-upload jobs add `late_recovery`, `recon`, `follow`); `progress` `{pct, device}` per fetched page; cancel takes effect between pages | discrete backfills; the manual way to pick up supplements weeks back                                                                                                       |
+| `km_jobs` (`loader.recheck`) | `{device_ids?, from_fixtime?}`; `progress` `{pct, recheck}`; runs a slice per loop pass beside the loading | applies changed filter settings to stored positions |
 | `km_loader_state` (own) + `km_positions` | `backfill_at` / `despiked_*` / `earliest_fixtime` / `grow_floor`; backward edge = `MIN(km_positions.fixtime)`                                                                                                                                                 | the cursor, see below                                                                                                                                                      |
 | Traccar REST                             | `/api/positions?deviceId=&from=&to=`                                                                                                                                                                                                                          | the data call; the earliest-history probe is `reports/summary` (see the decision appendix)                                                                                 |
 | tick clock                               | steady cadence                                                                                                                                                                                                                                                | n/a                                                                                                                                                                        |
@@ -118,9 +119,7 @@ real_low)` (`window_start` = `now − window` for now-window, or `real_low` for
   it reaped below (`GREATEST`), so widening a trimmed device fires exactly one grow
   (the sliding window floor stays above that bound, so shrinking or sliding fires none).
   `retention()` does not raise it: a whole-history device would re-fetch what the cap
-  reaps, forever. At startup the loader raises `grow_floor` to `MIN(km_positions.fixtime)`
-  for devices trimmed before this rule (a `km_pruned` row exists in
-  `[grow_floor, MIN(fixtime))`); idempotent. Push units have no `km_loader_state` row.
+  reaps, forever. Push units have no `km_loader_state` row.
   Without it a window floor landing inside a data gap re-fires the grow every tick
   forever; the re-sweep inserts nothing, so `MIN(fixtime)` never drops to the floor
   and a purely level-triggered check never settles.
@@ -212,7 +211,7 @@ the tables it defines.
 | `km_users` / `km_sessions` / `km_audit` | webservice                             | identity                                                                                                                                                                                                                                                                 |
 | `km_positions`                          | loader                                 | raw positions + `is_spike`; the coverage-windowed rolling raw buffer (`loader.coverage_window_days`, default 180; now-all capped by `loader.retention_days` when `retention_enabled`)                                                                                    |
 | `km_loader_state`                       | loader                                 | per-device cursor: `backfill_at` (forward sweep) + `despiked_fixtime`/`despiked_id` + `earliest_fixtime` (`real_low` cache) + `grow_floor` (grow-reset edge trigger); backward edge derived from `MIN(km_positions.fixtime)`                                             |
-| `km_pruned`                             | pruner                                 | pruned visual archive (**precious, never auto-dropped**; only `pruner.rebuild` deletes it)                                                                                                                                                                               |
+| `km_pruned`                             | pruner                                 | pruned visual archive (**precious, never auto-dropped**; only a device's deletion removes it)                                                                                                                                                                            |
 | `km_pruner_state`                       | pruner                                 | pruner cursor + machine state                                                                                                                                                                                                                                            |
 | `km_tiers`                              | webservice UI                          | LOD pyramid                                                                                                                                                                                                                                                              |
 | `km_jobs`                               | shared                                 | **a log**: discrete runs with `kind`, `params` jsonb (`device_ids`, `from`, `to`), `status`, `progress`, `result`, `worker`, `requested_by`                                                                                                                              |
@@ -243,11 +242,12 @@ pass, which archives it first.
 **Coverage shrink reaps raw only, after a warning.** Shortening a window moves the
 coverage start up, and the loader reaps `km_positions` below it, gated by the
 archive check. `km_pruned` and the statistics made from it stay: compact derived
-layers that carry full history cheaply. Trimming them is an explicit reprune or
-rebuild, **never automatic**. Switching a device off deletes all its raw rows and
-loader cursor (`reconcile_disabled`, capped per tick); `km_pruned` stays, the
-ingestor takes the device out of the statistics, and re-enabling re-fetches raw
-from Traccar. A grace period for undo before the reap is decided, not built.
+layers that carry full history cheaply. Nothing trims the archive but the device's
+deletion, **never automatic**. Switching a device off stops its loading, for every
+source, and keeps what is stored: for a phone that sends straight to KalaMaps nobody
+else has the positions. Its statistics go on from the archive. Switched on again, the
+loader goes on at its cursor and fetches what Traccar gained in between. A grace period
+for undo before the window reap is decided, not built.
 
 ## Worker liveness: `km_workers` heartbeat
 

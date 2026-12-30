@@ -21,9 +21,18 @@ export interface ConfirmQuestion {
 	 * delete dialog offers before the destructive confirm. The browser follows them;
 	 * the dialog stays open.
 	 */
-	links?: { label: string; href: string }[];
-	/** What the question is about, one per line, each with a link of its own; scrolls when long. */
-	items?: { label: string; link?: { label: string; href: string } }[];
+	links?: ConfirmLink[];
+	/** Says what the links are for: before them, or above the list whose items have them. */
+	linksTitle?: string;
+	/** A line under the links that may still be on its way; it never rejects. */
+	note?: Promise<string>;
+	/** What the question is about, one per line, each with links of its own; scrolls when long. */
+	items?: { label: string; links?: ConfirmLink[]; note?: Promise<string> }[];
+}
+
+export interface ConfirmLink {
+	label: string;
+	href: string;
 }
 
 export interface OpenQuestion extends ConfirmQuestion {

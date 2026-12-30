@@ -87,3 +87,18 @@ export function workerDotOf(w: {
 	if (w.health === 'idle') return 'unknown';
 	return 'alive';
 }
+
+/** The rows of a settings page by heading, in the order the registry names them. */
+export function settingGroups<T extends { group?: string }>(
+	schema: readonly T[],
+	general: string
+): [string, T[]][] {
+	const groups = new Map<string, T[]>([[general, []]]);
+	for (const s of schema) {
+		const heading = s.group ?? general;
+		const rows = groups.get(heading);
+		if (rows) rows.push(s);
+		else groups.set(heading, [s]);
+	}
+	return [...groups];
+}

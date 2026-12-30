@@ -11,7 +11,7 @@ The tooling lives in `backup_tool/`:
 - `backup_tool/backup_script.sh` runs **inside** the PostGIS container: the actual `pg_dump` / `pg_restore`.
 - `backup_tool/backup_handler.sh` is the **host** wrapper: it copies the env + script into the container, runs it, and optionally rsyncs the result off-box.
 
-Check `CONTAINER_NAME` before the first run: it is the name `docker compose ps` shows, which follows the checkout's directory or `-p`. A restore stops and starts services under the directory's default project; under `-p`, empty `RESTORE_STOP_SERVICES` and stop them yourself.
+Check `CONTAINER_NAME` before the first run: it is the name `docker compose ps` shows, which follows the checkout's directory or `-p`. `--switch` and `--switch-back` stop and start services under the directory's default project; under `-p`, empty `RESTORE_STOP_SERVICES` and stop them yourself.
 
 ## What gets backed up
 
@@ -34,15 +34,29 @@ Writes `backup/kalamaps_db_<timestamp>.sql.gz` (`.sql.gz.gpg` with `ENCRYPT=true
 
 ## Restore
 
-Pass a backup filename; the script switches to restore mode (`pg_restore --clean --if-exists`):
+A restore goes into a second database, `<DB_NAME>_restore`, while everything keeps running. The live one changes only when you switch.
 
 ```bash
-backup_tool/backup_handler.sh kalamaps_db_<timestamp>.sql.gz
+backup_tool/backup_handler.sh kalamaps_db_<timestamp>.sql.gz   # restore beside and check
+backup_tool/backup_handler.sh --switch                          # use it
+backup_tool/backup_handler.sh --switch-back                     # undo
 ```
 
-The handler stops `RESTORE_STOP_SERVICES` (loader, pruner, fuposta, webservice) for the duration (`pg_restore --clean` cannot DROP tables the workers hold connections on) and restarts them after.
+**Restore.** The file is read once to its end, then restored with `pg_restore --exit-on-error`. Owner, locale, rights and `ALTER DATABASE ... SET` settings are copied from the live database. Checked before it counts: every table has the rows the file holds, all indexes are valid, an enabled administrator exists. A table of users, devices, first and last position and size, restored beside live, shows whether it is the right file. On a failure the half-made database is removed and the live one is as it was. A `<DB_NAME>_restore` that this tool did not make is never replaced.
 
-**Restore contract (automated in the script):** the dump keeps `system_cursors` data but not the `km_h3_*` data those cursors describe. After a successful restore the script therefore deletes the `worker_name='h3'` cursor rows (empty aggregates + no cursors = the fuposta loop re-ingests everything from `km_pruned`; same end state as a `fuposta.rebuild` job) and marks any `km_jobs` row restored as `running` as `failed` (a stale running job would block the rebuild queue forever).
+The h3 cursors are cleared (the dump has no `km_h3_*` data; fuposta re-aggregates from `km_pruned`) and jobs restored as `running` are marked `failed`.
+
+**Room.** The data volume needs the live database's size plus `RESTORE_SPARE_MB` free, or the restore does not start. After a switch both databases exist until you delete the old one, and the h3 statistics are built again.
+
+**Switch.** Stops `RESTORE_STOP_SERVICES`, renames the live database to `<DB_NAME>_before_<time>` and the checked one to `<DB_NAME>`, starts the services. Both renames happen or neither: any other open connection (a `psql`, a database browser) refuses it. It prints the command that deletes the old database; nothing deletes it for you.
+
+**What the restored database does not have** is everything after the backup: it stays in `<DB_NAME>_before_<time>`.
+
+- Traccar positions come again by themselves: the loader continues from the restored cursor, as far back as Traccar still has them.
+- Phones that send straight to KalaMaps do not send an accepted position again, so those are in the old database only. What they could not deliver while the services were stopped they keep and send later, with offline buffering on in the app.
+- Imports, users, settings, shares and devices added since the backup have to be made again.
+
+**Switch back** renames the old database back and the restored one to `<DB_NAME>_undone_<time>`, which keeps what arrived while it was live.
 
 ## Parameters
 
@@ -54,11 +68,10 @@ All in `backup_tool/backup.env`:
 | `DB_USER` / `DB_NAME` | `kalamaps_user` / `kalamaps_db` | database to dump/restore |
 | `HOST_BACKUP_DIR` | `../backup` | host side of the `/backup` mount |
 | `EXCLUDE_PATTERN` | `km_h3%` | ILIKE pattern for excluded table data; empty = dump everything |
-| `RESTORE_STOP_SERVICES` | loader pruner fuposta webservice | compose services stopped around a restore |
+| `RESTORE_STOP_SERVICES` | loader pruner fuposta webservice | compose services stopped around `--switch` / `--switch-back` |
+| `RESTORE_SPARE_MB` | `1024` | free space a restore wants on top of the live database's size |
 | `ENCRYPT` + `GPG_*` | `false` | stream the dump through gpg to a public key |
 | `REMOTE_ENABLED` + `REMOTE_*`, `SSH_KEY` | `false` | rsync the finished file off-box |
-
-First argument (`$1`): omitted = backup; a filename = restore it.
 
 ## Automating
 

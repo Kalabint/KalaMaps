@@ -114,7 +114,8 @@ CREATE TABLE IF NOT EXISTS km_settings (
 - **Semantics-changing keys leave derived data mixed-era.** A key/config that
   changes what gets computed applies only forward under the snapshot rule;
   existing output keeps the old semantics until the corresponding rebuild runs
-  (a `km_tiers` change needs `pruner.rebuild` for uniform output;
+  (a `km_tiers` change needs `pruner.backfill` for uniform output, which reaches as far back
+  as `km_positions` does;
   `fuposta.h3_mode` auto-triggers its own background rebuild). The UI must say
   so on such keys.
 
@@ -126,6 +127,14 @@ Registry keys (as built: `src/lib/server/config/keys.ts`):
 | `webservice.oidc_auto_enable`     | bool   | false         | webservice               | approval mode: when false, new OIDC accounts arrive disabled and need admin enablement under Users                                                                                                                                             |
 | `webservice.map_center_lat`       | number | 47.378…       | webservice               | default map center (URL/user state wins over it); `_lon` (8.539…) and `map_zoom` (10) likewise; System edits lat+lon as one "lat, lon" row                                                                                                     |
 | `webservice.speed_marks_kmh`      | string | `50, 80, 120` | webservice               | km/h lines across the speed charts (Route analysis, Drive view), orientation only; up to five whole numbers 5..300, empty = none; a user's `speedMarks` wins (`lib/shared/speedMarks.ts`)                                                      |
+| `webservice.trip_gap_min`         | number | 15            | webservice               | minutes of silence that end a drive (5..120); the traffic statistics keep 15 (`km_h3_jumps_set`)                                                                                                                                               |
+| `webservice.min_trip_m`           | number | 200           | webservice               | metres from its start a run needs to be a drive (50..2000)                                                                                                                                                                                     |
+| `webservice.stop_min`             | number | 5             | webservice               | minutes at one place that count as standing (1..30), at most `trip_gap_min`                                                                                                                                                                    |
+| `loader.jump_kmh`                 | number | 50            | loader                   | despike `jump_kmh` (20..300)                                                                                                                                                                                                                   |
+| `loader.slow_excursion_kmh`       | number | 2.778         | loader                   | despike `jitter_gate_kmh` (0.5..15)                                                                                                                                                                                                            |
+| `loader.drift_reach_m`            | number | 400           | loader                   | despike `drift_reach_m` (100..5000)                                                                                                                                                                                                            |
+| `loader.departure_edge_kmh`       | number | 150           | loader                   | despike `edge_kmh` (60..500)                                                                                                                                                                                                                   |
+| `loader.speed_share_pct`          | number | 25            | loader                   | despike `carried_share`, per cent (5..90)                                                                                                                                                                                                      |
 | `loader.coverage_window_days`     | number | 180           | loader                   | rolling window for Window devices: keep `[now − window, now]` + a ~1-week trailing buffer; applied when a device is next set to Window; All-devices ignore it                                                                                  |
 | `loader.tick_seconds`             | number | 60            | loader                   | steady-state poll cadence; effective next tick                                                                                                                                                                                                 |
 | `loader.retention_enabled`        | bool   | false         | loader                   | opt-in cap on the now-all raw buffer: reap rows older than `retention_days` that are already archived in `km_pruned`; window devices trim by their window regardless                                                                           |
@@ -196,25 +205,25 @@ Worker protocol (every loop tick):
    (try/finally); the pruner writes it on a fresh connection when the job
    lost its own. The UI does not detect orphans: a job left `running` by a
    dead worker is cleaned up by its service. The loader requeues an orphaned
-   `loader.fetch` at startup (a fetch is idempotent). The pruner marks its
+   `loader.fetch` at startup (a fetch is idempotent); a `loader.recheck` stays `running`
+   and goes on from the place kept in its `progress`. The pruner marks its
    own `failed` (`abandoned: worker restarted or lost its connection`) at
-   startup and between jobs, never requeued: re-queue is a human decision,
-   and an unattended second `pruner.rebuild` would wipe the archive again.
+   startup and between jobs, never requeued: re-queue is a human decision.
 
 Workers may enqueue jobs themselves (`requested_by = NULL`); that is the
 demand path between services.
 
 Job kinds (as built: `src/lib/server/jobs.ts:KNOWN_KINDS`):
 
-| kind              | params                                                                                                                                                                                                                                                                                                                                                                                                                  | executor |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `loader.fetch`    | `{"device_ids"?: [..], "from"?: ts, "to"?: ts, "full_history"?: true}`: page the range (whole history: from the device's first position) from the Traccar API into `km_positions`, reporting `progress` `{pct, device}` per page; `done` = "data available, go ahead"                                                                                                                                                   | loader   |
-| `pruner.run`      | `{}`: incremental passes until nothing is behind                                                                                                                                                                                                                                                                                                                                                                        | pruner   |
-| `pruner.backfill` | `{"from_fixtime"?: ts, "device_ids"?: [..]}`: prunes the range from `km_positions` (as loaded), newest first, devices in parallel; absent `from_fixtime` = from the oldest row; each device only up to the incremental path's ceiling (checked for jumps), one with nothing checked is left alone                                                                                                                       | pruner   |
-| `pruner.rebuild`  | `{"from_fixtime"?: ts, "device_ids"?: [..]}`: wipe `km_pruned` + cursor (always total per device), re-prune from `from_fixtime` (absent = full history); the mixed-era rebuild after a tier change. Only what `km_positions` still holds comes back ([lifecycle](pipeline-lifecycle.html))                                                                                                                              | pruner   |
-| `fuposta.rebuild` | `{}`: wipe ALL derived h3 state (agg tables, `km_device_hour_cells`, `km_h3_jumps` + h3 cursors, one tx); the ingestor's live loop then re-ingests from `km_pruned`. Manual only: a device leaving the h3 set and a change of the rules (`RULES_VERSION`) are merged in cell by cell instead (`km_h3_remake` through the cell queue `km_h3_todo`), the statistics serving meanwhile. Writes `succeeded` as its terminal | fuposta  |
+| kind              | params                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | executor |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| `loader.fetch`    | `{"device_ids"?: [..], "from"?: ts, "to"?: ts, "full_history"?: true}`: page the range (whole history: from the device's first position) from the Traccar API into `km_positions`, reporting `progress` `{pct, device}` per page; `done` = "data available, go ahead"                                                                                                                                                                                                                                                                                                                                                                                                                                | loader   |
+| `loader.recheck`  | `{"device_ids"?: [..], "from_fixtime"?: ts}`: despike the stored positions again with the settings in force, a block of days at a time, newest first; writes `is_spike` only where the answer changes, never on pending rows or within `real_move_sec` of a live frontier; then queues `pruner.backfill` for what changed (also when cancelled); result `{checked, dropped, restored}`                                                                                                                                                                                                                                                                                                               | loader   |
+| `pruner.run`      | `{}`: incremental passes until nothing is behind                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | pruner   |
+| `pruner.backfill` | `{"from_fixtime"?: ts, "device_ids"?: [..]}`: prunes the range from `km_positions` (as loaded), newest first, devices in parallel; absent `from_fixtime` = from the oldest row; each device only up to the incremental path's ceiling (checked for jumps), one with nothing checked is left alone. In pieces, each computed, checked (claims add up to the piece's clean rows, else rollback and `failed`) and swapped in one transaction, so a cancel or crash leaves a complete archive. A bead whose input row is gone is never deleted: the walk ends at a device's first clean row, and a piece further up with such beads stays as it is (result `left`; [lifecycle](pipeline-lifecycle.html)) | pruner   |
+| `fuposta.rebuild` | `{}`: wipe ALL derived h3 state (agg tables, `km_device_hour_cells`, `km_h3_jumps` + h3 cursors, one tx); the ingestor's live loop then re-ingests from `km_pruned`. Manual only: a device leaving the h3 set and a change of the rules (`RULES_VERSION`) are merged in cell by cell instead (`km_h3_remake` through the cell queue `km_h3_todo`), the statistics serving meanwhile. Writes `succeeded` as its terminal                                                                                                                                                                                                                                                                              | fuposta  |
 
-Internal kinds, not in `KNOWN_KINDS` and not creatable from the API: `pruner.reprune` (queued by the loader; completes at once, `verify_archive` does the repair; with `import` in its params it re-prunes the span itself, see [track import](track-import.md)).
+Internal kinds, not in `KNOWN_KINDS` and not creatable from the API: `pruner.reprune` (queued by the loader with `import` in its params: re-prunes the span, see [track import](track-import.md)).
 
 Admin and bulk runs live on the Services pages. Per-device purge is no job kind:
 the ingestor's devscan reconcile remakes the cells.
@@ -487,8 +496,9 @@ of values and no extra full rows.
   `pruner/schema.sql` only: no `ALTER TABLE`, no migration. The pruner checks once per
   process whether `km_pruned` has it (`_has_notes`). Without it, no notes and no gap-close
   keep: the output is what it was before notes existed. Enabling notes therefore means
-  dropping and remaking the `km_pruned` table (`pruner.rebuild` only deletes rows, it does
-  not remake the table), then restarting the pruner and rebuilding.
+  adding the column by hand (`ALTER TABLE km_pruned ADD COLUMN att_compressed jsonb`),
+  restarting the pruner and running `pruner.backfill`, which fills it as far back as
+  `km_positions` reaches.
 
 ### Size of the stored positions
 
@@ -560,12 +570,15 @@ device whose coverage was widened and is swept again from its floor), both
 checks wait: a gap at the sweep front holds only part of its rows, and
 re-pruning it would rewrite the archive from them. A completed pass also tells the
 loader what is archived (`verified_to`, `verified_since`), which gates its
-deletion. A `pruner.rebuild` still rebuilds a device deterministically.
+deletion. A `pruner.backfill` prunes a span again deterministically.
 
 Algorithm constants (`confirm_k`, `persist_sec = 300`, `exit_budget_m`,
 `settle_sec`, frozen-ref/sustained-speed/confident-calm flags, and the loader's
-`DespikeConfig` thresholds) are **code, not settings**, validated on recorded data;
-changing them silently would desynchronize archive eras. Era
+`DespikeConfig` thresholds except those below) are **code, not settings**, validated
+on recorded data; changing them silently would desynchronize archive eras. Five despike thresholds are
+`loader.*` settings. Changing one has the same effect in the open: positions checked
+under different values stand side by side until the job `loader.recheck` has checked the
+stored ones again, and positions whose raw rows are gone keep their verdict for good. Era
 marker, 2026-12-12: the settle test's window now starts at the newest fix at
 or before `settle_sec` back (it used to drop every fix older, so only a fix
 exactly 60 s back could settle); rows pruned before that date and not rebuilt
@@ -574,7 +587,7 @@ speed (P0's exception, P1 aside and back, travelled excursions kept); `is_spike`
 earlier comes from the rules before it, which dropped short drives followed by parking
 and rides with a poor accuracy. The runtime-tunable surface is `km_tiers` plus the
 `loader.*`/`pruner.*` keys; a tier change is semantics-changing under the
-mixed-era rule and needs `pruner.rebuild` for uniform output.
+mixed-era rule and needs `pruner.backfill` for uniform output.
 
 Neither loader nor pruner has a data API (each serves only `/health`: loader `LOADER_API_PORT` 5003, pruner 5002): the loader's product is
 `km_positions`, the pruner's is `km_pruned`, both read directly. Continuous
@@ -637,6 +650,8 @@ interface SettingSchema {
   enum?: string[];
   min?: number;
   max?: number;
+  unit?: string; // shown beside a number
+  group?: string; // heading on the settings page
   label: string; // plain name shown on the settings pages
   help: string; // one plain line
   description: string; // technical description
@@ -734,8 +749,8 @@ audited).
    automatic. The delete is two-phase: the webservice's short transaction writes a
    `km_deleted_devices` marker (`purged_at` NULL) and removes the registry row,
    grants and tokens; the loader's `reconcile_deleted` then purges the device's
-   `km_positions` / `km_pruned` rows in capped batches per tick (the
-   `reconcile_disabled` shape, one commit per tick) and stamps `purged_at` when
+   `km_positions` / `km_pruned` rows in capped batches, one commit per tick, and
+   stamps `purged_at` when
    both are empty. Undo waits for the stamp. Semantics and why:
    [identity-and-access.md](identity-and-access.html).
 1. **Verbatim chain.** The loader keeps source units, **speed in knots**,
@@ -752,7 +767,7 @@ audited).
    holds full-fidelity raw history (a Traccar without cleanup config keeps
    it forever; KalaMaps assumes upstream retains raw);
    (2) **`km_pruned` is KalaMaps's durable derived archive** (never auto-dropped; only
-   `pruner.rebuild` and the admin per-device delete of decision 0 delete it),
+   the admin per-device delete of decision 0 removes it),
    but its historical DEPTH = the deepest coverage the
    device was EVER set to. It is a full-history backup ONLY where **coverage=full** ran
    at least once; under windowed-only coverage it holds just the accumulated window

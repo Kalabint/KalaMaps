@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { FADE } from '$lib/utils/fade';
+import { FADE, VIEW_CAP_MS } from '$lib/utils/fade';
 import { createSourceSwap, type SwapMap } from '$lib/utils/sourceSwap';
 
 /** The parts of a MapLibre map the swap uses; load(id) marks a source loaded. */
@@ -61,25 +61,64 @@ const OPTS = {
 };
 
 describe('createSourceSwap', () => {
-	it('adds each URL hidden and shows it once its source has loaded', () => {
+	it('shows the first URL at once, to fill tile by tile', () => {
 		const f = fakeMap();
 		const shown: boolean[] = [];
 		const swap = createSourceSwap(f.map, { ...OPTS, onshown: (s) => shown.push(s) });
 		swap.set('a');
-		expect(f.layers.get('fog-1')!['heatmap-opacity']).toBe(0);
-		expect(shown).toEqual([]);
-		f.load('fog-1');
 		expect(f.layers.get('fog-1')!['heatmap-opacity']).toBe(1);
+		expect(shown).toEqual([true]);
+		expect(swap.loading).toBe(true);
+		f.load('fog-1');
+		expect(swap.loading).toBe(false);
 		expect(shown).toEqual([true]);
 	});
 
-	it('names the layer being shown, and none before it loads or once it is put away', () => {
+	it('shows a later URL tile by tile once its view has taken too long', () => {
 		vi.useFakeTimers();
 		try {
 			const f = fakeMap();
 			const swap = createSourceSwap(f.map, OPTS);
 			swap.set('a');
+			f.load('fog-1');
+			swap.set('b');
+			vi.advanceTimersByTime(VIEW_CAP_MS - 1);
+			expect(swap.shown).toBe('fog-1');
+			vi.advanceTimersByTime(1);
+			expect(swap.shown).toBe('fog-2');
+			expect([...f.layers.keys()]).toEqual(['fog-2']);
+			expect(f.layers.get('fog-2')!['heatmap-opacity']).toBe(1);
+			expect(swap.loading).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('leaves no cap behind for a URL that is dropped', () => {
+		vi.useFakeTimers();
+		try {
+			const f = fakeMap();
+			const swap = createSourceSwap(f.map, OPTS);
+			swap.set('a');
+			swap.set('b');
+			swap.set('a');
+			vi.advanceTimersByTime(VIEW_CAP_MS);
+			expect([...f.layers.keys()]).toEqual(['fog-1']);
+			swap.set('c');
+			swap.destroy();
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('names the layer being shown, and none once it is put away', () => {
+		vi.useFakeTimers();
+		try {
+			const f = fakeMap();
+			const swap = createSourceSwap(f.map, OPTS);
 			expect(swap.shown).toBeNull();
+			swap.set('a');
 			f.load('fog-1');
 			swap.set('b');
 			expect(swap.shown).toBe('fog-1');
@@ -131,7 +170,8 @@ describe('createSourceSwap', () => {
 		const swap = createSourceSwap(f.map, OPTS);
 		swap.set('a');
 		swap.set('b');
-		expect([...f.sources.keys()]).toEqual(['fog-2']);
+		swap.set('c');
+		expect([...f.sources.keys()]).toEqual(['fog-1', 'fog-3']);
 		expect(f.missing).toEqual([]);
 	});
 

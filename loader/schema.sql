@@ -54,8 +54,7 @@ CREATE INDEX IF NOT EXISTS km_positions_pending_idx
 
 -- Per-device loader cursor (naive UTC). Stored only where the value can't be derived from
 -- km_positions; the backward edge is DERIVED from MIN(fixtime) (loader.py _resolve_cursor /
--- trim_windows), so the old swept_floor / history_from / last_(fixtime|id) stored cursors are
--- gone (the derive-rework).
+-- trim_windows).
 --   earliest_fixtime               — cached reports/summary earliest (real_low; not derivable)
 --   backfill_at                    — forward sweep front; advances effective_floor→target and
 --                                    steps past empty gaps (a MAX edge can't)

@@ -1,41 +1,47 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// The stream is driven over a fake transaction client (the osmand.test.ts pattern):
-// DECLARE, then FETCH batches answered from a script. The formatters are pure and
-// asserted directly: time order and GPX 1.1 shape.
-vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmTransaction: vi.fn() }));
+// The reads are driven over a fake kmQuery: each window is a boundary query and a row
+// query, answered from a script. The formatters are pure and asserted directly. The SQL
+// against a database is measured by hand, not here.
+vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery: vi.fn() }));
+vi.mock('$lib/server/devicePoints', () => ({ devicePoints: vi.fn() }));
 
 import { readFileSync } from 'node:fs';
-import { kmTransaction } from '$lib/server/storage/kalamapsDb';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { devicePoints } from '$lib/server/devicePoints';
 import {
+	exportFigures,
 	exportRow,
+	fileStream,
 	isoUtc,
 	gpxOpen,
 	gpxPoint,
 	gpxClose,
+	readPositions,
+	streamDeviceGpx,
 	streamDriveGpx,
-	streamPrunedExport
+	WINDOW_ROWS,
+	WINDOW_ROWS_ATTRIBUTES
 } from '../../../src/lib/server/deviceExport';
 
-const txMock = vi.mocked(kmTransaction);
+const queryMock = vi.mocked(kmQuery);
 
-type Reply = { rows: Record<string, unknown>[]; rowCount?: number };
+type Reply = { rows: Record<string, unknown>[] };
 let calls: { sql: string; params: unknown[] | undefined }[];
 
 function script(...replies: Reply[]) {
 	calls = [];
 	const queue = [...replies];
-	txMock.mockImplementation(async (fn) => {
-		const client = {
-			query: async (sql: string, params?: unknown[]) => {
-				calls.push({ sql: sql.replace(/\s+/g, ' ').trim(), params });
-				return queue.shift() ?? { rows: [], rowCount: 0 };
-			}
-		};
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any
-		return fn(client as any);
-	});
+	queryMock.mockImplementation((async (sql: string, params?: unknown[]) => {
+		calls.push({ sql: sql.replace(/\s+/g, ' ').trim(), params });
+		return queue.shift() ?? { rows: [] };
+	}) as never);
 }
+
+/** A window's boundary: where the next one starts, null for the last. */
+const next = (at: string | null): Reply => ({ rows: [{ next: at }] });
+/** No pruned row at all: nothing is missing. */
+const NOTHING_MISSING: Reply = { rows: [{ raw: null, first: null, last: null }] };
 
 /** A km_pruned row as SQL would return it: fixtime text, numerics as strings. */
 const row = (fixtime: string, over: Record<string, unknown> = {}) => ({
@@ -50,7 +56,7 @@ const row = (fixtime: string, over: Record<string, unknown> = {}) => ({
 });
 
 beforeEach(() => {
-	txMock.mockReset();
+	queryMock.mockReset();
 });
 
 describe('row formatting', () => {
@@ -156,10 +162,10 @@ describe('row formatting', () => {
 			gone: null
 		};
 		expect(other(JSON.stringify(stored))).toBe(
-			holding('<a_b_c>&lt;&amp;&gt;</a_b_c><_1st>false</_1st>')
+			holding('<a_b_c type="string">&lt;&amp;&gt;</a_b_c><_1st>false</_1st>')
 		);
 		expect(other('{"iButton":12345678901234567890}')).toBe(
-			holding('<iButton>12345678901234567890</iButton>')
+			holding('<iButton type="string">12345678901234567890</iButton>')
 		);
 	});
 
@@ -168,70 +174,206 @@ describe('row formatting', () => {
 	});
 });
 
-describe('streamPrunedExport', () => {
-	it('streams in fixtime order: one header, the batches in order, the footer', async () => {
-		// A full batch, then a short one (the loop stops after a short batch).
-		const full = Array.from({ length: 10000 }, (_, i) =>
-			row(`2026-08-03 ${String(Math.floor(i / 3600)).padStart(2, '0')}:${String(Math.floor(i / 60) % 60).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000`)
-		);
+describe('readPositions', () => {
+	const collect = async (opts?: Parameters<typeof readPositions>[2]) => {
+		const times: string[] = [];
+		for await (const rows of readPositions('srv', 7, opts)) {
+			times.push(...rows.map((r) => r.fixtime));
+		}
+		return times;
+	};
+
+	it('walks the time window by window, each starting where the one before ends', async () => {
 		script(
-			{ rows: [], rowCount: 0 }, // DECLARE
-			{ rows: full },
-			{
-				rows: [
-					row('2026-08-04 03:00:00.000'),
-					row('2026-08-04 04:00:00.000')
-				] // short batch: stop after it
-			}
+			next('2026-08-03 12:00:00'),
+			{ rows: [row('2026-08-01 00:00:00')] },
+			next('2026-08-05 00:00:00'),
+			{ rows: [] },
+			next(null),
+			{ rows: [row('2026-08-06 00:00:00')] }
 		);
-		const chunks: string[] = [];
-		await streamPrunedExport('srv', 7, 'A device', (c) => {
-			chunks.push(c);
-		});
-
-		// The read: a cursor over km_pruned ordered by fixtime, (0,0) excluded.
-		expect(calls[0].sql).toContain('DECLARE ex CURSOR FOR');
-		expect(calls[0].sql).toContain('FROM km_pruned');
-		expect(calls[0].sql).toContain('ORDER BY fixtime');
-		expect(calls[0].sql).toContain('AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)');
-		expect(calls[0].params).toEqual(['srv', 7]);
-
-		// The file: header first, batches in the cursor's order (the times ascend),
-		// the last batch's rows last, footer last.
-		const times = (chunks.join('').match(/<time>[^<]+<\/time>/g) ?? []).map((m) =>
-			m.replace(/<time>|<\/time>/g, '')
-		);
-		expect(times).toHaveLength(10002);
-		expect(times.slice(-2)).toEqual(['2026-08-04T03:00:00.000Z', '2026-08-04T04:00:00.000Z']);
-		expect([...times].sort()).toEqual(times); // ascending: time order preserved
-		expect(chunks[0].startsWith('<?xml')).toBe(true);
-		expect(chunks[0]).toContain('<name>A device</name>');
-		expect(chunks[chunks.length - 1]).toBe(gpxClose());
-		expect(txMock).toHaveBeenCalledTimes(1);
+		expect(await collect()).toEqual(['2026-08-01 00:00:00', '2026-08-06 00:00:00']);
+		expect(calls).toHaveLength(6);
+		expect(calls[0].params).toEqual(['srv', 7, '-infinity']);
+		// a window is half open: its end is the next one's start
+		expect(calls[1].sql).toContain('AND fixtime < $4');
+		expect(calls[1].params).toEqual(['srv', 7, '-infinity', '2026-08-03 12:00:00']);
+		expect(calls[2].params).toEqual(['srv', 7, '2026-08-03 12:00:00']);
+		expect(calls[5].sql).not.toContain('fixtime <');
+		expect(calls[0].sql.match(new RegExp(`OFFSET ${WINDOW_ROWS} `, 'g'))).toHaveLength(2);
 	});
 
-	it('streams in batches: never one chunk per row, and the loop stops at a short batch', async () => {
-		// A full batch (10000) keeps the loop going; the next short one ends it.
-		const big = Array.from({ length: 10000 }, (_, i) => row(`2026-08-03 12:00:${String(i).padStart(2, '0')}.000`));
-		script({ rows: [], rowCount: 0 }, { rows: big }, { rows: [row('2026-08-03 13:00:00.000')] });
-		const chunks: string[] = [];
-		await streamPrunedExport('srv', 7, 'A device', (c) => {
-			chunks.push(c);
-		});
-		// head + full batch + short batch + foot: 4 writes, no third FETCH after a short batch
-		expect(chunks).toHaveLength(4);
-		expect(calls.filter((c) => c.sql.startsWith('FETCH'))).toHaveLength(2);
+	it('takes both tables, without jumps and nothing twice', async () => {
+		script(next(null), { rows: [] });
+		await collect();
+		const { sql } = calls[1];
+		expect(sql).toContain('FROM km_positions WHERE server_id = $1 AND deviceid = $2');
+		expect(sql).toContain('is_spike IS NOT TRUE');
+		expect(sql).toContain('FROM km_pruned p');
+		expect(sql).toContain('NOT EXISTS (SELECT 1 FROM km_positions r');
+		expect(sql).toContain('ORDER BY w.fixtime, w.id');
+	});
+
+	it('thinned: km_pruned alone', async () => {
+		script(next(null), { rows: [] });
+		await collect({ thinned: true });
+		expect(calls.map((c) => c.sql).join(' ')).not.toContain('km_positions');
 	});
 });
+
+describe('streamDeviceGpx', () => {
+	const run = async (thinned: boolean, ...replies: Reply[]) => {
+		script(...replies);
+		let file = '';
+		await streamDeviceGpx('srv', 7, 'A device', thinned, (c) => {
+			file += c;
+		});
+		return file;
+	};
+
+	it('says what it holds, and carries the other values', async () => {
+		const file = await run(false, NOTHING_MISSING, next(null), {
+			rows: [row('2026-08-03 12:00:00', { attributes: '{"odometer":5}' })]
+		});
+		expect(file).toContain('<metadata><desc>All stored positions.</desc></metadata><trk>');
+		expect(file).toContain('<name>A device</name>');
+		expect(file).toContain('<odometer>5</odometer>');
+		expect(calls[1].sql).toContain(`OFFSET ${WINDOW_ROWS_ATTRIBUTES} `);
+		expect(file.endsWith(gpxClose())).toBe(true);
+	});
+
+	it('names the time without raw positions', async () => {
+		const file = await run(
+			true,
+			{ rows: [{ raw: 'x', first: 'a', last: 'b' }] },
+			{ rows: [{ after: null, before: '2024-03-12 08:00:00' }] },
+			next(null),
+			{ rows: [] }
+		);
+		expect(file).toContain(
+			'<desc>Thinned positions. Before 2024-03-12 only thinned positions are stored: ' +
+				'there the points lie further apart.</desc>'
+		);
+	});
+});
+
+describe('exportFigures', () => {
+	const ref = { serverId: 'srv', deviceId: 7 };
+	const points = () =>
+		vi.mocked(devicePoints).mockResolvedValue(
+			new Map([
+				[
+					'srv:7',
+					{ raw: { n: 1000, kind: 'estimate' }, kept: { n: 90, kind: 'exact' } }
+				]
+			])
+		);
+
+	it('everything there: the raw rows are all positions, no gap', async () => {
+		points();
+		script({ rows: [{ raw: 'x', first: 'x', last: 'x' }] }, { rows: [] });
+		expect(await exportFigures(ref, [ref])).toEqual({
+			all: { n: 1000, kind: 'estimate' },
+			thinned: { n: 90, kind: 'exact' },
+			gaps: []
+		});
+		expect(calls).toHaveLength(2);
+	});
+
+	it('adds the thinned rows that stand in, stretch by stretch', async () => {
+		points();
+		script(
+			{ rows: [{ raw: 'x', first: 'x', last: 'x' }] },
+			{
+				rows: [
+					{ after: null, before: '2024-03-12 00:00:00' },
+					{ after: '2025-01-02 00:00:00', before: '2025-02-01 00:00:00' }
+				]
+			},
+			{ rows: [{ n: '40' }] }
+		);
+		expect(await exportFigures(ref, [ref])).toMatchObject({
+			all: { n: 1040, kind: 'estimate' },
+			gaps: [
+				{ from: null, to: '2024-03-12T00:00:00Z' },
+				{ from: '2025-01-02T00:00:00Z', to: '2025-02-01T00:00:00Z' }
+			]
+		});
+		expect(calls[2].params?.slice(2)).toEqual([
+			['-infinity', '2025-01-02 00:00:00'],
+			['2024-03-12 00:00:00', '2025-02-01 00:00:00']
+		]);
+	});
+
+	it('no raw row left: only thinned positions', async () => {
+		points();
+		script({ rows: [{ raw: null, first: 'a', last: 'b' }] }, { rows: [{ n: '90' }] });
+		expect((await exportFigures(ref, [ref])).gaps).toEqual([{ from: null, to: null }]);
+	});
+});
+
+describe('fileStream', () => {
+	const settled = () => new Promise((r) => setTimeout(r, 0));
+
+	it('writes only as fast as the client reads', async () => {
+		let written = 0;
+		const reader = fileStream(async (write) => {
+			for (let i = 0; i < 5; i++) {
+				await write(`${i}`);
+				written++;
+			}
+		}).getReader();
+		await settled();
+		expect(written).toBe(0);
+		let file = '';
+		for (let i = 0; ; i++) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			file += new TextDecoder().decode(value);
+			await settled();
+			// at most one piece waits in the stream
+			expect(written).toBeLessThanOrEqual(i + 1);
+		}
+		expect(file).toBe('01234');
+	});
+
+	it('stops reading when the client goes away', async () => {
+		let written = 0;
+		let ended: unknown;
+		const reader = fileStream(async (write) => {
+			try {
+				for (;;) {
+					await write('x');
+					written++;
+				}
+			} catch (e) {
+				ended = e;
+				throw e;
+			}
+		}).getReader();
+		await reader.read();
+		await reader.cancel();
+		await settled();
+		expect(ended).toBeInstanceOf(Error);
+		expect(written).toBeLessThanOrEqual(2);
+	});
+
+	it('a failed read fails the download', async () => {
+		const body = fileStream(async () => {
+			throw new Error('gone wrong');
+		});
+		await expect(new Response(body).text()).rejects.toThrow('gone wrong');
+	});
+});
+
 describe('streamDriveGpx', () => {
 	const ALL = { times: true, speed: true, height: true, other: true };
 	const from = new Date('2026-08-03T12:00:00Z');
 	const to = new Date('2026-08-03T13:00:00Z');
-
 	/** The file loader/tests/test_track_parse.py reads back; the two tests hold one contract. */
 	it('writes the file the import reads back', async () => {
 		script(
-			{ rows: [] },
+			next(null),
 			{
 				rows: [
 					row('2026-08-03 12:00:00'),
@@ -250,7 +392,7 @@ describe('streamDriveGpx', () => {
 					}),
 					row('2026-08-03 12:00:03', { speed: '0', course: '0', altitude: '0' }),
 					row('2026-08-03 12:00:04', {
-						attributes: '{"io36":1800,"odometer":123456,"ignition":true,"speed":99,"time":1}'
+						attributes: '{"io36":1800,"odometer":123456,"ignition":true,"speed":99,"time":1,"driverUniqueId":"0042"}'
 					})
 				]
 			}
@@ -262,23 +404,19 @@ describe('streamDriveGpx', () => {
 		expect(file).toBe(readFileSync('tests/lib/server/drive.gpx', 'utf8'));
 	});
 
-	it('reads the window from both tables, without jumps and nothing twice', async () => {
-		script({ rows: [] }, { rows: [] });
+	it('reads the window, both ends included', async () => {
+		script(next(null), { rows: [] });
 		let file = '';
 		await streamDriveGpx('srv', 7, from, to, null, ALL, (c) => {
 			file += c;
 		});
-		const { sql, params } = calls[0];
-		expect(params).toEqual(['srv', 7, from.toISOString(), to.toISOString()]);
-		expect(sql).toContain('FROM km_positions WHERE server_id = $1 AND deviceid = $2');
-		expect(sql).toContain('is_spike IS NOT TRUE');
-		// an archived row only where its raw row is gone
-		expect(sql).toContain('FROM km_pruned p');
-		expect(sql).toContain('NOT EXISTS (SELECT 1 FROM km_positions r');
-		expect(sql).toContain('ORDER BY w.fixtime');
-		// from both tables, and in smaller batches
-		expect(sql.match(/accuracy, attributes/g)).toHaveLength(3);
-		expect(calls[1].sql).toBe('FETCH 2000 FROM ex');
+		expect(calls[1].sql).toContain('fixtime >= $3::timestamp AND fixtime <= $4');
+		expect(calls[1].params).toEqual([
+			'srv',
+			7,
+			'2026-08-03 12:00:00.000',
+			'2026-08-03 13:00:00.000'
+		]);
 		expect(file).toBe(gpxOpen(null) + gpxClose());
 	});
 });

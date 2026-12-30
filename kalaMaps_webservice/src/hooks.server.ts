@@ -10,6 +10,7 @@ import { bearerKey } from '$lib/server/security/apiKeys';
 import { keyAuth, keyRequired } from '$lib/server/security/apiKeyAuth';
 import { MCP_ROUTE } from '$lib/server/api/catalog';
 import { startDevicePoller } from '$lib/server/devicePoller';
+import { loadDriveRules } from '$lib/server/driveRules';
 import { ensureSchema } from '$lib/server/storage/kalamapsDb';
 
 // Module load = server startup. The tables first (the workers wait for them), then the
@@ -193,7 +194,13 @@ const gzip: Handle = async ({ event, resolve }) => {
 	});
 };
 
-export const handle = sequence(csrf, gzip, auth);
+/** Puts the drive rules of the settings in force before anything reads them. */
+const rules: Handle = async ({ event, resolve }) => {
+	await loadDriveRules();
+	return resolve(event);
+};
+
+export const handle = sequence(csrf, gzip, rules, auth);
 
 /**
  * Same line as SvelteKit's default error logging, with share tokens masked in the

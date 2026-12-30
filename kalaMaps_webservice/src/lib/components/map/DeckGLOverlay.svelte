@@ -176,9 +176,8 @@
 				config.type === 'MVTLayer' ||
 				config.type === 'H3HexagonLayer')
 		) {
-			// Warn unless the layer was switched off on purpose. The old condition was
-			// `visible === true`, so a config that simply omitted `visible` was
-			// dropped in silence, which is how the route cursor marker went missing.
+			// Warn unless the layer was switched off on purpose: a config that merely
+			// omits `visible` must not be dropped in silence.
 			if (config.visible !== false) {
 				console.warn(`DeckGLOverlay: Layer '${config.id}' of type '${config.type}' has no data.`);
 			}
@@ -207,8 +206,8 @@
 					...commonProps,
 					// config.props first, then the top level, then the default. PathLayer
 					// spreads `...config` LAST, so a config written with its styling at the
-					// top level works there; here the lines below used to overwrite it with
-					// the default, which is how an 11 px marker rendered at 2 px.
+					// top level works there; the lines below must not overwrite it with the
+					// default.
 					getPosition:
 						commonProps.getPosition ?? config.getPosition ?? ((d: ScatterEntry) => d.position),
 					getRadius:

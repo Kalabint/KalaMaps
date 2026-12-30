@@ -114,7 +114,7 @@ def test_a_failed_progress_write_names_the_completed_device(monkeypatch):
             return False
 
         def imap_unordered(self, fn, tasks):
-            return iter([(("srv", 31), 4_810_000, 1.0)])
+            return iter([(("srv", 31), 4_810_000, 1.0, 0)])
 
         def terminate(self):
             pass
@@ -144,7 +144,7 @@ def test_a_failed_progress_write_names_the_completed_device(monkeypatch):
 def test_the_reads_before_the_pool_end_their_transaction():
     for fn, fetch in (
         (pruner.device_units, {"WITH RECURSIVE": [("srv", 31)]}),
-        (pruner.earliest_fixtime, {"min(fixtime)": [(1.0,)]}),
+        (lambda km: pruner._first_row(km, "srv", 31), {"min(fixtime)": [(1.0,)]}),
         (pruner.load_tiers, {"km_tiers": [(3, 8, 64)]}),
     ):
         km = _Conn(fetch=fetch)
@@ -177,15 +177,16 @@ def test_a_long_device_reports_progress_per_chunk(monkeypatch):
     km = _Conn(fetch={"SELECT status FROM km_jobs": [("running",)]})
     writes = []
     monkeypatch.setattr(pruner, "connect", lambda timeout=None: km)
-    monkeypatch.setattr(pruner, "_rows_before", lambda *a: True)
+    monkeypatch.setattr(pruner, "_first_row", lambda *a: 0.0)
+    monkeypatch.setattr(pruner, "_span_reaped", lambda *a: False)
     monkeypatch.setattr(pruner, "_backfill_reach", lambda *a: (3 * chunk, 1.0))
-    monkeypatch.setattr(pruner, "prune_band", lambda km, s, d, lo, hi, tiers, **k: (5, 1, hi))
+    monkeypatch.setattr(pruner, "_swap_piece", lambda *a: (5, 1))
     monkeypatch.setattr(pruner, "save_state", lambda *a: None)
     monkeypatch.setattr(
         pruner, "job_progress", lambda km, j, top, device=None: writes.append(device)
     )
-    unit, kept, frac = pruner._device_backfill(("srv", 31, 0.0, 3 * chunk, chunk, [], 7, NOW))
-    assert (unit, kept, frac) == (("srv", 31), 15, 1.0)
+    unit, kept, frac, left = pruner._device_backfill(("srv", 31, 0.0, 3 * chunk, chunk, [], 7, NOW))
+    assert (unit, kept, frac, left) == (("srv", 31), 15, 1.0, 0)
     assert writes == [
         ("srv/31", {"frac": 0.3333, "kept": 5}),
         ("srv/31", {"frac": 0.6667, "kept": 10}),

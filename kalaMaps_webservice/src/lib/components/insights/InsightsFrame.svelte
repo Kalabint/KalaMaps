@@ -26,6 +26,8 @@
 	/** The map sidebar's desktop width (SidebarLayout). */
 	const PANEL_W = 400;
 	const MINI_KEY = 'km_insights_rail_mini';
+	/** The rail's width while a drive is open, a choice of its own: '1' = wide. */
+	const DRIVE_WIDE_KEY = 'km_insights_rail_drive_wide';
 	const PANEL_HIDDEN_KEY = 'km_insights_panel_hidden';
 	/** BottomMenu's height on a phone, where it floats over the map. */
 	const MOBILE_MENU_H = 56;
@@ -36,6 +38,7 @@
 		panel = undefined,
 		summary = undefined,
 		dock = undefined,
+		drive = false,
 		filtersOpen = $bindable(true),
 		busy = false,
 		menuOpen = $bindable(false),
@@ -52,8 +55,10 @@
 		panel?: Snippet;
 		/** Phone: one line standing in for the filter bar while filtersOpen is false. */
 		summary?: Snippet;
-		/** The selected drive's details: fixed above the bottom menu, outside the scroll. On desktop it sits in the rail and is hidden while the rail is collapsed. */
+		/** The selected drive's details: fixed above the bottom menu, outside the scroll. On desktop it sits in the rail, and under the panel while the rail is collapsed. */
 		dock?: Snippet;
+		/** A drive's card is in the dock: the rail starts collapsed, to give chart and map the room. */
+		drive?: boolean;
 		filtersOpen?: boolean;
 		/** A result is on screen; the rail collapses to its icons when this turns true. */
 		busy?: boolean;
@@ -68,24 +73,40 @@
 	let sized = $state(false);
 	let filtersH = $state(0);
 	let dockH = $state(0);
+	let cardH = $state(0);
 	let storedMini = $state(false);
-	// The stored choice rules, dock or not. The desktop dock sits in the rail above
-	// the menu, so it is hidden while the rail is collapsed and back on expanding.
-	let mini = $derived(storedMini);
+	let storedDriveWide = $state(false);
+	let mini = $derived(drive ? !storedDriveWide : storedMini);
 	let railW = $derived(isMobile ? 0 : mini ? RAIL_MINI_W : RAIL_W);
 	let hasPanel = $derived(!isMobile && panel !== undefined);
 	let panelHidden = $state(false);
 	let panelW = $derived(hasPanel && !panelHidden ? PANEL_W : 0);
+	// The collapsed rail has no room for the card: it goes under the panel, and
+	// away with it, where the panel's handle brings both back.
+	let cardAway = $derived(mini && panelW === 0);
 
 	function toggleMini() {
-		storedMini = !storedMini;
-		localStorage.setItem(MINI_KEY, storedMini ? '1' : '0');
+		if (drive) {
+			storedDriveWide = mini;
+			localStorage.setItem(DRIVE_WIDE_KEY, storedDriveWide ? '1' : '0');
+		} else {
+			storedMini = !storedMini;
+			localStorage.setItem(MINI_KEY, storedMini ? '1' : '0');
+		}
 	}
 
 	function togglePanel() {
 		panelHidden = !panelHidden;
 		localStorage.setItem(PANEL_HIDDEN_KEY, panelHidden ? '1' : '0');
 	}
+
+	let handleTitle = $derived(
+		!panelHidden
+			? 'Hide the panel'
+			: drive && mini
+				? 'Show the panel and the drive'
+				: 'Show the panel'
+	);
 
 	$effect(() => {
 		insetTop = hasPanel ? 0 : filtersH;
@@ -95,6 +116,7 @@
 
 	onMount(() => {
 		storedMini = localStorage.getItem(MINI_KEY) === '1';
+		storedDriveWide = localStorage.getItem(DRIVE_WIDE_KEY) === '1';
 		panelHidden = localStorage.getItem(PANEL_HIDDEN_KEY) === '1';
 		const mq = window.matchMedia('(max-width: 1023px)');
 		const update = () => (isMobile = mq.matches);
@@ -106,7 +128,7 @@
 
 	let wasBusy = false;
 	$effect(() => {
-		// A dock page keeps its rail: collapsing would hide the dock the result fills.
+		// On a dock page only an open drive collapses the rail (`drive`).
 		if (busy && !wasBusy && !dock) storedMini = true;
 		wasBusy = busy;
 	});
@@ -118,6 +140,7 @@
 		class="ins-panel km-scroll"
 		style:left="{railW}px"
 		style:width="{PANEL_W}px"
+		style:bottom={mini && cardH ? `${cardH}px` : undefined}
 		style:display={panelHidden ? 'none' : undefined}
 	>
 		{@render panel?.()}
@@ -125,11 +148,12 @@
 	<button
 		class="ins-panel-handle"
 		style:left="{railW + panelW}px"
-		title={panelHidden ? 'Show the panel' : 'Hide the panel'}
-		aria-label={panelHidden ? 'Show the panel' : 'Hide the panel'}
+		title={handleTitle}
+		aria-label={handleTitle}
 		onclick={togglePanel}
 	>
 		<span class="material-icons">{panelHidden ? 'chevron_right' : 'chevron_left'}</span>
+		{#if drive && cardAway}<span class="material-icons">route</span>{/if}
 	</button>
 {:else if filters}
 	<div class="ins-filters" style:left="{railW}px" bind:clientHeight={filtersH}>
@@ -181,10 +205,19 @@
 				onToggle={toggleMini}
 			/>
 		</div>
-		{#if !mini}
-			{#if dock}<BottomDock>{@render dock()}</BottomDock>{/if}
-			<BottomMenu anchored />
+		{#if dock}
+			<!-- One element in both places, so the card stays folded or open as it was. -->
+			<div
+				class="ins-card"
+				class:aside={mini}
+				class:away={cardAway}
+				style:width={mini ? `${PANEL_W}px` : undefined}
+				bind:clientHeight={cardH}
+			>
+				<BottomDock>{@render dock()}</BottomDock>
+			</div>
 		{/if}
+		{#if !mini}<BottomMenu anchored />{/if}
 	</div>
 {/if}
 
@@ -256,6 +289,7 @@
 		top: 50%;
 		z-index: 1001;
 		display: flex;
+		flex-direction: column;
 		align-items: center;
 		justify-content: center;
 		width: 22px;
@@ -299,6 +333,20 @@
 		flex: 1 1 auto;
 		min-height: 0;
 		overflow-y: auto;
+	}
+	.ins-card {
+		flex: none;
+	}
+	/* Beside the collapsed rail, past its border: the foot of the panel column. */
+	.ins-card.aside {
+		position: absolute;
+		bottom: 0;
+		left: calc(100% + 1px);
+		box-sizing: border-box;
+		border-right: 1px solid var(--km-border-field);
+	}
+	.ins-card.away {
+		display: none;
 	}
 
 	/* The server's markup is the desktop's: until the script has read the window,

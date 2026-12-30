@@ -160,3 +160,56 @@ export function fogComing(url: string): () => void {
 
 /** For the points, whose view opens with the fog's; undefined: the fog has nothing to show first. */
 export const fogToShow = (url: string): Promise<void> | undefined => coming.get(url);
+
+/** The tile of a URL template, as deck.gl and MapLibre fill it in. */
+export const tileUrl = (template: string, z: number, x: number, y: number): string =>
+	template.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y));
+
+interface Drawn {
+	done: Promise<void>;
+	draw: () => void;
+	drawn: boolean;
+}
+/** The templates the fog is filling tile by tile, and their tiles. */
+const filling = new Map<string, Map<string, Drawn>>();
+
+function drawnTile(tiles: Map<string, Drawn>, url: string): Drawn {
+	const known = tiles.get(url);
+	if (known) return known;
+	let resolve!: () => void;
+	const done = new Promise<void>((r) => (resolve = r));
+	const made: Drawn = {
+		done,
+		drawn: false,
+		draw: () => {
+			made.drawn = true;
+			resolve();
+		}
+	};
+	tiles.set(url, made);
+	return made;
+}
+
+/**
+ * The fog says it shows a first view, which fills tile by tile: `drew` for each tile its picture has,
+ * `end` once it has all of them or no longer will.
+ */
+export function fogFills(template: string): { drew(url: string): void; end(): void } {
+	const tiles = new Map<string, Drawn>();
+	filling.set(template, tiles);
+	return {
+		drew: (url) => drawnTile(tiles, url).draw(),
+		end() {
+			if (filling.get(template) === tiles) filling.delete(template);
+			for (const t of tiles.values()) t.draw();
+		}
+	};
+}
+
+/** For the points, whose tile shows with the fog's; undefined: nothing to wait for. */
+export function fogDraws(template: string, url: string): Promise<void> | undefined {
+	const tiles = filling.get(template);
+	if (!tiles) return undefined;
+	const tile = drawnTile(tiles, url);
+	return tile.drawn ? undefined : tile.done;
+}

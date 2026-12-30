@@ -132,7 +132,9 @@
 	import { switchLayer, tidyLayers } from '$lib/utils/layerRules';
 	import {
 		clearPointRoute,
+		pointRouteError,
 		pointRouteLoading,
+		pointRouteStats,
 		selectPointRoute,
 		TRIP_GAP_S
 	} from '$lib/stores/pointRoute';
@@ -235,6 +237,7 @@
 		insightsMenuHref = null,
 		insightsMenuOpen = $bindable(false),
 		insightsBusy = false,
+		driveArriving = false,
 		mapBackground,
 		buildings3d = true,
 		viewport = $bindable(null),
@@ -251,7 +254,8 @@
 		filtersOpen = $bindable(true),
 		trackDevices = undefined,
 		trackColor = 'speed',
-		tools = []
+		tools = [],
+		fogLoading = false
 	}: {
 		devices?: {
 			serverId: string;
@@ -306,6 +310,8 @@
 		insightsMenuOpen?: boolean;
 		/** InsightsFrame's busy. */
 		insightsBusy?: boolean;
+		/** The page's link names a drive that is not asked for yet, the server's markup included. */
+		driveArriving?: boolean;
 		/** MapShell's background. */
 		mapBackground?: string;
 		/** MapShell's buildings3d. */
@@ -337,6 +343,8 @@
 		/** InsightsFrame's panel. */
 		insightsPanel?: Snippet;
 		filtersOpen?: boolean;
+		/** The fog of war waits for tiles of the view (the /map page's tool). */
+		fogLoading?: boolean;
 		/** The devices the track cloud draws, instead of the shared selection. */
 		trackDevices?: DeviceRef[];
 		/** The track cloud's colouring (buildTrackPointsConfig). */
@@ -663,6 +671,8 @@
 
 	// ── Shared layer groups ──────────────────────────────────────────────────────
 	const baseUrl = browser ? `${window.location.protocol}//${window.location.host}` : '';
+	let pointsLoading = $state(false);
+	const setPointsLoading = (on: boolean) => (pointsLoading = on);
 	let trackUrl = $derived(
 		trackPointsUrl(baseUrl, trackDevices ?? $selectedDevices, t_start, t_end, DENSITY_FACTOR)
 	);
@@ -710,6 +720,7 @@
 						visible: tracksVisible,
 						color: trackColor,
 						together: layersOn.has('fog'),
+						onLoading: setPointsLoading,
 						under3d: toolLayers.some((c) => c.props?.extruded)
 					})
 				]),
@@ -863,6 +874,14 @@
 	$effect(() => {
 		setLayerLoading('Trip', $pointRouteLoading);
 		return () => setLayerLoading('Trip', false);
+	});
+	// The points and the fog come from the same tiles: one name for both, the fog's own when it is alone.
+	let pointsOn = $derived(g.tracks !== 'off' && tracksVisible);
+	$effect(() => setLayerLoading('Tracks', pointsOn && (pointsLoading || fogLoading)));
+	$effect(() => setLayerLoading('Fog of war', !pointsOn && fogLoading));
+	onDestroy(() => {
+		setLayerLoading('Tracks', false);
+		setLayerLoading('Fog of war', false);
 	});
 
 	// ── Live follow session ──────────────────────────────────────────────────────
@@ -1118,6 +1137,11 @@
 			bind:filtersOpen
 			bind:menuOpen={insightsMenuOpen}
 			busy={insightsBusy}
+			drive={g.pointRoute &&
+				(driveArriving ||
+					$pointRouteLoading ||
+					$pointRouteError !== null ||
+					$pointRouteStats !== null)}
 			bind:insetTop={frameTop}
 			bind:insetLeft={frameLeft}
 			bind:insetBottom={frameBottom}

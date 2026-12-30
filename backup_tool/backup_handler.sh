@@ -3,8 +3,10 @@
 # in-container script (+ backup.env, + gpg pubkey when ENCRYPT=true) into the
 # postgis container, runs it, then optionally rsyncs the result off-box.
 #
-#   ./backup_handler.sh             -> create a backup
-#   ./backup_handler.sh <file>      -> restore <file> from the backup dir
+#   ./backup_handler.sh               -> create a backup
+#   ./backup_handler.sh <file>        -> restore <file> from the backup dir beside the live database
+#   ./backup_handler.sh --switch      -> use the restored database
+#   ./backup_handler.sh --switch-back -> undo the switch
 cd "$(dirname "$0")" || exit 1
 [ -f ./backup.env ] || { echo "backup.env not found next to this script"; exit 1; }
 . ./backup.env
@@ -20,6 +22,19 @@ LOG_FILE=./backup_handler.log
 touch "$LOG_FILE"
 log() { echo "$(date +'%Y-%m-%d %H:%M:%S'): $1" | tee -a "$LOG_FILE"; }
 
+MODE=${1:-}
+case "$MODE" in
+    --switch|--switch-back) ;;
+    -*) echo "usage: $0 [<backup file> | --switch | --switch-back]" >&2; exit 2 ;;
+esac
+
+# Runs the in-container script with the given arguments (no shell in between, so
+# a file name is taken as it is).
+in_container() {
+    docker exec -e BACKUP_UID="$(id -u)" -e BACKUP_GID="$(id -g)" \
+        "${CONTAINER_NAME}" bash /tmp/backup_script.sh "$@"
+}
+
 # --- Push config + script (and pubkey when encrypting) into the container ---
 log "Staging into ${CONTAINER_NAME} ..."
 docker cp ./backup.env       "${CONTAINER_NAME}:/tmp/backup.env"       || { log "cp backup.env failed"; exit 1; }
@@ -29,32 +44,42 @@ if [ "$ENCRYPT" = "true" ]; then
         "${CONTAINER_NAME}:/tmp/kalamaps-db-backup.pub.asc" || { log "cp pubkey failed"; exit 1; }
 fi
 
-# Restore needs the DB to itself: pg_restore --clean DROPs tables that the
-# workers hold connections/locks on. Stop them for the duration, restart after
-# (even on failure — a half-restored DB with dead workers is harder to debug).
-if [ -n "$1" ] && [ -n "$RESTORE_STOP_SERVICES" ]; then
-    log "Restore mode: stopping ${RESTORE_STOP_SERVICES} ..."
-    docker compose -f "$COMPOSE_FILE_PATH" stop $RESTORE_STOP_SERVICES \
-        || { log "compose stop failed"; exit 1; }
+# --- Restore beside the live database: everything keeps running ---
+if [ -n "$MODE" ] && [ "${MODE#-}" = "$MODE" ]; then
+    in_container "$MODE" 2>&1 | tee -a "$LOG_FILE"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || { log "Restore FAILED."; exit 1; }
+    exit 0
 fi
 
-# --- Run it (pass the host uid/gid so the result is chowned back to us) ---
+# --- Switch: the only step that needs the services stopped ---
+start_services() {
+    [ -n "$RESTORE_STOP_SERVICES" ] || return 0
+    log "Starting ${RESTORE_STOP_SERVICES} ..."
+    docker compose -f "$COMPOSE_FILE_PATH" start $RESTORE_STOP_SERVICES \
+        || log "compose start failed: start the services manually"
+}
+if [ -n "$MODE" ]; then
+    # Refuse before anything is stopped.
+    in_container "--can-${MODE#--}" 2>&1 | tee -a "$LOG_FILE"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+    # Also after an interrupt or a failed stop, which may have stopped some.
+    trap start_services EXIT
+    if [ -n "$RESTORE_STOP_SERVICES" ]; then
+        log "Stopping ${RESTORE_STOP_SERVICES} ..."
+        docker compose -f "$COMPOSE_FILE_PATH" stop $RESTORE_STOP_SERVICES \
+            || { log "compose stop failed, nothing renamed"; exit 1; }
+    fi
+    in_container "$MODE" 2>&1 | tee -a "$LOG_FILE"
+    [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+    exit 0
+fi
+
+# --- Back up (pass the host uid/gid so the result is chowned back to us) ---
 log "Running backup script in container ..."
-OUTPUT=$(docker exec -e BACKUP_UID="$(id -u)" -e BACKUP_GID="$(id -g)" \
-    "${CONTAINER_NAME}" sh -c "chmod +x /tmp/backup_script.sh && /tmp/backup_script.sh $1" 2>&1)
+OUTPUT=$(in_container 2>&1)
 rc=$?
 printf '%s\n' "$OUTPUT" >> "$LOG_FILE"
-
-if [ -n "$1" ] && [ -n "$RESTORE_STOP_SERVICES" ]; then
-    log "Restarting ${RESTORE_STOP_SERVICES} ..."
-    docker compose -f "$COMPOSE_FILE_PATH" start $RESTORE_STOP_SERVICES \
-        || log "compose start failed — start the services manually"
-fi
-
 if [ $rc -ne 0 ]; then log "FAILED: $OUTPUT"; exit 1; fi
-
-# Restore mode (arg given) needs no off-box copy.
-[ -n "$1" ] && { log "Restore complete."; exit 0; }
 
 # --- Resolve the produced file (in-container /backup -> host HOST_BACKUP_DIR) ---
 CONT_PATH=$(printf '%s\n' "$OUTPUT" | grep -oP '^BACKUP_PATH=\K/backup/\S+')
@@ -72,7 +97,7 @@ if [ "$REMOTE_ENABLED" = "true" ]; then
         log "rsync to ${REMOTE_HOST} FAILED"; exit 1
     fi
 else
-    log "REMOTE_ENABLED=false — local-only."
+    log "REMOTE_ENABLED=false: local-only."
 fi
 
 log "Done: ${HOST_FILE}"

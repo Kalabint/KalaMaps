@@ -61,19 +61,9 @@ describe('traccar_ws frames to LiveData keys', () => {
 		expect(live.devices['osm:1'].positionId).toBe(2);
 	});
 
-	it('drops a frame without serverId while the live server is unknown', () => {
+	it('drops a frame without serverId: its ids cannot be keyed', () => {
 		deliver({ positions: [pos(1, 1)] });
 		expect(get(stores.LiveData).positions).toEqual({});
-	});
-
-	it('falls back to the live server for a frame without serverId once it is known', async () => {
-		vi.stubGlobal(
-			'fetch',
-			vi.fn(async () => new Response(JSON.stringify({ serverId: 'trc', devices: [] })))
-		);
-		await info.loadDeviceDetails();
-		deliver({ positions: [pos(1, 3)] });
-		expect(Object.keys(get(stores.LiveData).positions)).toEqual(['trc:1']);
 	});
 
 	it('merges the device snapshot and the live frames per ref in deviceInfo', async () => {

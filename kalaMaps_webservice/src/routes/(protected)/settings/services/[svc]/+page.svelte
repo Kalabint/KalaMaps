@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
+	import { apiFetch, makeSettingsResolvers, settingGroups } from '$lib/utils/settingsPage';
 	import { serviceLabel } from '$lib/settingsNav';
 	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
 	import type { FlowService, PipelineStatus } from '$lib/utils/pipelineFlow';
@@ -19,14 +19,7 @@
 		jobSubject,
 		listedJobs
 	} from '$lib/utils/jobStatus';
-	import {
-		activeJobsOf,
-		deviceChoices,
-		deviceCount,
-		fetchParams,
-		prunerParams,
-		rebuildQuestion
-	} from '$lib/utils/jobInputs';
+	import { activeJobsOf, deviceChoices, fetchParams, prunerParams } from '$lib/utils/jobInputs';
 
 	export let data;
 
@@ -99,11 +92,11 @@
 	let fetchWhole = false;
 	let fetchToD: Date | null = null;
 	let backfillFromD: Date | null = null;
-	let rebuildFromD: Date | null = null;
+	let recheckFromD: Date | null = null;
 	$: fetchFrom = localDayText(fetchFromD);
 	$: fetchTo = localDayText(fetchToD);
 	$: backfillFrom = localDayText(backfillFromD);
-	$: rebuildFrom = localDayText(rebuildFromD);
+	$: recheckFrom = localDayText(recheckFromD);
 	// Job fields take no future day; the From/To pair limit each other (same day allowed).
 	const endOfToday = () => endOfDay(new Date());
 	// The Devices page links here with ?fetch=<device> to load a period of that device again.
@@ -119,14 +112,14 @@
 		tick().then(() => document.getElementById('fetch')?.scrollIntoView());
 	}
 	let backfillDevices: number[] = [];
-	let rebuildDevices: number[] = [];
+	let recheckDevices: number[] = [];
 	$: choices = deviceChoices(data.devices, data.serverNames);
 
 	function jobParams(kind: string): { params: Record<string, unknown> } | { error: string } {
 		if (kind === 'loader.fetch')
 			return fetchParams(fetchFrom, fetchTo, fetchDevices, new Date(), fetchWhole);
+		if (kind === 'loader.recheck') return { params: prunerParams(recheckFrom, recheckDevices) };
 		if (kind === 'pruner.backfill') return { params: prunerParams(backfillFrom, backfillDevices) };
-		if (kind === 'pruner.rebuild') return { params: prunerParams(rebuildFrom, rebuildDevices) };
 		return { params: {} };
 	}
 
@@ -139,18 +132,12 @@
 			errorMsg = p.error;
 			return;
 		}
-		if (kind === 'pruner.rebuild' || kind === 'fuposta.rebuild') {
-			const question =
-				kind === 'pruner.rebuild'
-					? rebuildQuestion(rebuildFrom, deviceCount(choices, rebuildDevices))
-					: {
-							title: 'Rebuild the statistics?',
-							body:
-								'The traffic statistics of all devices are deleted and built again from the ' +
-								'thinned positions. This runs long.'
-						};
+		if (kind === 'fuposta.rebuild') {
 			const ok = await askConfirm({
-				...question,
+				title: 'Rebuild the statistics?',
+				body:
+					'The traffic statistics of all devices are deleted and built again from the ' +
+					'thinned positions. This runs long.',
 				confirm: 'Rebuild',
 				danger: true,
 				holdSeconds: REBUILD_HOLD_S
@@ -238,6 +225,14 @@
 				'past. Without a start date it takes the last 365 days, without an end date up to now, ' +
 				'without devices every device whose history is on.'
 		},
+		'loader.recheck': {
+			title: 'Check the stored positions again',
+			help:
+				'Applies the position filter as it is set to the positions in the input cache, newest ' +
+				'first, and prunes again where an answer changes. Without a date it goes back to the ' +
+				'first stored position, without devices it takes all of them. It sees what came after ' +
+				'each position, so it can also drop drift that the check on arrival let through.'
+		},
 		'pruner.run': {
 			title: 'Prune new positions',
 			help: 'Runs by itself at every interval while pruning is on.'
@@ -245,15 +240,9 @@
 		'pruner.backfill': {
 			title: 'Prune a range again',
 			help:
-				'Replaces the thinned positions step by step, newest first. Without a date it starts at the ' +
-				'first position, without devices it takes all of them.'
-		},
-		'pruner.rebuild': {
-			title: 'Rebuild the thinned positions',
-			help:
-				'Deletes the thinned positions and prunes the input cache again: from the date on, or ' +
-				'from the beginning without one; without devices, for all of them. What lies before ' +
-				'the date or is no longer in the input cache is gone from the map. Runs long.'
+				'Replaces the thinned positions step by step, newest first. Without a date it goes back to ' +
+				'the oldest stored position, without devices it takes all of them. Thinned positions ' +
+				'older than that, or whose stored position is gone, stay as they are.'
 		},
 		'fuposta.rebuild': {
 			title: 'Rebuild the statistics',
@@ -263,18 +252,18 @@
 
 	const SVC_SUB: Record<string, string> = {
 		pruner:
-			'Tune the pruner and trigger admin-level rebuilds. Pipeline per band: despike pre-pass (E11: accuracy ceiling, implied-vs-device, dwell-excursion bracket) → robust two-state machine → chained LOD levels into km_pruned. The incremental prune runs continuously; snapshot rule: settings and tiers apply at the next run start, never mid-run.',
+			'Tune the pruner and queue its jobs. Pipeline per band: despike pre-pass (E11: accuracy ceiling, implied-vs-device, dwell-excursion bracket) → robust two-state machine → chained LOD levels into km_pruned. The incremental prune runs continuously; snapshot rule: settings and tiers apply at the next run start, never mid-run.',
 		fuposta:
 			'The H3 ingestor container runs the continuous ingest plus a read-only Flask API (:5000). The line-hex engine reads km_pruned (post-despike, id-cursor) and UPSERTs km_h3_agg + coarse pre-rolls every tick — true per-cell occupancy, distance, accel/brake; no ingest-time speed floor (low speeds are a read-time filter). h3_mode (heavy = per-device + time-of-week into km_h3_stats; light = device-blind, hour-of-day, the default) is read live — flipping it triggers a background rebuild, and the worker card shows the mode the ingestor is actually running. One manual job: the full rebuild.'
 	};
 
 	const KIND_DESC: Record<string, string> = {
+		'loader.recheck':
+			'Despike over km_positions in pieces; writes is_spike only where the verdict differs, below the live edge, then queues pruner.backfill for what changed.',
 		'pruner.run':
 			'Continuous — the worker drains new positions from the stored cursor every tick while enabled. Reads pruner.* + km_tiers at each run start.',
 		'pruner.backfill':
-			'Re-prune a historical range or device set in place (band delete-and-replace, no wipe). A per-device rebuild shortcut in stats views enqueues the same job — one history.',
-		'pruner.rebuild':
-			'Destructive. Wipes km_pruned + cursor for the device set (ALL when empty), then re-prunes from from_fixtime (or full history). The result contains exactly the rebuilt window. Required after a tier change (mixed-era rule).'
+			'Re-prune a historical range or device set in place: each chunk is computed, checked and swapped in one transaction; chunks holding beads without input rows are left (result: left). A per-device rebuild shortcut in stats views enqueues the same job — one history. Required after a tier change (mixed-era rule).'
 	};
 
 	// Per-device + purge kinds are not queued from this page
@@ -312,84 +301,94 @@
 	</div>
 
 	<!-- Settings -->
-	<div class="blk">
-		<div class="blk-head">
-			<div class="lhs">
-				<h4>Settings</h4>
-				<span class="src">km_settings · {data.svc}.* · rendered from SettingSchema</span>
-			</div>
-			<span class="rhs internal"
-				><span>{data.schema.length} keys · {data.overrides.length} overridden</span></span
-			>
-		</div>
-		{#each data.schema as s (s.key)}
-			{@const o = overrideFor(s.key)}
-			<div class="set-row" class:overridden={!!o}>
-				<div class="set-info">
-					<div class="keyline">
-						<span class="kkey">{s.label}</span>
-						<span class="ikey internal">{s.key}</span>
-						<span class="cbadge">{s.consumer}</span>
-					</div>
-					<div class="desc">{s.help}</div>
-					<div class="desc internal">{s.description}</div>
+	{#each settingGroups(data.schema, 'Settings') as [heading, rows], g (heading)}
+		<div class="blk">
+			<div class="blk-head">
+				<div class="lhs">
+					<h4>{heading}</h4>
+					<span class="src">km_settings · {data.svc}.* · rendered from SettingSchema</span>
 				</div>
-				<div class="set-ctl">
-					{#if s.type === 'boolean'}
-						<label class="toggle">
-							<input
-								type="checkbox"
-								checked={effective(s.key) === true}
-								disabled={busy}
-								on:change={(e) => saveSetting(s.key, e.currentTarget.checked)}
-							/>
-							<span class="track"></span><span class="thumb"></span>
-						</label>
-					{:else if s.type === 'number'}
-						<div style="display:flex;align-items:center;gap:8px;">
-							<input
-								class="num"
-								type="number"
-								step="any"
-								value={effective(s.key)}
-								disabled={busy}
-								on:change={(e) => onNumberChange(s.key, e)}
-							/>
+				{#if g === 0}
+					<span class="rhs internal"
+						><span>{data.schema.length} keys · {data.overrides.length} overridden</span></span
+					>
+				{/if}
+			</div>
+			{#each rows as s (s.key)}
+				{@const o = overrideFor(s.key)}
+				<div class="set-row" class:overridden={!!o}>
+					<div class="set-info">
+						<div class="keyline">
+							<span class="kkey">{s.label}</span>
+							<span class="ikey internal">{s.key}</span>
+							<span class="cbadge">{s.consumer}</span>
 						</div>
-					{:else if s.type === 'enum'}
-						<select
-							class="km-select"
-							disabled={busy}
-							value={effective(s.key) ?? s.default}
-							on:change={(e) => saveSetting(s.key, e.currentTarget.value)}
-						>
-							{#each s.enum ?? [] as opt (opt)}
-								<option value={opt}>{opt}</option>
-							{/each}
-						</select>
-					{/if}
-					<span class="state">
-						{#if o}
-							<span class="override">Changed</span> ·
-							<button class="revert" on:click={() => revertSetting(s.key)}>reset</button>
-						{:else}
-							Default: {plainValue(s.default)}
+						<div class="desc">{s.help}</div>
+						<div class="desc internal">{s.description}</div>
+					</div>
+					<div class="set-ctl">
+						{#if s.type === 'boolean'}
+							<label class="toggle">
+								<input
+									type="checkbox"
+									checked={effective(s.key) === true}
+									disabled={busy}
+									on:change={(e) => saveSetting(s.key, e.currentTarget.checked)}
+								/>
+								<span class="track"></span><span class="thumb"></span>
+							</label>
+						{:else if s.type === 'number'}
+							<div style="display:flex;align-items:center;gap:8px;">
+								<input
+									class="num"
+									type="number"
+									step="any"
+									min={s.min}
+									max={s.max}
+									aria-label={s.label}
+									data-setting={s.key}
+									value={effective(s.key)}
+									disabled={busy}
+									on:change={(e) => onNumberChange(s.key, e)}
+								/>
+								{#if s.unit}<span class="unit">{s.unit}</span>{/if}
+							</div>
+						{:else if s.type === 'enum'}
+							<select
+								class="km-select"
+								disabled={busy}
+								value={effective(s.key) ?? s.default}
+								on:change={(e) => saveSetting(s.key, e.currentTarget.value)}
+							>
+								{#each s.enum ?? [] as opt (opt)}
+									<option value={opt}>{opt}</option>
+								{/each}
+							</select>
 						{/if}
+						<span class="state">
+							{#if o}
+								<span class="override">Changed</span> ·
+								<button class="revert" on:click={() => revertSetting(s.key)}>reset</button>
+							{:else}
+								Default: {plainValue(s.default)} {s.unit ?? ''}
+							{/if}
+						</span>
+					</div>
+				</div>
+			{/each}
+			{#if data.svc === 'fuposta'}
+				<div class="notice internal">
+					<span class="material-icons">shield</span>
+					<span>
+						Other ingestor knobs are env-class and restart-bound — <code>INGESTOR_CHUNK_SIZE</code>,
+						<code>INGESTOR_SLEEP_S</code>, and the structural <code>INGESTOR_H3_RES</code> (changing
+						it invalidates the whole table). They display read-only under System and never graduate to
+						a setting.
 					</span>
 				</div>
-			</div>
-		{/each}
-		{#if data.svc === 'fuposta'}
-			<div class="notice internal">
-				<span class="material-icons">shield</span>
-				<span>
-					Other ingestor knobs are env-class and restart-bound — <code>INGESTOR_CHUNK_SIZE</code>,
-					<code>INGESTOR_SLEEP_S</code>, and the structural <code>INGESTOR_H3_RES</code> (changing it
-					invalidates the whole table). They display read-only under System and never graduate to a setting.
-				</span>
-			</div>
-		{/if}
-	</div>
+			{/if}
+		</div>
+	{/each}
 
 	<!-- Run jobs -->
 	<div class="blk">
@@ -452,6 +451,26 @@
 								/>
 							</div>
 						</div>
+					{:else if k.kind === 'loader.recheck'}
+						<div class="act-params">
+							<label class="pdate"
+								><span>From</span><KmDateInput
+									dateOnly
+									width="150px"
+									bind:value={recheckFromD}
+									max={endOfToday()}
+								/></label
+							>
+							<div class="pdevices">
+								<span>Devices</span>
+								<DeviceMultiSelect
+									devices={choices}
+									name="recheckDevices"
+									placeholder="All devices — click to choose"
+									on:change={(e) => (recheckDevices = e.detail)}
+								/>
+							</div>
+						</div>
 					{:else if k.kind === 'pruner.backfill'}
 						<div class="act-params">
 							<label class="pdate"
@@ -472,30 +491,10 @@
 								/>
 							</div>
 						</div>
-					{:else if k.kind === 'pruner.rebuild'}
-						<div class="act-params">
-							<label class="pdate"
-								><span>From</span><KmDateInput
-									dateOnly
-									width="150px"
-									bind:value={rebuildFromD}
-									max={endOfToday()}
-								/></label
-							>
-							<div class="pdevices">
-								<span>Devices</span>
-								<DeviceMultiSelect
-									devices={choices}
-									name="rebuildDevices"
-									placeholder="All devices — click to choose"
-									on:change={(e) => (rebuildDevices = e.detail)}
-								/>
-							</div>
-						</div>
 					{/if}
 				</div>
 				<div class="act-ctl">
-					{#if k.kind === 'pruner.rebuild' || k.kind === 'fuposta.rebuild'}
+					{#if k.kind === 'fuposta.rebuild'}
 						<button
 							class="btn btn-run btn-danger-ghost"
 							disabled={busy}
@@ -668,8 +667,8 @@
 			<div class="notice">
 				<span class="material-icons">info</span>
 				<span>
-					Changes apply from the next run. Run “Rebuild the thinned positions” afterwards: positions
-					pruned before the change keep the old tiers.
+					Changes apply from the next run. Run “Prune a range again” afterwards: positions pruned
+					before the change keep the old tiers.
 				</span>
 			</div>
 			<div class="notice internal">

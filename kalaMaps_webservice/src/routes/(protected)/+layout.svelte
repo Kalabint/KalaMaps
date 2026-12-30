@@ -17,7 +17,8 @@
 	const PlaceSheet = lazySheet(placeSheet, () => import('$lib/components/PlaceSheet.svelte'));
 	const ShareSheet = lazySheet(shareTarget, () => import('$lib/components/ShareSheet.svelte'));
 
-	export let data;
+	// SvelteKit passes `data` to every layout; this one renders chrome only, so
+	// the prop is intentionally not declared.
 
 	// The live WS opens on the map page only — the other pages don't consume the
 	// live feed, so an idle relay socket per tab is pointless.
@@ -49,12 +50,6 @@
 	<svelte:component this={$PlaceSheet} />
 	<svelte:component this={$ShareSheet} />
 	<slot />
-	<!-- Off: none of the module's code is fetched. -->
-	{#if data.comments}
-		{#await import('$lib/comments/Comments.svelte') then comments}
-			<svelte:component this={comments.default} version={data.comments.version} />
-		{/await}
-	{/if}
 </div>
 
 <style>

@@ -21,9 +21,7 @@ export const load = async (event: RequestEvent) => {
 		overrides,
 		env: isAdmin ? envStatus() : [],
 		// Version + build number + sha, e.g. v3.2.0+156e7d0 — the exact commit the running
-		// container was built from. The login footer shows the same minus the sha. No
-		// PUBLIC_ fallback here: $env/dynamic/private excludes PUBLIC_-prefixed vars, so
-		// the one that used to sit in this chain could never have fired.
+		// container was built from. The login footer shows the same minus the sha.
 		build: env.KALAMAPS_VERSION || 'dev'
 	};
 };

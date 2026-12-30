@@ -15,10 +15,8 @@ export interface AuthResult {
  * Returns the devices the session user may see, as (serverId, deviceId) pairs,
  * from km_device_access (admins see every device in km_devices).
  *
- * The `device_ids` query param is a CSV of "serverId:deviceId" tokens. A bare
- * "deviceId" (no server) is accepted for backward compatibility and expands to
- * EVERY authorized server carrying that id — i.e. it does NOT disambiguate
- * across servers, so server-qualified tokens are required to avoid over-delivery.
+ * The `device_ids` query param is a CSV of "serverId:deviceId" tokens; anything
+ * else names no device, and a value without a single token is refused.
  * With no param, all authorized devices are returned.
  */
 export async function authorizeDevices(event: RequestEvent): Promise<AuthResult> {
@@ -42,8 +40,8 @@ export async function authorizeDevices(event: RequestEvent): Promise<AuthResult>
 		return { authorized: true, allowedDevices: authorizedRefs };
 	}
 
-	const { refs, bareIds } = parseDeviceRefs(requestedStr);
-	if (refs.length === 0 && bareIds.length === 0) {
+	const refs = parseDeviceRefs(requestedStr);
+	if (refs.length === 0) {
 		logger.warn(`Auth [${reqId}]: Invalid device_ids format or empty list`, {
 			input: requestedStr
 		});
@@ -55,13 +53,6 @@ export async function authorizeDevices(event: RequestEvent): Promise<AuthResult>
 	for (const ref of refs) {
 		const key = deviceRefKey(ref);
 		if (authorizedByKey.has(key)) allowed.set(key, ref);
-	}
-	// Bare (legacy) ids name no server, so they grant every authorized server with that id.
-	if (bareIds.length > 0) {
-		const bareSet = new Set(bareIds);
-		for (const ref of authorizedRefs) {
-			if (bareSet.has(ref.deviceId)) allowed.set(deviceRefKey(ref), ref);
-		}
 	}
 
 	const allowedDevices = [...allowed.values()];

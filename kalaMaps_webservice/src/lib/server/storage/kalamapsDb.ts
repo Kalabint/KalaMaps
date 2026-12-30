@@ -145,33 +145,6 @@ CREATE TABLE IF NOT EXISTS km_dismissed_places (
 );
 CREATE INDEX IF NOT EXISTS km_dismissed_places_user_idx ON km_dismissed_places (user_id);
 
--- Comments administrators write on a page of the app (storage/comments.ts),
--- read by the developer through scripts/comments.py.
-CREATE TABLE IF NOT EXISTS km_comments (
-	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-	created_at timestamptz NOT NULL DEFAULT now(),
-	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
-	text text NOT NULL DEFAULT '' CHECK (char_length(text) <= 2000),
-	-- paint: lines of [x, y] points as fractions of the picture
-	strokes jsonb NOT NULL DEFAULT '[]',
-	-- the screen at the moment of the tap; NULL = it could not be drawn
-	shot bytea,
-	shot_type text,
-	shot_w integer,
-	shot_h integer,
-	page text NOT NULL,
-	app_version text NOT NULL DEFAULT '',
-	view_w integer NOT NULL,
-	view_h integer NOT NULL,
-	dpr real NOT NULL,
-	browser text NOT NULL DEFAULT '',
-	theme text NOT NULL,
-	-- the last console errors, warnings and failed requests of that page load
-	log jsonb NOT NULL DEFAULT '[]',
-	state text NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done')),
-	answer text NOT NULL DEFAULT ''
-);
-
 -- Device registry, keyed (server_id, device_id). server_id is the km_connections
 -- slug — the multi-server key.
 CREATE TABLE IF NOT EXISTS km_devices (
@@ -571,9 +544,8 @@ function tierTolerance(distanceM: number, densityFactor: number | null): number 
 }
 
 /**
- * Resolve the pruned-MVT tier for a zoom: the finest LOD whose min_zoom <= zoom
- * (matching the old `ORDER BY lod_level DESC LIMIT 1` CTE), plus the snap grid
- * size for that level. The level is inlined as a literal by buildPrunedMvtQuery
+ * Resolve the pruned-MVT tier for a zoom: the finest LOD whose min_zoom <= zoom,
+ * plus the snap grid size for that level. The level is inlined as a literal by buildPrunedMvtQuery
  * so the per-level partial GiST indexes can be matched.
  */
 export async function resolvePrunedTier(
@@ -642,7 +614,7 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 		);
 		// An abort before the name was set found nothing to cancel.
 		if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-		// work_mem is no longer bumped per-query. It's a role-level default
+		// work_mem is not set per query. It's a role-level default
 		// (ALTER ROLE kalamaps_user SET work_mem='128MB'), so the dense snap-to-grid
 		// dedup sort inherits a budget large enough not to spill — and so does every
 		// other read path, instead of whack-a-mole SET LOCAL per slow query. The pool
@@ -1224,13 +1196,9 @@ export function rawTailFrom(afterTs: number, prunedFront: number | null, toMs: n
  *     cadence). Anchored at the pruned front, so the 6 h clamp is a pure safety
  *     net rather than the hole-maker it was as a single-leg anchor.
  *
- * A live /tripshare of a DWELLING device showed a dead
- * live edge despite the "LIVE has no gap" tail append. The old single raw leg
- * anchored fromMs = max(lodLastTs, to-6h): the device had its raw+pruned front
- * minutes old but a coarse d0 front ~43 h back, so that ~43 h span
- * up to now-6h fell in NEITHER the LOD result NOR the tail: an
- * uncovered hole in EVERY overview response of the share. Leg A now fills it.
- * A device with all fronts within minutes masked the bug in earlier testing.
+ * One raw leg anchored at max(afterTs, to-6h) would not do: a dwelling device's
+ * coarse front can lie days behind its pruned front, and the span up to to-6h
+ * would be in neither the LOD result nor the tail. Leg A fills it.
  *
  * Strict `>` boundaries everywhere (and the same (0,0)/is_spike guards as the
  * LOD and old tail) so the legs and the LOD result never duplicate a fix.
@@ -1284,7 +1252,7 @@ export async function queryLiveTail(
 
 	// Leg B — raw fixes fresher than the pruned front. When prunedFront is null
 	// (device has no pruned rows) fall back to afterTs; the 6 h clamp then bites
-	// as the outer bound, matching the old single-leg behaviour.
+	// as the outer bound.
 	const legBFromMs = rawTailFrom(afterTs, prunedFront, to.getTime());
 	let legB: LodTrackPoint[] = [];
 	if (legBFromMs < to.getTime()) {
