@@ -39,8 +39,12 @@ describe('a row exactly when the position has the key', () => {
 		const info = { battery: 40, ignition: true, status: 'online' } as DeviceDetail;
 		// "Status" alone always has its word.
 		expect(shown(build(keys, { position: p }))).toEqual([['status', 'Unknown']]);
-		// The position decides, not what the device detail remembers.
-		expect(shown(build(keys, { position: p, info }))).toEqual([['status', 'Online']]);
+		// The power readout the device sent before stands, as the device list shows it.
+		expect(build(keys, { position: p, info }).map((r) => r.key)).toEqual([
+			'batteryLevel',
+			'ignition',
+			'status'
+		]);
 	});
 
 	it('keeps a shown row with its last value, its age counting on', () => {

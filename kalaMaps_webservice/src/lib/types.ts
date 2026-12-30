@@ -36,6 +36,8 @@ export interface DeviceDetail {
 	/** When Traccar last HEARD from the device — its receive clock, so monotonic. */
 	lastUpdate: string | null;
 	uniqueId: string | null;
+	/** Time of the position the snapshot's power readout is from. */
+	fixTime?: string | null;
 	/** Battery charge in percent, from the last position; null when unreported. */
 	battery: number | null;
 	/** Whether that last position reported the device as charging. */
