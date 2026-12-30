@@ -49,7 +49,13 @@
 	import { fmtDistance } from '$lib/utils/route_eta.js';
 	import { ago } from '$lib/utils/settingsPage';
 	import { urlSlice } from '$lib/utils/urlState';
-	import { defaultPulseDevice, fleetFigures, fleetLoadWanted } from '$lib/utils/pulseWindow';
+	import {
+		defaultPulseDevice,
+		fleetFigures,
+		fleetLoadWanted,
+		openingDay
+	} from '$lib/utils/pulseWindow';
+	import { startDevice } from '$lib/utils/deviceGroups';
 	import { fmtKm } from '$lib/utils/pulseCurves';
 	import type { FrontendDevice } from '../layout-helpers';
 
@@ -59,7 +65,10 @@
 		data: {
 			serverNames?: Record<string, string>;
 			authorizedDevices?: FrontendDevice[];
-			user?: { prefs?: { mainDevice?: string | null; pulseWidgets?: string[] | null } };
+			user?: {
+				isAdmin?: boolean;
+				prefs?: { mainDevice?: string | null; pulseWidgets?: string[] | null };
+			};
 		};
 	} = $props();
 
@@ -225,7 +234,10 @@
 			liveExtra = liveSeries(tail);
 			liveLast = tail[tail.length - 1] ?? null;
 			nowMs = Date.now();
-			if (!day || !devDays.includes(day)) day = todayLabel;
+			if (!day || !devDays.includes(day)) {
+				const last = Math.max(devRow?.lastFixMs ?? 0, liveLast?.t ?? 0) || null;
+				day = openingDay(devRow?.byDay ?? [], todayLabel, last, nowMs);
+			}
 		} catch (e) {
 			if (req === devReq) devError = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -249,6 +261,8 @@
 				])
 		);
 	}
+
+	const pickerDevices = $derived([...devices].map(([key, d]) => ({ key, ...d })));
 
 	/** The link's device, else the user's own main one, if the list has it. */
 	const namedDevice = () =>
@@ -291,7 +305,9 @@
 		// a selected device does not pay for it (fleetLoadWanted).
 		if (!named) {
 			await (fleetRead ?? loadFleet());
-			selected = defaultPulseDevice(ranked)?.key ?? null;
+			// A device the user picked while the fleet was read stays.
+			if (selected && devices.has(selected)) return;
+			selected = defaultPulseDevice(ranked)?.key ?? startDevice(pickerDevices, linked, mainDevice);
 			if (selected) void loadDevice();
 		} else if (fleetLoadWanted(selected, tab === 'general', fleetLoaded)) {
 			void loadFleet();
@@ -349,7 +365,7 @@
 	function pickDevice(key: string) {
 		selected = key;
 		tab = 'personal';
-		day = todayLabel;
+		day = null;
 		detail = null;
 		devRow = null;
 		void loadDevice();
@@ -797,12 +813,7 @@
 						<button class:on={range === n} onclick={() => setRange(n)}>{n} d</button>
 					{/each}
 				</div>
-				<DevicePicker
-					devices={[...devices].map(([key, d]) => ({ key, ...d }))}
-					{selected}
-					onpick={pickDevice}
-					bind:mainDevice
-				/>
+				<DevicePicker devices={pickerDevices} {selected} onpick={pickDevice} bind:mainDevice />
 			{/if}
 			{#if tab === 'personal' && selected}
 				<div class="seg edit-seg">
@@ -829,9 +840,14 @@
 		{#if tab === 'personal'}
 			{#if !selected}
 				<p class="hint wide">
-					{fleetLoading
-						? 'Reading your devices…'
-						: 'No device reported in the last 24 h. Pick one above.'}
+					{#if fleetLoading || !deviceChecked}
+						Reading your devices…
+					{:else}
+						No devices yet.
+						{#if data.user?.isAdmin}
+							Add one under <a class="link" href="/settings/connections">Connections</a>.
+						{/if}
+					{/if}
 				</p>
 			{:else}
 				{#if editing}
