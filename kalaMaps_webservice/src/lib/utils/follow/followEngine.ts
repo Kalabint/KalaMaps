@@ -25,7 +25,7 @@ export interface FollowFix {
 export interface FollowSample {
 	latitude: number;
 	longitude: number;
-	course?: number; // resolved heading (interpolated or derived); undefined if unknown
+	course?: number; // resolved heading (interpolated or derived); undefined if unknown or, live, standing
 	speed: number; // km/h
 }
 
@@ -49,6 +49,12 @@ export function bearingBetween(
 export function lerpAngleDeg(a: number, b: number, t: number): number {
 	const diff = ((b - a + 540) % 360) - 180;
 	return (a + diff * t + 360) % 360;
+}
+
+/** Metres between two fixes, flat earth: for distances of a street's length. */
+function metresBetween(a: FollowFix, b: FollowFix): number {
+	const e = (b.lng - a.lng) * Math.cos((a.lat * Math.PI) / 180);
+	return Math.hypot(e, b.lat - a.lat) * 111_195;
 }
 
 /**
@@ -133,6 +139,7 @@ export class FollowEngine {
 	private static readonly LAG_K = 1.75;
 	private static readonly DT_EMA_ALPHA = 0.1; // smooth abrupt rate shifts
 	private static readonly MAX_BUFFER_MS = 30_000;
+	private static readonly MOVED_M = 25; // beyond the scatter of a device lying still
 
 	private buf: FollowFix[] = [];
 	private dtEmaMs = 0;
@@ -162,9 +169,23 @@ export class FollowEngine {
 		);
 	}
 
-	/** Camera target at sample time `ts` (caller's clock). Null if no data. */
+	/**
+	 * Camera target at sample time `ts` (caller's clock). Null if no data. It has a
+	 * course only while the device covers ground: one that lies still can report a
+	 * driving speed and a course, and that must not turn the map.
+	 */
 	sampleAt(ts: number): FollowSample | null {
-		return interpolateFix(this.buf, ts);
+		const sample = interpolateFix(this.buf, ts);
+		if (sample && !this.coversGround(ts)) sample.course = undefined;
+		return sample;
+	}
+
+	// A standing device adds nothing to the buffer (push), so old driving stays in
+	// it: the latest fix has to be recent too.
+	private coversGround(ts: number): boolean {
+		const last = this.latest;
+		if (!last || ts - last.ts > FollowEngine.MAX_BUFFER_MS) return false;
+		return this.buf.some((f) => metresBetween(f, last) >= FollowEngine.MOVED_M);
 	}
 
 	/** Drop all history — call on follow start/stop and device switch. */
