@@ -342,8 +342,9 @@ def _apply_sql(conn, texts):
         try:
             with conn.cursor() as cur:
                 cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
-                for t in texts:
-                    cur.execute(t)
+                # One query: a migrations file without a step is only comments, which
+                # alone is an empty query and an error.
+                cur.execute("\n;\n".join(texts))
             conn.commit()
             return
         except (psycopg2.errors.LockNotAvailable, psycopg2.errors.DeadlockDetected) as e:

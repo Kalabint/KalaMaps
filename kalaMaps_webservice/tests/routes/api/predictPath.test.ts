@@ -64,7 +64,7 @@ describe('predict-path', () => {
 			complete: true
 		});
 		expect(Object.keys(body.segments[0]).sort()).toEqual(
-			['eta_s', 'heading', 'lat', 'lon', 'share', 'speed_kmh', 't_s'].sort()
+			['heading', 'lat', 'lon', 'share', 'speed_kmh', 't_s'].sort()
 		);
 		expect(body.horizon_s).toBeGreaterThanOrEqual(120);
 		expect(upstream).not.toHaveBeenCalled();

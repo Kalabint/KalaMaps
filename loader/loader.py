@@ -138,10 +138,8 @@ REAP_CAP = int(os.environ.get("LOADER_REAP_CAP", 500000))
 # Late, out-of-fixtime-order arrivals BELOW the cursor. Traccar >=6.8 buffers each
 # incoming location (~2.5 s default) and processes the flush in fixtime order, and a
 # fully-offline device freezes lastUpdate so the catch-up target waits below its
-# buffered data — which is why the old trailing-overlap re-fetch was ruled YAGNI.
-# The ruling missed one mode (1969 rows): a
-# tracker running TWO channels — live keepalives with current fixtimes that keep the
-# cursor advancing, plus a full-rate log uploaded minutes-to-hours later whose older
+# buffered data. One mode remains: a tracker running TWO channels, live keepalives
+# with current fixtimes that keep the cursor advancing, plus a full-rate log uploaded minutes-to-hours later whose older
 # rows land below it, invisible to the pump forever. The pump now detects that upload
 # AS IT HAPPENS (a fetched row whose serverTime is fresh yet far ahead of its fixTime
 # is the visible top of the burst) and queues a bounded recovery loader.fetch over the
@@ -360,68 +358,15 @@ def _apply_sql(conn, texts):
         try:
             with conn.cursor() as cur:
                 cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
-                for t in texts:
-                    cur.execute(t)
+                # One query: a migrations file without a step is only comments, which
+                # alone is an empty query and an error.
+                cur.execute("\n;\n".join(texts))
             conn.commit()
             return
         except (psycopg2.errors.LockNotAvailable, psycopg2.errors.DeadlockDetected) as e:
             conn.rollback()
             log.warning(f"schema: {type(e).__name__}, try {attempt} — again in 5 s")
             time.sleep(5)
-
-
-# Window devices whose raw rows were trimmed before trim_windows kept grow_floor honest: a
-# km_pruned row exists in [grow_floor, heal_to), so grow_floor claims a sweep that raw no
-# longer holds. heal_to = LEAST(MIN(km_positions.fixtime), now - window - TRIM_TRAIL): what
-# trim_windows itself would have stamped, so it stays below the current window floor (a data
-# gap above the trim bound cannot fire a grow). Window devices only: an All device's raw is
-# reaped by retention() by design, and raising its floor would re-fire a full-history grow
-# at every start. One ORDER BY fixtime LIMIT 1 probe on km_positions and one range LIMIT 1
-# probe on km_pruned per device, both on the (server_id, deviceid, fixtime) indexes.
-# Idempotent: afterwards grow_floor = heal_to, so no km_pruned row is left in the range.
-HEAL_GROW_FLOOR_SQL = """
-    UPDATE km_loader_state s SET grow_floor = GREATEST(s.grow_floor, r.heal_to), updated_at = now()
-    FROM (SELECT ls.server_id, ls.deviceid, ls.grow_floor AS old_floor, h.heal_to
-            FROM km_loader_state ls
-            JOIN km_devices d ON d.server_id = ls.server_id AND d.device_id = ls.deviceid
-                             AND d.coverage_window IS NOT NULL
-            CROSS JOIN LATERAL (SELECT fixtime AS raw_min FROM km_positions p
-                                 WHERE p.server_id = ls.server_id AND p.deviceid = ls.deviceid
-                                 ORDER BY fixtime LIMIT 1) m
-            CROSS JOIN LATERAL (SELECT LEAST(m.raw_min, (now() AT TIME ZONE 'UTC')
-                                                         - d.coverage_window - %s) AS heal_to) h
-           WHERE (ls.grow_floor IS NULL OR h.heal_to > ls.grow_floor)
-             AND EXISTS (SELECT 1 FROM km_pruned q
-                          WHERE q.server_id = ls.server_id AND q.deviceid = ls.deviceid
-                            AND q.fixtime < h.heal_to
-                            AND (ls.grow_floor IS NULL OR q.fixtime >= ls.grow_floor)
-                          LIMIT 1)) r
-    WHERE s.server_id = r.server_id AND s.deviceid = r.deviceid
-    RETURNING s.server_id, s.deviceid, r.old_floor, s.grow_floor
-"""
-
-
-def heal_grow_floor(km):
-    """One-off at startup: raise grow_floor for window devices trimmed before trim_windows
-    kept it honest, so widening their coverage fires a grow. Logs the devices it raised (a
-    no-op on later runs). km_pruned is the pruner's table: without it (fresh volume, pruner
-    never started) nothing can have been trimmed, so return before querying it."""
-    with km.cursor() as cur:
-        cur.execute(
-            "SELECT to_regclass('km_pruned'), to_regclass('km_loader_state'), "
-            "to_regclass('km_devices')"
-        )
-        present = all(cur.fetchone())
-    km.commit()
-    if not present:
-        return []
-    with km.cursor() as cur:
-        cur.execute(HEAL_GROW_FLOOR_SQL, (TRIM_TRAIL,))
-        rows = cur.fetchall()
-    km.commit()
-    for sid, dev, old, new in rows:
-        log.info(f"grow_floor healed {sid}/{dev}: {old} -> {new} (raw trimmed below it)")
-    return rows
 
 
 def bootstrap(km):
@@ -432,7 +377,6 @@ def bootstrap(km):
         with open(path) as f:
             texts.append(f.read())
     _apply_sql(km, texts)
-    heal_grow_floor(km)
     log.info("Bootstrap complete")
 
 
@@ -1248,8 +1192,7 @@ def _despike_block(km, server_id, device, lo_naive, hi_naive, advance_cursor=Tru
 # a time via _backfill_chunk (inline despike, steps past empty gaps — a derived MAX/MIN edge
 # cannot). behind = cursor < target. The BACKWARD edge is derived (MIN(fixtime)): a grow
 # (effective_floor < MIN) resets the cursor to re-sweep the new lower range; a shrink is the
-# loader's trim_windows drop-on-shrink — together they replace the old swept_floor/clamp
-# machinery. Live positions come from the Traccar WS relay, not here.
+# loader's trim_windows drop-on-shrink. Live positions come from the Traccar WS relay, not here.
 
 
 def catch_up_target(km, server_id, device):
@@ -1283,10 +1226,9 @@ def _resolve_cursor(km, server_id, device, window_start, real_low):
     (advanced in _despike_block) — a purely derived MAX/MIN edge cannot, so a dormant
     >FETCH_WINDOW gap would stall it. effective_floor = max(window_start, real_low): never
     below the device's real earliest, so a now-window floor predating the device's data does
-    not re-trigger a grow on the empty range below it (the old swept_floor stall guard, now
-    explicit).
-      - unarmed (NULL backfill_at): start at the despiked frontier (a device already loaded
-        under the old model is caught up there — no needless re-sweep) else effective_floor.
+    not re-trigger a grow on the empty range below it.
+      - unarmed (NULL backfill_at): start at the despiked frontier (what is loaded up to
+        there needs no re-sweep) else effective_floor.
       - grow (effective_floor < MIN(fixtime) AND effective_floor < grow_floor): coverage
         reaches below the loaded block AND below every floor already swept from — reset to
         effective_floor and re-sweep the newly-included lower range (idempotent over the

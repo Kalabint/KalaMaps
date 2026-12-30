@@ -316,9 +316,8 @@ export async function backfillProgress(only: DeviceRef[] | null = null): Promise
 	//   target = km_devices.last_fixtime (the device's last known point)
 	//   loader_front = the contiguous catch-up cursor (km_loader_state.backfill_at)
 	//   pruner_front = how far pruning has reached WITHIN the loaded-backfill region:
-	//     max(km_pruned.fixtime) at or below loader_front. NOT km_pruner_state.backfill_at —
-	//     that's the pruner's live/forward edge, which for an online device sits at the
-	//     recent block (the pruner pruned the live edge, not the history the loader is
+	//     max(km_pruned.fixtime) at or below loader_front. Not the pruner's live/forward
+	//     edge, which for an online device sits at the recent block (the pruner pruned the live edge, not the history the loader is
 	//     still backfilling) and would read as 100% pruned over 75% loaded. Measuring the
 	//     actual km_pruned data ≤ loader_front keeps pruned ≤ loaded and truthful.
 	//   pruner_seen = the newest fix the pruner has processed (km_pruner_state.state).

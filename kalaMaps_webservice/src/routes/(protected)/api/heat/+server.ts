@@ -26,7 +26,7 @@ export async function GET(event: RequestEvent) {
 	if (!auth.authorized) throw error(401, auth.reason || 'Unauthorized');
 	const allowed = new Set((auth.allowedDevices ?? []).map(deviceRefKey));
 	const { url } = event;
-	const refs = parseDeviceRefs(url.searchParams.get('device_ids') ?? '').refs.filter((r) =>
+	const refs = parseDeviceRefs(url.searchParams.get('device_ids') ?? '').filter((r) =>
 		allowed.has(deviceRefKey(r))
 	);
 

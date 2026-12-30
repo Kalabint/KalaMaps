@@ -169,8 +169,7 @@
 
 	/**
 	 * Relative readings change at minute granularity at the finest, so a wake a minute
-	 * refreshes every one of them. The old adaptive schedule existed to drive a seconds
-	 * counter; with no seconds on screen there is nothing left for it to adapt to.
+	 * refreshes every one of them.
 	 *
 	 * Consumers still take `now` as an argument rather than calling Date.now(): that is
 	 * what makes Svelte treat it as a dependency, so the rows re-render on the tick.
@@ -582,9 +581,7 @@
 		color: var(--km-text-cool); /* light grey */
 	}
 
-	/* Status reading. Proportional now, not monospaced: the old fixed-width font was
-	   there to stop an hh:mm:ss counter jittering as its digits changed, and "3 days
-	   ago" has no digit that ticks. nowrap keeps a two-word reading on one line. */
+	/* Status reading; nowrap keeps a two-word reading on one line. */
 	.status {
 		font-weight: 500;
 		white-space: nowrap;

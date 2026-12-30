@@ -9,9 +9,8 @@ import { TRIP_GAP_S } from '$lib/server/storage/pulse';
 import { logger } from '$lib/logger';
 
 const DEFAULT_HORIZON_S = 120;
+const MIN_HORIZON_S = 10;
 const MAX_HORIZON_S = 300;
-/** `steps` meant this many seconds each. */
-const LEGACY_STEP_S = 10;
 /** Drives read, newest first, and how far beside the car they may have passed. */
 const MAX_DRIVES = 80;
 const PASS_RADIUS_M = 25;
@@ -20,7 +19,7 @@ const DRIVEN_LIMIT_MS = 1000;
 const MAX_TRAIL = 40;
 
 /**
- * GET /api/predict-path?lat=&lon=&course=&speed=&horizon=&steps=&trail=&device=
+ * GET /api/predict-path?lat=&lon=&course=&speed=&horizon=&trail=&device=
  *
  * The way ahead of a car. First read off the drives of the caller's devices that came
  * past here in this direction (drivenWay.ts); without any, or when that takes too
@@ -29,7 +28,7 @@ const MAX_TRAIL = 40;
  * "lon,lat" joined by ";", newest first; device ("serverId:deviceId") is the car,
  * whose own drives count more. It opens nothing: which drives are read is decided by
  * the caller's grants alone.
- * Response: { source, segments: [{lon, lat, speed_kmh, heading, t_s, eta_s, share}],
+ * Response: { source, segments: [{lon, lat, speed_kmh, heading, t_s, share}],
  * horizon_s, requested_horizon_s, complete }, for source "driven" also passes,
  * branches and ends.
  */
@@ -51,7 +50,7 @@ export async function GET(event: RequestEvent) {
 			event.locals,
 			'/api/predict-path',
 			event.url,
-			{ required: ['lat', 'lon'], optional: ['course', 'speed', 'horizon', 'steps'] },
+			{ required: ['lat', 'lon'], optional: ['course', 'speed', 'horizon'] },
 			gone.signal
 		);
 	} catch (e) {
@@ -73,9 +72,8 @@ function num(url: URL, key: string): number | null {
 
 /** As bp_predict_path.py reads it. */
 function horizon(url: URL): number {
-	const steps = num(url, 'steps');
-	const h = num(url, 'horizon') ?? (steps ? steps * LEGACY_STEP_S : DEFAULT_HORIZON_S);
-	return Math.max(LEGACY_STEP_S, Math.min(MAX_HORIZON_S, h));
+	const h = num(url, 'horizon') ?? DEFAULT_HORIZON_S;
+	return Math.max(MIN_HORIZON_S, Math.min(MAX_HORIZON_S, h));
 }
 
 function trailOf(url: URL): [number, number][] {

@@ -16,7 +16,6 @@ export const dbConfig = {
 
 // Traccar API configuration
 export const traccarConfig = {
-	traccarUrl: env.TRACCAR_URL,
 	apiUrl: env.TRACCAR_URL + '/api'
 } as const;
 
@@ -31,9 +30,6 @@ export const mvtConfig = {
 	buffer: parseInt(env.MVT_BUFFER || '256'),
 	clip: env.MVT_CLIP === 'false' ? false : true
 } as const;
-
-// (legacy kalaMapsLayerConfig removed — the map MVT + trip-replay read km_pruned
-// with the zoom->LOD mapping in km_tiers; see resolvePrunedTier.)
 
 // OIDC configuration
 export const oidcConfig = {

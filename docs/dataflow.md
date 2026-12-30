@@ -69,7 +69,7 @@ All read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalama
 | `density_factor` | 1.0            | Multiplies snap-to-grid tolerance; increase to thin dense tiles         |
 | `device_ids`     | all authorised | CSV of `serverId:deviceId` tokens, intersected with the authorised list |
 
-**Device selection** is server-side: the requested `device_ids` are filtered against the caller's authorised (server, device) pairs, and the query unnests them as a pair set, device N on server A never matches device N on server B. A bare `deviceId` token (no server prefix) is accepted for backward compatibility but expands to _every_ authorised server carrying that id.
+**Device selection** is server-side: the requested `device_ids` are filtered against the caller's authorised (server, device) pairs, and the query unnests them as a pair set, device N on server A never matches device N on server B. A token without a server names no device; a value with no other token → 401.
 
 **Layer structure:** a single layer `base_features`:
 
@@ -204,16 +204,16 @@ Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta
 
 ### Predict Path
 
-**Path:** `GET /api/predict-path?lat=&lon=&course=&speed=&horizon=&steps=&trail=&device=`, in the webservice. Algorithm and numbers: [Path prediction](design/path-prediction.html). Two sources, asked in this order:
+**Path:** `GET /api/predict-path?lat=&lon=&course=&speed=&horizon=&trail=&device=`, in the webservice. Algorithm and numbers: [Path prediction](design/path-prediction.html). Two sources, asked in this order:
 
 1. `source: "driven"`: earlier drives through this spot in this direction, from `km_pruned`, of the devices the caller is granted (`authorizeDevices`); see `queryPassTracks` in `storage/passes.ts` and `drivenWay.ts`.
 2. `source: "statistics"`: the walk through `km_h3_agg` (`bp_predict_path.py`, proxied), when no such drive exists or reading them takes over a second. It always reads `km_h3_agg`, also in heavy mode: `km_h3_stats` is per device and would only follow roads that device has driven.
 
 Where the walk through the statistics finds no cell ahead and earlier passes jumped from there ([Jumps](#jumps-through-tunnels)), it goes straight to their exit at their median speed.
 
-`speed` (km/h) sets the pace at the start; without it the pace of the past is used. `horizon` is seconds (default 120, clamped 10–300); `steps` is the legacy form (× 10 s) and applies only when `horizon` is absent. `trail` is the car's own way so far, `lon,lat` joined by `;`, newest first, at most 40 points: it gives the direction before `course` does, and keeps drives from the road beside out. `device` (`serverId:deviceId`) names the car, whose own drives count more; it grants nothing.
+`speed` (km/h) sets the pace at the start; without it the pace of the past is used. `horizon` is seconds (default 120, clamped 10–300). `trail` is the car's own way so far, `lon,lat` joined by `;`, newest first, at most 40 points: it gives the direction before `course` does, and keeps drives from the road beside out. `device` (`serverId:deviceId`) names the car, whose own drives count more; it grants nothing.
 
-Response: `{source, segments: [{lon, lat, speed_kmh, heading, t_s, eta_s}], horizon_s, requested_horizon_s, complete}`; `t_s` is the cumulative offset, `eta_s` the segment's own duration, `complete` is false when the way stops short of the requested horizon. A driven answer adds `share` per segment (of the earlier drives, how many went on to there), `passes` (drives it rests on), `branches: [{at, share, segments}]` (at most 2 other ways, `at` the index in `segments` where they part) and `ends: [{lon, lat, share}]` (where drives stopped for good). The statistics add `n` and `flow_heading` per segment and `tiles_loaded`.
+Response: `{source, segments: [{lon, lat, speed_kmh, heading, t_s}], horizon_s, requested_horizon_s, complete}`; `t_s` is the cumulative offset, `complete` is false when the way stops short of the requested horizon. A driven answer adds `share` per segment (of the earlier drives, how many went on to there), `passes` (drives it rests on), `branches: [{at, share, segments}]` (at most 2 other ways, `at` the index in `segments` where they part) and `ends: [{lon, lat, share}]` (where drives stopped for good). The statistics add `n` and `flow_heading` per segment and `tiles_loaded`.
 
 The page holds an answer rather than polling: `future_path.js` cuts off what is behind the car and asks again when the car leaves a driven way, half of its time is used up, or a fork is decided; the statistics are asked every 50 m. A car that stands gets no forecast.
 
@@ -349,7 +349,7 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 
 **Path:** `GET /api/heat?device_ids=&t_start=&t_end=&zr=&x0=&y0=&w=&h=&tier=[&<setting>=…]`, backs the Heatmap overlay on `/map` (`src/lib/utils/heatLayer.ts`). Per-pixel line counts for one window of a global Web Mercator pixel grid (`512 · 2^zr` px across). Normalising and colouring are client-side (`src/lib/utils/heatColor.ts`). The overlay asks for 512 px blocks; a map tile is drawn from its own block, read with a margin, and the colour scales of the blocks around it.
 
-**Auth:** Session + `authorizeDevices()`. Differs from MVT in how `device_ids` resolves: only `serverId:deviceId` tokens count, bare ids are dropped, tokens outside the grant are silently dropped, and an absent or empty `device_ids` returns an all-zero grid (200), not "all authorised". A non-empty value with no parseable token → 401 (not 400).
+**Auth:** Session + `authorizeDevices()`. Differs from MVT without a selection: an absent or empty `device_ids` returns an all-zero grid (200), not "all authorised". Only `serverId:deviceId` tokens count, those outside the grant are silently dropped; a non-empty value with no parseable token → 401 (not 400).
 
 | Param                                                                  | Default         | Description                                                                                                                |
 | ---------------------------------------------------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------- |

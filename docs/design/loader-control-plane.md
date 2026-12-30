@@ -118,9 +118,7 @@ real_low)` (`window_start` = `now − window` for now-window, or `real_low` for
   it reaped below (`GREATEST`), so widening a trimmed device fires exactly one grow
   (the sliding window floor stays above that bound, so shrinking or sliding fires none).
   `retention()` does not raise it: a whole-history device would re-fetch what the cap
-  reaps, forever. At startup the loader raises `grow_floor` to `MIN(km_positions.fixtime)`
-  for devices trimmed before this rule (a `km_pruned` row exists in
-  `[grow_floor, MIN(fixtime))`); idempotent. Push units have no `km_loader_state` row.
+  reaps, forever. Push units have no `km_loader_state` row.
   Without it a window floor landing inside a data gap re-fires the grow every tick
   forever; the re-sweep inserts nothing, so `MIN(fixtime)` never drops to the floor
   and a purely level-triggered check never settles.
