@@ -14,6 +14,7 @@
 <script lang="ts">
 	import '../widgets.css';
 	import { fmtDistance } from '$lib/utils/route_eta.js';
+	import { driveTopKmh } from '$lib/utils/driveSummary';
 	import { clockAt, dayLabel, longDay } from '$lib/utils/dateLabels';
 	import { cellsFor, replayHref } from '../helpers';
 	import type { PulseWidgetCtx, Trip } from '../types';
@@ -27,7 +28,7 @@
 		let fastest: Trip | null = null;
 		for (const t of trips) {
 			if (!longest || t.distanceM > longest.distanceM) longest = t;
-			if (!fastest || t.maxKmh > fastest.maxKmh) fastest = t;
+			if (driveTopKmh(t) !== null && (!fastest || t.maxKmh > fastest.maxKmh)) fastest = t;
 		}
 		let busiest: { day: string; m: number } | null = null;
 		for (let i = 0; i < ctx.days.length; i++) {

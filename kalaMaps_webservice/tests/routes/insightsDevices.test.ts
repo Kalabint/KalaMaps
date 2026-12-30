@@ -4,6 +4,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, cleanup, fireEvent } from '@testing-library/svelte';
 import Review from '../../src/routes/(protected)/insights/review/+page.svelte';
 import Pulse from '../../src/routes/(protected)/insights/+page.svelte';
+import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
@@ -32,6 +33,7 @@ const device = (id: number, lastFixtime: string) => ({
 	lastFixtime
 });
 const devices = [device(1, '2026-01-01T00:00:00Z'), device(2, '2026-01-02T00:00:00Z')];
+const mainIsOne = { ...USER_PREFS_DEFAULTS, mainDevice: 's:1' };
 
 /** Every request stays open: what is asked for here waited for no answer. */
 function asked() {
@@ -64,7 +66,7 @@ describe('figures beside the device list', () => {
 
 	it('Pulse: the main device', async () => {
 		const urls = asked();
-		const data = { authorizedDevices: devices, user: { prefs: { mainDevice: 's:1' } } };
+		const data = { authorizedDevices: devices, user: { prefs: mainIsOne } };
 		render(Pulse, { props: { data } });
 		await settle();
 		expect(urls()).toContain('/api/devices');
@@ -73,7 +75,7 @@ describe('figures beside the device list', () => {
 
 	it('Pulse: a named device before the first answer shows no date yet, and no error', async () => {
 		asked();
-		const data = { authorizedDevices: devices, user: { prefs: { mainDevice: 's:1' } } };
+		const data = { authorizedDevices: devices, user: { prefs: mainIsOne } };
 		const { container, getByRole } = render(Pulse, { props: { data } });
 		await settle();
 		await fireEvent.click(getByRole('tab', { name: 'Device' }));
@@ -122,8 +124,7 @@ describe('Pulse with every device silent', () => {
 		// The page opens on All devices; the default is what the Device tab shows.
 		await fireEvent.click(getByRole('tab', { name: 'Device' }));
 		await vi.waitFor(() => {
-			const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Device"]')!;
-			expect(picker.value).toBe('s:2');
+			expect(container.querySelector('.device-panel .fl-text')?.textContent?.trim()).toBe('d2');
 			expect(container.querySelector('.hero .eyebrow')?.textContent).not.toContain('today ·');
 			expect(container.querySelector('.hero .big')?.textContent).toContain('5');
 		});
@@ -141,7 +142,9 @@ describe('Pulse with every device silent', () => {
 		const data = { authorizedDevices: [], user: { isAdmin: true } };
 		const { container, getByRole } = render(Pulse, { props: { data } });
 		await fireEvent.click(getByRole('tab', { name: 'Device' }));
-		await vi.waitFor(() => expect(container.textContent).toContain('No devices yet.'));
+		await vi.waitFor(() =>
+			expect(container.querySelector('.hint')?.textContent).toContain('No devices yet.')
+		);
 		expect(container.querySelector('a[href="/settings/connections"]')).not.toBeNull();
 	});
 });

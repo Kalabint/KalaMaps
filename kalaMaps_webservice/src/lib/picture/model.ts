@@ -6,6 +6,7 @@ import { clockAt, dateText, fullDate, shortDate, weekdayDate } from '$lib/utils/
 import { knownHeights } from '$lib/shared/height';
 import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
 import { fmtKm } from '$lib/utils/pulseCurves';
+import { topSpeed } from '$lib/utils/driveSummary';
 import { dayAfter, daysBetween, periodTitle, parseReviewPeriod, weekday } from '$lib/shared/review';
 import type { ReviewData } from '$lib/shared/review';
 import { pictureEnds, splitRuns, thin, type PicturePoint, type WayPoint } from './track';
@@ -159,8 +160,9 @@ export function figuresOf(stats: PictureStats | null): Value[] {
 		out.push({ value: fmtDuration(stats.movingS), unit: '', label: 'Moving time' });
 	if (stats.movingS >= 30 && stats.avgMovingKmh > 0)
 		out.push({ value: String(Math.round(stats.avgMovingKmh)), unit: 'km/h', label: 'Average' });
-	if (stats.maxKmh > 0)
-		out.push({ value: String(Math.round(stats.maxKmh)), unit: 'km/h', label: 'Top speed' });
+	const top = topSpeed(stats.maxKmh, stats.avgMovingKmh);
+	if (top !== null && top > 0)
+		out.push({ value: String(Math.round(top)), unit: 'km/h', label: 'Top speed' });
 	return out;
 }
 

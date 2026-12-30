@@ -12,6 +12,7 @@
 		active = false,
 		title,
 		onclick,
+		onkeydown,
 		children
 	}: {
 		/** Material icon name. */
@@ -21,11 +22,20 @@
 		active?: boolean;
 		title?: string;
 		onclick: () => void;
+		onkeydown?: (e: KeyboardEvent) => void;
 		children: Snippet;
 	} = $props();
 </script>
 
-<button class="fold-line" class:open class:active {title} aria-expanded={open} {onclick}>
+<button
+	class="fold-line"
+	class:open
+	class:active
+	{title}
+	aria-expanded={open}
+	{onclick}
+	{onkeydown}
+>
 	<span class="material-icons">{icon}</span>
 	<span class="fl-text">{@render children()}</span>
 	<span class="material-icons">{open ? 'expand_less' : 'expand_more'}</span>

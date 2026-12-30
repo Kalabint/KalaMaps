@@ -1,26 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { deviceGroups } from '$lib/utils/deviceGroups';
+import { startDevice } from '$lib/utils/deviceGroups';
 
+const device = (key: string, lastFixMs: number | null) => ({
+	key,
+	name: `name ${key}`,
+	serverId: 's',
+	lastFixMs
+});
 const devices = [
-	{ name: 'Delta', serverId: 's2', serverName: 'Zulu', at: 1 },
-	{ name: 'Bravo', serverId: 's1', serverName: 'Alpha', at: 1 },
-	{ name: 'Alfa', serverId: 's1', serverName: 'Alpha', at: 2 },
-	{ name: 'Echo', serverId: 'mike', serverName: '', at: 3 }
+	device('old', 1_000),
+	device('never', null),
+	device('other', 9_000),
+	device('new', 5_000)
 ];
-const listed = (groups: ReturnType<typeof deviceGroups>) =>
-	groups.map((g) => [g.label, g.devices.map((d) => d.name)]);
 
-describe('deviceGroups', () => {
-	it('groups by server name, the id standing in, both levels by name', () => {
-		expect(listed(deviceGroups(devices))).toEqual([
-			['Alpha', ['Alfa', 'Bravo']],
-			['mike', ['Echo']],
-			['Zulu', ['Delta']]
-		]);
-	});
-
-	it('orders the devices of a group as asked, the groups still by label', () => {
-		const oldestFirst = deviceGroups(devices, (a, b) => a.at - b.at);
-		expect(listed(oldestFirst)[0]).toEqual(['Alpha', ['Bravo', 'Alfa']]);
+describe('startDevice', () => {
+	it('takes the linked device, else the main one, else the newest', () => {
+		expect(startDevice(devices, 'old', 'new')).toBe('old');
+		expect(startDevice(devices, 'gone', 'never')).toBe('never');
+		expect(startDevice(devices, null, 'gone')).toBe('other');
+		expect(startDevice([], 'old', 'new')).toBeNull();
 	});
 });

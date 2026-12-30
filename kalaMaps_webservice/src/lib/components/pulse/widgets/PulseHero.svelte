@@ -15,6 +15,7 @@
 <script lang="ts">
 	import '../widgets.css';
 	import PulseChart from '$lib/components/insights/PulseChart.svelte';
+	import { driveTopKmh } from '$lib/utils/driveSummary';
 	import { fmtDuration } from '$lib/utils/route_eta.js';
 	import { clockAt, longDay, whenLabel } from '$lib/utils/dateLabels';
 	import { cumAt, dayCurves, fmtKm, localMidnight, medianCurve } from '$lib/utils/pulseCurves';
@@ -25,6 +26,8 @@
 
 	const selCell = $derived(cellsFor(ctx.days, ctx.byDay)[ctx.days.indexOf(ctx.day)] ?? null);
 	const dayTrips = $derived((ctx.detail?.trips ?? []).filter((t) => t.day === ctx.day));
+	/** The day's trips that have a top speed (driveTopKmh). */
+	const tops = $derived(dayTrips.map((t) => driveTopKmh(t)).filter((v) => v !== null));
 
 	const curves = $derived(dayCurves(ctx.days, ctx.series, ctx.todayLabel ? ctx.nowMs : null));
 	const selCurve = $derived(curves.get(ctx.day) ?? []);
@@ -87,8 +90,8 @@
 			<div class="mini"><span>trips</span><b>{ctx.detail ? dayTrips.length : '–'}</b></div>
 			<div class="mini">
 				<span>top speed</span><b
-					>{dayTrips.length ? Math.max(...dayTrips.map((t) => t.maxKmh)) : '–'}
-					{#if dayTrips.length}<small>km/h</small>{/if}</b
+					>{tops.length ? Math.max(...tops) : '–'}
+					{#if tops.length}<small>km/h</small>{/if}</b
 				>
 			</div>
 			{#if ctx.isToday && ctx.detail?.cellDiscovery}
