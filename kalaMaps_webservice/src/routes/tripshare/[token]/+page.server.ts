@@ -1,12 +1,7 @@
 import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { createHash } from 'node:crypto';
 import type { Actions, PageServerLoad } from './$types';
-import {
-	shareGateOpen,
-	shareTokenOver,
-	unlockShare,
-	validateShareToken
-} from '$lib/server/security/shareToken';
+import { shareGateOpen, unlockShare, validateShareToken } from '$lib/server/security/shareToken';
 import { shareWindow } from '$lib/server/shareView';
 import { isLiveWindow } from '$lib/shared/shareRules';
 import {
@@ -75,8 +70,8 @@ async function wayBack(cookies: RequestEvent['cookies']): Promise<{ back?: true 
 /**
  * Token-gated view page (PUBLIC). Resolves the share token server-side and hands
  * the page only the scope it may show — the token itself stays in the URL and is
- * never re-emitted. An unknown token is a 404; a link that is over (expired, ended,
- * or its maker without the device) is a 410 with nothing of it.
+ * never re-emitted. A token that is unknown or whose link is over (expired, ended,
+ * revoked, or its maker without the device) is one and the same 404.
  */
 export const load: PageServerLoad = async (event) => {
 	const { params, request, cookies } = event;
@@ -84,11 +79,7 @@ export const load: PageServerLoad = async (event) => {
 	// An answer for a signed-in viewer is theirs alone; no cache may hand it on.
 	if (back.back) event.setHeaders({ 'cache-control': 'private, no-store' });
 	const scope = await validateShareToken(params.token);
-	if (!scope) {
-		if (await shareTokenOver(params.token))
-			throw error(410, { message: 'This link is over', ...back });
-		throw error(404, { message: 'Not found', ...back });
-	}
+	if (!scope) throw error(404, { message: 'Not found', ...back });
 
 	// A link with a secret serves nothing of the share (no device, window or track)
 	// until the unlock cookie is valid; the page then shows only the secret form.

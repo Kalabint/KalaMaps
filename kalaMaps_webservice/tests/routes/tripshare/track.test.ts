@@ -5,7 +5,6 @@ const m = vi.hoisted(() => ({
 	validate: vi.fn(),
 	relay: vi.fn(),
 	pushed: vi.fn(),
-	over: vi.fn(),
 	query: vi.fn(),
 	lod: vi.fn(),
 	tail: vi.fn(),
@@ -20,7 +19,6 @@ vi.mock('$lib/server/storage/drives', () => ({ queryWindowStats: m.stats }));
 
 vi.mock('$lib/server/security/shareToken', () => ({
 	validateShareToken: m.validate,
-	shareTokenOver: m.over,
 	shareGateOpen: () => true
 }));
 vi.mock('$lib/shared/relayDb', () => ({
@@ -218,10 +216,9 @@ describe('a link without a Traccar connection', () => {
 });
 
 describe('a link that is over', () => {
-	it('answers 410 and reads nothing', async () => {
+	it('answers 404 and reads nothing', async () => {
 		m.validate.mockResolvedValue(null);
-		m.over.mockResolvedValue(true);
-		await expect(GET(event('zoom=4'))).rejects.toMatchObject({ status: 410 });
+		await expect(GET(event('zoom=4'))).rejects.toMatchObject({ status: 404 });
 		expect(m.lod).not.toHaveBeenCalled();
 	});
 });

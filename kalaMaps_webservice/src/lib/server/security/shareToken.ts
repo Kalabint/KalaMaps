@@ -169,18 +169,6 @@ export async function validateShareToken(token: string): Promise<ShareTokenScope
 }
 
 /**
- * Whether a token that did not validate names a link that is over (the page says
- * so) rather than none. The token is 256 random bits, so the difference tells
- * nothing to anyone who does not hold the link.
- */
-export async function shareTokenOver(token: string): Promise<boolean> {
-	const r = await kmQuery('SELECT 1 FROM km_share_tokens WHERE token_hash = $1', [
-		hashToken(token)
-	]);
-	return !!r.rowCount;
-}
-
-/**
  * Set a link's secret (free text, stored as a scrypt hash) or clear it (null).
  * Setting or clearing invalidates every unlock cookie issued so far (the cookie is
  * keyed by the stored hash). Returns true when the row existed.

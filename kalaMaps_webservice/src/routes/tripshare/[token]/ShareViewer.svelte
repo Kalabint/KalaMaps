@@ -920,10 +920,10 @@
 	}
 
 	// ── The link's end ──────────────────────────────────────────────────────────
-	// Over, ended or locked again: the server's own page says which, and nothing of
-	// the track stays behind.
+	// Over, ended or locked again: the page is loaded anew from the server, and
+	// nothing of the track stays behind.
 	const leave = () => location.reload();
-	const gone = (status: number) => status === 403 || status === 404 || status === 410;
+	const gone = (status: number) => status === 403 || status === 404;
 
 	async function readAhead(): Promise<void> {
 		const from = new Date(Date.now() - 60_000).toISOString();

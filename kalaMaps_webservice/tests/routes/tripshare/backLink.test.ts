@@ -3,10 +3,8 @@ import { render, screen, cleanup } from '@testing-library/svelte';
 
 // The way back from a share page into the app: only for a valid session.
 let row: Record<string, unknown> | null = null;
-let over = false;
 vi.mock('$lib/server/security/shareToken', () => ({
 	validateShareToken: vi.fn(async () => row),
-	shareTokenOver: vi.fn(async () => over),
 	shareGateOpen: (_t: string, scope: { secretHash: string | null }) => !scope.secretHash,
 	unlockShare: vi.fn()
 }));
@@ -22,7 +20,7 @@ vi.mock('$lib/server/security/session', () => ({
 	validateSession: (t: string) => validateSession(t)
 }));
 const pageState = vi.hoisted(() => ({
-	status: 410,
+	status: 404,
 	error: null as { message: string; back?: true } | null,
 	params: { token: 't' }
 }));
@@ -78,7 +76,6 @@ const PRIVATE = { 'cache-control': 'private, no-store' };
 describe('share page: what the load says of a session', () => {
 	beforeEach(() => {
 		row = scope(null);
-		over = false;
 		validateSession.mockReset().mockResolvedValue({ id: 7, username: 'someone' });
 	});
 
@@ -113,17 +110,13 @@ describe('share page: what the load says of a session', () => {
 		expect((await open(undefined)).data).toEqual({ locked: true });
 	});
 
-	it.each([
-		[410, true],
-		[404, false]
-	])('says it on the %s page too', async (status, isOver) => {
+	it('says it on the 404 page too', async () => {
 		row = null;
-		over = isOver;
 		const mine = await open('good');
-		expect(mine.error).toMatchObject({ status, body: { back: true } });
+		expect(mine.error).toMatchObject({ status: 404, body: { back: true } });
 		expect(mine.setHeaders).toHaveBeenCalledWith(PRIVATE);
 		const guest = await open(undefined);
-		expect(guest.error.status).toBe(status);
+		expect(guest.error.status).toBe(404);
 		expect(guest.error.body).not.toHaveProperty('back');
 	});
 });
@@ -174,7 +167,7 @@ describe('share page: the link into the app', () => {
 		'password form': (back: boolean) =>
 			render(Page, { data: { locked: true, ...(back && { back }) } as never, form: null }),
 		'error page': (back: boolean) => {
-			pageState.error = { message: 'This link is over', ...(back && { back: true as const }) };
+			pageState.error = { message: 'Not found', ...(back && { back: true as const }) };
 			return render(ErrorPage);
 		}
 	};
