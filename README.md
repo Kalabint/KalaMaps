@@ -12,7 +12,7 @@
   <img alt="KalaMaps: years of tracks at once, coloured by speed" src="docs/screenshots/map-bright.png">
 </picture>
 
-KalaMaps puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with statistics tools and trip replay on top. It takes different data sources, preferably Traccar and phones over the OsmAnd protocol.
+KalaMaps puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with statistics tools and trip replay on top. It takes different data sources: preferably Traccar and phones over the OsmAnd protocol, but also GPX and GeoJSON files.
 
 ## Key Features
 
