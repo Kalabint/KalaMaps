@@ -896,6 +896,10 @@
 		min-height: 16px;
 		margin-bottom: 2px;
 	}
+	/* A figure goes to the next line whole. */
+	.ldc-read > * {
+		white-space: nowrap;
+	}
 	.ldc-read .k {
 		color: var(--km-text-muted);
 	}
