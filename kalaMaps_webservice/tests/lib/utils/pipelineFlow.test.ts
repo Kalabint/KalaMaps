@@ -272,7 +272,7 @@ describe('Newest lag', () => {
 		const parked = buildFlow(withLimits('2026-05-10T09:30:00Z'), []);
 		const r = parked[2].rows.find((x) => x.label === 'Newest')!;
 		expect(r.tone).toBeUndefined();
-		expect(r.value).toMatch(/ ago$/);
+		expect(r.value).toMatch(/ ago, on time$/);
 		expect(r.title).toContain('a device standing still keeps one only every 64 min');
 		expect(r.title).toContain('more than 7 min');
 		// a device whose processed front lags the loader's

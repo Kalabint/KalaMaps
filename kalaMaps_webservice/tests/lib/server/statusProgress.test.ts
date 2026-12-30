@@ -87,6 +87,16 @@ describe('deviceProgress: pruned', () => {
 		).toBe(false);
 	});
 
+	it('judges against what the loader has despiked, which a pushing phone gets late', () => {
+		// despike holds 300 s, the pruner 300 s more: 11 min behind the newest fix, both by design
+		const seen = TARGET - 660;
+		const phone = { pruner_front: seen, pruner_seen: seen, unpruned: true };
+		expect(progress({ ...phone, despiked: TARGET - 360 }).prunerDone).toBe(true);
+		// the same front with the input at the newest fix is a backlog
+		expect(progress({ ...phone, despiked: TARGET - 5 }).prunerDone).toBe(false);
+		expect(progress({ ...phone, despiked: TARGET - 60 }).prunerDone).toBe(false);
+	});
+
 	it('does not hide a stalled pruner in a long history', () => {
 		// two years of history: 0.1 % of it is 17 h, which the old fraction let pass
 		const seen = TARGET - 6 * H;

@@ -31,7 +31,7 @@ export function loaderLagS(loader: LagWorker | null, devicePollS: number): numbe
 	return tick !== null ? devicePollS + 2 * tick : null;
 }
 
-/** The pruner's work behind the loader: it decides on a fix holdback_s after it, once per run. */
+/** The pruner behind the loader's despiked fixes: it decides on one holdback_s later, once per run. */
 export function prunerLagS(pruner: LagWorker | null): number | null {
 	const hold = reported(pruner, 'holdback_s');
 	const tick = reported(pruner, 'tick_s');
