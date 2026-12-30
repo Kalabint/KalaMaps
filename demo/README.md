@@ -10,7 +10,7 @@ docker compose -p kalamaps_demodata -f docker-compose.yml -f demo/docker-compose
 Open `http://<your-host>:27195`, log in as `demo` / `kalamaps-demo`. The login is public:
 keep the demo off the internet.
 
-A KalaMaps without any device offers the same four people without this stack: **Try it with demo data** (administrators) imports their last ten weeks, without the live part, and **Remove demo data** takes them out.
+A KalaMaps without any device offers the same four people without this stack: **Try it with demo data** (administrators) loads their last ten weeks, ready thinned and without the live part, and **Remove demo data** takes them out.
 
 ## What you see
 
@@ -21,7 +21,7 @@ A KalaMaps without any device offers the same four people without this stack: **
 | Apprentice | short ways, school days | ignition, volts, rpm, load, coolant |
 | Retired | shopping, visits, leisure | ignition and volts |
 
-They are simulated: nobody in them exists. `people/` holds 26 weeks of each, in local time (`demo_people.py` reads them, here and in the loader).
+They are simulated: nobody in them exists. `people/` holds 26 weeks of each, in local time (`demo_people.py` reads them).
 The first start lays them on the calendar so that they end with the current week: what
 lies behind now arrives first, the rest goes on live, each fix at its time. After the last
 week the files start over. The Monday they are laid on is part of each device's
@@ -57,6 +57,18 @@ Set in the shell, or in a `.env` at the repository root:
 
 The two subnets in `docker-compose.demo.yml` are fixed; change them there if they are taken.
 Nothing else is read from a real installation's `.env`, and the database is a volume of its own.
+
+## The ready archive
+
+`archive.xz` is what **Try it with demo data** loads: the thinned positions of the last
+11 weeks of `people/`. After a change of the thinning rules, make it again against an
+empty database with PostGIS, from the repository root:
+
+```bash
+POSTGRES_HOST=<host> POSTGRES_USER=<user> POSTGRES_PASSWORD=<password> KM_DB=<empty database> python demo/make_archive.py
+```
+
+It needs the Python packages of `requirements-dev.txt`.
 
 ## Data
 

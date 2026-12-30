@@ -1,7 +1,8 @@
 """The demo's four made-up people, their places and their weeks on the calendar.
 
-people/*.csv.gz holds 26 weeks of each, in local time. The demo stack (cars.py) and the
-loader's "demo data" (loader/demo_import.py) both lay them on the calendar with this.
+people/*.csv.gz holds 26 weeks of each, in local time. The demo stack (cars.py) and
+make_archive.py lay them on the calendar with this; the loader's "demo data" takes the
+people, their places and the time zone from here.
 """
 
 import csv
