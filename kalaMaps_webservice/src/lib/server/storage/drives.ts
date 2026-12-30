@@ -14,6 +14,12 @@
  */
 
 import { knownHeights } from '$lib/shared/height';
+import {
+	driveAlarms,
+	type AlarmFix,
+	type AlarmNote,
+	type DriveAlarm
+} from '$lib/shared/driveAlarms';
 import { DRIVE_ROWS, type DriveSeries } from '$lib/shared/engineAttrs';
 import { kmQueryLong, queryTripStats, resolveTripExtent, type TripStats } from './kalamapsDb';
 import { TRIP_GAP_S, pulseTripOf, type PulseTrip } from './pulse';
@@ -235,6 +241,61 @@ const NOTES_SQL = `
 	        AND r.fixtime BETWEEN ${NOTE_T} - interval '0.5 s' AND ${NOTE_T} + interval '0.5 s')
 	ORDER BY t`;
 
+/** The window's fixes, the raw row where both tables hold it (spikes left out). */
+const storedSql = (columns: string, kept = columns) => {
+	const window = `server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4`;
+	return `(SELECT ${columns} FROM km_positions
+		 WHERE ${window} AND is_spike IS NOT TRUE
+		 UNION ALL
+		 SELECT ${kept} FROM km_pruned p
+		 WHERE ${window} AND NOT EXISTS (SELECT 1 FROM km_positions r
+		   WHERE r.server_id = p.server_id AND r.deviceid = p.deviceid AND r.id = p.id))`;
+};
+
+/** Every fix, as one with an alarm counts only where the fix before has none. */
+const ALARM_FIXES_SQL = `
+	SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t,
+	       CASE WHEN attributes LIKE '%"alarm"%' THEN attributes::json->>'alarm' END AS alarm,
+	       round((speed * 1.852)::numeric, 1)::float8 AS kmh,
+	       lat, lon
+	FROM ${storedSql(
+		'id, fixtime, speed, attributes, lat, lon',
+		'id, fixtime, speed, attributes, ST_Y(geom), ST_X(geom)'
+	)} u
+	ORDER BY fixtime, id DESC`;
+
+/** The "alarm=" value notes of the window whose raw fix is gone (see NOTES_SQL). */
+const ALARM_NOTES_SQL = `
+	SELECT (extract(epoch FROM ${NOTE_T}) * 1000)::float8 AS t, n.value->>0 AS alarm
+	FROM (
+		SELECT fixtime, att_compressed FROM km_pruned
+		WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4
+		UNION ALL
+		(SELECT fixtime, att_compressed FROM km_pruned
+		 WHERE server_id = $1 AND deviceid = $2 AND fixtime > $4 ORDER BY fixtime LIMIT 1)
+	) p
+	CROSS JOIN LATERAL jsonb_array_elements(p.att_compressed->'alarm=') AS n
+	WHERE ${NOTE_T} >= $3 AND ${NOTE_T} <= $4
+	  AND NOT EXISTS (SELECT 1 FROM km_positions r
+	      WHERE r.server_id = $1 AND r.deviceid = $2 AND r.is_spike IS NOT TRUE
+	        AND r.fixtime BETWEEN ${NOTE_T} - interval '0.5 s' AND ${NOTE_T} + interval '0.5 s')
+	ORDER BY t`;
+
+/** The alarms of one window (shared/driveAlarms.ts), earliest first. */
+export async function queryDriveAlarms(
+	serverId: string,
+	deviceId: number,
+	from: Date,
+	to: Date
+): Promise<DriveAlarm[]> {
+	const at = [serverId, deviceId, from.toISOString(), to.toISOString()];
+	const [fixes, notes] = await Promise.all([
+		kmQueryLong<AlarmFix & Record<string, unknown>>(ALARM_FIXES_SQL, at),
+		kmQueryLong<AlarmNote & Record<string, unknown>>(ALARM_NOTES_SQL, at)
+	]);
+	return driveAlarms(fixes.rows, notes.rows);
+}
+
 type SeriesRow = Record<string, unknown> & { others?: Record<string, number> | null };
 
 /**
@@ -273,7 +334,7 @@ const OTHERS = `json_each(attributes::json) AS e
  * The pruner keeps a point for its place, not for its values, so km_positions is
  * read; a km_pruned row stands in only where its raw row is gone, and its value
  * notes then add the extremes of the fixes it dropped. `others` names the numbers
- * no row draws; with `more` their columns come too.
+ * no row draws; with `more` their columns come too. `alarms` as queryDriveAlarms.
  */
 export async function queryDriveSeries(
 	serverId: string,
@@ -288,16 +349,9 @@ export async function queryDriveSeries(
 		return `CASE ${v} WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE (${v})::float8 END::float8 AS "${r.key}"`;
 	}).join(', ');
 	const fields = LISTED.map((a) => `"${a}" text`).join(', ');
-	const window = `server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4`;
 	const at = [serverId, deviceId, from.toISOString(), to.toISOString()];
-	const columns = 'id, fixtime, speed, altitude, attributes';
-	const stored = `(SELECT ${columns} FROM km_positions
-		 WHERE ${window} AND is_spike IS NOT TRUE
-		 UNION ALL
-		 SELECT ${columns} FROM km_pruned p
-		 WHERE ${window} AND NOT EXISTS (SELECT 1 FROM km_positions r
-		   WHERE r.server_id = p.server_id AND r.deviceid = p.deviceid AND r.id = p.id))`;
-	const [r, names, notes] = await Promise.all([
+	const stored = storedSql('id, fixtime, speed, altitude, attributes');
+	const [r, names, notes, alarms] = await Promise.all([
 		kmQueryLong<Record<string, unknown>>(
 			// json_to_record parses a row's text once; `->>` on a cast in a subquery parses it per read
 			`SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t,
@@ -316,7 +370,8 @@ export async function queryDriveSeries(
 					 ORDER BY 1 LIMIT ${MAX_OTHERS}`,
 					[...at, LISTED]
 				),
-		kmQueryLong<{ t: number; key: string; v: number }>(NOTES_SQL, at)
+		kmQueryLong<{ t: number; key: string; v: number }>(NOTES_SQL, at),
+		queryDriveAlarms(serverId, deviceId, from, to)
 	]);
 	const rows = withNotes(r.rows, notes.rows);
 	const column = (read: (row: SeriesRow) => unknown) =>
@@ -330,6 +385,7 @@ export async function queryDriveSeries(
 		if (col.some((v) => v !== null && (row.key !== 'height' || v !== 0))) out[row.key] = col;
 	}
 	if (rows.some((row) => row.note)) out.note = column((row) => row.note);
+	if (alarms.length) out.alarms = alarms;
 	const found = rows.flatMap((row) => Object.keys(row.others ?? {}));
 	out.others = [...new Set([...(names?.rows.map((n) => n.key) ?? []), ...found])]
 		.sort()
