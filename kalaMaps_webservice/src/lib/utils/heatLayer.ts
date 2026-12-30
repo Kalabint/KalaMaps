@@ -205,7 +205,8 @@ type TileJob = {
 
 export interface Heat {
 	/** The devices and range drawn; no devices removes the heat layer. */
-	set(devices: DeviceRef[], from: Date, to: Date): void;
+	/** revision: tileRevision, for another address once more of the range is there. */
+	set(devices: DeviceRef[], from: Date, to: Date, revision?: number): void;
 	tune(s: HeatTuning): void;
 	/** Removes the protocol, workers, fetches, the heat layer and its source. */
 	destroy(): void;
@@ -276,6 +277,7 @@ export function mountHeat(
 	let devices: DeviceRef[] = [];
 	let tStart = new Date(0);
 	let tEnd = new Date(0);
+	let revision = 0;
 	let up = false;
 	let gone = false;
 
@@ -348,6 +350,7 @@ export function mountHeat(
 			t_end: end.toISOString()
 		});
 		for (const k of Object.keys(HEAT_DEFAULTS) as (keyof HeatSettings)[]) q.set(k, String(s[k]));
+		if (revision) q.set('rev', String(revision));
 		return q;
 	}
 
@@ -516,7 +519,7 @@ export function mountHeat(
 				}
 				// Deflated, no Content-Encoding: cached as it came, inflated in the worker.
 				const buf = await r.arrayBuffer();
-				cachePut(f.key, buf);
+				if (!r.headers.get('Cache-Control')?.includes('no-store')) cachePut(f.key, buf);
 				status.last = JSON.parse(r.headers.get('X-Heat-Stats') ?? 'null');
 				status.lastMs = Math.round(performance.now() - t0);
 				return f.resolve(buf);
@@ -927,7 +930,8 @@ export function mountHeat(
 	ready();
 
 	return {
-		set(d, from, to) {
+		set(d, from, to, rev = 0) {
+			revision = rev;
 			devices = d;
 			tStart = from;
 			tEnd = to;

@@ -46,6 +46,7 @@
 
 	import { subYears } from 'date-fns';
 	import { DENSITY_FACTOR, trackPointsUrl } from '$lib/utils/trackPoints';
+	import { tileRevision } from '$lib/utils/trackTiles';
 	import { FOG_DEFAULTS, mountFog, type Fog, type FogSettings } from '$lib/utils/fogLayer';
 	import {
 		loadHeatTuning,
@@ -329,7 +330,8 @@
 			$selectedDevices,
 			t_start,
 			t_end,
-			DENSITY_FACTOR
+			DENSITY_FACTOR,
+			$tileRevision
 		)
 	);
 	$: fog?.paint(fogSettings);
@@ -339,7 +341,7 @@
 	$: saveHeatTuning(heatSettings);
 	let heat: Heat | null = null;
 	let heatStatus: HeatStatus | null = null;
-	$: heat?.set($selectedDevices, t_start, t_end);
+	$: heat?.set($selectedDevices, t_start, t_end, $tileRevision);
 	$: heat?.tune(heatSettings);
 
 	// ── Traffic map: an overlay (MapTool) of the device-blind cell statistics ──

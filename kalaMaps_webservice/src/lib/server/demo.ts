@@ -10,10 +10,23 @@ import { DEMO_PEOPLE, demoDeviceId, type DemoState } from '$lib/shared/demo';
 /** Of km_devices (alias d). */
 const DEMO_SQL = `d.source = 'import' AND d.unique_id LIKE 'demo:%'`;
 
+/**
+ * How far the loader is while it writes the demo data, '' otherwise: what is drawn from the
+ * archive meanwhile holds a part of it. loadDemo sets it and the page's polling of demoState
+ * keeps it, so that no tile needs a query for it.
+ */
+let writing = '';
+
+/** The Cache-Control of an answer drawn from the archive: a part is kept by nobody. */
+export const archiveCacheControl = (): string => (writing ? 'no-store' : 'private, max-age=3600');
+
+/** For the keys of the server's own caches, so that a part is not served for the whole. */
+export const writingStamp = (): string => writing;
+
 /** Adds the four and queues the loader's job; else the reason they cannot be. */
 export async function loadDemo(userId: number): Promise<{ error: string } | null> {
 	const sid = serverId();
-	return kmTransaction(async (db) => {
+	const refused = await kmTransaction(async (db) => {
 		await registerLock(db, sid);
 		const taken = await db.query(
 			`SELECT EXISTS (SELECT 1 FROM km_devices) AS devices,
@@ -35,6 +48,8 @@ export async function loadDemo(userId: number): Promise<{ error: string } | null
 		);
 		return null;
 	});
+	if (!refused) writing = '0';
+	return refused;
 }
 
 export async function demoState(): Promise<DemoState> {
@@ -50,9 +65,11 @@ export async function demoState(): Promise<DemoState> {
 		        WHERE kind = 'loader.demo' ORDER BY id DESC LIMIT 1) j ON true`
 	);
 	const { devices, status, pct } = r.rows[0];
+	const loading = devices > 0 && (status === 'queued' || status === 'running');
+	writing = loading ? String(pct ?? 0) : '';
 	return {
 		devices,
-		loading: devices > 0 && (status === 'queued' || status === 'running'),
+		loading,
 		pct: pct ?? 0,
 		failed: devices > 0 && status === 'failed'
 	};
@@ -67,5 +84,6 @@ export async function removeDemo(userId: number): Promise<number> {
 		await deleteDevice(d.server_id, Number(d.device_id), {
 			id: userId
 		});
+	writing = '';
 	return r.rows.length;
 }

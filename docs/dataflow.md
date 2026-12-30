@@ -553,6 +553,7 @@ Admin only, session only. Four made-up people from `demo/` as import devices wit
 
 - `GET /api/demo`: `{devices, loading, pct, failed}`.
 - `POST /api/demo`: loads them (201). 409 while any device exists, or while removed demo data is still being purged.
+- While it loads, `/api/v1/mvt` and `/api/heat` answer `Cache-Control: no-store` (the service knows from `POST` and from `GET` being polled), and the map then asks under other addresses (`rev`) after the first week and at the end.
 - `DELETE /api/demo`: deletes the demo devices as any device is deleted (`{removed}`). The loader then drops their markers, jobs and places.
 
 ### Share links

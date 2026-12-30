@@ -18,7 +18,7 @@
   show only while demo devices are listed, so a host needs no test of its own.
 -->
 <script lang="ts">
-	import { onDestroy, tick, untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { get } from 'svelte/store';
 	import { page } from '$app/stores';
 	import { invalidateAll } from '$app/navigation';
@@ -28,6 +28,7 @@
 	import { selectedDevices } from '$lib/stores/devices';
 	import { LiveData } from '$lib/stores/shared';
 	import { resyncTRCWebSocket } from '$lib/utils/live/traccar_ws';
+	import { tileRevision } from '$lib/utils/trackTiles';
 
 	let {
 		kind,
@@ -109,10 +110,7 @@
 	/** More of the history is in: the tracks and the newest fixes are asked for again. */
 	async function redraw() {
 		await invalidateAll();
-		const selection = get(selectedDevices);
-		selectedDevices.setAll([]);
-		await tick();
-		selectedDevices.setAll(selection);
+		tileRevision.update((n) => n + 1);
 		resyncTRCWebSocket();
 		onchange();
 	}

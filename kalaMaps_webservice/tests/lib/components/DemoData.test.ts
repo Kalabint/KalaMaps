@@ -20,6 +20,7 @@ import { askConfirm } from '$lib/confirm/store';
 import { resyncTRCWebSocket } from '$lib/utils/live/traccar_ws';
 import { selectedDevices } from '$lib/stores/devices';
 import { LiveData } from '$lib/stores/shared';
+import { tileRevision } from '$lib/utils/trackTiles';
 
 const demo = { serverId: 'osmand', id: 2, uniqueId: 'demo:early' };
 const phone = { serverId: 'osmand', id: 3, uniqueId: 'demo:mine' };
@@ -95,6 +96,7 @@ describe('DemoData', () => {
 		selectedDevices.setAll([{ serverId: 'osmand', deviceId: 2 }]);
 		for (const next of [state(0, true), state(9, true), state(45, true)])
 			fetchMock.mockResolvedValueOnce(answer(next));
+		const before = get(tileRevision);
 		const { getByText, queryByText } = render(DemoData, { kind: 'line' });
 		await vi.advanceTimersByTimeAsync(0);
 		expect(getByText('Loading 0 %')).toBeInTheDocument();
@@ -107,6 +109,8 @@ describe('DemoData', () => {
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(queryByText(/^Loading/)).toBeNull();
 		expect(resyncTRCWebSocket).toHaveBeenCalledTimes(2);
+		// other tile addresses each time, and the selection is left alone
+		expect(get(tileRevision)).toBe(before + 2);
 		expect(get(selectedDevices)).toEqual([{ serverId: 'osmand', deviceId: 2 }]);
 		await vi.advanceTimersByTimeAsync(30_000);
 		expect(fetchMock).toHaveBeenCalledTimes(4);

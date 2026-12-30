@@ -12,6 +12,7 @@
  */
 import { error, type RequestEvent } from '@sveltejs/kit';
 import { clientGone } from '$lib/server/clientGone';
+import { archiveCacheControl, writingStamp } from '$lib/server/demo';
 import { listTiers } from '$lib/server/tiers';
 import { authorizeDevices } from '$lib/server/security/permissions';
 import { deviceRefKey, parseDeviceRefs } from '$lib/deviceRef';
@@ -66,13 +67,15 @@ export async function GET(event: RequestEvent) {
 		s[k] = v;
 	}
 
-	const q: HeatQuery = { refs, from, to, s, g, tier };
+	// Taken before the read, as for the track tiles.
+	const cacheControl = archiveCacheControl();
+	const q: HeatQuery = { refs, from, to, s, g, tier, stamp: writingStamp() };
 	const respond = async (signal: AbortSignal): Promise<Response> => {
 		const { body, parts, stats } = await heatBlock(q, signal);
 		return new Response(new Uint8Array(body), {
 			headers: {
 				'Content-Type': 'application/octet-stream',
-				'Cache-Control': 'private, max-age=3600',
+				'Cache-Control': cacheControl,
 				'X-Heat-Cache': parts.join('+'),
 				// The page reads rows and the stage ms flat (ServerStats): zeros when nothing was read.
 				'X-Heat-Stats': JSON.stringify({

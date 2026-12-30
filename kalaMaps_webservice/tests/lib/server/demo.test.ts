@@ -5,6 +5,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const query = vi.fn();
 vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	kmQuery: vi.fn(),
+	// the tile route's, for the header it writes
+	kmQueryLong: vi.fn(async () => ({ rows: [{ mvt: Buffer.alloc(0) }] })),
+	resolvePrunedTier: vi.fn(async () => ({ level: 3, tolerance: 1 })),
 	kmTransaction: vi.fn((fn) => fn({ query }))
 }));
 vi.mock('$lib/server/osmand', () => ({
@@ -14,11 +17,12 @@ vi.mock('$lib/server/osmand', () => ({
 }));
 vi.mock('$lib/server/devices', () => ({
 	deleteDevice: vi.fn(),
-	getAllDeviceRefs: vi.fn(),
+	getAllDeviceRefs: vi.fn(async () => [{ serverId: 'osmand', deviceId: 1 }]),
 	getUserDeviceRefs: vi.fn()
 }));
 vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn().mockResolvedValue(undefined) }));
 
+import { GET as tile } from '../../../src/routes/(protected)/api/v1/mvt/[z]/[x]/[y].mvt/+server';
 import { DELETE, GET, POST } from '../../../src/routes/(protected)/api/demo/+server';
 import { insertDevice } from '$lib/server/osmand';
 import { deleteDevice } from '$lib/server/devices';
@@ -93,5 +97,30 @@ describe('/api/demo', () => {
 			['osmand', 5, { id: 4 }],
 			['osmand', 6, { id: 4 }]
 		]);
+	});
+
+	it('lets nobody keep a tile while the demo data is being written', async () => {
+		const cacheControl = async () => {
+			const r = await tile({
+				...ev(true),
+				params: { z: '10', x: '1', y: '2.mvt' },
+				url: new URL('http://x/api/v1/mvt/10/1/2.mvt'),
+				request: new Request('http://x')
+			});
+			return r.headers.get('Cache-Control');
+		};
+		const poll = async (job: string) => {
+			vi.mocked(kmQuery).mockResolvedValue({
+				rows: [{ devices: 4, status: job, pct: 9 }]
+			} as never);
+			await GET(ev(true));
+		};
+		query.mockResolvedValueOnce({ rows: [{ devices: false, removing: false }] });
+		await POST(ev(true));
+		expect(await cacheControl()).toBe('no-store');
+		await poll('running');
+		expect(await cacheControl()).toBe('no-store');
+		await poll('done');
+		expect(await cacheControl()).toBe('private, max-age=3600');
 	});
 });
