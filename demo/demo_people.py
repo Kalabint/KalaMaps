@@ -1,7 +1,7 @@
 """The demo's four simulated people, their places and their weeks on the calendar, and the
-two taxis with their one day.
+two taxis with their loop.
 
-people/*.csv.gz holds 26 weeks of each person, and one day of a taxi, in local time. The demo stack (cars.py) and
+people/*.csv.gz holds 26 weeks of each person, in local time, and the taxis' loop. The demo stack (cars.py) and
 make_archive.py lay them on the calendar with this; the loader's "demo data" takes the
 people, their places and the time zone from here.
 """
@@ -20,8 +20,7 @@ TZ = ZoneInfo("Europe/Zurich")
 DATA = Path(__file__).with_name("people")
 WEEKS = 26  # length of each file
 DAYS = 7 * WEEKS
-DAY_MS = 86_400_000
-# The taxis' history: their day repeats, so a week tells as much as more would.
+# The taxis' history: their loop repeats, so a week tells as much as more would.
 TAXI_DAYS = 7
 # The names under which KalaMaps reads a Teltonika with OBD (webservice, engineAttrs.ts).
 ATTRIBUTES = (
@@ -38,7 +37,7 @@ class Person(NamedTuple):
     name: str
     home: tuple  # (lat, lon), where the person rests at night
     work: tuple | None
-    shift_min: int = 0  # a taxi: how much later than its file says it drives the day
+    shift_s: int = 0  # a taxi: how much later than the other it drives the loop
 
 
 PEOPLE = [
@@ -49,13 +48,16 @@ PEOPLE = [
 ]
 
 
-# On the road day and night, without places of their own: both drive the one day of
-# TAXI_DAY, 24 h that begin and end at the same standing place, repeated without a gap. The
-# day has long stands; 200 minutes apart, one of the two is moving far more of the time.
-TAXI_DAY = "taxi"
+# On the road day and night, without places of their own: both drive TAXI_LOOP, a simulated
+# day of a taxi with its waits cut short (make_loop.py), round after round without a gap. It
+# knows no calendar: a taxi is at the time since the epoch, less its shift, modulo LOOP_MS.
+TAXI_LOOP = "taxi"
+LOOP_MS = 39_752_520
+# The second taxi's shift is the one, of all in steps of 1 s, at which the two stand at the
+# same time the least: 1.9 % of the time, never over 22 s (one alone stands 17.2 %).
 TAXIS = [
     Person("taxi1", "Taxi 1", None, None),
-    Person("taxi2", "Taxi 2", None, None, 200),
+    Person("taxi2", "Taxi 2", None, None, 11_315),
 ]
 
 
@@ -107,31 +109,36 @@ def location(ms, lat, lon, r):
 
 
 def stream(person, monday, after_ms=0):
-    """fixes() of a person's file, or of a taxi's day."""
-    if person not in TAXIS:
-        return fixes(DATA / f"{person.key}.csv.gz", monday, after_ms)
-    return fixes(DATA / f"{TAXI_DAY}.csv.gz", monday, after_ms, 1, person.shift_min)
+    """fixes() of a person's file, or of a taxi's loop, which knows no Monday."""
+    if person in TAXIS:
+        return loop_fixes(DATA / f"{TAXI_LOOP}.csv.gz", person.shift_s, after_ms)
+    return fixes(DATA / f"{person.key}.csv.gz", monday, after_ms)
 
 
-def fixes(path, monday, after_ms=0, days=DAYS, shift_min=0):
+def loop_fixes(path, shift_s, after_ms, length=LOOP_MS):
+    """(epoch ms, location) of the loop newer than `after_ms`, oldest first, without end.
+    A row's `s` counts from the start of its round, below `length`."""
+    rows = list(read_rows(path))
+    shift = shift_s * 1000
+    for turn in count((after_ms - shift) // length):
+        start = turn * length + shift
+        for t, lat, lon, row in rows:
+            if start + t > after_ms:
+                yield start + t, location(start + t, lat, lon, row)
+
+
+def fixes(path, monday, after_ms=0):
     """(epoch ms, location) newer than `after_ms`, oldest first, without end.
 
-    The file holds `days` days; after the last it starts over. Every row comes `shift_min`
-    later than the file says. The local clock is kept
-    over the changes of summer time: a time the spring change skips is left out. A row a
-    whole turn after the first belongs to the next turn and is left out.
+    After the last week the file starts over, 26 weeks later. The local clock is kept
+    over the changes of summer time: a time the spring change skips is left out.
     """
     midnight = datetime(monday.year, monday.month, monday.day)
     for turn in count():
-        start = midnight + timedelta(days=turn * days, minutes=shift_min)
-        if (start + timedelta(days=days + 1)).replace(tzinfo=TZ).timestamp() * 1000 <= after_ms:
+        start = midnight + timedelta(days=turn * DAYS)
+        if (start + timedelta(days=DAYS + 1)).replace(tzinfo=TZ).timestamp() * 1000 <= after_ms:
             continue
-        end = None
         for since, rows, room in read_times(path):
-            if end is None:
-                end = since + days * DAY_MS
-            if since >= end:
-                break
             seconds, part = divmod(since, 1000)
             wall = start + timedelta(seconds=seconds)
             epoch = wall.replace(tzinfo=TZ).timestamp()

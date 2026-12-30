@@ -1,10 +1,9 @@
 /**
- * The demo data's two taxis (DEMO_TAXIS): the one day of demo/people/taxi.csv.gz, each by
- * its shift, is repeated without end, and the fixes that have become due go in as every
- * phone's do (ingest). The
- * day is laid on the calendar as demo/demo_people.py lays it, so the ids are those of the
- * history the loader writes: a fix sent twice, after a restart or by a second process,
- * adds nothing.
+ * The demo data's two taxis (DEMO_TAXIS): the loop of demo/people/taxi.csv.gz is driven
+ * round after round, and the fixes that have become due go in as every phone's do
+ * (ingest). A round is DEMO_LOOP_MS long and knows no calendar, as demo/demo_people.py
+ * lays it, so the ids are those of the history the loader writes: a fix sent twice, after
+ * a restart or by a second process, adds nothing.
  *
  * A timer that runs only while such a device exists. Where each goes on from is read from
  * km_positions each time: its newest fix, a day back at most.
@@ -14,11 +13,10 @@ import { gunzipSync } from 'node:zlib';
 import { logger } from '$lib/logger';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { ingest, parseJson, serverId } from '$lib/server/osmand';
-import { DEMO_TAXIS, demoDeviceId } from '$lib/shared/demo';
+import { DEMO_LOOP_MS, DEMO_TAXIS, demoDeviceId } from '$lib/shared/demo';
 
 const EVERY_MS = 5000;
 const BATCH = 1000;
-const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 /** In the image beside the build, in a checkout beside the webservice's folder. */
 const FILES = ['demo/taxi.csv.gz', '../demo/people/taxi.csv.gz'];
@@ -32,20 +30,20 @@ const ATTRIBUTES = [
 ] as const;
 
 export interface Row {
-	/** ms of the local clock since the midnight before the day. */
+	/** ms since the start of a round. */
 	t: number;
 	/** The phone app's JSON location, without its timestamp. */
 	location: Record<string, unknown>;
 }
 
-/** The CSV of one day: `s`, `lat` and `lon` are differences to the row before. */
-export function parseDay(csv: string): Row[] {
+/** The CSV of the loop: `s`, `lat` and `lon` are differences to the row before. */
+export function parseLoop(csv: string): Row[] {
 	const [head, ...lines] = csv.trimEnd().split('\n');
 	const names = head.split(',');
 	let ms = 0;
 	let lat = 0;
 	let lon = 0;
-	const rows = lines.map((line) => {
+	return lines.map((line) => {
 		const values = line.split(',');
 		const r = Object.fromEntries(names.map((n, i) => [n, values[i].trim()]));
 		ms += Math.round(Number(r.s) * 1000);
@@ -64,88 +62,34 @@ export function parseDay(csv: string): Row[] {
 		if ('speed' in coords) location.is_moving = coords.speed > 0.5;
 		return { t: ms, location };
 	});
-	if (!rows.length) return [];
-	// The day starts within the first day of its clock; a row a whole day after the first
-	// is the next day's first.
-	const whole = rows[0].t - (rows[0].t % DAY_MS);
-	const end = rows[0].t + DAY_MS;
-	const day = rows.filter((r) => r.t < end);
-	// Fixes of one time need an id each: as demo_people.fixes() spreads them.
-	let nth = 0;
-	return day.map((r, i) => {
-		nth = i && day[i - 1].t === r.t ? nth + 1 : 0;
-		let next = i + 1;
-		while (next < day.length && day[next].t === r.t) next++;
-		const room = next < day.length ? day[next].t - r.t : Infinity;
-		const extra = nth ? (room >= 1000 ? 990 + nth : nth) : 0;
-		return { t: r.t - whole + extra, location: r.location };
-	});
 }
 
-const zurichClock = new Intl.DateTimeFormat('en-US', {
-	timeZone: 'Europe/Zurich',
-	hourCycle: 'h23',
-	year: 'numeric',
-	month: 'numeric',
-	day: 'numeric',
-	hour: 'numeric',
-	minute: 'numeric',
-	second: 'numeric'
-});
-
-/** How far the clock in Zurich is ahead of UTC at `at`, ms. */
-function ahead(at: number): number {
-	const p = Object.fromEntries(zurichClock.formatToParts(at).map((x) => [x.type, +x.value]));
-	const wall = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
-	return wall - Math.floor(at / 1000) * 1000;
-}
-
-/** Epoch ms of the start of a local hour, given as if it were UTC; null where the spring
- *  change skips it, the first of the two where the autumn change has it twice. */
-function hourStart(wall: number): number | null {
-	for (const offset of [2 * HOUR_MS, HOUR_MS])
-		if (ahead(wall - offset) === offset) return wall - offset;
-	return null;
-}
-
-/** The day's fixes with a time in (after, now], oldest first, every row `shiftMin` later
- *  than the day says. */
+/** The loop's fixes with a time in (after, now], oldest first, for the taxi `shiftS` later. */
 export function due(
-	day: Row[],
+	loop: Row[],
 	after: number,
 	now: number,
-	shiftMin: number = 0
+	shiftS: number = 0
 ): { at: number; row: Row }[] {
 	const out: { at: number; row: Row }[] = [];
-	if (!day.length || now <= after) return out;
-	const hours = new Map<number, number | null>();
-	// local times as if UTC, with an hour to spare for the change of summer time
-	const from = after + ahead(after) - HOUR_MS;
-	const to = now + ahead(now) + HOUR_MS;
-	// two days before: the day's own clock may run past midnight
-	for (let date = Math.floor(from / DAY_MS) - 2; date * DAY_MS <= to; date++) {
-		for (const row of day) {
-			const wall = date * DAY_MS + row.t + shiftMin * 60_000;
-			if (wall < from || wall > to) continue;
-			const hour = wall - (wall % HOUR_MS);
-			let start = hours.get(hour);
-			if (start === undefined) hours.set(hour, (start = hourStart(hour)));
-			if (start === null) continue;
-			const at = start + (wall - hour);
+	const shift = shiftS * 1000;
+	let start = Math.floor((after - shift) / DEMO_LOOP_MS) * DEMO_LOOP_MS + shift;
+	for (; start <= now; start += DEMO_LOOP_MS)
+		for (const row of loop) {
+			const at = start + row.t;
 			if (at > after && at <= now) out.push({ at, row });
 		}
-	}
 	return out;
 }
 
-let day: Row[] | undefined;
+let loop: Row[] | undefined;
 
-function readDay(): Row[] {
-	if (day) return day;
+function readLoop(): Row[] {
+	if (loop) return loop;
 	let missing: unknown;
 	for (const file of FILES)
 		try {
-			return (day = parseDay(gunzipSync(readFileSync(file)).toString('utf8')));
+			return (loop = parseLoop(gunzipSync(readFileSync(file)).toString('utf8')));
 		} catch (e) {
 			missing = e;
 		}
@@ -195,13 +139,13 @@ export async function sendDue(now: number = Date.now()): Promise<void> {
 		);
 		if (stops !== mine) return;
 		if (!r.rows.length) return stopDemoTaxi();
-		for (const { key, shiftMin } of DEMO_TAXIS) {
+		for (const { key, shiftS } of DEMO_TAXIS) {
 			const uid = demoDeviceId(key);
 			const taxi = r.rows.find((row) => row.uid === uid);
 			// while the loader writes the history, the newest fix is yet to come
 			if (!taxi || taxi.disabled || taxi.loading) continue;
 			const after = Math.max(Math.round(Number(taxi.newest ?? 0)), now - DAY_MS);
-			const fixes = due(readDay(), after, now, shiftMin);
+			const fixes = due(readLoop(), after, now, shiftS);
 			for (let i = 0; i < fixes.length && stops === mine; i += BATCH) {
 				const location = fixes
 					.slice(i, i + BATCH)

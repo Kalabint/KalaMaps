@@ -67,17 +67,19 @@ from raw rows that are not there, and drop their beads. What reads a stretch of 
 gets that one alone: the live trail and the arrival prediction of a share.
 
 The file holds times on the local clock since a Monday, so any week can be its last.
-The loader commits the people's newest week first, so tracks show at once, then the taxis'
-days, then the people's older weeks, newest first and a commit for each. After the last it
+The loader commits the people's newest week first, so tracks show at once, then the rounds of
+the taxis' loop, then the people's older weeks, newest first and a commit for each. After the last it
 switches the speed statistics on, which walk forward only.
 
 The people are parked most of the time and, loaded this way, never move again. Two taxis
-are what moves whenever somebody looks. Both drive one day of 24 h that ends where it
-begins, so it follows itself without a gap; the day has long stands, so the second drives
-it 200 minutes later and one of the two is moving far more of the time. The file holds the
-day once, the middle one of three pruned in a row, so that a day is joined to the next as
-the pruner joins them; the loader lays it on each of the last 7 days, for each taxi by
-its shift, which is a number beside its name. From then on the web service sends what has
+are what moves whenever somebody looks. A simulated taxi waits for most of its day, so what
+both drive is a loop: one day with every wait cut short (`demo/make_loop.py`), with the
+engine running to 20 s, with the ignition off to 75 s, above the 60 s at which a drive
+ends. The loop knows no calendar: its length is a constant and a taxi is at the time since
+the epoch modulo it, the second one later by a shift searched for the least time in which
+both stand. The file holds the loop once, the middle one of three rounds pruned in a row,
+so that a round is joined to the next as the pruner joins them; the loader lays it round
+after round over the last 7 days. From then on the web service sends what has
 become due through the phones' ingest, every few seconds and a day back at most, so that
 the fixes are stored, despiked, pruned and shown like any phone's. The id of a fix is its
 millisecond, in the history as in what is sent: a restart or a second web service stores

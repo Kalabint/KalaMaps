@@ -12,7 +12,7 @@ import json
 import logging
 import sys
 from datetime import datetime, timezone
-from itertools import groupby
+from itertools import groupby, zip_longest
 from operator import itemgetter
 from pathlib import Path
 
@@ -93,29 +93,29 @@ def _devices(cur, server_id, ids):
 
 
 def _steps(people, archive, now):
-    """What each commit writes, newest first: the people's newest week, the taxis' days (both
-    together), the people's older weeks. A step is a list of (key, columns, rows, span,
+    """What each commit writes, newest first: the people's newest week, the rounds of the
+    taxis' loop (both together), the people's older weeks. A step is a list of (key, columns, rows, span,
     sign, weight): span is what the rows are written in place of, weight what they count
     for in the percentage."""
     epoch = archive.clock(archive.monday_of(now))
     for week, blocks in groupby(archive.read(), key=itemgetter(1)):
-        step, day = [], None
+        step, loop = [], None
         span = [epoch(w * archive.WEEK_MS) for w in (week, week + 1)]
         for key, _week, columns in blocks:
-            if key == people.TAXI_DAY:
-                day = columns  # in the file with the newest week
+            if key == people.TAXI_LOOP:
+                loop = columns  # in the file with the newest week
             else:
                 rows = archive.laid(columns, epoch, now)
                 step.append((key, columns, rows, span, -1, len(columns["t"])))
         yield step
-        if day is None:
+        if loop is None:
             continue
-        turns = [archive.laid_daily(day, now, taxi.shift_min) for taxi in people.TAXIS]
-        for of_day in zip(*turns):
+        rounds = [archive.laid_loops(loop, now, taxi.shift_s) for taxi in people.TAXIS]
+        for of_round in zip_longest(*rounds, fillvalue=[]):
             # ids and claims as of fixes that were sent
             step = [
-                (taxi.key, day, rows, (rows[0][1], rows[-1][1] + 1), 1, len(rows))
-                for taxi, rows in zip(people.TAXIS, of_day)
+                (taxi.key, loop, rows, (rows[0][1], rows[-1][1] + 1), 1, len(rows))
+                for taxi, rows in zip(people.TAXIS, of_round)
                 if rows
             ]
             if step:
@@ -124,10 +124,11 @@ def _steps(people, archive, now):
 
 def _weight(people, archive, devices):
     """The weights of all steps for these devices: the people's rows as the file holds them,
-    the taxis' day as often as each of them gets it."""
+    the taxis' loop as often as each of them gets it."""
     taxis = sum(taxi.key in devices for taxi in people.TAXIS)
+    rounds = archive.TAXI_DAYS * 86_400_000 / people.LOOP_MS
     return sum(
-        rows * taxis * archive.TAXI_DAYS if key == people.TAXI_DAY else rows * (key in devices)
+        rows * taxis * rounds if key == people.TAXI_LOOP else rows * (key in devices)
         for key, _week, rows in archive.sizes()
     )
 

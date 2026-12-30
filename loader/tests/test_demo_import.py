@@ -72,23 +72,21 @@ def test_rows_older_than_ten_weeks_or_still_to_come_are_left_out():
     assert got == [zurich_ms(*wall[1]), zurich_ms(*wall[2])]
 
 
-def test_the_taxis_day_is_laid_on_each_of_the_last_seven_days_by_its_shift():
+def test_the_taxis_loop_is_laid_round_after_round_over_seven_days():
     now = zurich_ms(2026, 12, 30, 12)
-    # one day from 03:00 to 03:00: a fix at its start, at noon and just before its end
-    t = [3 * archive.HOUR_MS, 12 * archive.HOUR_MS, 26 * archive.HOUR_MS]
-    days = list(archive.laid_daily({"t": t}, now))
-    # today first
-    assert days[0][0][1] > days[1][-1][1]
-    got = [ms for day in reversed(days) for _, ms in day]
-    assert got == sorted(got)
-    # 02:00 is the end of the turn of the day before; 12:00 today is now itself
-    assert got[-3:] == [zurich_ms(2026, 12, 30, h) for h in (2, 3, 12)]
-    # both ends of the seven days are in
-    assert got[0] == now - 7 * 86_400_000 and len(got) == 3 * 7 + 1
-    # 26:00 and 03:00 of the block's clock, 200 minutes on
-    days = archive.laid_daily({"t": t}, now, 200)
-    shifted = [ms for day in reversed(list(days)) for _, ms in day]
-    assert shifted[-2:] == [zurich_ms(2026, 12, 30, h, 20) for h in (5, 6)]
+    t = [0, 1_000_000]
+    rounds = list(archive.laid_loops({"t": t}, now))
+    # the newest round first
+    assert rounds[0][0][1] > rounds[1][0][1]
+    got = [ms for turn in reversed(rounds) for _, ms in turn]
+    assert got == sorted(got) and now - 7 * 86_400_000 <= got[0] and got[-1] <= now
+    assert {ms % people.LOOP_MS for ms in got} == {0, 1_000_000}
+    # no round of the window is missing: they follow each other by the loop's length
+    starts = [ms for ms in got if ms % people.LOOP_MS == 0]
+    assert {b - a for a, b in zip(starts, starts[1:])} == {people.LOOP_MS}
+    assert got[0] - (now - 7 * 86_400_000) < people.LOOP_MS and now - got[-1] < people.LOOP_MS
+    later = [ms for turn in archive.laid_loops({"t": t}, now, 11_315) for _, ms in turn]
+    assert {(ms - 11_315_000) % people.LOOP_MS for ms in later} == {0, 1_000_000}
 
 
 def test_a_row_as_copy_reads_it():
@@ -194,7 +192,7 @@ READ, SIZES = archive.read, archive.sizes
 
 def a_load(monkeypatch, tmp_path, stop=lambda: False):
     """A load of an invented archive: a row in each of two weeks of one person, and the
-    taxis' day of one row at noon."""
+    taxis' loop of one row."""
     now = zurich_ms(2026, 12, 30, 18)
     this, last = ((10 * archive.WEEK_MS), (9 * archive.WEEK_MS))
     one = {"lon": ["1"], "lat": ["1"]}
@@ -202,7 +200,7 @@ def a_load(monkeypatch, tmp_path, stop=lambda: False):
     archive.write(
         path,
         [
-            (people.TAXI_DAY, 10, block(t=[str(12 * archive.HOUR_MS)], **one)),
+            (people.TAXI_LOOP, 10, block(t=[str(archive.HOUR_MS)], **one)),
             ("retired", 10, block(t=[str(this)], **one)),
             ("retired", 9, block(t=[str(last)], **one)),
         ],
@@ -214,17 +212,19 @@ def a_load(monkeypatch, tmp_path, stop=lambda: False):
     return km, demo_import.load(km, 1, params, 7, stop, lambda: None)
 
 
-def test_the_newest_week_then_the_taxis_day_by_day_then_the_older_weeks(monkeypatch, tmp_path):
+def test_the_newest_week_then_the_taxis_round_by_round_then_the_older_weeks(monkeypatch, tmp_path):
     km, (status, result) = a_load(monkeypatch, tmp_path)
     assert status == "done"
     devices = [[device for device, _span in commit] for commit in km.commits]
-    # today's noon: the second taxi, 200 minutes later, is there too
-    assert devices == [[4], *[[5, 6]] * 7, [4]]
-    days = [commit[0][1] for commit in km.commits[1:-1]]
-    assert days == sorted(days, reverse=True)
-    # 2 rows of the person and 7 days of one row for each taxi
-    assert km.percent == [round(100 * n / 16) for n in (1, 3, 5, 7, 9, 11, 13, 15, 16)]
-    assert km.places == ["Home · Retired"] and result == {"kept": 16}
+    assert devices[0] == devices[-1] == [4]
+    rounds = devices[1:-1]
+    # 7 days hold 15.2 rounds of the loop, and both taxis go in one commit
+    assert len(rounds) in (15, 16, 17) and rounds[1:-1] == [[5, 6]] * (len(rounds) - 2)
+    spans = [commit[0][1] for commit in km.commits[1:-1]]
+    assert spans == sorted(spans, reverse=True)
+    assert km.percent == sorted(km.percent) and km.percent[-1] == 100
+    assert km.places == ["Home · Retired"]
+    assert result == {"kept": 2 + sum(len(r) for r in rounds)}
 
 
 def test_a_stopped_load_leaves_whole_steps_and_writes_them_again(monkeypatch, tmp_path):
