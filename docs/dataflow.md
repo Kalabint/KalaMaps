@@ -520,7 +520,7 @@ Open pages ask `GET /api/devices` again when the tab shows, when the live socket
 
 ### Device details kept here
 
-`km_devices` holds `name`, `category`, `model`, `phone`, `contact` and `note`, listed once in `src/lib/shared/deviceFields.ts` (label, kind, length, whether Traccar has the field). `GET /api/devices` carries them (absent when empty) with `edited`, the fields changed here; every reader takes them from the table, and the relay takes `name` and these out of Traccar's device frames.
+`km_devices` holds `name`, `category`, `model`, `phone`, `contact` and `note`, listed once in `src/lib/shared/deviceFields.ts` (label, kind, length, whether Traccar has the field). `GET /api/devices` carries them (absent when empty) with `edited`, the fields changed here (an access key gets neither `phone`, `contact`, `note` nor `edited`); every reader takes them from the table, and the relay takes `name` and these out of Traccar's device frames.
 
 **Sync** (`upsertDevices`: device poller, connection Sync, OIDC login, user import): writes each field Traccar has, at first sight and every time after, unless it is in `edited` or the device's `source` is not `traccar`. A blank Traccar value empties the field (a missing name becomes `Device <id>`), a longer one is cut to the field's length. `note` is never synced.
 

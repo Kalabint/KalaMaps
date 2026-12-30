@@ -117,11 +117,7 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				disabled: 'Disabled at its source',
 				lastFixtime: 'Last contact, ISO 8601; null if never',
 				category: 'Kind of vehicle or person; absent if none',
-				model: 'Absent if none',
-				phone: 'Phone number; absent if none',
-				contact: 'Absent if none',
-				note: 'Absent if none',
-				edited: 'Fields changed in KalaMaps, which the sync leaves alone; absent if none'
+				model: 'Absent if none'
 			}
 		]
 	},

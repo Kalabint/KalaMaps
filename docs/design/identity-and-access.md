@@ -180,7 +180,7 @@ A program sends `Authorization: Bearer kmk_...`; the hooks then use the key and 
 - **sha256, not scrypt.** The key is 256 random bits; there is nothing to guess.
 - **Ends with the sessions** where an administrator ends them (disable, password reset, lapsed account): a key made by whoever had the account must not survive the reset. A person's own password change keeps keys, so programs keep running; the list is theirs to prune.
 - **Making one needs a standing session**, rechecked under the account row lock; a key cannot manage keys.
-- **No write means** in answers: a phone's `uniqueId` is its credential at `/api/osmand`, so keys get the device list without it.
+- **No write means** in answers: a phone's `uniqueId` is its credential at `/api/osmand`, so keys get the device list without it, and without `phone`, `contact`, `note` (personal) and `edited`.
 - **The MCP tools call the endpoints** with the caller's header, so scope and rules are in one place.
 - **Reads of stored observations count apart**, 20 a minute and one open answer per key, and nothing caps rows or time: the data is the owner's to take whole, and the server has others to serve.
 
