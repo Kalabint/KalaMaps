@@ -549,9 +549,9 @@ Status: `uploading` → `stored` → `checking` → `checked` → `go` → `load
 
 ### Demo data
 
-Admin only, session only. Four made-up people from `demo/` as import devices with the identifiers `demo:<key>`, their last 70 days loaded by [Track import](#track-import) ([design](design/track-import.md)).
+Admin only, session only. Four made-up people from `demo/` as import devices with the identifiers `demo:<key>`; the loader's job `loader.demo` writes their last 70 days of archive ([design](design/pipeline-lifecycle.md#demo-data-arrives-archived)).
 
-- `GET /api/demo`: `{devices, ready, loading, failed}`; `ready` = devices with their history archived and speed statistics on.
+- `GET /api/demo`: `{devices, loading, pct, failed}`.
 - `POST /api/demo`: loads them (201). 409 while any device exists, or while removed demo data is still being purged.
 - `DELETE /api/demo`: deletes the demo devices as any device is deleted (`{removed}`). The loader then drops their markers, jobs and places.
 
@@ -675,7 +675,7 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 | `km_deleted_devices`  | Markers of deleted devices: the sync skips them, the loader records the purge                                                                                                                                                                                              |
 | `km_tiers`            | The LOD ladder (log2_m, distance_m, time_min, min_zoom): read by pruner and MVT/trip-replay zoom resolution                                                                                                                                                                |
 | `km_settings`         | Runtime overrides (`webservice.*`, `loader.*`, `pruner.*`, `fuposta.*`, `osmand.*`); defaults live in consumer code                                                                                                                                                        |
-| `km_jobs`             | Job queue (`pruner.backfill`, `fuposta.rebuild`, `loader.fetch`, `loader.recheck`, …), claimed with `FOR UPDATE SKIP LOCKED`                                                                                                                                               |
+| `km_jobs`             | Job queue (`pruner.backfill`, `fuposta.rebuild`, `loader.fetch`, `loader.recheck`, `loader.demo`, …), claimed with `FOR UPDATE SKIP LOCKED`                                                                                                                                |
 | `km_file_import`      | Import files: the file (gzipped `bytea`, in the database backup), metadata, content summary, device, status. `km_file_import_pieces` holds an upload in progress                                                                                                           |
 | `km_workers`          | Worker liveness heartbeats (the System page reads these)                                                                                                                                                                                                                   |
 | `km_share_tokens`     | Share links: one device `(server_id, device_id)`, viewable window, validity, soft revoke, visit count, maker (`created_by`) and switches (`shows`); only the sha256 is the lookup key. `server_id` NULL = a link from before the column (see [Share links](#share-links))  |
