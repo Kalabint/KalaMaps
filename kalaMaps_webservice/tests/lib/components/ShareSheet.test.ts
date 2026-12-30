@@ -3,6 +3,7 @@ import { render, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
 import ShareSheet from '$lib/components/ShareSheet.svelte';
 import { shareTarget, type PictureReview } from '$lib/share/open';
 import type { OwnShare } from '$lib/shared/shareRequest';
+import { loadPlaces } from '$lib/stores/places';
 
 vi.mock('$app/navigation', () => ({ pushState: vi.fn() }));
 vi.mock('$lib/picture/record', () => ({ recordableType: () => 'video/mp4' }));
@@ -131,6 +132,39 @@ describe('ShareSheet', () => {
 		expect(last).toBeChecked();
 		await fireEvent.click(view.getByRole('button', { name: /This drive/ }));
 		expect(view.queryByRole('switch', { name: /Last known position/ })).toBeNull();
+		vi.unstubAllGlobals();
+	});
+
+	/** The account's places, as /api/places lists them; `list` can grow while the sheet is open. */
+	const withPlaces = (list: { id: number; name: string }[]) =>
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => ({ ok: true, json: async () => ({ places: [...list] }) }))
+		);
+	const way = (view: Awaited<ReturnType<typeof open>>) =>
+		view.getByRole('switch', { name: 'Way ahead and arrival' });
+
+	it('leaves the way ahead off when the remembered place is gone', async () => {
+		localStorage.setItem('km-share-3', '{"way":true,"placeId":9}');
+		withPlaces([{ id: 1, name: 'Bay' }]);
+		const view = await open(REF);
+		await waitFor(() => expect(way(view)).not.toBeDisabled());
+		expect(way(view)).not.toBeChecked();
+		expect(view.queryByRole('combobox')).toBeNull();
+		vi.unstubAllGlobals();
+	});
+
+	it('keeps the place shown at switching on, though a new one sorts first', async () => {
+		const list = [{ id: 1, name: 'Bay' }];
+		withPlaces(list);
+		const view = await open(REF);
+		await waitFor(() => expect(way(view)).not.toBeDisabled());
+		await fireEvent.click(way(view));
+		expect(JSON.parse(localStorage.getItem('km-share-3')!)).toMatchObject({ way: true, placeId: 1 });
+		list.unshift({ id: 2, name: 'Alp' });
+		await loadPlaces();
+		await waitFor(() => expect(view.getByRole('combobox').children).toHaveLength(2));
+		expect((view.getByRole('combobox') as HTMLSelectElement).value).toBe('1');
 		vi.unstubAllGlobals();
 	});
 });

@@ -120,12 +120,20 @@
 		saveChoices(choices);
 	}
 
-	/** The place the way ahead leads to; null when off or there is none. */
+	/**
+	 * The place the way ahead leads to; null when off, or when the remembered one is
+	 * not among the places: no other steps in.
+	 */
 	const destination = $derived(
-		live && choices.way
-			? ($places.find((p) => p.id === choices.placeId)?.id ?? $places[0]?.id ?? null)
-			: null
+		live && choices.way ? ($places.find((p) => p.id === choices.placeId)?.id ?? null) : null
 	);
+
+	/** Switching on keeps the place the list then shows, as if it had been picked. */
+	function setWay(on: boolean): void {
+		if (!on) return choose({ way: false });
+		const place = $places.find((p) => p.id === choices.placeId) ?? $places[0];
+		choose({ way: true, placeId: place?.id ?? null });
+	}
 
 	async function create(e: SubmitEvent): Promise<void> {
 		e.preventDefault();
@@ -360,8 +368,8 @@
 							{#if live}
 								{@render toggle(
 									'Way ahead and arrival',
-									choices.way && $places.length > 0,
-									(v) => choose({ way: v }),
+									destination !== null,
+									setWay,
 									!$places.length
 								)}
 								{#if destination !== null}
