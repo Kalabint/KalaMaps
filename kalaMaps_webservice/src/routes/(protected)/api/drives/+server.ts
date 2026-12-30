@@ -3,14 +3,11 @@ import { requireDeviceParam } from '$lib/server/security/permissions';
 import { queryDrives } from '$lib/server/storage/drives';
 import { sanitiseZone } from '$lib/utils/pulseWindow';
 
-/** Widest window one request may read, days. */
-const MAX_WINDOW_D = 31;
-
 /**
  * GET /api/drives?device=&from=&to=[&tz=]
  *
- * Drives STARTING in [from, to), newest first (queryDrives). The page pages
- * backwards through a range one window at a time.
+ * Drives STARTING in [from, to), newest first (queryDrives), over any range: the kept
+ * figures are read in pieces. The page pages backwards one window at a time.
  */
 export async function GET(event: RequestEvent) {
 	const { serverId, deviceId } = await requireDeviceParam(event);
@@ -25,8 +22,6 @@ function window(url: URL): { from: Date; to: Date } {
 	if (isNaN(from.getTime()) || isNaN(to.getTime()) || to <= from) {
 		throw error(400, 'from and to must be ISO times, from < to');
 	}
-	if (to.getTime() - from.getTime() > MAX_WINDOW_D * 86_400_000) {
-		throw error(400, `window longer than ${MAX_WINDOW_D} days`);
-	}
-	return { from, to };
+	// No fix is older than 1970, and the read lists every day of the window.
+	return { from: new Date(Math.max(0, from.getTime())), to };
 }

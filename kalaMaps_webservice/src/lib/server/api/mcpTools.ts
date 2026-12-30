@@ -18,9 +18,11 @@ type Out = Record<string, unknown>;
 /** A failure whose text the model should read. */
 class ToolError extends Error {}
 
-const DRIVE_TRACK_POINTS = 200;
-const PASSES_MAX = 50;
-const DAY_MS = 86_400_000;
+/** The endpoint's own page limit: every pass of a page has its drive read. */
+const PASSES_MAX = 200;
+/** A tool's answer is one message, built in memory: the observations of one call. */
+const PAGE_DEFAULT = 500;
+const PAGE_MAX = 5_000;
 const two = (n: number) => String(n).padStart(2, '0');
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- the endpoints' own answers */
@@ -56,13 +58,10 @@ function instant(args: Args, name: string): Date {
 	return d;
 }
 
-function range(args: Args, maxMs: number, maxText: string): { from: Date; to: Date } {
+function range(args: Args): { from: Date; to: Date } {
 	const from = instant(args, 'from');
 	const to = instant(args, 'to');
 	if (to <= from) throw new ToolError('from must be before to.');
-	if (to.getTime() - from.getTime() > maxMs) {
-		throw new ToolError(`The range is at most ${maxText}: ask in parts.`);
-	}
 	return { from, to };
 }
 
@@ -144,27 +143,6 @@ const maybe = (v: number | null | undefined, places: number) =>
 	v === null || v === undefined ? null : dp(v, places);
 const km = (m: number) => dp(m / 1000, 2);
 
-/**
- * At most `max` of the points, evenly spread, keeping the first, the last and the
- * fastest, so thinning does not take the top speed away.
- */
-export function thin<T extends { speed: number }>(points: T[], max: number): T[] {
-	const n = points.length;
-	if (n <= max) return points;
-	const keep = Array.from({ length: max }, (_, k) => Math.round((k * (n - 1)) / (max - 1)));
-	let top = 0;
-	for (let i = 1; i < n; i++) if (points[i].speed > points[top].speed) top = i;
-	if (!keep.includes(top)) {
-		let at = 1;
-		for (let k = 2; k < max - 1; k++) {
-			if (Math.abs(keep[k] - top) < Math.abs(keep[at] - top)) at = k;
-		}
-		// A list of two has no inner point to give up.
-		if (max > 2) keep[at] = top;
-	}
-	return keep.map((i) => points[i]);
-}
-
 /** Speed (km/h) below which the share q of the distribution lies. */
 export function percentile(edges: number[], cdf: number[], q: number): number {
 	const i = cdf.findIndex((c) => c >= q);
@@ -198,7 +176,8 @@ interface Tool {
 	description: string;
 	properties: Record<string, Record<string, unknown>>;
 	required: string[];
-	run: (api: ApiCall, args: Args) => Promise<Out>;
+	/** A text is the answer itself, records a line each. */
+	run: (api: ApiCall, args: Args) => Promise<Out | string>;
 }
 
 const PERIOD_ARG = { type: 'string', description: '"YYYY-MM" or "YYYY"' };
@@ -213,6 +192,44 @@ const TIME_ARG = (what: string) => ({
 });
 const LAT_ARG = { type: 'number', description: 'Latitude, degrees' };
 const LON_ARG = { type: 'number', description: 'Longitude, degrees' };
+
+const OBSERVATIONS_TEXT =
+	'Every stored observation as stored, one JSON record a line in order of time: UTC to the microsecond, unrounded, speed_kn in knots, gps_error true for a fix marked as a GPS error and null for one not judged yet. The last record is "end"; with more true, call again with the same arguments and its after. For all of it at once a script reads GET /api/observations?device=serverId:deviceId (from, to optional) with the same key: NDJSON, streamed.';
+
+const PAGE_ARGS = {
+	every: { type: 'integer', description: 'Sampling, only when given: every n-th observation' },
+	limit: {
+		type: 'integer',
+		description: `Observations of this call, 1..${PAGE_MAX}, default ${PAGE_DEFAULT}`
+	},
+	after: { type: 'string', description: 'The cursor of the call before' }
+};
+
+/** One page of /api/observations; the answer is its text, untouched. */
+async function observations(api: ApiCall, args: Args): Promise<string> {
+	const d = await device(api, args);
+	const q: Record<string, string | number> = {
+		device: d.ref,
+		limit: Math.floor(num(args, 'limit', 1, PAGE_MAX, PAGE_DEFAULT))
+	};
+	for (const name of ['from', 'to'] as const) {
+		// As given: a Date would cut the microseconds off.
+		if (args[name] !== undefined) {
+			instant(args, name);
+			q[name] = args[name] as string;
+		}
+	}
+	if (args.every !== undefined) {
+		q.every = Math.floor(num(args, 'every', 1, Number.MAX_SAFE_INTEGER));
+	}
+	for (const name of ['table', 'after'] as const) {
+		if (args[name] === undefined) continue;
+		if (typeof args[name] !== 'string') throw new ToolError(`${name} must be a text.`);
+		q[name] = args[name];
+	}
+	if (args.reconstructed === true) q.reconstructed = 1;
+	return ask(api, `/api/observations?${query(q)}`);
+}
 
 const DEFINITIONS: Tool[] = [
 	{
@@ -265,16 +282,16 @@ const DEFINITIONS: Tool[] = [
 		name: 'activity',
 		title: 'Activity per day',
 		description:
-			'Distance (km), moving time (seconds) and number of drives per local day, for the last 1 to 31 days ending today. Days without any stored data are listed separately.',
+			'Distance (km), moving time (seconds) and number of drives per local day, for any number of days ending today. Days without any stored data are listed separately.',
 		properties: {
 			device: DEVICE_ARG,
-			days: { type: 'integer', description: 'Days ending today, 1..31, default 7' },
+			days: { type: 'integer', description: 'Days ending today, from 1, default 7' },
 			time_zone: ZONE_ARG
 		},
 		required: ['device'],
 		run: async (api, args) => {
 			const tz = zone(args);
-			const days = Math.floor(num(args, 'days', 1, 31, 7));
+			const days = Math.floor(num(args, 'days', 1, Number.MAX_SAFE_INTEGER, 7));
 			const d = await device(api, args);
 			const r = await ask(
 				api,
@@ -300,7 +317,7 @@ const DEFINITIONS: Tool[] = [
 		name: 'drives',
 		title: 'Drives',
 		description:
-			'Drives (trips separated by 15 minutes without movement) of one device starting in a range of at most 31 days, newest first: start, end, distance in km, top speed in km/h, and the names of the places it starts and ends in where the key owner has named them.',
+			'Drives (trips separated by 15 minutes without movement) of one device starting in a range of any length, newest first: start, end, distance in km, top speed in km/h, and the names of the places it starts and ends in where the key owner has named them.',
 		properties: {
 			device: DEVICE_ARG,
 			from: TIME_ARG('Earliest start'),
@@ -310,7 +327,7 @@ const DEFINITIONS: Tool[] = [
 		required: ['device', 'from', 'to'],
 		run: async (api, args) => {
 			const tz = zone(args);
-			const { from, to } = range(args, 31 * DAY_MS, '31 days');
+			const { from, to } = range(args);
 			const d = await device(api, args);
 			const r = await ask(
 				api,
@@ -443,41 +460,38 @@ const DEFINITIONS: Tool[] = [
 		}
 	},
 	{
-		name: 'drive_track',
-		title: 'Track of a drive',
-		description: `The path of one device between two times (at most 24 h), thinned to at most ${DRIVE_TRACK_POINTS} points: time, position, speed in km/h. Take from and to from the drives tool.`,
+		name: 'positions',
+		title: 'Stored observations',
+		description: `${OBSERVATIONS_TEXT} The whole history unless from or to are given.`,
 		properties: {
 			device: DEVICE_ARG,
-			from: TIME_ARG('Start'),
-			to: TIME_ARG('End'),
-			max_points: {
-				type: 'integer',
-				description: `2..${DRIVE_TRACK_POINTS}, default ${DRIVE_TRACK_POINTS}`
+			from: TIME_ARG('Start, included'),
+			to: TIME_ARG('End, included'),
+			table: {
+				type: 'string',
+				enum: ['raw', 'pruned'],
+				description: 'One table alone; omitted: both'
 			},
-			time_zone: ZONE_ARG
+			reconstructed: { type: 'boolean', description: 'Also the value notes of the archive' },
+			...PAGE_ARGS
+		},
+		required: ['device'],
+		run: (api, args) => observations(api, args)
+	},
+	{
+		name: 'drive_track',
+		title: 'Track of a drive',
+		description: `The path of one device between two times. Take from and to from the drives tool. ${OBSERVATIONS_TEXT}`,
+		properties: {
+			device: DEVICE_ARG,
+			from: TIME_ARG('Start, included'),
+			to: TIME_ARG('End, included'),
+			...PAGE_ARGS
 		},
 		required: ['device', 'from', 'to'],
-		run: async (api, args) => {
-			const tz = zone(args);
-			const { from, to } = range(args, DAY_MS, '24 hours');
-			const max = Math.floor(num(args, 'max_points', 2, DRIVE_TRACK_POINTS, DRIVE_TRACK_POINTS));
-			const d = await device(api, args);
-			const r = await ask(
-				api,
-				`/api/trip-replay/${d.id}?${query({ server: d.serverId, from: from.toISOString(), to: to.toISOString(), zoom: 14 })}`
-			);
-			const points = thin(r.positions as any[], max);
-			return {
-				device: d.ref,
-				name: d.name,
-				points_before_thinning: r.positions.length,
-				points: points.map((x: any) => ({
-					time: isoIn(tz, x.ts),
-					lat: dp(x.lat, 5),
-					lon: dp(x.lng, 5),
-					speed_kmh: dp(x.speed, 0)
-				}))
-			};
+		run: (api, args) => {
+			range(args);
+			return observations(api, args);
 		}
 	},
 	{
@@ -492,18 +506,20 @@ const DEFINITIONS: Tool[] = [
 			to: TIME_ARG('End of the search'),
 			radius_m: { type: 'number', description: 'Metres, 1..100, default 15' },
 			limit: { type: 'integer', description: `1..${PASSES_MAX}, default 20` },
+			offset: { type: 'integer', description: 'Passes to leave out, to page on to total' },
 			device: DEVICE_ARG,
 			time_zone: ZONE_ARG
 		},
 		required: ['lat', 'lon', 'from', 'to'],
 		run: async (api, args) => {
 			const tz = zone(args);
-			const { from, to } = range(args, Infinity, '');
+			const { from, to } = range(args);
 			const q: Record<string, string | number> = {
 				lat: num(args, 'lat', -85, 85),
 				lng: num(args, 'lon', -180, 180),
 				radius_m: num(args, 'radius_m', 1, 100, 15),
 				limit: Math.floor(num(args, 'limit', 1, PASSES_MAX, 20)),
+				offset: Math.floor(num(args, 'offset', 0, Number.MAX_SAFE_INTEGER, 0)),
 				from: from.toISOString(),
 				to: to.toISOString(),
 				tz
@@ -513,6 +529,7 @@ const DEFINITIONS: Tool[] = [
 			const r = await ask(api, `/api/passes?${query(q)}`);
 			return {
 				total: r.total,
+				offset: q.offset,
 				passes: r.passes.map((x: any) => {
 					const ref = `${x.serverId}:${x.deviceId}`;
 					return {
@@ -644,6 +661,7 @@ export async function callTool(name: string, args: Args, api: ApiCall): Promise<
 		const unknown = Object.keys(args).find((k) => !Object.hasOwn(tool.properties, k));
 		if (unknown) throw new ToolError(`${name} has no argument "${unknown}".`);
 		const out = await tool.run(api, args);
+		if (typeof out === 'string') return { content: [{ type: 'text', text: out }] };
 		return { content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out };
 	} catch (e) {
 		if (!(e instanceof ToolError)) {

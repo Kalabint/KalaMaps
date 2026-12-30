@@ -183,6 +183,7 @@ describe('every route and method of the app', () => {
 			'GET /api/h3-cells/{z}/{x}/{y}',
 			'GET /api/health',
 			'GET /api/heat',
+			'GET /api/observations',
 			'GET /api/openapi.json',
 			'GET /api/passes',
 			'GET /api/places',
