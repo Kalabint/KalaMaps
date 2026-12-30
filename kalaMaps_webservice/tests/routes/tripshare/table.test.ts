@@ -36,10 +36,12 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 		detail: 'x'
 	})),
 	queryLiveTail: vi.fn(async () => []),
-	queryTripStats: vi.fn(async () => ({ distanceKm: 4, maxKmh: 40 })),
 	projectTraccarTail: vi.fn(() => []),
 	prefillDevice: vi.fn(() => []),
 	reachesLiveEdge: vi.fn(() => false)
+}));
+vi.mock('$lib/server/storage/drives', () => ({
+	queryWindowStats: vi.fn(async () => ({ distanceKm: 4, maxKmh: 40 }))
 }));
 vi.mock('$lib/shared/relayDb', () => ({
 	resolveShareRelay: vi.fn(async () => ({ serverId: 's' })),

@@ -28,10 +28,14 @@ const [pulse, trips] = process.argv.slice(1).map((f) => require('fs').readFileSy
 const part = pulse.slice(pulse.indexOf('const RESTART_S'), pulse.indexOf('export const FLEET_PARTS'));
 // The speed bands are the page's, and their statement is not run here.
 const bands = 'const SPEED_BANDS = [];';
-const js = (bands + trips + part)
+// Of trips.ts only the rules' default values: the rest of it is typed and has imports.
+const rule = (k) => trips.match(new RegExp(`\\t${k}: ([\\d *]+)`))[1];
+const rules =
+	`const TRIP_GAP_S = ${rule('tripGapS')}, MIN_TRIP_EXTENT_M = ${rule('minTripM')}, STOP_S = ${rule('stopS')};`;
+const js = (bands + rules + part)
 	.replace(/export interface [\s\S]*?\n}\n/g, '')
 	.replace(/^export /gm, '')
-	.replace('minExtent: string,', 'minExtent,')
+	.replace(/^(\t\w+): string,$/gm, '$1,')
 	.replace(/ as string\[\]/g, '');
 const names = '{ PULSE_TRIPS_SQL, PULSE_SERIES_SQL, PULSE_FLEET_SQL }';
 console.log(JSON.stringify(new Function(js + 'return ' + names)()));
@@ -83,14 +87,14 @@ def _run(cursor, sql, rows, own, first="'UTC'"):
     )
     args = [first, "'s'", "'{1}'", "'2030-01-01'", "'2031-01-01'", "900", *own]
     sql = sql.replace("WITH base AS", table, 1)
-    cursor.execute(re.sub(r"\$(\d)(?!\d)", lambda m: args[int(m.group(1)) - 1], sql))
+    cursor.execute(re.sub(r"\$(\d+)", lambda m: args[int(m.group(1)) - 1], sql))
     return cursor.fetchall()
 
 
 def drives(cur, rows):
     """[(start s, end s)] of the drives the statement lists."""
     t0 = (T0 - datetime(1970, 1, 1)).total_seconds()
-    found = cur("PULSE_TRIPS_SQL", rows, ["200", "20"])
+    found = cur("PULSE_TRIPS_SQL", rows, ["200", "20", "300"])
     return [(round(r[1] / 1000 - t0), round(r[2] / 1000 - t0)) for r in found]
 
 
@@ -177,12 +181,12 @@ def test_a_tracker_that_knows_its_ignition_is_left_to_it(cur):
 def test_series_and_list_count_the_drives_metres(cur):
     # out before midnight, half an hour there over it, and back
     rows = leg(56_000, 0, None) + lying(56_090, 900, 30) + leg(57_910, 900, None)
-    found = cur("PULSE_TRIPS_SQL", rows, ["200", "20"])
+    found = cur("PULSE_TRIPS_SQL", rows, ["200", "20", "300"])
     metres = sum(r[4] for r in found)
     assert 1800 <= metres <= 1900
     whole = "'{2030-01-01}'"
     for name, own, kw in (
-        ("PULSE_SERIES_SQL", ["900", "200", whole], {}),
-        ("PULSE_FLEET_SQL", ["200"], {"first": whole}),
+        ("PULSE_SERIES_SQL", ["900", "200", whole, "300"], {}),
+        ("PULSE_FLEET_SQL", ["200", "300"], {"first": whole}),
     ):
         assert sum(r[-1] or 0 for r in cur(name, rows, own, **kw)) == pytest.approx(metres)

@@ -683,7 +683,8 @@ describe('places map camera', () => {
 			dragPan: gesture,
 			touchZoomRotate: gesture,
 			jumpTo: vi.fn(),
-			fitBounds: vi.fn()
+			fitBounds: vi.fn(),
+			triggerRepaint: vi.fn()
 		};
 		vi.mocked(createKalaMap).mockReturnValue(map as never);
 		const fetchMock = vi.fn(async (url: string) => ({
