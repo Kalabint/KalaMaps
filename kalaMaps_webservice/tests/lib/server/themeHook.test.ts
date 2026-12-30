@@ -22,7 +22,11 @@ async function page(path: string, storedPrefs?: unknown): Promise<string> {
 	const event = {
 		url,
 		request: new Request(url),
-		cookies: { get: () => (storedPrefs === undefined ? undefined : 'token'), delete: vi.fn() },
+		cookies: {
+			get: () => undefined,
+			getAll: () => (storedPrefs === undefined ? [] : [{ name: 'km_session', value: 'token' }]),
+			delete: vi.fn()
+		},
 		locals: {}
 	};
 	const res = await handle({

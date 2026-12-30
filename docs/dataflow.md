@@ -384,7 +384,7 @@ All three take `device=serverId:deviceId` and authorise with `requireDeviceParam
 
 ## Other Endpoints
 
-Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session (or access key, see [Access keys](#access-keys)) gets `401 {"error":"session_expired"}`, except `/api/health`, `/api/osmand` and `/api/share-tokens*` (own authentication). Beyond that, each entry names its own authorisation. The same file gzips JSON and protobuf responses over 1 KiB when the client accepts it; `application/octet-stream` (Heat) is left as is.
+Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session (cookie `km_session` or `km_session_<port>`, [design](design/identity-and-access.md)) or access key (see [Access keys](#access-keys)) gets `401 {"error":"session_expired"}`, except `/api/health`, `/api/osmand` and `/api/share-tokens*` (own authentication). Beyond that, each entry names its own authorisation. The same file gzips JSON and protobuf responses over 1 KiB when the client accepts it; `application/octet-stream` (Heat) is left as is.
 
 ### Heat
 
