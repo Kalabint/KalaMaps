@@ -55,7 +55,36 @@ function settled(): Fade {
 	return fade;
 }
 
+/** One draw by size: what the shader gets, the alpha and the size of the points. */
+function drawBySize(fade: Fade): { alpha: number; size: number } {
+	let got = { alpha: NaN, size: NaN };
+	TileFadeExtension.prototype.draw.call(
+		{
+			props: { tileFade: fade },
+			setNeedsRedraw: () => {},
+			setShaderModuleProps: (p: { tileFade: typeof got }) => (got = p.tileFade)
+		} as never,
+		{} as never,
+		new TileFadeExtension({ bySize: true }) as never
+	);
+	return got;
+}
+
 describe('TileFadeExtension.draw', () => {
+	it('by size, comes and goes with opaque points: only their size moves', () => {
+		const fade = newFade();
+		expect(drawBySize(fade)).toEqual({ alpha: 1, size: 0 });
+		nextFrame();
+		now += FADE.ms / 4;
+		expect(drawBySize(fade)).toEqual({ alpha: 1, size: 0.25 });
+		now += FADE.ms;
+		expect(drawBySize(fade)).toEqual({ alpha: 1, size: 1 });
+		fade.gone = now + FADE.ms / 2;
+		expect(drawBySize(fade)).toEqual({ alpha: 1, size: 0.5 });
+		now += FADE.ms;
+		expect(drawBySize(fade)).toEqual({ alpha: 1, size: 0 });
+	});
+
 	it('fades in from the frame after the first draw, and asks for frames through the tail', () => {
 		const fade = newFade();
 		expect(draw(fade)).toEqual({ alpha: 0, redraw: true });

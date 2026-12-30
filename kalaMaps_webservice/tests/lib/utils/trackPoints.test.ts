@@ -48,6 +48,9 @@ describe('buildTrackPointsConfig', () => {
 		const under = buildTrackPointsConfig({ ...opts, under3d: true });
 		expect([flat.depthTest, flat.extensions.length]).toEqual([true, 3]);
 		expect([under.depthTest, under.extensions.length]).toEqual([false, 2]);
+		// With the order a tile fades by size; a see-through one would change its depth.
+		expect(flat.extensions[1].opts).toEqual({ bySize: true });
+		expect(under.extensions[1].opts).toBeUndefined();
 	});
 });
 
