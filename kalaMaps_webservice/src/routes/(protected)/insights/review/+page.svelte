@@ -10,7 +10,7 @@
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
-	import DevicePicker from '$lib/components/insights/DevicePicker.svelte';
+	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import PlaceTimes from '$lib/components/insights/PlaceTimes.svelte';
 	import ReviewMap from '$lib/components/insights/ReviewMap.svelte';
 	import PeriodControl from '$lib/components/insights/PeriodControl.svelte';
@@ -19,7 +19,7 @@
 		rememberInsightsTool,
 		insightsMenuRequest
 	} from '$lib/components/insights/tools';
-	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { startDevice, type PickerDevice } from '$lib/utils/deviceGroups';
 	import { places } from '$lib/stores/places';
 	import {
@@ -54,13 +54,15 @@
 	import { goneDevices } from '$lib/stores/devices';
 	import { shownDevices } from '$lib/utils/deviceLooks';
 	import { stillListed } from '$lib/utils/live/deviceList';
+	import { showDisabledDevices } from '$lib/stores/ui';
+	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 	import { tripHref, urlSlice } from '$lib/utils/urlState';
 
 	let {
 		data
 	}: {
 		data: {
-			user?: { prefs?: { mainDevice?: string | null } };
+			user?: { prefs?: UserPrefs };
 			authorizedDevices?: FrontendDevice[];
 			serverNames?: Record<string, string>;
 		};
@@ -92,7 +94,13 @@
 	const devices = $derived(stillListed(known, data.authorizedDevices, $goneDevices));
 	/** The page's device is deleted or withdrawn: its review stays, nothing more is asked. */
 	const gone = $derived(!!selected && $goneDevices.has(selected));
-	let mainDevice = $state(untrack(() => data.user?.prefs?.mainDevice ?? null));
+	const prefs = $derived(data.user?.prefs ?? USER_PREFS_DEFAULTS);
+	const listing = $derived(listDevices(data.authorizedDevices ?? [], prefs, $showDisabledDevices));
+	let devicesOpen = $state(false);
+	function pickDevice(ref: DeviceRef): void {
+		selected = deviceRefKey(ref);
+		devicesOpen = false;
+	}
 	let noDevices = $state(false);
 	let period = $state(parseReviewPeriod(periodUrl.read($page.url).period) ?? thisMonth);
 	/** An answer and what it was asked for: it stays up until its successor is there. */
@@ -122,7 +130,7 @@
 			serverName: data.serverNames?.[serverId],
 			lastFixMs: lastFixtime ? Date.parse(lastFixtime) : null
 		}));
-		return startDevice(devices, linked, mainDevice);
+		return startDevice(devices, linked, prefs.mainDevice);
 	}
 
 	onMount(async () => {
@@ -473,7 +481,20 @@
 		/>
 		<div class="head" bind:clientHeight={headH}>
 			<div class="row">
-				<DevicePicker {devices} {selected} onpick={(key) => (selected = key)} bind:mainDevice />
+				<div class="devices">
+					<div class="device-box">
+						<DevicePanel
+							devices={listing.devices}
+							serverNames={data.serverNames ?? {}}
+							{prefs}
+							disabledCount={listing.disabledCount}
+							showRange={false}
+							picked={selected}
+							onpick={pickDevice}
+							bind:open={devicesOpen}
+						/>
+					</div>
+				</div>
 				<PeriodControl
 					part="kind"
 					{period}
@@ -737,6 +758,8 @@
 	}
 	.head {
 		top: 0;
+		/* Over .foot, for the open device list. */
+		z-index: 3;
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
@@ -752,7 +775,24 @@
 		max-width: 560px;
 		margin: 0 auto;
 	}
-	/* The picker may need more than the line under it. */
+	/* The device panel holds one line's room; its open list lies over the map. */
+	.devices {
+		position: relative;
+		flex: 1;
+		min-width: 0;
+		height: 40px;
+	}
+	.devices .device-box {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		max-height: 65dvh;
+		overflow-y: auto;
+		z-index: 1;
+		pointer-events: auto;
+	}
+	/* A long device name may need more than the line under it. */
 	.row {
 		width: fit-content;
 		min-width: min(560px, 100%);
@@ -763,6 +803,9 @@
 			flex-direction: column;
 			align-items: stretch;
 			gap: 8px;
+		}
+		.devices {
+			flex: none;
 		}
 	}
 	.foot {

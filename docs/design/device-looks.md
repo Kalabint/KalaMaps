@@ -8,7 +8,8 @@ parent: Design
 A user's own view of a device: colour, main device, "Show tracks when the map opens", "Hide this
 device", card rows.
 Set on the device's settings page, `/settings/devices/[ref]`, which the gear of the `/map` device
-card opens, beside the device's details, which are one for all users
+card opens, beside the device's details, which are one for all users. The main device is also set by
+the star of the [device list](device-selection.html) on Pulse, Review and Drives.
 ([Data flow](../dataflow.html#device-details-kept-here)).
 
 - **Per user** (`km_users.prefs`), not on the device: it changes nothing for anybody else, so
@@ -39,7 +40,7 @@ card opens, beside the device's details, which are one for all users
 - **Show tracks when the map opens** only sets the first tick of a page load; an address that names the
   device ticks it all the same.
 - **Hiding is a flag of its own** (`deviceLooks.hidden`), apart from the tracks' tick and from
-  "disabled": the device leaves the user's map, device lists, Replay, the Insights pickers, Pulse's
+  "disabled": the device leaves the user's map, device lists, Replay, the Insights device lists, Pulse's
   choice and "All devices" tab and the panel's "Show all devices". Its data goes on being loaded,
   and statistics over every device, shares, access keys, MCP and other users are as before.
 - **One place decides it** (`shownDevices`, `deviceLooks.ts`): the layout gives the pages

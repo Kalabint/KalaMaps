@@ -3,7 +3,7 @@
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
-	import DevicePicker from '$lib/components/insights/DevicePicker.svelte';
+	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import '$lib/components/pulse/widgets.css';
 	import { WIDGET_DEFS, widgetComponent } from '$lib/components/pulse/registry';
 	import {
@@ -41,11 +41,13 @@
 		rememberInsightsTool,
 		insightsMenuRequest
 	} from '$lib/components/insights/tools';
-	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { LiveData } from '$lib/stores/shared';
 	import { goneDevices } from '$lib/stores/devices';
 	import { shownDevices } from '$lib/utils/deviceLooks';
 	import { stillListed } from '$lib/utils/live/deviceList';
+	import { showDisabledDevices } from '$lib/stores/ui';
+	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { extendSeries, liveSeries, mergeSeries, type LiveFix } from '$lib/utils/pulseLive';
@@ -68,10 +70,7 @@
 		data: {
 			serverNames?: Record<string, string>;
 			authorizedDevices?: FrontendDevice[];
-			user?: {
-				isAdmin?: boolean;
-				prefs?: { mainDevice?: string | null; pulseWidgets?: string[] | null };
-			};
+			user?: { isAdmin?: boolean; prefs?: UserPrefs };
 		};
 	} = $props();
 
@@ -125,7 +124,10 @@
 	);
 	/** The page's device is deleted or withdrawn: what is up stays, nothing more is asked. */
 	const gone = $derived(!!selected && $goneDevices.has(selected));
-	let mainDevice = $state<string | null>(null);
+	const prefs = $derived(data.user?.prefs ?? USER_PREFS_DEFAULTS);
+	const mainDevice = $derived(prefs.mainDevice);
+	const listing = $derived(listDevices(data.authorizedDevices ?? [], prefs, $showDisabledDevices));
+	let devicesOpen = $state(false);
 
 	let fleetLoading = $state(true);
 	let fleetError = $state<string | null>(null);
@@ -285,7 +287,6 @@
 
 	onMount(async () => {
 		openTRCWebSocket();
-		mainDevice = data.user?.prefs?.mainDevice ?? null;
 		// The page's load has listed the devices: the figures are asked for beside the
 		// fresh list, not after it.
 		takeDevices(data.authorizedDevices ?? []);
@@ -321,7 +322,7 @@
 		if (!named) {
 			await (fleetRead ?? loadFleet());
 			// A device the user picked while the fleet was read stays.
-			if (selected && devices.has(selected)) return;
+			if (selected !== early) return;
 			selected = defaultPulseDevice(ranked)?.key ?? startDevice(pickerDevices, linked, mainDevice);
 			if (selected) void loadDevice();
 		} else if (fleetLoadWanted(selected, tab === 'general', fleetLoaded)) {
@@ -397,6 +398,13 @@
 		void loadDevice();
 	}
 
+	/** The DevicePanel's pick: the device shown already is not read again. */
+	function pickInPanel(ref: DeviceRef) {
+		devicesOpen = false;
+		const key = deviceRefKey(ref);
+		if (key !== selected) pickDevice(key);
+	}
+
 	function setRange(n: number) {
 		if (n === range) return;
 		range = n;
@@ -442,7 +450,13 @@
 			? {
 					device: {
 						key: selected,
-						name: (devices.get(selected) ?? known.get(selected))?.name ?? selected
+						name:
+							(devices.get(selected) ?? known.get(selected))?.name ??
+							// A disabled one, picked in the panel.
+							data.authorizedDevices?.find(
+								(d) => deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === selected
+							)?.name ??
+							selected
 					},
 					tz,
 					range,
@@ -845,7 +859,6 @@
 						>
 					{/each}
 				</div>
-				<DevicePicker devices={pickerDevices} {selected} onpick={pickDevice} bind:mainDevice />
 			{/if}
 			{#if tab === 'personal' && selected}
 				<div class="seg edit-seg">
@@ -867,6 +880,22 @@
 					<span class="err">{err}</span>
 				{/if}
 			</div>
+			{#if tab === 'personal'}
+				<div class="devices">
+					<div class="device-box">
+						<DevicePanel
+							devices={listing.devices}
+							serverNames={data.serverNames ?? {}}
+							{prefs}
+							disabledCount={listing.disabledCount}
+							showRange={false}
+							picked={selected}
+							onpick={pickInPanel}
+							bind:open={devicesOpen}
+						/>
+					</div>
+				</div>
+			{/if}
 		</header>
 
 		{#if tab === 'personal'}
@@ -1169,7 +1198,7 @@
 			grid-row: 2;
 			grid-column: 2;
 		}
-		.top :global(.device-picker) {
+		.devices {
 			grid-column: 1 / -1;
 		}
 		.status {
@@ -1177,6 +1206,13 @@
 			grid-column: 3;
 			justify-self: end;
 		}
+	}
+	/* A line of its own: the list unfolds under it and moves no control. */
+	.devices {
+		flex-basis: 100%;
+	}
+	.devices .device-box {
+		max-width: 420px;
 	}
 	.status {
 		margin-left: auto;
