@@ -84,7 +84,9 @@ describe('DeviceCard', () => {
 			await vi.waitFor(() => expect(spot()).toBeEnabled());
 			const card = getByTestId('device-card');
 			expect(card.querySelector('[data-row=parkedSince] td')?.textContent).toContain('(1h ago)');
-			await vi.waitFor(() => expect(card.textContent).toContain('At Home'));
+			await vi.waitFor(() =>
+				expect(card.querySelector('.dc-head .dc-here')).toHaveAttribute('title', 'At Home')
+			);
 			// Moving off empties both, and takes no line away.
 			LiveData.update((d) => ({
 				...d,
@@ -94,8 +96,7 @@ describe('DeviceCard', () => {
 			expect(spot()).toBeDisabled();
 			expect(spot()).toHaveAttribute('title', 'Name this place: once it is parked');
 			expect(card.querySelector('[data-row=parkedSince] td')?.textContent).toBe('driving');
-			expect(card.querySelector('.dc-here')).toBeInTheDocument();
-			expect(card.textContent).not.toContain('At Home');
+			expect(card.querySelector('.dc-here')).toBeNull();
 			expect(fetchSpy.mock.calls.filter(([u]) => u.includes('/parked'))).toHaveLength(1);
 		} finally {
 			vi.unstubAllGlobals();
@@ -118,8 +119,8 @@ describe('DeviceCard', () => {
 				prefs: { ...prefs, positionItems: 'parkedSince,address' }
 			});
 			const lines = () =>
-				[...getByTestId('device-card').querySelectorAll('.dc-here, tr, [data-action]')].map(
-					(e) => e.getAttribute('data-row') ?? e.getAttribute('data-action') ?? 'place'
+				[...getByTestId('device-card').querySelectorAll('tr, [data-action]')].map(
+					(e) => e.getAttribute('data-row') ?? e.getAttribute('data-action')
 				);
 			const since = () =>
 				getByTestId('device-card').querySelector('[data-row=parkedSince] td')?.textContent;
@@ -137,6 +138,25 @@ describe('DeviceCard', () => {
 			late[1](Response.json({ parked: { since: 1000, lat: 47, lon: 8 }, moving: false }));
 			await vi.waitFor(() => expect(since()).toContain('1970'));
 			expect(lines()).toEqual(first);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('reads the own shares with the map, not again for another device', async () => {
+		const fetchSpy = vi.fn(async (_url: string) => Response.json({ shares: [] }));
+		vi.stubGlobal('fetch', fetchSpy);
+		const asked = () => fetchSpy.mock.calls.filter(([u]) => u === '/api/shares').length;
+		try {
+			render(DeviceCard, { devices, prefs });
+			await tick();
+			expect(asked()).toBe(1);
+			pick('a1b2:7');
+			await tick();
+			expect(asked()).toBe(2);
+			pick('osm:7');
+			await tick();
+			expect(asked()).toBe(2);
 		} finally {
 			vi.unstubAllGlobals();
 		}

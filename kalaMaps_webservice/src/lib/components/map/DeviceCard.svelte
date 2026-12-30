@@ -27,9 +27,9 @@
   above the button row: the card hangs from its foot, so it grows upwards and
   the gear stays under the finger. The rows give way first.
 
-  The first picture is the last shape: what an answer fills in (parked since,
-  the place, an own share, the naming button) has its place from the start,
-  and every line stays one line.
+  The first picture is the last shape: what an answer fills in has its place
+  from the start (parked since, the naming button, the place's name in the
+  head), own shares are read before a card asks, and every line stays one line.
 -->
 <script lang="ts">
 	import { tick } from 'svelte';
@@ -161,9 +161,12 @@
 		return () => abort.abort();
 	});
 
-	// The caller's links, read as the card opens and as the sheet closes.
+	// The caller's links, one list for all devices: read with the map, again as the
+	// card opens and as the sheet closes, not per device. So the first picture of a
+	// card knows whether there is one.
 	$effect(() => {
-		if (open && id !== null && !$shareTarget) void loadOwnShares();
+		void open;
+		if (!$shareTarget) void loadOwnShares();
 	});
 	let target = $derived(id === null ? null : parseDeviceRefKey(id));
 	// Links to where this device is now; `now` ticks, so an ended one leaves.
@@ -454,7 +457,15 @@
 				onpointercancel={drop}
 			>
 				{#if dot}<span class="dc-dot" style:background={dot}></span>{/if}
-				<span class="dc-name" title={name}>{name}</span>
+				<span class="dc-title">
+					<span class="dc-name" title={name}>{name}</span>
+					{#if here}
+						<span class="dc-here" title="At {here.name}">
+							<span class="material-icons">{PLACE_ICONS[here.icon]}</span>
+							<span class="dc-cut">{here.name}</span>
+						</span>
+					{/if}
+				</span>
 				<button
 					type="button"
 					class="dc-close"
@@ -475,12 +486,6 @@
 				</button>
 			</div>
 			<div class="dc-mid km-scroll">
-				<p class="dc-here" title={here ? `At ${here.name}` : undefined}>
-					{#if here}
-						<span class="material-icons">{PLACE_ICONS[here.icon]}</span>
-						<span class="dc-cut">At {here.name}</span>
-					{/if}
-				</p>
 				{#if rows.length}
 					<table>
 						<tbody>
@@ -667,8 +672,15 @@
 	.dc-head:active {
 		cursor: grabbing;
 	}
-	.dc-name {
+	.dc-title {
+		display: flex;
 		flex: 1;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+	}
+	.dc-name {
+		flex: 0 1 auto;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -676,16 +688,16 @@
 		font-size: 14px;
 		font-weight: 600;
 	}
+	/* Gives way long before the device's name does. */
 	.dc-here {
 		display: flex;
+		flex: 0 100000 auto;
 		align-items: center;
-		gap: 6px;
-		margin: 0;
-		padding: 4px 12px;
-		height: 18px;
-		font-size: 13px;
-		line-height: 18px;
-		font-weight: 600;
+		gap: 4px;
+		min-width: 0;
+		overflow: hidden;
+		font-size: 12px;
+		color: var(--km-text-muted);
 	}
 	.dc-cut {
 		min-width: 0;
@@ -694,8 +706,7 @@
 		white-space: nowrap;
 	}
 	.dc-here .material-icons {
-		font-size: 16px;
-		color: var(--km-text-muted);
+		font-size: 14px;
 	}
 	.dc-share {
 		display: flex;
@@ -722,11 +733,12 @@
 	.dc-share .material-icons {
 		font-size: 18px;
 	}
-	/* One size at one end, shared or not. */
 	.dc-share .dc-do {
+		flex: 1;
+	}
+	/* Beside an own share it takes its words' width: the end time needs the rest. */
+	.dc-share .dc-shared + .dc-do {
 		flex: none;
-		width: 84px;
-		margin-left: auto;
 	}
 	/* One frame, two targets: the text shows the link, only Stop ends it. */
 	.dc-shared {
