@@ -61,14 +61,27 @@ no statistics, which are too large for the repository and are built from the arc
 of the raw positions only each device's newest fix, which the live marker and the device
 list's battery, voltage and ignition are read from. A pruner band starting on that row
 would prune one row, keep nothing and delete its bead, so the device's pruner state keeps
-the commit ceiling short of it until newer rows arrive. What
-reads a stretch of raw rows gets that one alone: the live trail and the arrival
-prediction of a share.
+the commit ceiling short of it until newer rows arrive, and calls the despiked front seen
+past that row: else the first newer rows would have the pruner redo the 300 s before it
+from raw rows that are not there, and drop their beads. What reads a stretch of raw rows
+gets that one alone: the live trail and the arrival prediction of a share.
 
 The file holds times on the local clock since a Monday, so any week can be its last.
 The loader writes it newest week first and commits each, so tracks show at once, then
-switches the speed statistics on, which walk forward only. A demo device is one with
-source `import` and an identifier `demo:<key>`; deleting it leaves no marker.
+switches the speed statistics on, which walk forward only.
+
+The people are parked most of the time and, loaded this way, never move again. The taxi
+is what moves whenever somebody looks: one day of 24 h that ends where it begins, so it
+follows itself without a gap. The file holds it once, the middle one of three days pruned
+in a row, so that a day is joined to the next as the pruner joins them; the loader lays it
+on each of the last 14. From then on the web service sends what has become due through the
+phones' ingest, every few seconds and a day back at most, so that its fixes are stored,
+despiked, pruned and shown like any phone's. The id of a fix is its millisecond, in the
+history as in what is sent: a restart or a second web service stores nothing twice. The
+identifier is public, so whoever reaches `/api/osmand` can add fixes to the taxi.
+
+A demo device has an identifier `demo:<key>`, the people with source `import`, the taxi
+`osmand`; deleting one leaves no marker.
 
 ## Whoever consumes km_pruned
 
