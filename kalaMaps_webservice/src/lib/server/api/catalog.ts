@@ -460,7 +460,6 @@ export const ENDPOINTS: readonly Endpoint[] = [
 			p('course', 'number', 'Degrees; the trail gives the direction first'),
 			p('speed', 'number', 'Present speed, km/h'),
 			p('horizon', 'number', 'Seconds, default 120, at most 300'),
-			p('steps', 'integer', 'Used when horizon is absent, 10 s each'),
 			p('trail', 'string', 'Way so far, "lon,lat" joined by ";", newest first, at most 40 points'),
 			p('device', 'string', 'serverId:deviceId of the car, whose own drives count more')
 		],
@@ -473,7 +472,6 @@ export const ENDPOINTS: readonly Endpoint[] = [
 					speed_kmh: 'km/h',
 					heading: 'Degrees',
 					t_s: 'Seconds from now',
-					eta_s: 'Seconds to the next point',
 					share: 'driven: share of the earlier drives that went on to here, 0..1',
 					n: 'statistics: fixes behind the point',
 					flow_heading: 'statistics: usual direction here, degrees or null'

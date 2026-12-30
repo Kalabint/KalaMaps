@@ -21,7 +21,7 @@ bp_predict_path = Blueprint("bp_predict_path", __name__)
 
 DEFAULT_HORIZON_S = 120.0
 MAX_HORIZON_S = 300.0
-LEGACY_STEP_S = 10.0  # `steps` used to mean this many 10 s hops
+MIN_HORIZON_S = 10.0
 
 
 @bp_predict_path.route("/predict-path", methods=["GET"])
@@ -31,14 +31,13 @@ def predict_path():
     course = request.args.get("course", type=float, default=0.0)
     speed = request.args.get("speed", type=float)
     horizon = request.args.get("horizon", type=float)
-    steps = request.args.get("steps", type=int)
 
     if lat is None or lon is None:
         return jsonify({"error": "lat and lon are required"}), 400
 
     if horizon is None:
-        horizon = steps * LEGACY_STEP_S if steps else DEFAULT_HORIZON_S
-    horizon = max(LEGACY_STEP_S, min(MAX_HORIZON_S, horizon))
+        horizon = DEFAULT_HORIZON_S
+    horizon = max(MIN_HORIZON_S, min(MAX_HORIZON_S, horizon))
 
     now = datetime.now()
     segments = []
@@ -48,7 +47,7 @@ def predict_path():
         try:
             field = H3FlowField(cur, now.hour)
             # No device speed supplied: seed from the cell's own historical pace rather than a
-            # constant, so the first steps are not paced by a guess. The client sends it now.
+            # constant, so the first steps are not paced by a guess.
             v0 = speed
             if v0 is None or v0 <= 0:
                 v0 = field.speed(lat, lon, course, path_integrator.HW) or 0.0
@@ -72,12 +71,6 @@ def predict_path():
                 )
         finally:
             cur.close()
-
-    # eta_s is per-segment duration, kept for clients that summed it; t_s is the cumulative
-    # offset and is what a time-indexed consumer should read.
-    for i, s in enumerate(segments):
-        nxt = segments[i + 1]["t_s"] if i + 1 < len(segments) else s["t_s"]
-        s["eta_s"] = round(nxt - s["t_s"], 1)
 
     return jsonify(
         {

@@ -219,7 +219,9 @@ export async function updateFuturePath(position, device) {
 		_held = {
 			source: data.source === 'driven' ? 'driven' : 'statistics',
 			hops: hopsOf(segs),
-			eta_s: segs.slice(0, -1).map((/** @type {{ eta_s: number }} */ s) => s.eta_s),
+			eta_s: segs
+				.slice(1)
+				.map((/** @type {{ t_s: number }} */ s, /** @type {number} */ i) => s.t_s - segs[i].t_s),
 			branches: (data.branches ?? []).map((/** @type {{ at: number, segments: any[] }} */ b) => ({
 				at: b.at,
 				hops: hopsOf(b.segments)
