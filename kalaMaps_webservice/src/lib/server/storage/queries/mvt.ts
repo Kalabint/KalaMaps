@@ -15,9 +15,14 @@ import { mvtConfig } from '$lib/server/config';
  * That plan needs `bounds` MATERIALIZED: with the box folded into the statement, the
  * planner ANDs bitmaps of other indexes and fetches the rows from the table.
  *
- * The newest point of a grid cell is the largest array (time, id, the rest): a hash
- * aggregate, where a window would sort every row of the box. The cell is the one
- * ST_SnapToGrid would give.
+ * A grid cell shows its point of the coarsest tier, among those the newest, so that every
+ * dot of a level is a dot of all finer ones: zooming in only adds. The newest of all would
+ * not do, a finer level has candidates the coarser one lacks. For the same reason the cells
+ * are floor(), not round(): with tolerances a power of two apart, each lies whole within
+ * one of the next coarser level. The winner is the largest array (tier and time, id, the
+ * rest): a hash aggregate, where a window would sort every row of the box. Tier and time
+ * share one number, d_log2 * 2^32 + the epoch second (shifted by 2^31, so never negative):
+ * an array element less per row.
  *
  * @param level finest LOD whose min_zoom <= zoom (0 = coarsest .. 8 = finest)
  *
@@ -48,6 +53,7 @@ export function buildPrunedMvtQuery(level: number): string {
                 p.server_id,
                 p.deviceid,
                 p.id,
+                p.d_log2,
                 extract(epoch from p.fixtime)::integer AS "timestamp",
                 p.speed,
                 p.course,
@@ -62,31 +68,31 @@ export function buildPrunedMvtQuery(level: number): string {
               AND ST_Intersects(p.geom, bounds.bbox_4326)
             OFFSET 0 -- keeps it to one ST_Transform per row
         ),
-        newest AS (
+        winners AS (
             SELECT
                 server_id,
                 deviceid,
-                max(ARRAY["timestamp", id, ST_X(geom_3857), ST_Y(geom_3857), speed, course, altitude]::float8[]) AS f
+                max(ARRAY[d_log2 * 4294967296::float8 + 2147483648 + "timestamp", id, ST_X(geom_3857), ST_Y(geom_3857), speed, course, altitude]::float8[]) AS f
             FROM points
             GROUP BY server_id, deviceid,
-                     round(ST_X(geom_3857) / $8::float8), round(ST_Y(geom_3857) / $8::float8)
+                     floor(ST_X(geom_3857) / $8::float8), floor(ST_Y(geom_3857) / $8::float8)
         ),
         mvt_geom AS (
             SELECT
                 ST_AsMVTGeom(
-                    ST_SetSRID(ST_MakePoint(newest.f[3], newest.f[4]), 3857),
+                    ST_SetSRID(ST_MakePoint(winners.f[3], winners.f[4]), 3857),
                     bounds.bbox_3857,
                     ${mvtConfig.extent},
                     ${mvtConfig.buffer},
                     ${mvtConfig.clip}
                 ) AS geom,
-                newest.server_id,
-                newest.deviceid,
-                newest.f[1]::integer AS "timestamp",
-                newest.f[5] AS speed,
-                newest.f[6] AS direction,
-                newest.f[7] AS altitude
-            FROM newest, bounds
+                winners.server_id,
+                winners.deviceid,
+                ((winners.f[1]::bigint & 4294967295) - 2147483648)::integer AS "timestamp",
+                winners.f[5] AS speed,
+                winners.f[6] AS direction,
+                winners.f[7] AS altitude
+            FROM winners, bounds
         )
         SELECT
             (SELECT ST_AsMVT(mvt_geom.*, 'base_features', ${mvtConfig.extent}) FROM mvt_geom) AS mvt;
