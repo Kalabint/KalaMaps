@@ -14,8 +14,9 @@ device card opens.
 - **A page, not a part of the card:** the list of what a device sends does not fit on a card, and
   one place for a device's settings is enough. Each part of the page is a component of its own.
   Everyone who may see the device may open it; another's answers 404.
-- **No data actions there.** History, traffic statistics, export, import and delete are not on the
-  page and it does not link to them, so that a stray tap on the map cannot reach them.
+- **No data actions there.** History, traffic statistics, export, import and delete stand on
+  Settings > Stored data; the page does not link to them, so that a stray tap on the map cannot
+  reach them.
 - **One place decides a colour** (`deviceColor.ts`): an own colour, else the automatic one.
   Own colours are slots of the first eight automatic ones, so an unknown value cannot be stored.
 - **The automatic colour and the category's icon are not stored:** picking them goes back to

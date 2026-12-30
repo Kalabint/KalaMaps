@@ -557,12 +557,13 @@ state('phone-settings-menu', '/settings/system', {
 	steps: seq(click('.settings-phone-menu .menu-item[aria-label="Settings"]'), (s) => s.wait('.menu-sheet'))
 });
 state('settings-rail-mini', '/settings/preferences', { steps: click('.settings-rail [aria-label="Hide the menu"]') });
-both('settings-devices', '/settings/devices', { tall: true, ready: '.dtable', steps: (s) => s.all('details:not([open]) > summary', 4) });
-state('settings-devices-hover', '/settings/devices', { ready: '.dtable', steps: (s) => s.hover('.dtable .seg-btn:not(.active)') });
+both('settings-devices', '/settings/devices', { tall: true, ready: '.dtable' });
 state('settings-devices-no-match', '/settings/devices', { ready: '.dtable', steps: (s) => s.type('[aria-label="Search devices"]', 'zzzz') });
-both('settings-devices-delete', '/settings/devices', { ready: '.dtable', steps: seq(click('.dev-delete'), (s) => s.wait('dialog[open]')) });
-state('settings-devices-phone-edit', '/settings/devices', { ready: '.dtable', steps: seq(click('.dev-edit'), (s) => s.wait('.phone-card')), optional: true });
+state('settings-devices-phone-edit', '/settings/devices', { ready: '.dtable', steps: seq(click('[aria-label^="Edit "]'), (s) => s.wait('.phone-card')), optional: true });
 state('settings-devices-phone-setup', '/settings/devices', { ready: '.dtable', steps: seq(click('[aria-label^="Set up"]'), (s) => s.wait('.phone-card')), optional: true });
+both('settings-data', '/settings/data', { tall: true, ready: '.dtable', steps: (s) => s.all('details:not([open]) > summary', 4) });
+state('settings-data-hover', '/settings/data', { ready: '.dtable', steps: (s) => s.hover('.dtable .seg-btn:not(.active)') });
+both('settings-data-delete', '/settings/data', { ready: '.dtable', steps: seq(click('.dev-delete'), (s) => s.wait('dialog[open]')) });
 both('settings-connections', '/settings/connections', { tall: true, ready: '#phone' });
 both('settings-connections-edit', '/settings/connections', {
 	tall: true,

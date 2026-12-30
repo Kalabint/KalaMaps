@@ -258,7 +258,7 @@
 								<button type="submit" class="abtn" name="mode" value="window"
 									>Last {form.windowDays} days</button
 								>
-								<a href="/settings/devices">Decide per device later</a>
+								<a href="/settings/data">Decide per device later</a>
 							</div>
 						</form>
 					</div>

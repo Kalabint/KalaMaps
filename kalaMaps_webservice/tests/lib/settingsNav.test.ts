@@ -13,10 +13,18 @@ describe('buildSettingsNav', () => {
 	it('labels the Services group Loader, Pruner and H3 ingestor, keeping the fuposta URL', () => {
 		const services = buildSettingsNav({ isAdmin: true }).find((g) => g.label === 'Services')!;
 		expect(services.items.map((i) => [i.label, i.href, i.worker])).toEqual([
+			['Stored data', '/settings/data', undefined],
 			['Loader', '/settings/services/loader', 'loader'],
 			['Pruner', '/settings/services/pruner', 'pruner'],
 			['H3 ingestor', '/settings/services/fuposta', 'fuposta']
 		]);
+	});
+
+	it('puts Stored data at the end of the list for who has no Services group', () => {
+		const [main] = buildSettingsNav({ isAdmin: false });
+		expect(main.items.at(-1)).toMatchObject({ label: 'Stored data', href: '/settings/data' });
+		const hrefs = buildSettingsNav({ isAdmin: true })[0].items.map((i) => i.href);
+		expect(hrefs).not.toContain('/settings/data');
 	});
 
 	it('has no Services group for non-admins', () => {
