@@ -11,7 +11,7 @@
  *   fine one while the view lacks a coarse one.
  * MapLibre has no public call for any of this: it wraps private methods of its TileManager.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { playbackRate, type PlayableFix } from './playbackClock';
 
 /** Some 90 kB for 6.7 km of ground (47 N), with the main roads, water and land cover. */
@@ -55,12 +55,14 @@ export interface TileHolder {
 		getTileById(key: string): Tile | undefined;
 		isIdRenderable(id: string, symbolLayer?: boolean): boolean | undefined;
 	};
-	transform: unknown;
+	/** What the last update was given, to run one again. */
+	projectedCamera: unknown;
+	worldCoordinateHelper: unknown;
 	terrain: unknown;
-	update(transform: unknown, terrain?: unknown): void;
+	update(camera: unknown, world: unknown, terrain?: unknown): void;
 	_addTile(id: TileID): Tile;
 	_updateRetainedTiles(ideal: TileID[], zoom: number): Record<string, TileID>;
-	_loadTile(tile: Tile, id: string, state: string): Promise<void>;
+	_loadTile(tile: Tile, id: string, state: string, hadData: boolean): Promise<void>;
 }
 
 const WRAPPED = ['update', '_updateRetainedTiles', '_loadTile'] as const;
@@ -209,8 +211,8 @@ export function holdCoarse(
 		}
 	};
 
-	cache._loadTile = function (this: TileHolder, tile, id, state) {
-		const now = () => load.call(this, tile, id, state).finally(pump);
+	cache._loadTile = function (this: TileHolder, tile, ...rest) {
+		const now = () => load.call(this, tile, ...rest).finally(pump);
 		// A tile MapLibre reloads has been asked for before: not ours to delay.
 		if (tile.state !== 'loading' || tile.actor) return now();
 		return new Promise<void>((resolve, reject) => {
@@ -241,8 +243,8 @@ export function holdCoarse(
 		}
 		return retain;
 	};
-	cache.update = function (this: TileHolder, transform, terrain) {
-		update.call(this, transform, terrain);
+	cache.update = function (this: TileHolder, ...args) {
+		update.apply(this, args);
 		pump();
 	};
 	tiles.isIdRenderable = function (id, symbolLayer) {
@@ -257,6 +259,11 @@ export function holdCoarse(
 		for (const tile of [...waiting.keys()]) if (held.includes(tile)) send(tile);
 		waiting.clear();
 	};
+}
+
+/** One more MapLibre update of the source, with the camera of the last one. */
+function again(cache: TileHolder): void {
+	cache.update(cache.projectedCamera, cache.worldCoordinateHelper, cache.terrain);
 }
 
 /** The vector sources that are the base map: tiles from another host, not our API. */
@@ -322,7 +329,7 @@ export class CoarseHold {
 			const changed = String(ahead) !== String(held.ahead);
 			held.ahead = ahead;
 			// A standing camera would not ask by itself, and the track goes on.
-			if (changed) held.cache.update(held.cache.transform, held.cache.terrain);
+			if (changed) again(held.cache);
 		}
 	}
 
@@ -334,7 +341,7 @@ export class CoarseHold {
 			if (!alive) continue;
 			release();
 			// Drops what only the hold kept; a standing camera would not.
-			cache.update(cache.transform, cache.terrain);
+			again(cache);
 		}
 		if (alive) this.map.triggerRepaint();
 		this.held = null;

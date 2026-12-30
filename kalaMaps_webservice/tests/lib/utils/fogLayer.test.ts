@@ -6,10 +6,8 @@ import { fogDraws } from '$lib/utils/trackTiles';
 
 const protocols = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('maplibre-gl', () => ({
-	default: {
-		addProtocol: (name: string, fn: unknown) => protocols.set(name, fn),
-		removeProtocol: (name: string) => protocols.delete(name)
-	}
+	addProtocol: (name: string, fn: unknown) => protocols.set(name, fn),
+		removeProtocol: (name: string) => protocols.delete(name),
 }));
 
 describe('fogPaint', () => {

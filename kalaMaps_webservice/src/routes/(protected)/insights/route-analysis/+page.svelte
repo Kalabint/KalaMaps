@@ -91,7 +91,7 @@
 		SPEED_EDGES
 	} from '$lib/components/insights/flyby';
 	import type { SessionUser } from '$lib/types';
-	import type maplibregl from 'maplibre-gl';
+	import type * as maplibregl from 'maplibre-gl';
 
 	interface SpeedResponse {
 		mode: 'speed';

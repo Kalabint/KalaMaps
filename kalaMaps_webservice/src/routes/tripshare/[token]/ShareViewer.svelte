@@ -13,7 +13,7 @@
 	import { onMount } from 'svelte';
 	import { escStopsFollow } from '$lib/utils/follow/escStopsFollow';
 	import { showBackLink } from './backLink';
-	import maplibregl from 'maplibre-gl';
+	import * as maplibregl from 'maplibre-gl';
 	import { page } from '$app/state';
 	import MapShell from '$lib/components/map/MapShell.svelte';
 	import { mountPlaceLabels } from '$lib/utils/placeLabels';

@@ -4,7 +4,7 @@
  * little ahead of it, which strokes.ts draws. trafficLayer.ts mounts it while Flow is chosen.
  * Where the reader asks for reduced motion, one moment of it stands and no frame is asked for.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { mountStrokes, TRAIL_S, type Strokes, type StrokesMap } from './strokes';
 import type { FlowLoad, FromWorker, ToWorker } from './engine';
 import {

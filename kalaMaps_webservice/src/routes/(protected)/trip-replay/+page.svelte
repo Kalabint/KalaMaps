@@ -4,7 +4,7 @@
 	import { get } from 'svelte/store';
 	import { beforeNavigate } from '$app/navigation';
 	import { page } from '$app/stores';
-	import maplibregl from 'maplibre-gl';
+	import * as maplibregl from 'maplibre-gl';
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';

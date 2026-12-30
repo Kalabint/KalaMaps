@@ -28,7 +28,8 @@ class FakeMap {
 		this.removed = true;
 	}
 }
-vi.mock('maplibre-gl', () => ({ default: { Map: FakeMap } }));
+vi.mock('maplibre-gl', () => ({ Map: FakeMap }));
+vi.mock('$lib/utils/mapWorker', () => ({}));
 
 import { quietStyle, renderBasemap } from '$lib/picture/basemap';
 

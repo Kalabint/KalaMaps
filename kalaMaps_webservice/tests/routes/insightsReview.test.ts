@@ -12,8 +12,8 @@ const map = vi.hoisted(() => ({
 	resize: [] as (() => void)[]
 }));
 vi.mock('maplibre-gl', () => ({
-	default: {
-		Map: class {
+	setWorkerUrl: () => {},
+	Map: class {
 			fitBounds = map.fitBounds;
 			setPaintProperty = map.setPaintProperty;
 			once = (_: string, cb: () => void) => queueMicrotask(cb);
@@ -24,8 +24,7 @@ vi.mock('maplibre-gl', () => ({
 			getLayer = () => true;
 			getSource = () => ({ setData: map.setData });
 			remove() {}
-		}
-	}
+		},
 }));
 vi.mock('$lib/picture/basemap', () => ({
 	FULL_CREDIT: '',

@@ -13,7 +13,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { selectDevice } from '$lib/stores/cardDismissed';
-	import maplibregl from 'maplibre-gl';
+	import * as maplibregl from 'maplibre-gl';
 	import { groupPoints } from '$lib/utils/markerGroups';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import {
@@ -175,7 +175,7 @@
 			m.getZoom() >= GROUP_MAX_ZOOM
 				? points.map((p) => [p.id])
 				: groupPoints(points, GROUP_PX, new Set(followedId === null ? [] : [followedId]));
-		const { width, height } = m.transform;
+		const { clientWidth: width, clientHeight: height } = m.getContainer();
 		const want = new Map<string, Placed>();
 		for (const ids of sets) {
 			// A group's members are within GROUP_PX of its first.

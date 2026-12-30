@@ -4,10 +4,8 @@ import { FADE } from '$lib/utils/fade';
 
 const protocols = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('maplibre-gl', () => ({
-	default: {
-		addProtocol: (name: string, fn: unknown) => protocols.set(name, fn),
-		removeProtocol: (name: string) => protocols.delete(name)
-	}
+	addProtocol: (name: string, fn: unknown) => protocols.set(name, fn),
+		removeProtocol: (name: string) => protocols.delete(name),
 }));
 
 import { HEAT_TUNING, mountHeat } from '$lib/utils/heatLayer';

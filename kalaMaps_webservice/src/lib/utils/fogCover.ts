@@ -10,7 +10,7 @@
  * their parent all together. A second picture of the same size follows it over TAU_MS, carried from
  * the last view to this one on the ground.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { FADE, type SelfFading } from '$lib/utils/fade';
 
 export interface CoverLook {
@@ -269,8 +269,7 @@ export interface Cover {
 type Uniform = WebGLUniformLocation | null;
 /** MapLibre's own, not in its types. */
 interface Painter {
-	options?: unknown;
-	render?(style: unknown, options: unknown): void;
+	render(...args: unknown[]): void;
 }
 type Density = { colorAttachment?: { get(): WebGLTexture } };
 type Format = { internal: number; type: number };
@@ -355,6 +354,26 @@ export function mountCover(
 	/** The last change of the view or of the density. */
 	let changed = 0;
 	let timer: ReturnType<typeof setTimeout> | null = null;
+	/** The painter's render and what MapLibre last handed it, for drift(). */
+	let painted: { render: Painter['render']; args: unknown[] } | null = null;
+	let unwatch = () => {};
+	const watchPainter = () => {
+		const { painter } = map as unknown as { painter?: Painter };
+		if (!painter?.render) return;
+		const own = Object.hasOwn(painter, 'render') ? painter.render : null;
+		const render = painter.render;
+		const watched: Painter['render'] = function (this: Painter, ...args) {
+			painted = { render, args };
+			render.apply(this, args);
+		};
+		painter.render = watched;
+		unwatch = () => {
+			if (painter.render !== watched) return;
+			if (own) painter.render = own;
+			else delete (painter as Partial<Painter>).render;
+			painted = null;
+		};
+	};
 	let last = performance.now();
 	/** How far each sheet has drifted, in worlds. */
 	const drifted = [
@@ -514,15 +533,14 @@ export function mountCover(
 	 */
 	function drift(): void {
 		timer = null;
-		const { painter, style } = map as unknown as { painter?: Painter; style: unknown };
+		const { painter } = map as unknown as { painter?: Painter };
 		// Something still loads or moves: MapLibre draws by itself, and has to prepare its tiles first.
-		if (map.isMoving() || !map.loaded() || !painter?.render || !painter.options)
-			return map.triggerRepaint();
+		if (map.isMoving() || !map.loaded() || !painter || !painted) return map.triggerRepaint();
 		const h = heat
 			? (map.getLayer(heat) as unknown as { hasOffscreenPass?: () => boolean } | undefined)
 			: undefined;
 		if (h) h.hasOffscreenPass = () => false;
-		painter.render(style, painter.options);
+		painted.render.apply(painter, painted.args);
 		if (h) delete h.hasOffscreenPass;
 		// deck.gl's layers in the map forget the view on it.
 		map.fire('render' as never);
@@ -545,9 +563,11 @@ export function mountCover(
 		onAdd(_map: maplibregl.Map, context: WebGLRenderingContext) {
 			gl = context as WebGLRenderingContext;
 			build();
+			watchPainter();
 		},
 		onRemove() {
 			stop();
+			unwatch();
 			dropPictures();
 			gl?.deleteProgram(program);
 			gl?.deleteProgram(easing);

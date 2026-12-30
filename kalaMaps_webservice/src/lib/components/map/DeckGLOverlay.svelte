@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, onDestroy, createEventDispatcher } from 'svelte';
-	import type maplibregl from 'maplibre-gl';
+	import type * as maplibregl from 'maplibre-gl';
 	import { type PickingInfo } from '@deck.gl/core';
 	// Layer types that the factory function might create
 	import { MVTLayer, TileLayer, H3HexagonLayer, TripsLayer } from '@deck.gl/geo-layers';
@@ -9,7 +9,7 @@
 	// Import specific layer types we need
 	import { ScatterplotLayer, PathLayer } from '@deck.gl/layers';
 	// Extensions that might be used in configs
-	import { MapboxOverlay } from '@deck.gl/mapbox';
+	import { MapLibreOverlay } from '@deck.gl/maplibre';
 	import type { Layer } from '@deck.gl/core';
 	import type { ScatterEntry } from '$lib/stores/shared';
 
@@ -46,7 +46,7 @@
 	export let picking = true;
 
 	// --- Internal State ---
-	let deckOverlay: MapboxOverlay | null = null;
+	let deckOverlay: MapLibreOverlay | null = null;
 	let layers: Layer[] = []; // This will hold the generated Deck.GL layers
 	// luma.gl watches the canvas's pixel ratio with a media query listener that deck's
 	// finalize leaves on the window: it held every left map with its loaded tiles.
@@ -168,7 +168,7 @@
 			updateTriggers: config.updateTriggers ?? {}
 		};
 		// Interleaved deck layers get depthWriteEnabled and depthCompare 'less-equal'
-		// (@deck.gl/mapbox deck-utils); flat layers draw in layer order instead.
+		// (@deck.gl/maplibre deck-utils); flat layers draw in layer order instead.
 		// `depthTest: true`, or an extruded layer, keeps the depth test.
 		const keepDepth = config.depthTest ?? Boolean(commonProps.extruded);
 		commonProps.parameters = { ...(keepDepth ? {} : FLAT_PARAMETERS), ...commonProps.parameters };
@@ -334,7 +334,7 @@
 	// --- Lifecycle ---
 	onMount(() => {
 		if (map) {
-			deckOverlay = new MapboxOverlay({
+			deckOverlay = new MapLibreOverlay({
 				onClick: (info, event) => {
 					dispatch('click', { info, event });
 				},

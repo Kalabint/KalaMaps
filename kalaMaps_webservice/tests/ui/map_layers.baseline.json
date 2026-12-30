@@ -224,7 +224,7 @@
 		"label_country_3",
 		"label_country_2",
 		"label_country_1",
-		"deck-layer-group-last"
+		"deck-maplibre-layer-group-last"
 	],
 	"sources": [
 		"ne2_shaded",

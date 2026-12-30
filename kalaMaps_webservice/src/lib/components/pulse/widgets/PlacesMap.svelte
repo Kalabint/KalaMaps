@@ -17,7 +17,7 @@
 	import '../widgets.css';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import { onDestroy, tick } from 'svelte';
-	import type maplibregl from 'maplibre-gl';
+	import type * as maplibregl from 'maplibre-gl';
 	import { cellToBoundary } from 'h3-js';
 	import { turboHex } from '$lib/utils/colormap';
 	import { loadOnVisible } from '$lib/utils/loadOnVisible';

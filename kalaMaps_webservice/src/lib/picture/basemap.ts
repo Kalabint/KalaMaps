@@ -79,8 +79,8 @@ export async function renderBasemap(
 	let map: import('maplibre-gl').Map | undefined;
 	try {
 		if (signal.aborted) return null;
-		const [{ default: maplibregl }, style] = await Promise.all([
-			import('maplibre-gl'),
+		const [maplibregl, style] = await Promise.all([
+			import('$lib/utils/mapWorker').then(() => import('maplibre-gl')),
 			quietMapStyle(req.ground, req.placeNames, ctl.signal)
 		]);
 		if (ctl.signal.aborted) return null;

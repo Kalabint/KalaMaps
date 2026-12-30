@@ -1,5 +1,5 @@
-import type maplibregl from 'maplibre-gl';
-import { FADE, VIEW_CAP_MS, fadePaint, fadeTo } from '$lib/utils/fade';
+import type * as maplibregl from 'maplibre-gl';
+import { FADE, VIEW_CAP_MS, fadePaint, fadeTo, type PaintMap } from '$lib/utils/fade';
 
 type Paint = Record<string, unknown>;
 
@@ -11,12 +11,11 @@ export type SwapMap = Pick<
 	| 'addLayer'
 	| 'removeLayer'
 	| 'getLayer'
-	| 'setPaintProperty'
-	| 'getPaintProperty'
 	| 'isSourceLoaded'
 	| 'on'
 	| 'off'
->;
+> &
+	PaintMap;
 
 export interface SourceSwapOptions {
 	/** Prefix of the source and layer ids; each URL gets `${id}-${n}`. */

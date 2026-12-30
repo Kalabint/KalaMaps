@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { flushSync } from 'svelte';
 import { get } from 'svelte/store';
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { PassesController, type Row } from '$lib/components/passes/passes.svelte';
 import { selectedDevices } from '$lib/stores/devices';
 import { clearPointRoute, pointRouteLoading, pointRoutePath } from '$lib/stores/pointRoute';

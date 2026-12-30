@@ -2,7 +2,7 @@
  * The fog of war: a MapLibre heatmap over the track tiles that only counts, and
  * the cover over the ground that its density opens (fogCover.ts).
  */
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import { createSourceSwap } from '$lib/utils/sourceSwap';
 import { fogComing, fogFills, tileUnpacked, tileUrl, trackTile } from '$lib/utils/trackTiles';
 import { mountCover, type Cover, type CoverLook, type Ground } from '$lib/utils/fogCover';

@@ -161,6 +161,7 @@ describe('mountMapPalette', () => {
 			getLayer: () => ({}),
 			setPaintProperty: vi.fn(),
 			setLayoutProperty: vi.fn(),
+			setMissingStyleImageResolver: vi.fn(),
 			on: (ev: string, f: () => void) => (handlers[ev] = f),
 			once: (ev: string, f: () => void) => (handlers[ev] = f),
 			setStyle: (_: string, o: { transformStyle: (p: undefined, n: unknown) => unknown }) => {
