@@ -36,12 +36,10 @@ const SNAP_VIEWPORTS = 1.5;
 // The held follow position is re-aimed once it is closer than this to what covers
 // the map or to an edge of the canvas.
 const FOLLOW_MARGIN_PX = 60;
-// Screen height of a looking-ahead follow target on a tilted map, from the top of
-// the canvas: the top two thirds show where it is heading.
+// Height of a follow target in the free part of a tilted map, from its top, when
+// looking ahead or under a card over the top: the top two thirds show where it is
+// heading. On a flat map the target is in the middle, and the tilt steers between.
 const LOOK_AHEAD_Y = 2 / 3;
-// With a card over the top of the canvas the target sits this far down the free
-// area, flat or tilted: the card must not hide it, and the road ahead stays in view.
-const UNDER_TOP_CARD_Y = 2 / 3;
 // Time constant (s) of the eased change of the target's screen height.
 const FOCUS_EASE_S = 0.4;
 // A cover that got smaller frees its space once its size has held this long, so that one
@@ -307,8 +305,8 @@ export class ViewportManager {
 		return this.recenter.targetZoom ?? this.map.getZoom();
 	}
 
-	/** Ask for the follow target below the middle (LOOK_AHEAD_Y) while the map is
-	 *  pitched past TILT_ROTATION_THRESHOLD. Off, or on a flatter map, it is centred. */
+	/** Ask for the follow target below the middle of a tilted map (followY). Off, it is
+	 *  centred, unless something covers the top. */
 	public lookAhead(on: boolean): void {
 		this.aheadRequested = on;
 	}
@@ -484,11 +482,11 @@ export class ViewportManager {
 
 		// Engage/resume: ease onto the target — unless it is off-leash, in which case
 		// snap (recenter stays closed and the tight follow below lands on it directly).
-		const focus = this.aheadRequested && pitch > TILT_ROTATION_THRESHOLD ? LOOK_AHEAD_Y : 0.5;
+		const tilt = Math.min(1, pitch / TILT_ROTATION_THRESHOLD);
 		const ease = 1 - Math.exp(-Math.min(rawDt, FOLLOW_FRAME_DT_MAX_S) / FOCUS_EASE_S);
 		const area = this.freeArea(); // one layout read for both axes
 		const x = this.followX(area, resuming, ease);
-		this.followY(area, focus, resuming, ease);
+		this.followY(area, tilt, resuming, ease);
 		let aim = this.aimAt(target, bearing, x);
 
 		let snapZoom: number | undefined;
@@ -543,19 +541,20 @@ export class ViewportManager {
 
 	/**
 	 * Set focusYNow, the target's height for this follow frame. On a resume, or when
-	 * `focus` or the covered top changes, it is that fraction of the canvas between its
-	 * covered top and bottom; after that it is held. It moves there again, eased, when
-	 * the held height is under a cover or within FOLLOW_MARGIN_PX of it, or the covered
-	 * bottom has become smaller. A covered top
-	 * puts the target at UNDER_TOP_CARD_Y of that height, whatever `focus` is.
+	 * the wanted fraction or the covered top changes, it is that fraction of the canvas
+	 * between its covered top and bottom; after that it is held. It moves there again,
+	 * eased, when the held height is under a cover or within FOLLOW_MARGIN_PX of it, or
+	 * the covered bottom has become smaller. The fraction is the middle on a flat map
+	 * and, looking ahead or under a covered top, LOOK_AHEAD_Y at a `tilt` of 1.
 	 */
-	private followY(area: FreeArea, focus: number, resuming: boolean, ease: number): void {
+	private followY(area: FreeArea, tilt: number, resuming: boolean, ease: number): void {
 		const { height, under } = area;
 		const bottom = under < height ? under : 0;
 		// Covers that overlap, or leave too little room, fall back to the bottom one alone.
 		const top = area.above > 0 && height - bottom - area.above >= FOLLOW_BAND_PX ? area.above : 0;
 		const free = height - bottom - top;
-		const at = top > 0 ? UNDER_TOP_CARD_Y : focus;
+		const ahead = this.aheadRequested || top > 0;
+		const at = ahead ? 0.5 + (LOOK_AHEAD_Y - 0.5) * tilt : 0.5;
 		if (resuming) this.bottomCover.reset(under);
 		const freed = this.bottomCover.shrank(under, Date.now());
 		if (free > 0) {
