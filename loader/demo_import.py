@@ -98,14 +98,6 @@ def load(km, job_id, params, user_id, stop, beat):
     server_id, ids, now = params["server_id"], params["demo_devices"], params["now"]
     monday = archive.monday_of(now)
     epoch = archive.clock(monday)
-    with km.cursor() as cur:
-        cur.execute(
-            # migrations-lint: allow (as the pruner's _has_notes: an older km_pruned lacks the column)
-            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
-            "WHERE table_name = 'km_pruned' AND column_name = 'att_compressed')"
-        )
-        notes = cur.fetchone()[0]
-    km.commit()
     written = 0
     for week, blocks in groupby(archive.read(), key=itemgetter(1)):
         if stop():
@@ -123,11 +115,11 @@ def load(km, job_id, params, user_id, stop, beat):
                         if taxi.key in devices:
                             rows = archive.laid_daily(columns, now, taxi.shift_min)
                             device = devices[taxi.key]
-                            written += _write(cur, server_id, device, columns, rows, span, notes, 1)
+                            written += _write(cur, server_id, device, columns, rows, span, 1)
                 elif key in devices:
                     rows = archive.laid(columns, epoch, now)
                     span = (epoch(w * archive.WEEK_MS) for w in (week, week + 1))
-                    written += _write(cur, server_id, devices[key], columns, rows, span, notes, -1)
+                    written += _write(cur, server_id, devices[key], columns, rows, span, -1)
             pct = round(100 * (archive.WEEKS - week) / archive.WEEKS)
             cur.execute(
                 "UPDATE km_jobs SET progress = %s::jsonb WHERE id = %s",
@@ -151,7 +143,7 @@ def _naive(ms):
     return datetime.fromtimestamp(ms / 1000, timezone.utc).replace(tzinfo=None)
 
 
-def _write(cur, server_id, device, columns, rows, span, notes, sign):
+def _write(cur, server_id, device, columns, rows, span, sign):
     """One block's rows into km_pruned, in place of what a stopped run left of its span."""
     cur.execute(
         "DELETE FROM km_pruned WHERE server_id = %s AND deviceid = %s "
@@ -159,19 +151,18 @@ def _write(cur, server_id, device, columns, rows, span, notes, sign):
         (server_id, device, *map(_naive, span)),
     )
     out = io.StringIO()
-    n = _copy_lines(out, server_id, device, columns, rows, notes, sign)
+    n = _copy_lines(out, server_id, device, columns, rows, sign)
     out.seek(0)
     cur.copy_expert(
         "COPY km_pruned (server_id, id, deviceid, fixtime, geom, speed, course, altitude, "
-        "accuracy, attributes, d_log2, t_log2, skipped_points, skipped_idsum"
-        + (", att_compressed" if notes else "")
-        + ") FROM STDIN",
+        "accuracy, attributes, d_log2, t_log2, skipped_points, skipped_idsum, att_compressed"
+        ") FROM STDIN",
         out,
     )
     return n
 
 
-def _copy_lines(out, server_id, device, columns, rows, notes, sign):
+def _copy_lines(out, server_id, device, columns, rows, sign):
     """(row number, epoch ms) of a block as lines of COPY's text format; their number.
     An id is `sign` times the epoch millisecond: -1 as a file's fix has it, 1 as a sent one."""
 
@@ -197,9 +188,8 @@ def _copy_lines(out, server_id, device, columns, rows, notes, sign):
             c["t_log2"][i] or "\\N",
             claimed or "\\N",
             str(sign * (int(claimed or 0) * ms + int(c["idsum"][i]))) if c["idsum"][i] else "\\N",
+            text(c["notes"][i]),
         ]
-        if notes:
-            line.append(text(c["notes"][i]))
         out.write("\t".join(line) + "\n")
         n += 1
     return n

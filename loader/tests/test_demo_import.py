@@ -97,7 +97,7 @@ def test_a_row_as_copy_reads_it():
         claimed=["2"],
         idsum=["-3000"],
     )
-    n = demo_import._copy_lines(out, "osmand", 5, columns, [(0, 1000)], notes=True, sign=-1)
+    n = demo_import._copy_lines(out, "osmand", 5, columns, [(0, 1000)], sign=-1)
     line = out.getvalue().rstrip("\n").split("\t")
     assert n == 1
     assert line[:5] == [
@@ -114,7 +114,7 @@ def test_a_row_as_copy_reads_it():
 
     # the taxi's: ids as of fixes that were sent, those two 1 and 2 s before at 0 and -1000
     sent = io.StringIO()
-    demo_import._copy_lines(sent, "osmand", 5, columns, [(0, 1000)], notes=True, sign=1)
+    demo_import._copy_lines(sent, "osmand", 5, columns, [(0, 1000)], sign=1)
     line = sent.getvalue().rstrip("\n").split("\t")
     assert (line[1], line[13]) == ("1000", "-1000")
 
@@ -169,7 +169,7 @@ class Loading:
         pass
 
     def fetchone(self):
-        return (True,) if "information_schema" in self.sql else (None,)
+        return (None,)
 
     def fetchall(self):
         return list(self.devices.items()) if self.sql.startswith("SELECT substr") else []
