@@ -189,14 +189,19 @@ describe('a followed vehicle, against the clock of its feed', () => {
 		expect(crossed).toBeLessThanOrEqual(2);
 	});
 
-	it('plays no way from a place days old to the first live fix', () => {
+	it('draws no way from a place days old to the first live fix, and is there in a moment', () => {
 		const engine = new FollowEngine();
 		const stored = { ts: T0 - 3 * 86_400_000, lat: 46, lng: 7 };
 		engine.push(stored, T0);
 		expect(engine.step(T0)!.sample.latitude).toBe(46);
 		engine.push(fix(2, 0), T0 + 2000);
-		const step = engine.step(T0 + 2000 + FRAME)!;
-		expect(step.sample.latitude).toBe(fix(2, 0).lat);
+		let step = engine.step(T0 + 2000 + FRAME)!;
 		expect(step.crossed).toBe(0);
+		for (let t = 2 * FRAME; t <= 3000; t += FRAME) {
+			step = engine.step(T0 + 2000 + t)!;
+			expect(step.crossed).toBe(0);
+		}
+		expect(step.sample.latitude).toBe(fix(2, 0).lat);
 	});
+
 });
