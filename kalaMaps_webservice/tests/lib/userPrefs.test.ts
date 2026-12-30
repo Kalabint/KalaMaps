@@ -157,3 +157,35 @@ describe('map look pref', () => {
 		expect(normalizeUserPrefs({ mapLook: 'dark' }).mapLook).toBe('dark');
 	});
 });
+
+describe('deviceLooks pref', () => {
+	const good = { 'osm:4': { color: 7, icon: 'pets', atStart: false }, 'a1b2:1': { color: 0 } };
+
+	it('keeps what it knows and lets the rest fall away, entry by entry', () => {
+		expect(normalizeUserPrefs({ deviceLooks: good }).deviceLooks).toEqual(good);
+		const stored = {
+			'osm:4': { color: 8, icon: 'auto_awesome', atStart: false, size: 2 },
+			'a1b2:1': { color: '1', atStart: true },
+			junk: { color: 1 },
+			'osm:05': { color: 1 },
+			'osm:6': null,
+			'osm:7': { icon: 'train' }
+		};
+		expect(normalizeUserPrefs({ deviceLooks: stored }).deviceLooks).toEqual({
+			'osm:4': { atStart: false },
+			'osm:7': { icon: 'train' }
+		});
+		for (const bad of [null, 'x', [1]])
+			expect(normalizeUserPrefs({ deviceLooks: bad }).deviceLooks).toEqual({});
+	});
+
+	it('a write is refused for anything the read would drop', () => {
+		const ok = USER_PREFS_GUARDS.deviceLooks;
+		expect(ok(good)).toBe(true);
+		expect(ok({})).toBe(true);
+		expect(ok({ 'osm:4': { color: 8 } })).toBe(false);
+		expect(ok({ 'osm:4': { color: 1, size: 2 } })).toBe(false);
+		expect(ok({ junk: { color: 1 } })).toBe(false);
+		expect(ok(null)).toBe(false);
+	});
+});

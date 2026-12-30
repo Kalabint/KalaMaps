@@ -1,20 +1,15 @@
-"""Value notes (value_notes.py), the gap-close keep (RobustConfig.gap_close_keep) and
-prune_band's accounting when km_pruned has the att_compressed column (the gate is
-pruner._has_notes, read in prune_band).
+"""Value notes (value_notes.py), the gap-close keep and
+prune_band's accounting.
 
   - note rule: a stretch's min/max is stored only when strictly outside the range of
     the neighbours that carry the channel (both sides when none does; the band edge
     carries nothing); ties take the earliest fix; whole-second offsets; validity at
     capture (a 3 V sample does not take the 8.59 V dip's slot); the flat encoding
-  - gap-close keep: off = byte-identical to the pre-flag machine (golden ids pinned from the core as
-    it was before the flag); on = the last fix before a silence is kept
-  - prune_band, column present: a note covers exactly the rows its row's skipped_points
-    counts (forward credit), every extreme stays reachable, close_next rewrites the closed
-    bead's note
-  - prune_band, column absent: the same rows, SQL and tuple shape as before notes existed
+  - gap-close keep: the last fix before a silence is kept
+  - prune_band: a note covers exactly the rows its row's skipped_points counts (forward
+    credit), every extreme stays reachable, close_next rewrites the closed bead's note
 """
 
-import hashlib
 import json
 import math
 import os
@@ -24,7 +19,6 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from pruner_core import Kept, Point, RobustConfig, prune  # noqa: E402
-from test_slow_movement import slow_climb  # noqa: E402
 from value_notes import NOTE_EXCLUDED, Sample, band_notes, decode, encode, sample  # noqa: E402
 
 import pruner  # noqa: E402
@@ -271,44 +265,19 @@ def _gap_trace():
     return pts
 
 
-def _digest(kept):
-    return hashlib.sha256(
-        repr([(k.p.id, k.kind, k.represented) for k in kept]).encode()
-    ).hexdigest()[:16]
-
-
-# (len, sha256[:16]) of prune(trace, RobustConfig(stand_kmh=0)) on the core without the flag.
-# "gap" settles across its 90 min silence mid-drive.
-GOLDEN = {"gap": (205, "1df9d2d2247812d7"), "climb": (97, "8d21ee285f9831ce")}
-
-
-def test_flag_off_is_the_pre_flag_machine():
-    for name, trace in (("gap", _gap_trace()), ("climb", slow_climb())):
-        kept = prune(trace, RobustConfig(stand_kmh=0.0))
-        assert (len(kept), _digest(kept)) == GOLDEN[name], name
-        assert prune(trace, RobustConfig(gap_close_keep=False, stand_kmh=0.0)) == kept
-
-
-def test_flag_on_keeps_the_last_fix_before_each_silence():
+def test_the_last_fix_before_each_silence_is_kept():
     trace = _gap_trace()
-    off = {k.p.id for k in prune(trace, RobustConfig())}
-    on = {k.p.id: k for k in prune(trace, RobustConfig(gap_close_keep=True))}
+    kept = {k.p.id: k for k in prune(trace, RobustConfig())}
     before_gap = [a.id for a, b in zip(trace, trace[1:]) if b.t - a.t > 3840.0]
     assert len(before_gap) == 2
     for pid in before_gap:
-        assert pid not in off
-        assert pid in on
+        assert pid in kept
     # stopped -> bead, moving -> movement point
-    assert on[before_gap[0]].kind == 1
-    assert on[before_gap[1]].kind == 0
-    # up to the first silence nothing changes; after a keep the decimation anchor moves,
-    # so later keeps may shift
-    assert {i for i in off if i <= before_gap[0]} | {before_gap[0]} == {
-        i for i in on if i <= before_gap[0]
-    }
+    assert kept[before_gap[0]].kind == 1
+    assert kept[before_gap[1]].kind == 0
     # represented stays a partition of the input up to the last kept fix
-    last = max(on)
-    assert sum(k.represented + 1 for k in on.values()) == sum(1 for p in trace if p.id <= last)
+    last = max(kept)
+    assert sum(k.represented + 1 for k in kept.values()) == sum(1 for p in trace if p.id <= last)
 
 
 # ── prune_band ───────────────────────────────────────────────────────────────
@@ -377,10 +346,9 @@ def _src_rows():
     return rows
 
 
-def _patch(monkeypatch, rows, notes_on):
+def _patch(monkeypatch, rows):
     got = {}
     monkeypatch.setattr(pruner, "_fetch_rows", lambda km, s, d, a, b: [r for r in rows if r[1] < b])
-    monkeypatch.setattr(pruner, "_has_notes", lambda km: notes_on)
     monkeypatch.setattr(
         pruner, "assign_levels", lambda kept, tiers: {k.p.id: (3, None) for k in kept}
     )
@@ -393,13 +361,13 @@ def _patch(monkeypatch, rows, notes_on):
 
 
 # a stored row: (server, id, dev, fixtime, lon, lat, speed, course, alt, acc, attrs, d, t,
-#                skipped_points, skipped_idsum [, note])
+#                skipped_points, skipped_idsum, note)
 SKIPPED, NOTE = 13, 15
 
 
 def test_prune_band_notes_follow_the_claim(monkeypatch):
     rows = _src_rows()
-    got = _patch(monkeypatch, rows, True)
+    got = _patch(monkeypatch, rows)
     t0, t1 = rows[0][1], rows[-1][1]
     for lo, hi in ((t0, t1 + 1), (t0 + 1000, t0 + 9000 + 5400), (t0 + 3600, t1 - 600)):
         n, _max_id, _end = pruner.prune_band(_Km(), "srv", 1, lo, hi, [])
@@ -436,7 +404,7 @@ def test_continuing_after_a_bead_uses_it_as_neighbour(monkeypatch):
         (i, 1000.0 + i, 8.0, 47.0, _fixtime(1000.0 + i), 0.0, 0.0, 0, 5.0, json.dumps({"power": p}))
         for i, p in enumerate([12.0, 12.1, 12.0, 12.2, 12.3], start=1)
     ]
-    got = _patch(monkeypatch, rows, True)
+    got = _patch(monkeypatch, rows)
     # id 1 is the stored bead: the run continues after it; row 5 is kept as the span's last
     monkeypatch.setattr(pruner, "prune", lambda pts, cfg: [Kept(pts[-1], 0)])
     pruner.prune_band(_Km(), "srv", 1, 1001.0, 1010.0, [], after=(_fixtime(1001.0), 1))
@@ -445,7 +413,7 @@ def test_continuing_after_a_bead_uses_it_as_neighbour(monkeypatch):
     assert got["rows"][0][SKIPPED] == 3
     assert got["rows"][0][NOTE] is None
     # without the bead known, the host alone is the range: 12.0 is below it and stored
-    got = _patch(monkeypatch, rows, True)
+    got = _patch(monkeypatch, rows)
     monkeypatch.setattr(pruner, "prune", lambda pts, cfg: [Kept(pts[-1], 0)])
     pruner.prune_band(_Km(), "srv", 1, 1001.0, 1010.0, [])
     assert json.loads(got["rows"][0][NOTE]) == {"power<": [12.0, 4, None]}
@@ -469,7 +437,7 @@ def test_close_next_rewrites_the_closed_beads_note(monkeypatch):
         )
         for i in range(1, 11)
     ]
-    _patch(monkeypatch, rows, True)
+    _patch(monkeypatch, rows)
     km = _Km(closed=(_fixtime(1010.0), 10), gap_rows=rows[1:])
     pruner.prune_band(km, "srv", 1, None, 1010.0, [], close_next=(_fixtime(1010.0), 10))
     update = [
@@ -479,54 +447,3 @@ def test_close_next_rewrites_the_closed_beads_note(monkeypatch):
     note, *_ = update[0][1]
     # neighbours: row 1 (12.01, the span's bead) and row 10 (12.1): the dip is below both
     assert json.loads(note) == {"power<": [8.0, 5, 1]}
-
-
-def test_column_absent_is_the_pruner_before_notes(monkeypatch):
-    # the old km_pruned: same kept rows as the machine without the flag, the INSERT as it
-    # was before notes existed, no note in the tuples, no extra statement
-    rows = _src_rows()
-    got = _patch(monkeypatch, rows, False)
-    seen = {}
-    real_prune = pruner.prune
-
-    def spy(points, cfg):
-        seen["cfg"] = cfg
-        return real_prune(points, cfg)
-
-    monkeypatch.setattr(pruner, "prune", spy)
-    km = _Km()
-    t0, t1 = rows[0][1], rows[-1][1]
-    pruner.prune_band(km, "srv", 1, t0, t1 + 1, [])
-    assert seen["cfg"] == RobustConfig() and not seen["cfg"].gap_close_keep
-    assert [r[1] for r in got["rows"]] == [
-        k.p.id for k in real_prune([pruner._point(r) for r in rows], RobustConfig())
-    ]
-    assert all(len(r) == 15 for r in got["rows"])
-    assert got["sql"] == (
-        "INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, course, "
-        "altitude, accuracy, attributes, d_log2, t_log2, skipped_points, skipped_idsum) "
-        "VALUES %s"
-    )
-    assert got["template"] == (
-        "(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s, %s, "
-        "%s, %s, %s)"
-    )
-    assert all("att_compressed" not in s for s, _ in km.log)
-
-
-def test_close_next_without_the_column_writes_no_note(monkeypatch):
-    rows = _src_rows()[:20]
-    _patch(monkeypatch, rows, False)
-    km = _Km(closed=(rows[-1][4], rows[-1][0]), gap_rows=rows)
-    pruner.prune_band(km, "srv", 1, None, rows[-1][1], [], close_next=True)
-    assert all("att_compressed" not in s for s, _ in km.log)
-
-
-def test_has_notes_reads_the_column_once(monkeypatch):
-    for present in (True, False):
-        monkeypatch.setattr(pruner, "_notes_col", {})
-        km = _Km()
-        monkeypatch.setattr(_Cur, "fetchone", lambda self, p=present: (1,) if p else None)
-        assert pruner._has_notes(km) is present
-        assert pruner._has_notes(km) is present
-        assert len(km.log) == 1 and "att_compressed" in km.log[0][0]

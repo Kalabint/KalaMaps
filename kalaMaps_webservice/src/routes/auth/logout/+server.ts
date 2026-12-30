@@ -1,35 +1,35 @@
 import { redirect, type RequestHandler, type RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import {
-	SESSION_COOKIE,
 	cookieOptions,
-	destroySession,
-	validateSession
+	endSessions,
+	ownSessionCookie,
+	sessionCookies
 } from '$lib/server/security/session';
 import { audit } from '$lib/server/security/audit';
 
 /**
- * Logout endpoint: destroys the KalaMaps session and clears the session cookie.
+ * Logout endpoint: ends this instance's session and clears its cookie. A cookie whose
+ * session this database does not hold is another KalaMaps's and stays.
  */
 async function handleLogout(event: RequestEvent): Promise<never> {
 	const { cookies } = event;
-	const sessionToken = cookies.get(SESSION_COOKIE);
-	if (sessionToken) {
-		try {
-			const user = await validateSession(sessionToken);
-			await destroySession(sessionToken);
-			if (user) {
-				await audit({ id: user.id, username: user.username }, 'logout');
-			}
-		} catch (err) {
-			logger.warn('Logout: failed to destroy session row', {
-				message: err instanceof Error ? err.message : String(err)
-			});
+	const candidates = sessionCookies(event);
+	const names = new Set([ownSessionCookie(event)]);
+	try {
+		const ended = await endSessions(candidates.map((c) => c.value));
+		for (const c of candidates) if (ended.some((e) => e.token === c.value)) names.add(c.name);
+		for (const [id, username] of new Map(ended.map((e) => [e.userId, e.username]))) {
+			await audit({ id, username }, 'logout');
 		}
+	} catch (err) {
+		logger.warn('Logout: failed to destroy session row', {
+			message: err instanceof Error ? err.message : String(err)
+		});
 	}
 
 	logger.debug('Logout: clearing session cookie');
-	cookies.set(SESSION_COOKIE, '', cookieOptions(event, { maxAge: 0 }));
+	for (const name of names) cookies.set(name, '', cookieOptions(event, { maxAge: 0 }));
 
 	throw redirect(303, '/');
 }

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ ensureSchema: vi.fn(), kmQuery: vi.fn() }));
 vi.mock('$lib/server/devicePoller', () => ({ startDevicePoller: vi.fn() }));
+vi.mock('$lib/server/demoTaxi', () => ({ startDemoTaxi: vi.fn() }));
 // The real sequence() needs SvelteKit's request store; only auth fills the page.
 vi.mock('@sveltejs/kit/hooks', () => ({ sequence: (...h: unknown[]) => h.at(-1) }));
 
@@ -21,7 +22,11 @@ async function page(path: string, storedPrefs?: unknown): Promise<string> {
 	const event = {
 		url,
 		request: new Request(url),
-		cookies: { get: () => (storedPrefs === undefined ? undefined : 'token'), delete: vi.fn() },
+		cookies: {
+			get: () => undefined,
+			getAll: () => (storedPrefs === undefined ? [] : [{ name: 'km_session', value: 'token' }]),
+			delete: vi.fn()
+		},
 		locals: {}
 	};
 	const res = await handle({

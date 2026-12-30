@@ -25,6 +25,17 @@ describe('latestPushPositions', () => {
 		expect(sql).not.toMatch(/km_pruned/);
 	});
 
+	it('reads one named device whatever its source, for a link without a connection', async () => {
+		query.mockClear();
+		query.mockResolvedValue({ rows: [] });
+		await latestPushPositions({ serverId: 'alpha', deviceId: 3 });
+		const [sql, params] = query.mock.calls[0];
+		const where = String(sql).replace(/\s+/g, ' ').split('WHERE').at(-1);
+		expect(where).toContain('d.server_id = $1 AND d.device_id = $2');
+		expect(where).not.toContain('traccar');
+		expect(params).toEqual(['alpha', 3]);
+	});
+
 	it('maps rows to Traccar-shaped positions; a device without a fix has none', async () => {
 		query.mockResolvedValue({
 			rows: [

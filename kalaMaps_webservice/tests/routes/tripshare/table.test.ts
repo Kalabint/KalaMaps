@@ -44,8 +44,7 @@ vi.mock('$lib/server/storage/drives', () => ({
 	queryWindowStats: vi.fn(async () => ({ distanceKm: 4, maxKmh: 40 }))
 }));
 vi.mock('$lib/shared/relayDb', () => ({
-	resolveShareRelay: vi.fn(async () => ({ serverId: 's' })),
-	isPushDevice: vi.fn(async () => false)
+	resolveShareRelay: vi.fn(async () => ({ serverId: 's' }))
 }));
 vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn() }));
 vi.mock('$lib/server/storage/places', () => ({ sharedPlaces: () => m.places() }));
@@ -56,7 +55,7 @@ import { load } from '../../../src/routes/tripshare/[token]/+page.server';
 import { GET } from '../../../src/routes/tripshare/[token]/track/+server';
 import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
 
-const cookies = { get: () => undefined, set: () => {} };
+const cookies = { get: () => undefined, getAll: () => [], set: () => {} };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const page = (): any =>
 	load({

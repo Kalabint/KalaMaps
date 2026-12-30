@@ -86,13 +86,17 @@ Once live, the card follows the pointer by a transform and nothing reflows until
 
 ## Places map
 
-`places-map` shows where a device's drives start and end: the places as circles sized by the drives from and to them, the range's new ground, and under both the Fog of war of `/map` (`fogLayer.ts`) over every track the device ever recorded, below the base map's place names. It is the card's picture of where the device has been. On by default, at full width.
+`places-map` shows where a device has been in the chosen range: on a map the roads driven, the places stayed at and the new ground, and under it one line per local day. On by default, at full width.
 
-- **Places are the places page's** ([Places](places.html), "The places page"), over a year of the device's stays: a circle for each named one with a drive from or to it in the range or the 56 days before it (the windows of `/api/pulse/routine`), and for each unnamed spot with two, never a dismissed one. Not the page's 1 % list: that keeps the naming list short, and here it would empty the map of the places driven to for a short while.
-- **A drive is a stay that was left** (`utils/pulsePlaces.ts`): it starts there at that local hour and goes to the place of the device's next stay. Halts under 5 minutes are not stays, so a drive cut at a traffic light counts once, to where it went. A next stay without an arrival (moved without a record) gives no destination.
-- **Names:** the user's, else the page's first suggestion in italics, else "No name yet". The tiles are asked only for the selected place and the destinations listed.
+- **Places are the places page's** ([Places](places.html), "The places page"), found over a year of the device's stays, so that both find the same spots and Home and Work. The card shows those with a stay in the range. A dismissed spot's stays are drawn as blocks, so that the day does not read as unrecorded, but it gets no dot and no row.
+- **Nothing is drawn that is not on record:** a block needs a stay with both ends known (a running one ends at the newest position), a drive line a stored drive, not the gap between two stays.
+- **Roads** are one `/api/trip-replay` track over all drives of the range, cut into them by the times of `/api/drives`. It is asked as a viewport patch as wide as the world: that filters nothing and keeps the 60,000-row cap, where a window read steps two levels coarser above 10,000 rows, to 256 m or beyond for a busy month. Zoom 12 (64 m). A line is wider where more drives share it, counted in cells of 45 m.
+- **Names** are placed by MapLibre against each other (variable anchors, no overlap, most time first): the user's, else the page's first suggestion in italics. The tiles are asked for the first 20 and those listed.
+- **What MapLibre cannot see** is worked out after every camera move (`utils/placesNames.ts`): it knows neither the lines under a name nor the map's edge, so each dot gets its own order of sides, those over the least road first, none that would cut the name; with no side left the name is left out. The new ground's label goes beside the outline with the most room clear of roads, dots and controls, and is placed before the names; with room nowhere, the figure stands in the card's head.
+- **The week:** 7 days with names, 14 with lower lines, 30 as a calendar without names. The axis follows the wall clock, also on the days summer time begins or ends.
+- **Pressing** a day shows that day alone on the map; pressing a place (dot, block or row) fades the others and offers "Edit place". Escape releases both.
 
-The place with most drives from it is selected on load; selecting another shows the departures from it per local hour (the range over the 56 days before it) and its destinations, with the straight-line distance. Destinations past the first five, without a circle or unknown are together "other places". It fetches for itself (`needs` is empty): the new ground when device, zone or range change, the stays when the device changes. In the card the map yields to page scroll (no wheel zoom; on touch screens no one-finger drag or pinch); Full screen gives it every gesture.
+It fetches for itself (`needs` is empty): the new ground and the drives with their track when device or range change, the stays when the device changes. In the card the map yields to page scroll (no wheel zoom; on touch screens no one-finger drag or pinch); Full screen gives it every gesture.
 
 ## Needs and query cost
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
 
@@ -20,5 +20,21 @@ describe('selectStartDevice', () => {
 			selectStartDevice([key], [A, B])();
 			expect(get(selectedDevices)).toEqual([A, B]);
 		}
+	});
+});
+
+describe('seedOnce', () => {
+	it('waits for devices, then takes an empty choice as final', async () => {
+		vi.resetModules();
+		const fresh = (await import('$lib/stores/devices')).selectedDevices;
+		fresh.seedOnce([]);
+		fresh.seedOnce([], true);
+		fresh.seedOnce([A]);
+		expect(get(fresh)).toEqual([]);
+		vi.resetModules();
+		const early = (await import('$lib/stores/devices')).selectedDevices;
+		early.seedOnce([]);
+		early.seedOnce([A]);
+		expect(get(early)).toEqual([A]);
 	});
 });

@@ -41,6 +41,7 @@
 		savePlaces
 	} from '$lib/stores/places';
 	import { selectedDevices } from '$lib/stores/devices';
+	import { startSelection } from '$lib/utils/deviceLooks';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import type { SessionUser } from '$lib/types';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
@@ -116,7 +117,10 @@
 	onMount(() => {
 		// A selection made on another page stays.
 		if (!$selectedDevices.length)
-			selectedDevices.seedOnce(all.filter((d) => !d.disabled).map(refOf));
+			selectedDevices.seedOnce(
+				startSelection(all, prefs.deviceLooks, null),
+				all.some((d) => !d.disabled)
+			);
 		devicesOpen = !$selectedDevices.length;
 		loadDismissed().then(
 			(gone) => {

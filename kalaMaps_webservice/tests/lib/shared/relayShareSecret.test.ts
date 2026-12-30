@@ -12,7 +12,7 @@ vi.mock('pg', () => ({
 	}
 }));
 
-import { isPushDevice, shareTokenDevice } from '../../../src/lib/shared/relayDb';
+import { shareTokenDevice } from '../../../src/lib/shared/relayDb';
 
 const row = (secret_hash: string | null) => ({
 	device_id: '4',
@@ -30,14 +30,5 @@ describe('shareTokenDevice secret hash', () => {
 	it('is null for an open link', async () => {
 		rows = [row(null)];
 		expect((await shareTokenDevice('t'))?.secretHash).toBeNull();
-	});
-});
-
-describe('isPushDevice', () => {
-	it('is what the registry answers for an enabled device without a connection', async () => {
-		rows = [{ '?column?': 1 }];
-		expect(await isPushDevice('osmand', 3)).toBe(true);
-		rows = [];
-		expect(await isPushDevice('gone', 3)).toBe(false);
 	});
 });

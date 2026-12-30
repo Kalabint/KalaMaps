@@ -15,10 +15,9 @@
 -- REPLACED_INDEXES after the commit, so old and new stand side by side for a while (or, a
 -- drop failing, until a later start). A step's names leave that list with the step.
 --
--- Not here: pruner.py _has_notes (a km_pruned made without att_compressed keeps working),
--- run_reprune on jobs of an older shape, the verify_archive / _move_credit repairs, and the
--- NULL skipped_idsum of older beads (checked by count): all run-time handling of old data,
--- not schema conversion.
+-- Not here: run_reprune on jobs of an older shape, the verify_archive / _move_credit repairs,
+-- and the NULL skipped_idsum of older beads (checked by count): all run-time handling of old
+-- data, not schema conversion.
 
 -- step 4 | since 2026-12-28 | km_pruned with d_idx, t_idx, d7_idx or geom_d7/d8/d10/d12/d13 -> d7_i
 -- Indexes no read needs, each a write per bead and, together, much of the archive's disk.
@@ -56,4 +55,16 @@ BEGIN
     INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 7;
   CREATE INDEX IF NOT EXISTS km_pruned_geom_d6_i ON km_pruned USING GIST (geom, deviceid, fixtime)
     INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 6;
+END $$;
+
+-- step 6 | since 2026-12-30 | km_pruned without att_compressed (value notes) -> with it
+-- Nullable without a default: the catalogue only, no row is rewritten. It takes an exclusive
+-- lock for that, even with IF NOT EXISTS and the column there, hence the test first. Last, so
+-- that the lock is not held while the steps above build their indexes.
+DO $$
+BEGIN
+  IF to_regclass('km_pruned') IS NULL THEN RETURN; END IF;
+  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('km_pruned')
+              AND attname = 'att_compressed' AND NOT attisdropped) THEN RETURN; END IF;
+  ALTER TABLE km_pruned ADD COLUMN att_compressed jsonb;
 END $$;

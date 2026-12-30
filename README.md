@@ -32,7 +32,7 @@ Built on SvelteKit 2 (Svelte 5) + PostgreSQL/PostGIS + H3, with Python data-plan
 
 ## Try it
 
-Four made-up people with half a year of drives, statistics and live movement, without a Traccar:
+Four simulated people with half a year of drives, statistics and live movement, without a Traccar:
 
 ```bash
 docker compose -p kalamaps_demodata -f docker-compose.yml -f demo/docker-compose.demo.yml up -d --build

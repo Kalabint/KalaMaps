@@ -1,4 +1,5 @@
-// The live feed of a share link whose device sends straight to KalaMaps: the push
+// The live feed of a share link without a Traccar upstream (a device that sends
+// straight to KalaMaps, or no usable connection): the push
 // relay with one device in its view and every frame cut to the share's form. The
 // socket belongs to the link, so no viewer's own rights widen or narrow it.
 // Dependency-free like relayFilter.ts (single-file tsc relay build).

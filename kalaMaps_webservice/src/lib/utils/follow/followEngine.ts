@@ -1,18 +1,20 @@
 // Follow engine: the single smoothing primitive for camera following.
 //
 // Design (time-buffered page + dumb VM animator):
-// the camera NEVER chases raw fixes. Instead, fixes go into a timestamped buffer
-// and the camera samples that buffer at `clock - lag`. The lag means the camera
-// trails slightly behind the latest fix, which:
+// the camera NEVER chases raw fixes. Fixes go into a buffer at their own fix times
+// and the camera samples that buffer at a clock which trails the feed by what the
+// feed needs (flybyPlayback): it
 //   - turns abrupt fixes into smooth motion (we always interpolate between two
 //     known points, never extrapolate),
-//   - is rate-adaptive: lag grows with the observed inter-fix interval, so 0.2 Hz
-//     sparse data glides instead of snapping, while 60 Hz replay barely lags,
-//   - degrades gracefully: when the stream stops, the sample time eventually
-//     reaches the last fix and the camera comes to rest on it.
+//   - learns how late and in what batches fixes arrive, from differences only, so
+//     a wrong device clock does not matter,
+//   - degrades gracefully: when the stream stops, the sample reaches the last fix
+//     and the camera comes to rest on it.
 //
-// This module owns NO map and NO stores. It is a pure function of (buffer, time).
-// Consumers (live /map, /trip-replay) own their clock and feed it the sample time.
+// This module owns NO map and NO stores.
+// Consumers (live /map, /tripshare) push fixes and ask once a frame.
+
+import { createPlayback, type PlaybackOptions } from '$lib/utils/flybyPlayback';
 
 export interface FollowFix {
 	ts: number; // epoch ms (live) or path-time ms (replay) — caller's clock
@@ -29,7 +31,33 @@ export interface FollowSample {
 	speed: number; // km/h
 }
 
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+/** One frame of a live follow. */
+export interface FollowStep {
+	sample: FollowSample;
+	/** The time the sample is at, on the device's clock. */
+	ts: number;
+	/** The time of the newest fix the sample has reached: what is drawn behind it ends there. */
+	passedTs: number;
+	/** The fixes still ahead of the sample. */
+	ahead: FollowFix[];
+	/** Fixes reached since the frame before. */
+	crossed: number;
+}
+
+// The speed on screen stays within a quarter of the driven one.
+const CLOCK: PlaybackOptions = {
+	lagMaxMs: 15_000,
+	delayWindowMs: 30_000,
+	minRate: 0.8,
+	maxRate: 1.2,
+	waitAtStart: true,
+	// The feed fell silent and is back: to where the vehicle is, not after it at 1.2.
+	jumpMs: 10_000
+};
+/** Fix time and arrival time moving apart by more than this: the device's clock was set. */
+const CLOCK_SET_MS = 60_000;
+
+const samePlace = (a: FollowFix, b: FollowFix) => a.lat === b.lat && a.lng === b.lng;
 
 /** Clockwise-from-north bearing between two lat/lng points. */
 export function bearingBetween(
@@ -133,45 +161,95 @@ function floorIndex(samples: FollowFix[], ts: number): number {
 }
 
 export class FollowEngine {
-	// Tunables — adaptive lag = clamp(meanDt * K, MIN, MAX).
-	private static readonly LAG_MIN_MS = 250;
-	private static readonly LAG_MAX_MS = 7500;
-	private static readonly LAG_K = 1.75;
-	private static readonly DT_EMA_ALPHA = 0.1; // smooth abrupt rate shifts
 	private static readonly MAX_BUFFER_MS = 30_000;
 	private static readonly MOVED_M = 25; // beyond the scatter of a device lying still
 
 	private buf: FollowFix[] = [];
-	private dtEmaMs = 0;
+	/** The newest fix where it repeats the last buffered place. */
+	private still: FollowFix | null = null;
+	private clock = createPlayback(CLOCK);
+	private arrivedAt = 0;
+	private sampledTs = Infinity;
 
-	/** Append a fix. Ignores out-of-order/duplicate timestamps and stationary repeats. */
-	push(fix: FollowFix): void {
-		const last = this.buf[this.buf.length - 1];
-		if (last) {
-			if (fix.ts <= last.ts) return; // out of order / dup time
-			if (fix.lat === last.lat && fix.lng === last.lng) return; // not moved → don't pollute dt/buffer
-			const dt = fix.ts - last.ts;
-			this.dtEmaMs = this.dtEmaMs
-				? (1 - FollowEngine.DT_EMA_ALPHA) * this.dtEmaMs + FollowEngine.DT_EMA_ALPHA * dt
-				: dt;
+	/**
+	 * Take the fixes of one update, at their own times. Repeats and late ones are
+	 * ignored. The first update of a session counts with its newest fix only, so
+	 * that a follow starts where the device is and tells nothing about the feed.
+	 */
+	push(input: FollowFix | FollowFix[], arrivedAt = Date.now()): void {
+		const fixes = (Array.isArray(input) ? [...input] : [input]).sort((a, b) => a.ts - b.ts);
+		let newest = this.still ?? this.latest;
+		const last = fixes[fixes.length - 1];
+		if (!last) return;
+		if (
+			newest &&
+			last.ts !== newest.ts &&
+			Math.abs(last.ts - newest.ts - (arrivedAt - this.arrivedAt)) > CLOCK_SET_MS
+		) {
+			this.reset();
+			newest = null;
 		}
+		if (!newest) {
+			this.buf = [last];
+			this.clock.seed([{ t: last.ts, x: 0, kmh: 0 }]);
+			this.arrivedAt = arrivedAt;
+			return;
+		}
+		for (const fix of fixes) {
+			if (fix.ts <= newest.ts) continue;
+			newest = fix;
+			this.arrivedAt = arrivedAt;
+			this.clock.push({ t: fix.ts, x: 0, kmh: 0 }, arrivedAt);
+			this.append(fix);
+		}
+	}
+
+	// A standing device adds nothing to the buffer: it would push the driving out of
+	// it. Its last repeat joins when it moves on, so the way starts at that time.
+	private append(fix: FollowFix): void {
+		if (samePlace(fix, this.latest!)) {
+			this.still = fix;
+			return;
+		}
+		if (this.still) this.buf.push(this.still);
+		this.still = null;
 		this.buf.push(fix);
 		const cutoff = fix.ts - FollowEngine.MAX_BUFFER_MS;
 		while (this.buf.length > 2 && this.buf[0].ts < cutoff) this.buf.shift();
 	}
 
-	/** Recommended trailing lag for the live clock (ms). */
+	/** How far the clock trails the feed beyond its quickest delivery (ms). */
 	get lagMs(): number {
-		return clamp(
-			this.dtEmaMs * FollowEngine.LAG_K,
-			FollowEngine.LAG_MIN_MS,
-			FollowEngine.LAG_MAX_MS
-		);
+		return this.clock.lagMs;
+	}
+
+	/** The sample for the frame at local time `now`; null if no data. */
+	step(now: number): FollowStep | null {
+		const at = this.clock.sample(now);
+		const sample = at && this.sampleAt(at.t);
+		if (!at || !sample) return null;
+		const ts = at.t;
+		// At rest on the newest fix: after a long stand, or a long silence, the last
+		// course of the driving must not turn the map.
+		const moved = this.latest!.ts;
+		const reported = this.still?.ts ?? moved;
+		if (
+			ts >= moved &&
+			(reported - moved > FollowEngine.MAX_BUFFER_MS ||
+				now - this.arrivedAt > FollowEngine.MAX_BUFFER_MS)
+		)
+			sample.course = undefined;
+		const ahead = this.buf.filter((f) => f.ts > ts);
+		const passed =
+			this.still && ts >= this.still.ts ? this.still : this.buf[this.buf.length - ahead.length - 1];
+		const crossed = this.buf.filter((f) => f.ts > this.sampledTs && f.ts <= ts).length;
+		this.sampledTs = ts;
+		return { sample, ts, passedTs: passed?.ts ?? ts, ahead, crossed };
 	}
 
 	/**
-	 * Camera target at sample time `ts` (caller's clock). Null if no data. It has a
-	 * course only while the device covers ground: one that lies still can report a
+	 * Camera target at sample time `ts` (the device's clock). Null if no data. It has
+	 * a course only while the device covers ground: one that lies still can report a
 	 * driving speed and a course, and that must not turn the map.
 	 */
 	sampleAt(ts: number): FollowSample | null {
@@ -180,7 +258,7 @@ export class FollowEngine {
 		return sample;
 	}
 
-	// A standing device adds nothing to the buffer (push), so old driving stays in
+	// A standing device adds nothing to the buffer (append), so old driving stays in
 	// it: the latest fix has to be recent too.
 	private coversGround(ts: number): boolean {
 		const last = this.latest;
@@ -191,13 +269,16 @@ export class FollowEngine {
 	/** Drop all history — call on follow start/stop and device switch. */
 	reset(): void {
 		this.buf = [];
-		this.dtEmaMs = 0;
+		this.still = null;
+		this.clock.reset();
+		this.sampledTs = Infinity;
 	}
 
 	get hasData(): boolean {
 		return this.buf.length > 0;
 	}
 
+	/** The newest buffered fix. */
 	get latest(): FollowFix | null {
 		return this.buf[this.buf.length - 1] ?? null;
 	}

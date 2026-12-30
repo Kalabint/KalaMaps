@@ -57,6 +57,8 @@ export interface LivePosition {
 	speed?: number | null;
 	course?: number | null;
 	fixTime?: string | null;
+	/** Every fix of the update, this one last (TraccarPosition). */
+	fixes?: LivePosition[];
 	/**
 	 * Traccar's attributes: the distance counters (tripOdometer, odometer,
 	 * totalDistance, metres) give the axis. A fix with no `attributes` at all (the
@@ -349,13 +351,20 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 
 	function tick(p: LivePosition | null | undefined): void {
 		if (!p || p.longitude == null || p.latitude == null) return;
-		const raw = toRaw(p);
-		// Already held: a bridge batch can bring the fix before the socket does.
-		if (fixes.some((f) => f.t === raw.t)) return;
-		const merged = placeFixes(fixes, [raw]);
-		const fix = merged.find((f) => f.t === raw.t)!;
+		// Already held: a bridge batch can bring a fix before the socket does.
+		const raws = (p.fixes ?? [p])
+			.filter((f) => f.longitude != null && f.latitude != null)
+			.map(toRaw)
+			.filter((raw) => !fixes.some((f) => f.t === raw.t));
+		if (!raws.length) return;
+		const merged = placeFixes(fixes, raws);
+		const arrived = clock();
+		for (const raw of raws) {
+			const at = merged.find((f) => f.t === raw.t)!;
+			playback.push({ t: at.t, x: at.x, kmh: at.kmh }, arrived);
+		}
+		const fix = merged.find((f) => f.t === raws[raws.length - 1].t)!;
 		fixes = trimTrail(merged);
-		playback.push({ t: fix.t, x: fix.x, kmh: fix.kmh }, clock());
 		state.update(live);
 		if (fix !== merged[merged.length - 1]) return; // a late fix of the past
 

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import DemoData from '$lib/components/DemoData.svelte';
 	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/stores';
@@ -372,6 +373,10 @@
 					</tbody>
 				</table>
 			</div>
+		{/if}
+
+		{#if guide || (showForm && !editing)}
+			<DemoData kind="add" />
 		{/if}
 
 		{#if guide}

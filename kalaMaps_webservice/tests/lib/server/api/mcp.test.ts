@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { POST } from '../../../../src/routes/(protected)/api/mcp/+server';
-import { TOOLS, isoIn, percentile, thin } from '$lib/server/api/mcpTools';
+import { TOOLS, isoIn, percentile } from '$lib/server/api/mcpTools';
 import { keyMayCall, ENDPOINTS } from '$lib/server/api/catalog';
 import { urlPath } from '$lib/server/api/openapi';
+import { OBSERVATIONS_PER_MIN } from '$lib/server/security/apiKeyAuth';
+import { _resetForTests } from '$lib/server/security/rateLimiter';
 
 const KEY = 'Bearer kmk_' + 'k'.repeat(43);
 const DEVICES = [
@@ -75,14 +77,6 @@ const ANSWERS: Record<string, unknown> = {
 			}
 		]
 	},
-	'/api/trip-replay/1': {
-		positions: Array.from({ length: 1000 }, (_, i) => ({
-			ts: T0 + i * 1000,
-			lat: 10,
-			lng: 20 + i / 1e5,
-			speed: i === 503 ? 88 : 40
-		}))
-	},
 	'/api/passes': {
 		total: 1,
 		passes: [
@@ -107,6 +101,13 @@ const ANSWERS: Record<string, unknown> = {
 	}
 };
 
+/** NDJSON as the endpoint writes it, with an integer no JavaScript number holds. */
+const LINES =
+	'{"record":"position","id":"1","attributes":{"big":12345678901234567890}}\n{"record":"end","more":false}\n';
+const ndjson = () => new Response(LINES, { headers: { 'content-type': 'application/x-ndjson' } });
+const answered = (path: string) =>
+	path.startsWith('/api/observations?') ? ndjson() : Response.json(ANSWERS[path.split('?')[0]]);
+
 interface Sent {
 	path: string;
 	method: string;
@@ -117,7 +118,8 @@ interface Sent {
 async function post(
 	message: unknown,
 	headers: Record<string, string> = {},
-	answer: (path: string) => Response = (path) => Response.json(ANSWERS[path.split('?')[0]])
+	answer: (path: string) => Response = answered,
+	locals: object = {}
 ) {
 	const sent: Sent[] = [];
 	const url = 'http://192.0.2.10:27155/api/mcp';
@@ -128,6 +130,7 @@ async function post(
 			body: typeof message === 'string' ? message : JSON.stringify(message)
 		}),
 		getClientAddress: () => '192.0.2.50',
+		locals,
 		fetch: vi.fn(async (path: string, init: Omit<Sent, 'path'>) => {
 			sent.push({ path, ...init });
 			return answer(path);
@@ -193,6 +196,7 @@ describe('handshake (up to 2025-11-25)', () => {
 			'drives',
 			'review',
 			'time_at_places',
+			'positions',
 			'drive_track',
 			'passes',
 			'usual_speed',
@@ -285,6 +289,7 @@ describe('tools', () => {
 		last_position: { device: 'a:1' },
 		activity: { device: 'a:1', days: 2 },
 		drives: { device: 'a:1', ...range },
+		positions: { device: 'a:1' },
 		drive_track: { device: 'a:1', ...range },
 		review: { device: 'a:1', period: '2026-03' },
 		time_at_places: { device: 'a:1', period: '2026-03' },
@@ -298,7 +303,9 @@ describe('tools', () => {
 		async (name) => {
 			const { result, data, sent } = await call(name, ARGS[name]);
 			expect(result.isError, result.content[0].text).toBeUndefined();
-			expect(JSON.parse(result.content[0].text)).toEqual(data);
+			// Records a line each are the text alone, so no number is read on the way.
+			if (data) expect(JSON.parse(result.content[0].text)).toEqual(data);
+			else expect(result.content[0].text).toBe(LINES);
 			expect(sent.length).toBeGreaterThan(0);
 			for (const s of sent) {
 				expect(s.headers.authorization).toBe(KEY);
@@ -349,24 +356,63 @@ describe('tools', () => {
 			speed_kmh: { p15: 7.5, p50: 15, p85: 22.5 },
 			only_this_hour: true
 		});
-		const track = await call('drive_track', ARGS.drive_track);
-		expect(track.data.points).toHaveLength(200);
-		expect(track.data.points_before_thinning).toBe(1000);
-		expect(Math.max(...track.data.points.map((p: { speed_kmh: number }) => p.speed_kmh))).toBe(88);
+	});
+
+	it('pages the stored observations with the times as given and the cursor', async () => {
+		const after = '2026-03-01T08:00:00.000001Z~7~0';
+		const from = '2026-03-01T08:00:00.000001+01:00';
+		const r = await call('drive_track', { device: 'a:1', from, to: range.to, after, every: 3 });
+		expect(r.result.content[0].text).toBe(LINES);
+		const [path, q] = r.sent.at(-1)!.path.split('?');
+		expect(path).toBe('/api/observations');
+		expect(Object.fromEntries(new URLSearchParams(q))).toEqual({
+			device: 'a:1',
+			from,
+			to: range.to,
+			after,
+			every: '3',
+			limit: '500'
+		});
+		const all = await call('positions', { device: 'a:1', limit: 5000, table: 'raw' });
+		expect(all.sent.at(-1)!.path).not.toContain('from=');
+	});
+
+	it('counts each read of observations once for its key, and no other tool', async () => {
+		_resetForTests();
+		const keyed = { apiKey: { id: 90 } };
+		const run = (name: string) =>
+			post(rpc('tools/call', { name, arguments: { device: 'a:1' } }), {}, answered, keyed);
+		for (let i = 0; i < OBSERVATIONS_PER_MIN; i++) {
+			expect((await run('positions')).body.result.isError).toBeUndefined();
+		}
+		const refused = await run('positions');
+		expect(refused.body.result).toMatchObject({ isError: true });
+		expect(refused.body.result.content[0].text).toContain('Try again in');
+		expect(refused.sent.map((x) => x.path)).toEqual(['/api/devices']);
+		expect((await run('last_position')).body.result.isError).toBeUndefined();
+	});
+
+	it('pages passes on to their total', async () => {
+		const { data, sent } = await call('passes', { lat: 10, lon: 20, ...range, offset: 20 });
+		expect(data).toMatchObject({ total: 1, offset: 20 });
+		expect(sent.at(-1)!.path).toContain('offset=20');
 	});
 
 	it('gives bad input back as a usable tool error, calling nothing for it', async () => {
 		for (const [name, args, part] of [
 			['drives', { device: 'a:1', from: '2026-03-01T00:00:00', to: range.to }, 'offset'],
-			['drives', { device: 'a:1', from: range.from, to: '2027-01-01T00:00:00Z' }, '31 days'],
-			['activity', { device: 'a:1', days: 90 }, 'days must be'],
+			['drives', { device: 'a:1', from: range.to, to: range.from }, 'before to'],
+			['activity', { device: 'a:1', days: 0 }, 'days must be'],
+			['positions', { device: 'a:1', limit: 5001 }, 'limit must be'],
+			['drive_track', { device: 'a:1' }, 'from must be'],
 			['last_position', { device: 'a:1', extra: 1 }, 'no argument'],
 			['usual_speed', { lat: 10, lon: 20 }, 'heading_deg']
 		] as const) {
 			const { result, sent } = await call(name, args);
 			expect(result.isError).toBe(true);
 			expect(result.content[0].text).toContain(part);
-			expect(sent).toEqual([]);
+			// Which device it is may have been looked up; nothing of its data was read.
+			expect(sent.map((x) => x.path).filter((x) => x !== '/api/devices')).toEqual([]);
 		}
 	});
 
@@ -392,14 +438,10 @@ describe('tools', () => {
 		}
 	});
 
-	it('helpers: offsets, thinning, percentiles', () => {
+	it('helpers: offsets, percentiles', () => {
 		expect(isoIn('Europe/Zurich', '2026-07-01T00:00:00Z')).toBe('2026-07-01T02:00:00+02:00');
 		expect(isoIn('America/St_Johns', T0)).toBe('2026-03-01T04:30:00-03:30');
 		expect(isoIn('UTC', T0 + 999)).toBe('2026-03-01T08:00:00+00:00');
-		const pts = [1, 9, 1, 1, 1].map((speed, i) => ({ speed, i }));
-		expect(thin(pts, 3).map((p) => p.i)).toEqual([0, 1, 4]);
-		expect(thin(pts, 2).map((p) => p.i)).toEqual([0, 4]);
-		expect(thin(pts, 9)).toBe(pts);
 		expect(percentile([0, 10], [0.9, 1], 0.5)).toBe(0);
 		expect(percentile([0, 10], [0, 0.2], 0.5)).toBe(10);
 	});

@@ -40,6 +40,7 @@
 	import { phoneSetup, phoneQrUrl, generatePhoneId, errorOf } from './connections/phoneSetup';
 	import CopyField from './connections/CopyField.svelte';
 	import QrSettings from './connections/QrSettings.svelte';
+	import DemoData from '$lib/components/DemoData.svelte';
 	import { reveal } from './reveal';
 	import './connections/connections.css';
 
@@ -240,6 +241,7 @@
 				<h2>{editing ? 'Edit phone' : 'Add a phone'}</h2>
 				<button type="button" class="card-x" onclick={close} aria-label="Close the form">✕</button>
 			</div>
+			{#if !editing}<DemoData kind="add" />{/if}
 			<form
 				class="add"
 				novalidate

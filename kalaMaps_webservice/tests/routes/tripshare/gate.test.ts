@@ -18,9 +18,8 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	prefillDevice: vi.fn(() => []),
 	reachesLiveEdge: vi.fn(() => false)
 }));
-vi.mock('$lib/shared/relayDb', () => ({
-	resolveShareRelay: vi.fn(async () => ({ serverId: 's' }))
-}));
+const relay = vi.hoisted(() => vi.fn());
+vi.mock('$lib/shared/relayDb', () => ({ resolveShareRelay: relay }));
 const audit = vi.fn();
 vi.mock('$lib/server/security/audit', () => ({ audit: (...a: unknown[]) => audit(...a) }));
 
@@ -41,6 +40,7 @@ function cookies(init: Record<string, string> = {}) {
 	return {
 		jar,
 		get: (n: string) => jar[n],
+		getAll: () => Object.entries(jar).map(([name, value]) => ({ name, value })),
 		set: vi.fn((n: string, v: string, _o?: Record<string, unknown>) => (jar[n] = v))
 	};
 }
@@ -75,6 +75,21 @@ const statusOf = async (p: Promise<unknown>) =>
 		(r) => (r as Response).status ?? 200,
 		(e) => e.status
 	);
+
+beforeEach(() => relay.mockResolvedValue({ serverId: 's' }));
+
+// No connection row and a disabled one both resolve to no relay (relayDb.test).
+describe('a link whose connection is gone or disabled', () => {
+	it.each([
+		['a finished drive', new Date('2026-01-02')],
+		['a live link', null]
+	])('opens %s, page and track', async (_, view_to) => {
+		relay.mockResolvedValue(null);
+		row = { ...baseRow(null), view_to };
+		expect((await call(load, loadEv(cookies()))).locked).toBe(false);
+		expect(await statusOf(call(GET, trackEv(cookies())))).toBe(200);
+	});
+});
 
 describe('share link with a secret', () => {
 	let hash: string;

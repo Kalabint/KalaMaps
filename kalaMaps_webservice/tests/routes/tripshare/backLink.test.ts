@@ -13,11 +13,11 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	getLayerConfig: vi.fn(async () => [])
 }));
 vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn() }));
-const validateSession = vi.fn();
+const findSession = vi.fn();
 vi.mock('$lib/server/security/session', () => ({
-	SESSION_COOKIE: 'km_session',
 	sessionCookieOptions: vi.fn(),
-	validateSession: (t: string) => validateSession(t)
+	sessionCookies: (e: { cookies: { getAll: () => unknown[] } }) => e.cookies.getAll(),
+	findSession: (t: string[]) => findSession(t)
 }));
 const pageState = vi.hoisted(() => ({
 	status: 404,
@@ -60,7 +60,10 @@ async function open(cookie: string | undefined) {
 		params: { token: 't' },
 		request: new Request('https://maps.example.org/tripshare/t'),
 		getClientAddress: () => '192.0.2.1',
-		cookies: { get: (n: string) => (n === 'km_session' ? cookie : undefined) },
+		cookies: {
+			get: () => undefined,
+			getAll: () => (cookie ? [{ name: 'km_session', value: cookie }] : [])
+		},
 		setHeaders
 	};
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -76,7 +79,7 @@ const PRIVATE = { 'cache-control': 'private, no-store' };
 describe('share page: what the load says of a session', () => {
 	beforeEach(() => {
 		row = scope(null);
-		validateSession.mockReset().mockResolvedValue({ id: 7, username: 'someone' });
+		findSession.mockReset().mockResolvedValue({ id: 7, username: 'someone' });
 	});
 
 	it('says yes and nothing about who, in an answer no cache may keep', async () => {
@@ -90,12 +93,12 @@ describe('share page: what the load says of a session', () => {
 		const { data, setHeaders } = await open(undefined);
 		expect(data).not.toHaveProperty('back');
 		expect(setHeaders).not.toHaveBeenCalled();
-		expect(validateSession).not.toHaveBeenCalled();
+		expect(findSession).not.toHaveBeenCalled();
 	});
 
 	it.each([
-		['an ended session', () => validateSession.mockResolvedValue(null)],
-		['a failing check', () => validateSession.mockRejectedValue(new Error('down'))]
+		['an ended session', () => findSession.mockResolvedValue(null)],
+		['a failing check', () => findSession.mockRejectedValue(new Error('down'))]
 	])('counts %s as no and serves the page', async (_, arrange) => {
 		arrange();
 		const { data, setHeaders } = await open('old');

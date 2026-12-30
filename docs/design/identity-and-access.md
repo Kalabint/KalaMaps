@@ -40,8 +40,18 @@ All identity data lives in `kalamaps_db` (see the
 callback provisions `km_users` by `(issuer, sub)`, imports the user's own
 Traccar device list into `km_devices` + `km_device_access` and their prefs
 (see Synced from Traccar), then **discards** the Traccar access token (used only for those imports). No user's
-Traccar token is persisted. Every non-public request without an access key validates the `km_session` cookie against
+Traccar token is persisted. Every non-public request without an access key validates the session cookie against
 the DB; Traccar can be down or absent.
+
+**Cookie name.** A browser keeps cookies by host name, not by port, so the login sets
+`km_session_<port>` (the port of the address the browser used, `X-Forwarded-Host` only
+from a trusted proxy; plain `km_session` without one) and KalaMaps on two ports do not
+replace each other's cookie. Reading takes every `km_session[_<digits>]` cookie, at
+most ten, this port's first, as a proxy can hand page and socket different hosts: a
+cookie of another KalaMaps at the same host is only a string unknown to this database.
+Logout ends every session those cookies hold here and leaves the other cookies. The
+live socket of an ended session closes at its next re-check (`KM_WS_RECHECK_S`, 60 s);
+a page that already says "session expired" closes it at once.
 
 **Throttling.** `security/rateLimiter.ts`, in memory (single process;
 a restart forgets, which only forgives). Failed password checks (login form and the
@@ -166,6 +176,7 @@ A program sends `Authorization: Bearer kmk_...`; the hooks then use the key and 
 - **Making one needs a standing session**, rechecked under the account row lock; a key cannot manage keys.
 - **No write means** in answers: a phone's `uniqueId` is its credential at `/api/osmand`, so keys get the device list without it.
 - **The MCP tools call the endpoints** with the caller's header, so scope and rules are in one place.
+- **Reads of stored observations count apart**, 20 a minute and one open answer per key, and nothing caps rows or time: the data is the owner's to take whole, and the server has others to serve.
 
 ## Traccar patterns: adopted and rejected
 

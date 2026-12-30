@@ -3,6 +3,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import { kmQueryLong, resolvePrunedTier } from '$lib/server/storage/kalamapsDb';
 import { clientGone } from '$lib/server/clientGone';
+import { archiveCacheControl } from '$lib/server/demo';
 import { authorizeDevices } from '$lib/server/security/permissions';
 import { buildPrunedMvtQuery } from '$lib/server/storage/queries/mvt';
 
@@ -53,6 +54,8 @@ export async function GET(event: RequestEvent) {
 		// km_tiers and inlined as a literal so the per-level partial GiST indexes
 		// match; tolerance is the pre-computed snap grid size. kmQueryLong raises the
 		// statement timeout to 30 s for a dense or cold tile. ---
+		// Taken before the read: a tile read while the demo data is written stays a part of it.
+		const cacheControl = archiveCacheControl();
 		const { level, tolerance } = await resolvePrunedTier(z, densityFactor);
 		// (server_id, deviceid) pairs as two parallel arrays — the query unnests them
 		// into a pair set so device N on server A never matches device N on server B.
@@ -108,7 +111,7 @@ export async function GET(event: RequestEvent) {
 			headers: {
 				'Content-Type': 'application/x-protobuf',
 				// private: the tile is a signed-in user's devices (heat uses the same).
-				'Cache-Control': 'private, max-age=3600',
+				'Cache-Control': cacheControl,
 				'X-KalaMaps-Source': SOURCE_TABLE
 			}
 		});

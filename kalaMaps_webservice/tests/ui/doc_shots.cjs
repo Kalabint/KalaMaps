@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The docs/screenshots/*.png, rendered from the rows below against the demo stack
-// (demo/README.md): made-up people only. A row is a page plus its URL camera, as in
+// (demo/README.md): simulated people only. A row is a page plus its URL camera, as in
 // the /demo beats: frame a shot in the app and copy longitude/latitude/zoom/pitch/
 // bearing from its URL. Each row is photographed in both looks, page and map alike:
 // <id>.png dark, <id>-bright.png bright.

@@ -75,6 +75,18 @@ export function trackSegment(positions: TrackPoint[], i: number): TrackSegment {
 	};
 }
 
+/** Segment i as far as `at`, a place on it; none where nothing of it is behind. */
+export function headSegment(
+	positions: TrackPoint[],
+	i: number,
+	at: { lat: number; lng: number } | null
+): TrackSegment[] {
+	const p = positions[i];
+	if (!at || !positions[i + 1] || (at.lat === p.lat && at.lng === p.lng)) return [];
+	const { path, ...rest } = trackSegment(positions, i);
+	return [{ ...rest, path: [path[0], [at.lng, at.lat]] }];
+}
+
 /**
  * Resolve a click on segment `segIdx` to the index of the NEARER of its two
  * endpoint fixes, so the playhead snaps to a real fix instead of landing

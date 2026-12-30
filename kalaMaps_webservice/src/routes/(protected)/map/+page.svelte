@@ -12,6 +12,8 @@
 	import { browser } from '$app/environment';
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
 	import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
+	import { frameDemoWith } from '$lib/components/DemoData.svelte';
+	import { DEMO_BOUNDS } from '$lib/shared/demo';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import FogTuner from '$lib/components/insights/FogTuner.svelte';
 	import HeatControls from '$lib/components/insights/HeatControls.svelte';
@@ -44,6 +46,7 @@
 
 	import { subYears } from 'date-fns';
 	import { DENSITY_FACTOR, trackPointsUrl } from '$lib/utils/trackPoints';
+	import { tileRevision } from '$lib/utils/trackTiles';
 	import { FOG_DEFAULTS, mountFog, type Fog, type FogSettings } from '$lib/utils/fogLayer';
 	import {
 		loadHeatTuning,
@@ -123,6 +126,17 @@
 		}
 	}
 
+	// "Try it with demo data" takes the camera to where the four live, unless the user
+	// has moved the map since the press.
+	onDestroy(
+		frameDemoWith(() => {
+			const vm = viewport;
+			if (!vm) return;
+			const since = vm.userMoveCount;
+			return () => vm.fitBoundsSettled(DEMO_BOUNDS, {}, since);
+		})
+	);
+
 	// A live position for a device this page does not list (added after the layout
 	// loaded) asks for the list once. The list is the FULL authorised one:
 	// a hidden disabled device is known, so it never costs a refresh.
@@ -164,7 +178,8 @@
 		const key = deviceRefKey({ serverId: d.serverId, deviceId: d.id });
 		if (listed.has(key)) continue;
 		listed.add(key);
-		if (!d.disabled) selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, true);
+		if (!d.disabled && prefs.deviceLooks[key]?.atStart !== false)
+			selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, true);
 	}
 
 	// Define SAFE fallback defaults (Restore this section)
@@ -316,7 +331,8 @@
 			$selectedDevices,
 			t_start,
 			t_end,
-			DENSITY_FACTOR
+			DENSITY_FACTOR,
+			$tileRevision
 		)
 	);
 	$: fog?.paint(fogSettings);
@@ -326,7 +342,7 @@
 	$: saveHeatTuning(heatSettings);
 	let heat: Heat | null = null;
 	let heatStatus: HeatStatus | null = null;
-	$: heat?.set($selectedDevices, t_start, t_end);
+	$: heat?.set($selectedDevices, t_start, t_end, $tileRevision);
 	$: heat?.tune(heatSettings);
 
 	// ── Traffic map: an overlay (MapTool) of the device-blind cell statistics ──

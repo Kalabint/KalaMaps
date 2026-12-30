@@ -4,6 +4,7 @@ import {
 	nearestEndpointIndex,
 	nearestTsIndex,
 	clickedFixTs,
+	headSegment,
 	viewChordGate
 } from '$lib/utils/follow/pathClick';
 import { type TrackPoint } from '$lib/utils/follow/trackLod';
@@ -165,5 +166,28 @@ describe('viewChordGate', () => {
 		expect(viewChordGate(Infinity, view)).toBe(10);
 		expect(viewChordGate(9, view)).toBe(9);
 		expect(viewChordGate(20, view)).toBe(10);
+	});
+});
+
+describe('headSegment', () => {
+	const fixes = [P(0), P(1), P(2)];
+
+	it('runs from the segment start to the marker, coloured and picked as that segment', () => {
+		expect(headSegment(fixes, 1, { lat: 0, lng: 1.4 })).toEqual([
+			{
+				idx: 1,
+				path: [
+					[1, 0],
+					[1.4, 0]
+				],
+				speed: 10
+			}
+		]);
+	});
+
+	it('is nothing on the fix itself, past the last fix and without a marker', () => {
+		expect(headSegment(fixes, 1, { lat: 0, lng: 1 })).toEqual([]);
+		expect(headSegment(fixes, 2, { lat: 0, lng: 2 })).toEqual([]);
+		expect(headSegment(fixes, 0, null)).toEqual([]);
 	});
 });

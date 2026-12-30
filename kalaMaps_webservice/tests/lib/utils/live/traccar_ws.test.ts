@@ -26,6 +26,10 @@ class FakeSocket {
 	send(m: string) {
 		this.sent.push(m);
 	}
+	close() {
+		this.readyState = 3;
+		this.onclose?.({ code: 1005 });
+	}
 }
 
 beforeEach(async () => {
@@ -154,5 +158,53 @@ describe('traccar_ws follow frame', () => {
 		sockets[0].readyState = 0;
 		stores.followDevice.set('osmand:3');
 		expect(sockets[0].sent).toEqual([]);
+	});
+});
+
+describe('resyncTRCWebSocket', () => {
+	it('opens anew at once without a lost connection, and a loss right after still says so', () => {
+		const seen: boolean[] = [];
+		const stop = stores.websocket_connection_lost.subscribe((lost) => seen.push(lost));
+		ws.resyncTRCWebSocket();
+		expect(sockets).toHaveLength(2);
+		expect(sockets[0].readyState).toBe(3);
+		expect(seen).not.toContain(true);
+		sockets[1].onopen?.();
+		sockets[1].close();
+		expect(get(stores.websocket_connection_lost)).toBe(true);
+		stop();
+	});
+});
+
+describe('traccar_ws and a batch', () => {
+	const at = (id: number, s: number) => ({ ...pos(1, id), fixTime: `2030-01-01T00:00:0${s}Z` });
+
+	it('keeps every fix of an update, oldest first, the newest as the position', () => {
+		deliver({ serverId: 'osm', positions: [at(2, 2), at(3, 3), at(1, 1)] });
+		const p = get(stores.LiveData).positions['osm:1'];
+		expect(p.id).toBe(3);
+		expect(p.fixes!.map((f) => f.id)).toEqual([1, 2, 3]);
+		deliver({ serverId: 'osm', positions: [at(4, 4)] });
+		expect(get(stores.LiveData).positions['osm:1'].fixes).toBeUndefined();
+	});
+});
+
+describe('traccar_ws while the session is reported gone', () => {
+	it('closes the socket, delivers nothing and opens none until resumed', () => {
+		ws.suspendTRCWebSocket();
+		expect(sockets[0].readyState).toBe(3);
+		expect(get(stores.websocket_connection_lost)).toBe(true);
+		deliver({ serverId: 'trc', positions: [pos(1, 5)] });
+		expect(get(stores.LiveData)?.positions?.['trc:1']).toBeUndefined();
+		ws.openTRCWebSocket();
+		expect(sockets).toHaveLength(1);
+		ws.resumeTRCWebSocket();
+		expect(sockets).toHaveLength(2);
+	});
+
+	it('resume without a suspension opens nothing', () => {
+		sockets[0].readyState = 3;
+		ws.resumeTRCWebSocket();
+		expect(sockets).toHaveLength(1);
 	});
 });

@@ -525,3 +525,88 @@ describe('Devices page: ticked devices', () => {
 		expect(r.getByRole('searchbox', { name: 'Search devices' })).toBeInTheDocument();
 	});
 });
+
+describe('Devices page: History of one device', () => {
+	const choose = (c: HTMLElement, label: string) =>
+		fireEvent.click(
+			[...c.querySelectorAll<HTMLButtonElement>('.seg-btn')].find(
+				(b) => b.textContent?.trim() === label
+			)!
+		);
+	const puts = () =>
+		vi
+			.mocked(fetch)
+			.mock.calls.filter(([u]) => String(u).endsWith('/coverage'))
+			.map(([, init]) => JSON.parse(String(init?.body)).mode);
+	const all = (over: Record<string, unknown> = {}) => dev({ coverage: 'all', ...over });
+
+	it.each([
+		['Off', 'disabled'],
+		['Last 180 days', 'window']
+	])('%s asks, held, and sends only on the yes', async (label, mode) => {
+		vi.mocked(fetch).mockClear();
+		const r = render(DevicesPage, { data: page(true, [all()]) });
+		await choose(r.container, label);
+		const q = get(openQuestion)!;
+		expect(q).toMatchObject({ danger: true, holdSeconds: 5, confirm: 'Set History' });
+		expect(q.title).toContain('Kala phone');
+		q.answer(false);
+		await tick();
+		expect(puts()).toEqual([]);
+		await choose(r.container, label);
+		get(openQuestion)!.answer(true);
+		await waitFor(() => expect(puts()).toEqual([mode]));
+	});
+
+	it('Everything stays a plain click', async () => {
+		vi.mocked(fetch).mockClear();
+		const r = render(DevicesPage, { data: page(true, [dev({ coverage: 'disabled' })]) });
+		await choose(r.container, 'Everything');
+		expect(get(openQuestion)).toBeNull();
+		await waitFor(() => expect(puts()).toEqual(['all']));
+	});
+
+	it('promises a reload from Traccar only for a Traccar device', async () => {
+		for (const [d, again] of [
+			[all(), false],
+			[all({ serverId: 'tc', source: 'traccar' }), true]
+		] as const) {
+			const r = render(DevicesPage, { data: page(true, [d]) });
+			await choose(r.container, 'Last 180 days');
+			expect(get(openQuestion)!.body.includes('from Traccar')).toBe(again);
+			expect(get(openQuestion)!.body.includes('cannot be loaded again')).toBe(!again);
+			get(openQuestion)!.answer(false);
+			r.unmount();
+		}
+	});
+});
+
+describe('Devices page: History of several devices', () => {
+	const traccar = dev({ serverId: 'tc', source: 'traccar', coverage: 'all', name: 'Car' });
+	const phone = dev({ coverage: 'all' });
+	const asked = async (devices: unknown[], label: string) => {
+		const r = render(DevicesPage, { data: page(true, devices) });
+		const row = r.getByRole('group', { name: 'History for several devices' });
+		const bulk = [...row.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
+		await fireEvent.click(bulk);
+		const { body } = get(openQuestion)!;
+		get(openQuestion)!.answer(false);
+		r.unmount();
+		return body;
+	};
+
+	it.each([
+		['Last 180 days', 'cannot be loaded again'],
+		['Off', 'refuses what a phone sends']
+	])('%s warns only where one is not from Traccar', async (label, warning) => {
+		const car2 = { ...traccar, id: 2 };
+		const phone2 = { ...phone, id: 2 };
+		expect(await asked([traccar, car2], label)).not.toContain(warning);
+		const mixed = await asked([traccar, phone], label);
+		expect(mixed).toContain(warning);
+		expect(mixed).toContain('from Traccar.');
+		const phones = await asked([phone, phone2], label);
+		expect(phones).toContain(warning);
+		expect(phones).not.toContain('from Traccar.');
+	});
+});

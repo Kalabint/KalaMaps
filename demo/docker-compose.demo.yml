@@ -56,7 +56,7 @@ services:
     build: ./demo
     environment:
       KALAMAPS_URL: http://kalamaps_webservice:3000
-      # Public on purpose: the demo holds made-up data only.
+      # Public on purpose: the demo holds simulated data only.
       DEMO_USER: demo
       DEMO_PASSWORD: kalamaps-demo
       DEMO_DAYS: ${DEMO_DAYS:-182}

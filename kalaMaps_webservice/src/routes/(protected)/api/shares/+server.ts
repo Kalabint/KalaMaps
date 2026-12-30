@@ -2,20 +2,31 @@ import { error, json, type RequestEvent } from '@sveltejs/kit';
 import { audit } from '$lib/server/security/audit';
 import { requireDeviceAccess, requireDeviceParam } from '$lib/server/security/permissions';
 import { listOwnShares, shareBase } from '$lib/server/security/shareToken';
-import { makeShare, parseShareRequest, runningDriveStart } from '$lib/server/shareMake';
+import {
+	lastPosition,
+	makeShare,
+	parseShareRequest,
+	runningDriveStart
+} from '$lib/server/shareMake';
 
 /**
  * GET /api/shares[?device=serverId:deviceId]: the caller's own links, of one device
- * with `device`, and then whether a drive of it is running (driveStart, epoch ms).
+ * with `device`, and then whether a drive of it is running (driveStart, epoch ms)
+ * and the time of its last known position (lastFix, epoch ms).
  */
 export async function GET(event: RequestEvent) {
 	const user = event.locals.user!;
 	const ref = event.url.searchParams.has('device') ? await requireDeviceParam(event) : null;
 	const all = await listOwnShares(user.id, shareBase());
 	if (!ref) return json({ shares: all });
+	const [driveStart, last] = await Promise.all([
+		runningDriveStart(ref.serverId, ref.deviceId),
+		lastPosition(ref.serverId, ref.deviceId)
+	]);
 	return json({
 		shares: all.filter((s) => s.serverId === ref.serverId && s.deviceId === ref.deviceId),
-		driveStart: await runningDriveStart(ref.serverId, ref.deviceId)
+		driveStart,
+		lastFix: last?.ts ?? null
 	});
 }
 
