@@ -52,7 +52,7 @@ describe('buildCardRows', () => {
 		expect(r.ignition).toBe('Off');
 		expect(r.motion).toBe('Yes');
 		expect(r.sat).toBe('9');
-		expect(r.status).toBeUndefined();
+		expect(r.status).toBe('–');
 	});
 
 	it('keeps the order of the keys and rounds a fast speed to whole km/h', () => {
@@ -65,7 +65,7 @@ describe('buildCardRows', () => {
 	});
 
 	it('leaves out a key the position does not carry, and never shows 0 for it', () => {
-		const rows = buildCardRows(['speed', 'altitude', 'totalDistance', 'sat', 'address'], {
+		const rows = buildCardRows(['speed', 'altitude', 'totalDistance', 'sat'], {
 			...base,
 			position: { attributes: {} }
 		});
@@ -141,13 +141,49 @@ describe('parkedSince', () => {
 	it('shows the arrival as the other times, after the speed by default', () => {
 		const keys = parsePositionItems(null);
 		expect(keys.indexOf('parkedSince')).toBe(keys.indexOf('speed') + 1);
-		const [row] = buildCardRows(['parkedSince'], { ...base, parkedSince: NOW - 7200_000 });
+		const [row] = buildCardRows(['parkedSince'], { ...base, parked: NOW - 7200_000 });
 		expect(row.label).toBe('Parked since');
 		expect(row.age).toBe('2h ago');
 	});
 
-	it('has no row while the device moves', () => {
-		expect(buildCardRows(['parkedSince'], { ...base, parkedSince: null })).toEqual([]);
-		expect(buildCardRows(['parkedSince'], base)).toEqual([]);
+	const value = (parked: CardSource['parked'], p: CardSource['position'] = { attributes: {} }) =>
+		buildCardRows(['parkedSince'], { ...base, position: p, parked })[0].value;
+	const driving = { attributes: {}, speed: 20, fixTime: new Date(NOW - 5000).toISOString() };
+
+	it('is empty while the answer is out, then driving or unknown', () => {
+		expect(value(undefined)).toBe('');
+		expect(value('driving')).toBe('driving');
+		expect(value(null)).toBe('–');
+	});
+
+	it('says driving from a fresh fix at speed, not from one that fell silent', () => {
+		expect(value(undefined, driving)).toBe('driving');
+		expect(value(null, driving)).toBe('driving');
+		const silent = { ...driving, fixTime: new Date(NOW - 3600_000).toISOString() };
+		expect(value(null, silent)).toBe('–');
+		// The answered place wins: a phone lying still drifts and reports speeds.
+		expect(value(NOW - 7200_000, driving)).toContain('2026');
+	});
+
+	it('has the same rows in the same order before, with and without the answer', () => {
+		const keys = parsePositionItems(null);
+		const rows = (parked: CardSource['parked']) =>
+			buildCardRows(keys, { ...base, position: pos, parked }).map((r) => r.key);
+		expect(rows(NOW - 7200_000)).toEqual(keys);
+		expect(rows(undefined)).toEqual(keys);
+		expect(rows(null)).toEqual(keys);
+		expect(rows('driving')).toEqual(keys);
+	});
+
+	it('keeps a row already shown when a fix comes without the reading', () => {
+		const rows = buildCardRows(
+			['speed', 'altitude', 'address'],
+			{ ...base, position: { attributes: {} } },
+			new Set(['speed'])
+		);
+		expect(rows.map((r) => [r.key, r.value])).toEqual([
+			['speed', '–'],
+			['address', '–']
+		]);
 	});
 });

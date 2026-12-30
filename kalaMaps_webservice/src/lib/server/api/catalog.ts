@@ -155,7 +155,8 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				since: 'Epoch ms of the arrival; parked is null while the device moves or when unknown',
 				lat: 'Degrees',
 				lon: 'Degrees'
-			}
+			},
+			moving: 'true when it arrived too recently to be parked; false with parked null: unknown'
 		}
 	},
 	{

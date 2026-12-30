@@ -37,7 +37,8 @@ export class ParkedWatch {
 
 	constructor(
 		private key: string,
-		private show: (p: Parked | null) => void
+		/** `moving`: with no place, it is under way; else nothing is known. */
+		private show: (p: Parked | null, moving: boolean) => void
 	) {}
 
 	async ask(): Promise<void> {
@@ -50,14 +51,18 @@ export class ParkedWatch {
 				`/api/devices/${ref.deviceId}/parked?server=${encodeURIComponent(ref.serverId)}`,
 				{ signal: abort.signal }
 			);
-			if (!res.ok) return;
-			const { parked } = (await res.json()) as { parked: Parked | null };
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			const { parked, moving } = (await res.json()) as { parked: Parked | null; moving?: boolean };
 			if (abort.signal.aborted) return;
 			// The stored positions trail the live one: a car just gone is not there.
-			this.answer = parked && this.at && apart(this.at, parked.lat, parked.lon) ? null : parked;
-			this.show(this.answer);
+			const gone = !!parked && !!this.at && apart(this.at, parked.lat, parked.lon);
+			this.answer = gone ? null : parked;
+			const under = gone || !!moving;
+			// Under way by the stored positions: ask again, it may be at rest by then.
+			if (under) this.due ??= Date.now() + (STOP_S + STORE_LAG_S) * 1000;
+			this.show(this.answer, under);
 		} catch {
-			// No answer, no row.
+			if (!abort.signal.aborted && !this.answer) this.show(null, false);
 		}
 	}
 
@@ -69,7 +74,7 @@ export class ParkedWatch {
 			const moved = this.anchor !== null && apart(this.anchor, latitude, longitude);
 			if (this.answer && apart(at, this.answer.lat, this.answer.lon)) {
 				this.answer = null;
-				this.show(null);
+				this.show(null, true);
 			}
 			if (this.anchor === null || moved) {
 				this.anchor = at;
