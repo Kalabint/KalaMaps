@@ -2,6 +2,7 @@
 	import type { Fix } from '$lib/utils/flybyCorridor';
 	import type { Ledger } from '$lib/utils/liveDelta';
 	import type { Fix as GrooveFix, GrooveResult } from '$lib/utils/liveGroove';
+	import type { RiverPoint } from '$lib/components/insights/LiveDeltaChart.svelte';
 
 	// The hour is the newest fix's UTC hour (km_h3_agg.hour_of_day is UTC), so a
 	// replayed drive is priced at its own hour, not at the wall clock's. One
@@ -18,6 +19,7 @@
 		ledger: Ledger;
 		grooveFixes: GrooveFix[];
 		groove: GrooveResult | null;
+		aheadRiver: RiverPoint[];
 		back: { drive: number; departT: number | null } | null;
 	} | null = null;
 </script>
@@ -87,6 +89,7 @@
 		speedHere,
 		standingShown,
 		usualOver,
+		whenAt,
 		MIN_PIECE_COVER,
 		type DriveState,
 		type Piece,
@@ -94,7 +97,9 @@
 		type Outlook
 	} from '$lib/utils/liveDelta';
 	import {
+		aheadAnchors,
 		anchorsFrom,
+		askAgain,
 		circDiff,
 		clockAt,
 		MIN_GROOVE_N,
@@ -107,10 +112,7 @@
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import InsightsPanel from '$lib/components/insights/InsightsPanel.svelte';
 	import TrackProgress from '$lib/components/insights/TrackProgress.svelte';
-	import LiveDeltaChart, {
-		type Band,
-		type RiverPoint
-	} from '$lib/components/insights/LiveDeltaChart.svelte';
+	import LiveDeltaChart, { type Band } from '$lib/components/insights/LiveDeltaChart.svelte';
 	import type { FrontendDevice } from '../../layout-helpers';
 	import type { SessionUser } from '$lib/types';
 
@@ -281,6 +283,8 @@
 	let grooveFixes: GrooveFix[] = resumed?.grooveFixes ?? [];
 	let groove: GrooveResult | null = resumed?.groove ?? null;
 	let grooveErr: string | null = null;
+	/** The groove further on, at the places the last request named ahead. */
+	let aheadRiver: RiverPoint[] = resumed?.aheadRiver ?? [];
 	let grooveStart: number | null =
 		(back && back.drive === resumed?.ledger.startT ? back.departT : null) ??
 		resumed?.ledger.startT ??
@@ -289,13 +293,17 @@
 	// one request at a time, the newest anchors asked for next.
 	let grooveCtl: AbortController | null = null;
 	let grooveAskedN = 0;
+	/** Where the way ahead ended at the last request, km. */
+	let grooveAskedToKm = -Infinity;
 	let grooveWant: { key: string; anchors: GrooveAnchor[]; departed: boolean } | null = null;
 	function dropGrooveRequest() {
 		grooveCtl?.abort();
 		grooveCtl = null;
 		grooveWant = null;
 		grooveAskedN = 0;
+		grooveAskedToKm = -Infinity;
 		groove = null;
+		aheadRiver = [];
 		grooveErr = null;
 	}
 	function dropBack() {
@@ -366,9 +374,11 @@
 	}
 	$: grooveAnchors = moving && grooveStart !== null ? anchorsFrom(grooveFixes) : [];
 	$: grooveKey = followed ? `${followed.serverId}:${followed.id}` : null;
-	$: if (grooveKey && grooveAnchors.length >= 2) wantGroove(grooveKey, grooveAnchors, departed);
-	function wantGroove(key: string, anchors: GrooveAnchor[], departed: boolean) {
-		if (anchors.length === grooveAskedN) return;
+	// Asked again with each anchor, and when the way ahead has grown.
+	$: if (grooveKey && grooveAnchors.length >= 2)
+		wantGroove(grooveKey, grooveAnchors, departed, outlook?.toKm ?? -Infinity);
+	function wantGroove(key: string, anchors: GrooveAnchor[], departed: boolean, toKm: number) {
+		if (!askAgain(anchors.length, grooveAskedN, toKm, grooveAskedToKm)) return;
 		grooveWant = { key, anchors, departed };
 		if (!grooveCtl) void askGroove();
 	}
@@ -379,17 +389,23 @@
 		const ctl = new AbortController();
 		grooveCtl = ctl;
 		grooveAskedN = anchors.length;
+		const onward = wayAhead(anchors[anchors.length - 1]);
+		grooveAskedToKm = onward.length ? outlook!.toKm : -Infinity;
 		try {
 			const res = await fetch(`/api/groove?device=${encodeURIComponent(key)}`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ anchors, departed }),
+				body: JSON.stringify({ anchors, departed, ahead: onward }),
 				signal: ctl.signal
 			});
 			if (!res.ok) throw new Error(`groove: HTTP ${res.status}`);
 			const r = (await res.json()) as GrooveResult;
 			if (grooveCtl === ctl) {
 				groove = r;
+				aheadRiver = (r.ahead ?? []).flatMap((p): RiverPoint[] => {
+					const km = onward.find((a) => Math.abs(a.m - p.m) < 1)?.km;
+					return km === undefined ? [] : [{ km, q1: p.q1S, mid: p.medS, q3: p.q3S, vals: p.vals }];
+				});
 				grooveErr = null;
 			}
 		} catch (e) {
@@ -400,6 +416,18 @@
 				void askGroove();
 			}
 		}
+	}
+	/** The anchors from the latest driven one to where the chart's other rows end. */
+	function wayAhead(from: GrooveAnchor) {
+		const fromKm = kmAtTime(trail, from.t);
+		if (fromKm === null || !outlook) return [];
+		return aheadAnchors(
+			from,
+			fromKm,
+			outlook.toKm,
+			placeAt,
+			(km) => whenAt(trail, outlook, km)?.t ?? null
+		);
 	}
 	/** The groove's figure at the latest anchor: every member passed it. */
 	$: grooveNow = groove?.points.length ? groove.points[groove.points.length - 1] : null;
@@ -437,6 +465,10 @@
 					const vals = groove!.tracks.flatMap((tr) => (tr[k] === null ? [] : [tr[k]!]));
 					return [{ km, q1: p.q1S, mid: p.medS, q3: p.q3S, vals }];
 				});
+	// Past the last driven point only, and only while there is a way ahead.
+	$: riverOn = outlook
+		? aheadRiver.filter((p) => p.km > (river.at(-1)?.km ?? Infinity) && p.km <= outlook!.toKm)
+		: [];
 	/** Today's clock at each anchor and at the device now: live between requests. */
 	$: riverToday =
 		grooveCentreS === null
@@ -448,7 +480,7 @@
 						: [{ km, v: clockAt(a.t, (grooveAnchors[0] ?? a).t, grooveCentreS!) }];
 				});
 	$: riverLabel = groove?.groove
-		? `groove ${minuteOfHour(groove.groove.minute)}, n ${groove.groove.n}`
+		? `groove ${minuteOfHour(groove.groove.minute)}, n ${groove.groove.n}${riverOn.some((p) => p.km > $fly.positionKm) ? ' · ahead: your delay now' : ''}`
 		: '';
 	$: riverNote = groove?.groove ? null : `no groove: ${grooveText}`;
 
@@ -606,7 +638,7 @@
 		backCtl?.abort();
 		backCtl = null;
 		if (browser) {
-			kept = { resets: fly.resets, ledger, grooveFixes, groove, back };
+			kept = { resets: fly.resets, ledger, grooveFixes, groove, aheadRiver, back };
 			setFuturePathHorizon(null);
 		}
 	});
@@ -804,7 +836,7 @@
 				{originKm}
 				routeKm={Math.max(endKm, $fly.positionKm) - originKm}
 				playback={fly.playback}
-				{river}
+				river={[...river, ...riverOn]}
 				{riverToday}
 				{riverLabel}
 				{riverNote}

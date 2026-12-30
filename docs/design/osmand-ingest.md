@@ -49,4 +49,4 @@ Same as Traccar's OsmAnd decoder, except the path (see above).
 
 ## Known gaps
 
-- Live relay, what it does not cover (the history backfill is `/api/live-bridge`, which reads push devices from `km_positions`): the `/api/devices/details` snapshot is Traccar-only, so status and `lastUpdate` for push devices come only from the initial frame and the live frames (online on a fix, offline after 5 minutes without one, as above). A share link's socket carries the pushed fixes of its one device (`createSharePush`). The initial frame marks a device online when its newest fix is under 5 minutes old.
+- Live relay, what it does not cover (the history backfill is `/api/live-bridge`, which reads push devices from `km_positions`): the `/api/devices/details` snapshot is Traccar-only but for the stored power readout, so status and `lastUpdate` for push devices come only from the initial frame and the live frames (online on a fix, offline after 5 minutes without one, as above). A share link's socket carries the pushed fixes of its one device (`createSharePush`). The initial frame marks a device online when its newest fix is under 5 minutes old.

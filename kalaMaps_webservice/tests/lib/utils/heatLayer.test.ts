@@ -94,6 +94,23 @@ describe('mountHeat', () => {
 		expect(f.listeners()).toBe(0);
 	});
 
+	it('asks the server nothing for a tile cancelled under a wheel zoom', async () => {
+		const f = fakeMap(true);
+		// The wheel zoom is at 12 and heads for 9.
+		Object.assign(f.map, { scrollZoom: { _targetZoom: 9 } });
+		const heat = mountHeat(f.map, TIERS, HEAT_TUNING);
+		heat.set(DEVICES, FROM, TO);
+		const load = protocols.get('trackheat') as Load;
+		const abort = new AbortController();
+		const asked = load({ url: tileOf(f.sources.get('trackheat')!.tiles[0], 2140) }, abort);
+		await new Promise((r) => setTimeout(r, 0));
+		abort.abort();
+		await expect(asked).rejects.toMatchObject({ name: 'AbortError' });
+		await new Promise((r) => setTimeout(r, 0));
+		expect(fetches).toEqual([]);
+		heat.destroy();
+	});
+
 	const tileOf = (tiles: string, x: number) =>
 		tiles.replace('{z}', '12').replace('{x}', String(x)).replace('{y}', '1436');
 	type Load = (p: { url: string }, abort: AbortController) => Promise<{ data: unknown }>;

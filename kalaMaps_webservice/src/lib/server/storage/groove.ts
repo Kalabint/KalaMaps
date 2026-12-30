@@ -5,13 +5,16 @@
  * anchors, so the probe finds only when the device moved within SEARCH_M of
  * either; the two are paired in time, and every fix from the one to the other is
  * read, because the matching needs consecutive fixes, standing ones and gaps
- * included.
+ * included. Ahead of the car only what the groove's members need past those
+ * spans is read in addition (queryAheadFixes).
  *
  * COST. The probe is two GiST lookups on km_pruned_geom_idx (all devices) with
  * the device, time and speed checked on the rows they return. The second read
- * goes by km_pruned_fix_idx (server_id, deviceid, fixtime) and costs the fixes
- * of the paired spans. History stops at the drive's own start: its anchor fixes
- * are not their own past.
+ * goes span by span through km_pruned_fix_idx (server_id, deviceid, fixtime)
+ * and costs the fixes of the paired spans. OFFSET 0 in its LATERAL holds it to
+ * that for any number of spans: as a plain join on the times, ten spans can be
+ * enough for Postgres to scan the whole table instead. History stops at the
+ * drive's own start: its anchor fixes are not their own past.
  */
 
 import { kmQueryLong } from './kalamapsDb';
@@ -54,11 +57,32 @@ const RECORD_SQL = `
 	       ST_X(k.geom) AS lon,
 	       ST_Y(k.geom) AS lat,
 	       (k.speed * ${KNOTS_TO_KMH})::float8 AS kmh
-	FROM w JOIN km_pruned k
-	  ON k.server_id = $1 AND k.deviceid = $2
-	 AND k.fixtime BETWEEN w.lo AND w.hi
-	 AND k.fixtime < to_timestamp($5::float8 / 1000) AT TIME ZONE 'UTC'
+	FROM w CROSS JOIN LATERAL (
+	  SELECT fixtime, geom, speed
+	  FROM km_pruned
+	  WHERE server_id = $1 AND deviceid = $2
+	    AND fixtime BETWEEN w.lo AND w.hi
+	    AND fixtime < to_timestamp($5::float8 / 1000) AT TIME ZONE 'UTC'
+	  OFFSET 0) k
 	ORDER BY k.fixtime`;
+
+// The row estimate is off by orders of magnitude, which turns JIT on: compiling costs a good share of the read.
+const opts = (signal?: AbortSignal) => ({ signal, jit: false });
+
+async function readSpans(
+	serverId: string,
+	deviceId: number,
+	spans: readonly [number, number][],
+	beforeT: number,
+	signal?: AbortSignal
+): Promise<RecordFix[]> {
+	const r = await kmQueryLong<Required<RecordFix>>(
+		RECORD_SQL,
+		[serverId, deviceId, spans.map((s) => s[0]), spans.map((s) => s[1]), beforeT],
+		opts(signal)
+	);
+	return r.rows;
+}
 
 /** Ascending times as visits [first, last]: split where more than VISIT_JOIN_S apart. */
 function visits(times: readonly number[]): [number, number][] {
@@ -109,8 +133,6 @@ export async function queryAnchorPasses(
 	beforeT: number,
 	signal?: AbortSignal
 ): Promise<RecordFix[]> {
-	// The row estimate is off by orders of magnitude, which turns JIT on: compiling costs a good share of the read.
-	const opts = { signal, jit: false };
 	const ends = [anchors[0], anchors[anchors.length - 1]];
 	const probe = await kmQueryLong<{ last: boolean; t: number }>(
 		PROBE_SQL,
@@ -123,15 +145,62 @@ export async function queryAnchorPasses(
 			ends.map((a) => SEARCH_M / (M_PER_DEG * Math.cos((a.lat * Math.PI) / 180))),
 			beforeT
 		],
-		opts
+		opts(signal)
 	);
 	const at = (last: boolean) => probe.rows.filter((r) => r.last === last).map((r) => r.t);
 	const spans = spansOf(at(false), at(true), spanLimitS(anchors));
 	if (!spans.length) return [];
-	const r = await kmQueryLong<Required<RecordFix>>(
-		RECORD_SQL,
-		[serverId, deviceId, spans.map((s) => s[0]), spans.map((s) => s[1]), beforeT],
-		opts
-	);
-	return r.rows;
+	return readSpans(serverId, deviceId, spans, beforeT, signal);
+}
+
+/**
+ * The parts of `windows` (epoch ms) outside the stretches `held` covers, disjoint
+ * and ascending. `held` ascends; a stretch is the fixes of one `w`.
+ */
+export function unread(
+	windows: readonly [number, number][],
+	held: readonly RecordFix[]
+): [number, number][] {
+	const have: [number, number][] = [];
+	let w: number | undefined;
+	for (const f of held) {
+		if (have.length && f.w === w) have[have.length - 1][1] = f.t;
+		else have.push([f.t, f.t]);
+		w = f.w;
+	}
+	const want: [number, number][] = [];
+	for (const [lo, hi] of [...windows].sort((a, b) => a[0] - b[0])) {
+		const prev = want[want.length - 1];
+		if (prev && lo <= prev[1]) prev[1] = Math.max(prev[1], hi);
+		else want.push([lo, hi]);
+	}
+	const out: [number, number][] = [];
+	let i = 0;
+	for (const [lo, hi] of want) {
+		let from = lo;
+		while (i < have.length && have[i][1] < from) i++;
+		for (let j = i; j < have.length && have[j][0] <= hi; j++) {
+			// A millisecond off the held ends: BETWEEN takes its bounds in.
+			if (have[j][0] > from) out.push([from, have[j][0] - 1]);
+			from = Math.max(from, have[j][1] + 1);
+		}
+		if (from <= hi) out.push([from, hi]);
+	}
+	return out;
+}
+
+/** `held` with the fixes of `windows` it lacks, ascending, without `w`; nothing is read twice. */
+export async function queryAheadFixes(
+	serverId: string,
+	deviceId: number,
+	windows: readonly [number, number][],
+	held: readonly RecordFix[],
+	beforeT: number,
+	signal?: AbortSignal
+): Promise<RecordFix[]> {
+	const spans = unread(windows, held);
+	const read = spans.length ? await readSpans(serverId, deviceId, spans, beforeT, signal) : [];
+	return [...held, ...read]
+		.map(({ t, lon, lat, kmh }) => ({ t, lon, lat, kmh }))
+		.sort((a, b) => a.t - b.t);
 }

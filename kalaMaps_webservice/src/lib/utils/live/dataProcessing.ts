@@ -254,7 +254,8 @@ function extractLatLonPerDevice() {
 			serverId: position.serverId ?? parseDeviceRefKey(key)?.serverId ?? '',
 			category: 'default',
 			name: undefined,
-			timestamp: position.fixTime
+			timestamp: position.fixTime,
+			fixes: position.fixes
 		};
 
 		if (currentDeviceData?.[key]?.name) {

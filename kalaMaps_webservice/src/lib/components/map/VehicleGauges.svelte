@@ -5,7 +5,7 @@
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { browser } from '$app/environment';
 	import { followDevice, LiveData } from '$lib/stores/shared';
-	import { followedLive } from '$lib/stores/deviceInfo';
+	import { deviceInfo, followedLive } from '$lib/stores/deviceInfo';
 	import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
 	import { RPM_DIAL_START, rpmDialStep, type RpmSample } from '$lib/utils/rpmDial';
 	import Dial from './Dial.svelte';
@@ -165,7 +165,8 @@
 				sample = {
 					t: Date.parse(latestPosition.fixTime ?? ''),
 					rpm: typeof rpmRaw === 'number' ? rpmRaw : null,
-					ignition: typeof attrs?.ignition === 'boolean' ? attrs.ignition : null
+					// not in every fix: the last one sent stands
+					ignition: $deviceInfo.byDevice[followDeviceValue]?.ignition ?? null
 				};
 			}
 			applyRpm(`device ${followDeviceValue}`, sample, rpmShouldDisplay);

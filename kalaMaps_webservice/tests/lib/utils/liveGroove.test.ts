@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
+	aheadAnchors,
+	aheadProfile,
+	aheadWindows,
 	anchorsFrom,
+	askAgain,
 	captureGroove,
 	captureLimit,
 	circDiff,
@@ -19,6 +23,7 @@ import {
 	traversals,
 	ANCHOR_M,
 	HEADING_SPAN,
+	MAX_AHEAD_MEMBERS,
 	MATCH_M,
 	MAX_SEG_S,
 	MIN_GROOVE_N,
@@ -28,9 +33,10 @@ import {
 	type Anchor,
 	type Fix,
 	type PassRow,
-	type RecordFix
+	type RecordFix,
+	type Traversal
 } from '$lib/utils/liveGroove';
-import { spansOf } from '$lib/server/storage/groove';
+import { spansOf, unread } from '$lib/server/storage/groove';
 
 /** Metres per degree of latitude; longitude at 47° scaled by cos. */
 const LAT0 = 47;
@@ -475,6 +481,123 @@ describe('spansOf', () => {
 
 	it('merges overlapping spans', () => {
 		expect(spansOf(s(0), s(100, 710), 720)).toEqual([[-pad, 710_000 + pad]]);
+	});
+});
+
+describe('aheadAnchors', () => {
+	const from: Anchor = { m: 400, t: 40_000, lon: 7, lat: LAT0, h: 90 };
+	const place = (km: number): [number, number] => [7 + (km * 1000) / M_LON, LAT0];
+	const due = (km: number) => from.t + (km - 2) * 100_000;
+
+	it('goes on every ANCHOR_M to the end of the way, with one at the end', () => {
+		const a = aheadAnchors(from, 2, 2.7, place, due);
+		expect(a.map((x) => +x.km.toFixed(3))).toEqual([2.2, 2.4, 2.6, 2.7]);
+		expect(a.map((x) => Math.round(x.m))).toEqual([600, 800, 1000, 1100]);
+		expect(a[0].h).toBeCloseTo(90, 0);
+		expect(a[0].t).toBeCloseTo(from.t + 20_000, -1);
+	});
+
+	it('ends where the place or the time is not known, and never goes back in time', () => {
+		expect(aheadAnchors(from, 2, 3, place, (km) => (km > 2.5 ? null : 0))).toHaveLength(2);
+		expect(aheadAnchors(from, 2, 2.4, place, () => 0).map((x) => x.t)).toEqual([from.t, from.t]);
+	});
+});
+
+describe('the groove ahead', () => {
+	// Three anchors driven, four ahead, 200 m and 20 s apart; members at 10 m/s.
+	const all = anchorsAt(at(12, 0), 7);
+	const anchors = all.slice(0, 3);
+	const ahead = all.slice(3);
+	/** One member a day: a fix a second to `until` s, north of the way from `offM` metres on. */
+	const member = (day: number, until = 140, offM = Infinity, skip: [number, number] = [0, 0]) => {
+		const start = at(12, 0, 0, -day);
+		const fixes = Array.from({ length: until + 1 }, (_, s) => s).map((s) => {
+			const m = s * 10;
+			const aside = m > offM || (m > skip[0] && m < skip[1]);
+			return { ...rec(start, s, m), lat: LAT0 + (aside ? 100 / M_LAT : 0) };
+		});
+		return { trav: { start, el: [0, 20, 40] } as Traversal, fixes };
+	};
+	const profile = (ms: ReturnType<typeof member>[]) =>
+		aheadProfile(
+			anchors,
+			ahead,
+			ms.map((m) => m.trav),
+			0,
+			ms.flatMap((m) => m.fixes).sort((a, b) => a.t - b.t)
+		);
+	const five = [5, 4, 3, 2, 1].map((d) => member(d));
+	const counts = (p: ReturnType<typeof profile>) => p.map((x) => x.vals.length);
+
+	it("gives the members' clocks at the anchors ahead", () => {
+		const p = profile(five);
+		expect(p.map((x) => x.m)).toEqual(ahead.map((a) => a.m));
+		expect(p.map((x) => x.medS)).toEqual([60, 80, 100, 120].map((v) => expect.closeTo(v, 0)));
+		expect(counts(p)).toEqual([5, 5, 5, 5]);
+	});
+
+	it('loses a member that ended or turned off, from there on', () => {
+		// Ends at 900 m; turns off at 700 m.
+		const ended = member(6, 90);
+		const turned = member(7, 140, 700);
+		expect(counts(profile([turned, ended, ...five]))).toEqual([7, 6, 5, 5]);
+	});
+
+	it('counts a member again that is off the way for two anchors and back', () => {
+		const p = profile([member(6, 140, Infinity, [750, 1050]), ...five]);
+		expect(counts(p)).toEqual([6, 5, 5, 6]);
+	});
+
+	it('stops at the first anchor too few members reach', () => {
+		expect(profile(five.map((m, k) => (k ? m : member(5, 90))))).toHaveLength(2);
+	});
+
+	it('reads for the newest members only, to three times the way ahead', () => {
+		const trav = Array.from({ length: MAX_AHEAD_MEMBERS + 5 }, (_, i) => ({
+			start: i * 1_000_000,
+			el: [0, 20, 40]
+		}));
+		const w = aheadWindows(anchors, ahead, trav);
+		const pad = MAX_SEG_S * 1000;
+		expect(w).toHaveLength(MAX_AHEAD_MEMBERS);
+		// 80 s due, three times that.
+		expect(w[0]).toEqual([5_040_000 - pad, 5_040_000 + 240_000 + pad]);
+	});
+});
+
+describe('askAgain', () => {
+	it('asks for a new anchor, and for a way ahead that has grown', () => {
+		expect(askAgain(5, 4, 3, 3)).toBe(true);
+		expect(askAgain(5, 5, 3, 3)).toBe(false);
+		// The first prediction, then one that reaches further.
+		expect(askAgain(5, 5, 3, -Infinity)).toBe(true);
+		expect(askAgain(5, 5, 4, 3)).toBe(true);
+		expect(askAgain(5, 5, 3.1, 3)).toBe(false);
+		expect(askAgain(5, 5, -Infinity, 3)).toBe(false);
+	});
+});
+
+describe('unread', () => {
+	const held = (w: number, ...t: number[]): RecordFix[] =>
+		t.map((x) => ({ t: x, lon: 7, lat: LAT0, kmh: 0, w }));
+
+	it('leaves out what the held stretches cover, and takes each moment once', () => {
+		const record = [...held(1, 100, 150, 200), ...held(2, 500, 600)];
+		expect(
+			unread(
+				[
+					[550, 900],
+					[180, 520],
+					[50, 120]
+				],
+				record
+			)
+		).toEqual([
+			[50, 99],
+			[201, 499],
+			[601, 900]
+		]);
+		expect(unread([[110, 190]], record)).toEqual([]);
 	});
 });
 

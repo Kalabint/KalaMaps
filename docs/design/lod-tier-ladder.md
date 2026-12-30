@@ -39,6 +39,21 @@ The threshold is the key, not a rank: a rank would renumber every finer tier on 
 break the `d_log2 >= N` predicates of the partial indexes. The tiers nest as
 `{d_log2 >= L} ⊆ {d_log2 >= L-1}`, and a step coarser (`queryLodTrack`'s step-down) counts _up_.
 
+## Which point a tile shows
+
+Every dot of a zoom is a dot of all finer zooms: zooming in only adds, zooming out only takes
+away. A tile keeps one point per device and grid cell (`queries/mvt.ts`), and three things hold
+that:
+
+- The point of the coarsest tier wins, among those the newest. A finer zoom has candidates the
+  coarser one lacks, and the newest of all would often be one of them, beside the dot it replaces.
+- Cells are `floor(x / tolerance)`: each lies whole within one of the next coarser zoom. Cells
+  centred on the grid (`round`) straddle two.
+- Tolerances are a power of two apart, so the tolerance has no floor of its own: a floor would
+  break the ratio at the finest tiers. Zooms that share a tier show the same points.
+
+A dot is therefore not the last pass through its cell.
+
 ## Changing the ladder
 
 `assign_levels` runs the dither chain finest→coarsest, each tier decimating the previous survivor

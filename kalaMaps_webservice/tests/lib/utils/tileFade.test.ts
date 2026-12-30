@@ -632,3 +632,41 @@ describe('fadeNewTile', () => {
 		expect(over.fade).toBeUndefined();
 	});
 });
+
+// deck.gl types neither a tile header nor a layer's state.
+/* eslint-disable @typescript-eslint/no-explicit-any */
+describe('FadeMVTLayer tile wait', () => {
+	const ask = (parent: unknown, tileWait: () => Promise<boolean>) => {
+		const header = { id: '1', parent, abort: vi.fn() };
+		const layer = { props: { tileWait }, state: { tileset: { tiles: [header] } } };
+		const get = vi
+			.spyOn(MVTLayer.prototype as any, 'getTileData')
+			.mockReturnValue('the tile' as never);
+		const tile = { id: '1', signal: new AbortController().signal };
+		const answer = (FadeMVTLayer.prototype as any).getTileData.call(layer, tile);
+		return { header, get, answer };
+	};
+	const drawn = { isLoaded: true, content: {} };
+
+	it('asks at once where nothing stands in', () => {
+		const wait = vi.fn(async () => false);
+		for (const parent of [null, { isLoaded: false, content: null }]) {
+			expect(ask(parent, wait).answer).toBe('the tile');
+		}
+		expect(wait).not.toHaveBeenCalled();
+	});
+
+	it('asks for a covered tile once it is wanted', async () => {
+		const t = ask(drawn, async () => true);
+		expect(await t.answer).toBe('the tile');
+		expect(t.header.abort).not.toHaveBeenCalled();
+	});
+
+	it('drops a covered tile that is not wanted, unasked', async () => {
+		const t = ask(drawn, async () => false);
+		expect(await t.answer).toBeNull();
+		expect(t.get).not.toHaveBeenCalled();
+		expect(t.header.abort).toHaveBeenCalled();
+	});
+});
+/* eslint-enable @typescript-eslint/no-explicit-any */

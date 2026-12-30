@@ -67,6 +67,12 @@ export function pointRouteTarget(
 	return { deviceId, serverId: String(p?.server_id ?? ''), ts };
 }
 
+/**
+ * In the tile's address. Count it up when the server picks a tile's points differently: the
+ * browser keeps tiles for an hour, and ones picked by two rules do not nest.
+ */
+const TILE_RULE = 2;
+
 export function trackPointsUrl(
 	baseUrl: string,
 	devices: DeviceRef[],
@@ -83,6 +89,7 @@ export function trackPointsUrl(
 		`t_start=${encodeURIComponent(formatISO(tStart))}`,
 		`t_end=${encodeURIComponent(formatISO(tEnd))}`,
 		`density_factor=${densityFactor}`,
+		`rule=${TILE_RULE}`,
 		...(revision ? [`rev=${revision}`] : [])
 	].join('&');
 	return `${baseUrl}/api/v1/mvt/{z}/{x}/{y}.mvt?${q}`;

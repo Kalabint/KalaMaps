@@ -507,3 +507,115 @@ describe('LiveDeviceMarkers, a device that is not followed', () => {
 		expect(group()).toBeNull();
 	});
 });
+
+describe('LiveDeviceMarkers, the others while one is followed', () => {
+	const T0 = 1_700_000_000_000;
+	let now = 0;
+	let frames: ((now: number) => void)[] = [];
+	beforeEach(() => {
+		now = 0;
+		frames = [];
+		vi.stubGlobal('requestAnimationFrame', (fn: (now: number) => void) => frames.push(fn));
+		vi.spyOn(performance, 'now').mockImplementation(() => now);
+		vi.spyOn(Date, 'now').mockImplementation(() => T0 + now);
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
+
+	/** A fix at `s` seconds, at `x` degrees. */
+	const fix = (s: number, x: number, clock = 0) => ({
+		fixTime: new Date(T0 + s * 1000 + clock).toISOString(),
+		longitude: x,
+		latitude: 0
+	});
+	/** The followed device `f` and the other `o`, each with the fixes of its update. */
+	const update = async (...devices: ReturnType<typeof fix>[][]) => {
+		iconLayer_data.set(
+			devices.map((fixes, i) => {
+				const last = fixes[fixes.length - 1];
+				const name = i ? 'o' : 'f';
+				return { ...entry(name, name, last.longitude), timestamp: last.fixTime, fixes };
+			})
+		);
+		await tick();
+	};
+	const at = (name = 'o') =>
+		[...document.querySelectorAll<HTMLElement & { at: () => [number, number] }>('.ldm')]
+			.find((m) => m.querySelector('.ldm-name')?.textContent === name)!
+			.at()[0];
+	/** The follow's frame at local time `t`, showing fix time `s`. */
+	const follow = (t: number, s: number) => {
+		now = t;
+		followPoint.set({ key: 'f:1', lat: 0, lng: 0, ts: T0 + s * 1000, passedTs: 0, ahead: [] });
+	};
+	const start = async (clock = 0) => {
+		render(LiveDeviceMarkers, { map: movable(10_000, 18) as never });
+		await update([fix(-2, 0)], [fix(-2, 0, clock)]);
+		now = 1000;
+		followDevice.set('f:1');
+		await update([fix(1, 0.001)], [-1, 0, 1].map((s) => fix(s, 0.001 + s * 0.0005, clock)));
+		// The glide of that update.
+		now = 2000;
+		for (const frame of frames.splice(0)) frame(now);
+	};
+
+	it('shows them at the fix time the followed one is at, without a jump there', async () => {
+		await start();
+		expect(at()).toBe(0.0015);
+		follow(2000, 0);
+		expect(at()).toBe(0.0015);
+		follow(2300, 0);
+		expect(at()).toBeCloseTo(0.00125);
+		follow(2600, 0);
+		expect(at()).toBeCloseTo(0.001);
+		follow(2700, 0.5);
+		expect(at()).toBeCloseTo(0.00125);
+	});
+
+	it('stands at the newest fix of a slower one, and goes on without a jump', async () => {
+		await start();
+		follow(2000, 3);
+		follow(3000, 3);
+		expect(at()).toBe(0.0015);
+		// Two seconds since its last update.
+		now = 3000;
+		await update([fix(1, 0.001)], [fix(5, 0.0035)]);
+		expect(at()).toBe(0.0015);
+		follow(4000, 3);
+		expect(at()).toBeCloseTo(0.002);
+		follow(5000, 3);
+		expect(at()).toBeCloseTo(0.0025);
+	});
+
+	it('leaves one with a clock of its own at its newest fix', async () => {
+		await start(3_600_000);
+		follow(2000, 0);
+		follow(2600, 0);
+		expect(at()).toBe(0.0015);
+	});
+
+	it('goes back to the newest fix in a glide when the follow ends', async () => {
+		await start();
+		follow(2000, 0);
+		follow(2600, 0);
+		followDevice.set(null);
+		followPoint.set(null);
+		expect(at()).toBeCloseTo(0.001);
+		for (const frame of frames.splice(0)) frame(2900);
+		expect(at()).toBeCloseTo(0.00125);
+		for (const frame of frames.splice(0)) frame(3300);
+		expect(at()).toBe(0.0015);
+	});
+
+	it('writes nothing while the moment leaves it on its pixel', async () => {
+		await start();
+		follow(2000, 0);
+		follow(2600, 0);
+		const set = vi.spyOn(maplibregl.Marker.prototype, 'setLngLat');
+		follow(2620, 0.01);
+		// The followed one's own marker is written in every frame.
+		expect(set).toHaveBeenCalledOnce();
+	});
+});
