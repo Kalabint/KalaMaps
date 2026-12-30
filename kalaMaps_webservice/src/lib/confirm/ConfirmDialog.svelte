@@ -107,6 +107,7 @@
 	}
 	ul {
 		max-height: min(40vh, 280px);
+		max-height: min(40dvh, 280px);
 		overflow-y: auto;
 		margin: 0 0 12px;
 		padding: 0 10px;
