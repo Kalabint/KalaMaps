@@ -14,19 +14,22 @@
 		<span>Time budget: <strong>{budget} min</strong></span>
 		<input type="range" min="5" max="60" step="5" bind:value={budget} />
 	</label>
-	{#if view?.loading}
-		<div class="status-row"><span class="spinner"></span><span>Computing…</span></div>
-	{:else if view?.error}
-		<div class="status-error">{view.error}</div>
-	{:else if view?.stats}
-		<div class="status-ok">
-			<span>{view.stats.cellCount} cells</span>
-			<span class="muted">{view.stats.elapsedMs} ms</span>
-		</div>
-	{/if}
-	{#if !view?.origin}
-		<span class="hint">Click anywhere on the map to calculate the reachable area.</span>
-	{/if}
+	<!-- The hint and the flood's state share one place, so the rows below stay put. -->
+	<div class="state">
+		{#if view?.loading}
+			<div class="status-row"><span class="spinner"></span><span>Computing…</span></div>
+		{:else if view?.error}
+			<div class="status-error">{view.error}</div>
+		{:else if view?.stats}
+			<div class="status-ok">
+				<span>{view.stats.cellCount} cells</span>
+				<span class="muted">{view.stats.elapsedMs} ms</span>
+			</div>
+		{/if}
+		{#if !view?.origin}
+			<span class="hint">Click anywhere on the map to calculate the reachable area.</span>
+		{/if}
+	</div>
 </div>
 
 <style>
@@ -52,6 +55,9 @@
 	.fld input[type='range'] {
 		accent-color: var(--km-accent);
 		cursor: pointer;
+	}
+	.state {
+		min-height: 2lh;
 	}
 	.hint {
 		color: var(--km-text-5);

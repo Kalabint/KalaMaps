@@ -4,7 +4,6 @@
 	import { page } from '$app/stores';
 
 	import { get } from 'svelte/store';
-	import { invalidate } from '$app/navigation';
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
@@ -75,6 +74,7 @@
 	import { followDevice, LiveData } from '$lib/stores/shared';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { createUnknownDeviceWatch } from '$lib/utils/live/unknownDevices';
+	import { askDeviceList } from '$lib/utils/live/deviceList';
 	import type { SessionUser } from '$lib/types';
 	import type { ZoomBracketRange } from '$lib/utils/follow/trackLod';
 
@@ -124,7 +124,7 @@
 	}
 
 	// A live position for a device this page does not list (added after the layout
-	// loaded) re-runs the layout load once. The list is the FULL authorised one:
+	// loaded) asks for the list once. The list is the FULL authorised one:
 	// a hidden disabled device is known, so it never costs a refresh.
 	const unknownWatch = createUnknownDeviceWatch();
 	let unknownTimer: ReturnType<typeof setTimeout> | null = null;
@@ -140,7 +140,7 @@
 			Object.keys(get(LiveData).positions ?? {}),
 			Date.now()
 		);
-		if (refresh) void invalidate('app:devices');
+		if (refresh) askDeviceList();
 		if (waitMs !== null)
 			unknownTimer = setTimeout(() => {
 				unknownTimer = null;
@@ -394,7 +394,6 @@
 			name: 'fog',
 			label: 'Fog of war',
 			icon: 'cloud',
-			ranged: true,
 			buildings3d: false,
 			// The tuner is dev-only: no controls otherwise.
 			controls: import.meta.env.DEV ? fogControls : undefined,
@@ -412,7 +411,6 @@
 			label: 'Heatmap',
 			icon: 'local_fire_department',
 			rank: 1,
-			ranged: true,
 			buildings3d: false,
 			dim: heatSettings.dim,
 			darkGround: true,

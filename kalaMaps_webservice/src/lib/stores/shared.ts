@@ -54,6 +54,9 @@ export const LiveData = writable<{
 // Holds supplementary device data (e.g., from initial API load), keyed by deviceRefKey
 export const deviceData = writable<Record<string, TraccarDevice>>({});
 
+/** Counts the relay's hints that the device list has changed (live/deviceList.ts). */
+export const deviceListHint = writable(0);
+
 // Flag for WebSocket connection status
 export const websocket_connection_lost = writable<boolean>(false);
 
@@ -68,6 +71,8 @@ export interface ScatterEntry {
 	size: number;
 	color: number[];
 	timestamp: string | undefined;
+	/** deviceRefKey, so a gone device's points can leave. */
+	key?: string;
 }
 export const scatterplot_data = writable<ScatterEntry[]>([]);
 // Trail points queued but not yet flushed into scatterplot_data (about one second of

@@ -18,6 +18,7 @@ import {
 	removeDeletedMarker,
 	upsertDevices
 } from '../../../src/lib/server/devices';
+import { subscribeListChange } from '../../../src/lib/shared/pushBus';
 
 const kmQueryMock = vi.mocked(kmQuery);
 const txMock = vi.mocked(kmTransaction);
@@ -49,6 +50,15 @@ beforeEach(() => {
 });
 
 describe('deleteDevice', () => {
+	it('tells the open session sockets that the list changed', async () => {
+		script({ rows: [{ name: 'Van', source: 'traccar', unique_id: null }], rowCount: 1 });
+		const heard = vi.fn();
+		const off = subscribeListChange(heard);
+		await deleteDevice('srv', 7, { id: 1 });
+		off();
+		expect(heard).toHaveBeenCalledTimes(1);
+	});
+
 	it('runs the short transaction: jobs, kept days, grants, tokens, registry row, marker', async () => {
 		script(
 			{ rows: [{ name: 'Van', source: 'traccar', unique_id: 'IMEI1' }], rowCount: 1 }, // the device

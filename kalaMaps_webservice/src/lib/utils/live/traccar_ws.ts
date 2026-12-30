@@ -1,5 +1,11 @@
 // Imports
-import { LiveData, followDevice, websocket_connection_lost } from '$lib/stores/shared';
+import {
+	LiveData,
+	deviceListHint,
+	followDevice,
+	websocket_connection_lost
+} from '$lib/stores/shared';
+import { goneDevices } from '$lib/stores/devices';
 import type { TraccarDevice, TraccarPosition } from '$lib/stores/shared';
 import { deviceRefKey } from '$lib/deviceRef';
 import { get } from 'svelte/store';
@@ -9,6 +15,8 @@ interface TraccarWSData {
 	serverId?: string;
 	devices?: TraccarDevice[];
 	positions?: TraccarPosition[];
+	/** The relay's hint, with no device data: ask for the list again. */
+	devicesChanged?: boolean;
 }
 
 // Variables
@@ -111,9 +119,15 @@ function onWebSocketMessage(event: MessageEvent): void {
 
 // Helper function to process the parsed data
 function processParsedData(data: TraccarWSData): void {
+	if (data.devicesChanged) {
+		deviceListHint.update((n) => n + 1);
+		return;
+	}
 	// Without the server a device id cannot be keyed.
 	const { serverId } = data;
 	if (!serverId) return;
+	// The upstream goes on sending a device that is deleted or withdrawn here.
+	const gone = get(goneDevices);
 	try {
 		LiveData.update((currentData) => {
 			const currentDevices = currentData?.devices ?? {};
@@ -125,6 +139,7 @@ function processParsedData(data: TraccarWSData): void {
 			if (data.devices) {
 				data.devices.forEach((device) => {
 					const key = deviceRefKey({ serverId, deviceId: device.id });
+					if (gone.has(key)) return;
 					updatedDevices[key] = { ...(updatedDevices[key] || {}), ...device, serverId };
 				});
 			}
@@ -133,6 +148,7 @@ function processParsedData(data: TraccarWSData): void {
 				data.positions.forEach((newPosition) => {
 					// Key by the device's ref, overwriting previous entry for this device
 					const key = deviceRefKey({ serverId, deviceId: newPosition.deviceId });
+					if (gone.has(key)) return;
 					updatedPositions[key] = { ...newPosition, serverId };
 
 					// Update positionId on the corresponding device (if it exists)

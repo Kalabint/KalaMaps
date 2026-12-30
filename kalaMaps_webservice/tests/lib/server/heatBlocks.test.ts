@@ -117,3 +117,43 @@ describe('heatBlock zoomed in', () => {
 		expect(inner.some((v) => v > 0)).toBe(true);
 	});
 });
+
+describe('heatBlock statement', () => {
+	const query = vi.mocked(db.kmQueryLong);
+	const sent = async (refs: { serverId: string; deviceId: number }[], from: string) => {
+		query.mockReset();
+		query.mockImplementation(async () => ({ rows: [] }) as never);
+		await heatBlock({
+			refs,
+			from: new Date(from),
+			to: new Date('2025-09-01T00:00:00Z'),
+			s: HEAT_DEFAULTS,
+			g: { zr: 11, x0: 1072 * 512, y0: 715 * 512, w: 512, h: 512 },
+			tier: { log2M: 6, distanceM: 64, timeMin: 64, minZoom: 12 }
+		});
+		const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+		return { sql, params };
+	};
+
+	it('searches the index by the device when there is one', async () => {
+		const { sql, params } = await sent([{ serverId: 'a', deviceId: 7 }], '2025-01-01T00:00:00Z');
+		expect(sql).toContain('WHERE p.server_id = $1 AND p.deviceid = $2\n');
+		expect(params.slice(0, 2)).toEqual(['a', 7]);
+	});
+
+	it('filters one walk for several, by pair, not by a join', async () => {
+		const refs = [
+			{ serverId: 'a', deviceId: 7 },
+			{ serverId: 'b', deviceId: 8 }
+		];
+		const { sql, params } = await sent(refs, '2025-02-01T00:00:00Z');
+		expect(sql).toContain('p.deviceid = ANY($2::bigint[])');
+		expect(sql).toContain("p.server_id || ':' || p.deviceid = ANY($1::text[])");
+		expect(sql).not.toMatch(/unnest|JOIN|SELECT s, d/);
+		// The keys keep a/8 and b/7 out, which the ids alone would let in.
+		expect(params.slice(0, 2)).toEqual([
+			['a:7', 'b:8'],
+			[7, 8]
+		]);
+	});
+});

@@ -1,5 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
-import { publishPush, subscribePush, PUSH_BUS_KEY, type PushEvent } from '../../../src/lib/shared/pushBus';
+import {
+	publishListChange,
+	publishPush,
+	subscribeListChange,
+	subscribePush,
+	PUSH_BUS_KEY,
+	type PushEvent
+} from '../../../src/lib/shared/pushBus';
 
 const ev: PushEvent = { serverId: 'osmand', deviceId: 1, positions: [] };
 
@@ -16,6 +23,19 @@ describe('push bus', () => {
 		expect(a).toHaveBeenCalledTimes(1);
 		expect(b).toHaveBeenCalledTimes(2);
 		expect(a).toHaveBeenCalledWith(ev);
+	});
+
+	it('the list hint reaches its own listeners only, until they unsubscribe', () => {
+		const list = vi.fn();
+		const push = vi.fn();
+		const offList = subscribeListChange(list);
+		const offPush = subscribePush(push);
+		publishListChange();
+		offList();
+		publishListChange();
+		offPush();
+		expect(list).toHaveBeenCalledTimes(1);
+		expect(push).not.toHaveBeenCalled();
 	});
 
 	it('publishing with no listener is a no-op', () => {

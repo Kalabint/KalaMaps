@@ -159,6 +159,8 @@ Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at
 
 **Caching:** `max-age=3600` for `collapse=all`; `max-age=300` otherwise. An untileable viewport (`h3_polygon_to_cells` domain error at extreme zooms) returns `200 []`, not a 500.
 
+**On the map:** no tile is drawn over another: a parent stays alone until everything that replaces it is in. A tile's cells fade in where nothing was drawn, unless they were in memory. Once the view is in, the tiles one step around it are asked for, behind every other tile request and withdrawn when the view moves on; not while the hour player runs.
+
 ---
 
 ## H3 Flow Endpoint
@@ -493,6 +495,10 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 **Push devices** (`km_devices.source <> 'traccar'` on a `server_id` without an enabled data source, the predicate of the relay's initial state) have no upstream: `km_positions`, written on receipt, is their source. Same window and `last_fixtime` filter, `is_spike IS NOT TRUE`, at most one fix per second and device (the newest of that second). No database writes.
 
 **Response:** `{serverId, positions, categories}`. `positions` = flat list across devices, ascending `fixTime`: `{serverId?, deviceId, latitude, longitude, fixTime, speed, altitude}`, `serverId` present only when it is not the answer's `serverId` (the client reads `position.serverId ?? serverId`), `fixTime` and `altitude` as Traccar sends them (`altitude` absent when Traccar omits it), `speed` in **knots**; a position without `speed` is returned as `0`. `categories` = `{deviceId: category}` from Traccar `/devices` for the viewer's devices that carry one, including devices with no fix in the window; it feeds the live marker icons. A per-device or `/devices` upstream failure drops that device's positions or the categories, and the route still answers 200. If one source (Traccar or push) fails as a whole, the other's positions are still sent; with none to send, the request fails. No `Cache-Control`.
+
+### Device list changes
+
+Open pages ask `GET /api/devices` again when the tab shows, when the live socket is back and on the relay's frame `{"devicesChanged":true}` (every session socket, no device data), at most once every 5 s (`src/lib/utils/live/deviceList.ts`). The layout data is reloaded only when the list differs. A page without a live socket hears of a change only when its tab shows. Changes made outside the web service (loader) send no frame.
 
 ### Device Details
 

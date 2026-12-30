@@ -22,12 +22,16 @@
 	import { applySweep, tapMarks, type DriveMarks } from '$lib/utils/driveMarks';
 	import { isoLocal, whenLabel } from '$lib/utils/dateLabels';
 	import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
+	import type { FrontendDevice } from '../../layout-helpers';
+	import { goneDevices } from '$lib/stores/devices';
+	import { stillListed } from '$lib/utils/live/deviceList';
 
 	let {
 		data
 	}: {
 		data: {
 			serverNames?: Record<string, string>;
+			authorizedDevices?: FrontendDevice[];
 			user?: { prefs?: { mainDevice?: string | null } };
 			speedMarks?: number[];
 		};
@@ -54,8 +58,9 @@
 		}
 	});
 
-	let devices = $state<PickerDevice[]>([]);
+	let known = $state<PickerDevice[]>([]);
 	let selected = $state<string | null>(null);
+	const devices = $derived(stillListed(known, data.authorizedDevices, $goneDevices));
 	let mainDevice = $state(untrack(() => data.user?.prefs?.mainDevice ?? null));
 	let err = $state<string | null>(null);
 
@@ -110,7 +115,7 @@
 			const shown = list.filter(
 				(d) => !d.disabled || deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === linkedKey
 			);
-			devices = shown.map((d) => ({
+			known = shown.map((d) => ({
 				key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
 				name: d.name,
 				serverId: d.serverId,
@@ -147,7 +152,7 @@
 	const summary = $derived(marks.length > 1 ? summarizeDrives(marks.map((m) => m.d)) : null);
 	const todayLabel = isoLocal(new Date());
 	/** The listed device's name: the marks can only span this device's drives. */
-	const deviceName = $derived(devices.find((d) => d.key === selected)?.name ?? null);
+	const deviceName = $derived(known.find((d) => d.key === selected)?.name ?? null);
 
 	/** The marks shrink to the open row alone (none without one). */
 	function resetMarks(): void {
@@ -163,7 +168,7 @@
 
 	/** Opens `d` (null: closes the open row), fetching its series and earlier passes once. */
 	async function show(d: Drive | null): Promise<void> {
-		if ((d?.startedAt ?? null) === open) return;
+		if ((d?.startedAt ?? null) === open || (selected && $goneDevices.has(selected))) return;
 		setOpen(d);
 		if (!d || series.has(d.startedAt) || !selectedRef) return;
 		const t = { ...selectedRef, from: d.startedAt, to: d.endedAt };

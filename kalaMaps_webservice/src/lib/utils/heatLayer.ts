@@ -128,6 +128,9 @@ const CONCURRENCY = 6;
 const FETCH_FIRST = { preview: 0, window: 1, scale: 2 };
 /** A failed block is asked for this often (not for a 4xx) before the tile fails. */
 const FETCH_TRIES = 3;
+/** A render's tiles that failed are asked for again this often, this long after. */
+const ASK_AGAIN = 2;
+const ASK_AGAIN_MS = 20_000;
 /**
  * Bytes of deflated blocks kept. A 512 px block is 11-60 KB deflated (512 KB
  * raw), so this holds a few thousand: every area and zoom looked at while the
@@ -430,7 +433,10 @@ export function mountHeat(
 			};
 			fetches.set(key, f);
 			enqueue(f);
-			pumpFetches();
+			// After the map has asked for all its tiles, in one task: started here, the
+			// first tile's window and scale blocks took every slot before the other
+			// tiles' previews were in the queue.
+			queueMicrotask(pumpFetches);
 		} else if (!f.started && prio < f.prio) {
 			// A colour-scale block a preview now waits for moves up.
 			fetchQueue = fetchQueue.filter((x) => x !== f);
@@ -720,9 +726,32 @@ export function mountHeat(
 					return settle(job, ahead.get(want)!.pic, done, fail);
 				}
 				tileJobs.delete(job);
-				if (res instanceof Error) fail(res);
-				else done(res);
+				if (!(res instanceof Error)) return done(res);
+				if (isAbort(res) || !askAgain()) return fail(res);
+				emptyTile().then(done, fail);
 			});
+	}
+
+	/**
+	 * Asks again for failed tiles after a while, ASK_AGAIN times per render: a read
+	 * cut off by the database's timeout has warmed its pages and may get through.
+	 * False with no goes left. Until then a failed one answers as empty; blocks
+	 * that came are in the cache.
+	 */
+	let again: ReturnType<typeof setTimeout> | null = null;
+	let asked = { rid: '', times: 0 };
+	function askAgain(): boolean {
+		if (asked.rid !== currentRid) asked = { rid: currentRid, times: 0 };
+		if (gone) return false;
+		if (again) return true;
+		if (asked.times >= ASK_AGAIN) return false;
+		again = setTimeout(() => {
+			again = null;
+			asked.times++;
+			if (!shownTiles || removal || !m.getSource(SRC)) return;
+			(m.getSource(SRC) as maplibregl.RasterTileSource).setTiles([shownTiles]);
+		}, ASK_AGAIN_MS);
+		return true;
 	}
 
 	/** The source's tile URL at url's address now; null with no render shown. */
@@ -910,6 +939,7 @@ export function mountHeat(
 		},
 		destroy() {
 			gone = true;
+			if (again) clearTimeout(again);
 			m.off('style.load', ready);
 			if (!up) return;
 			up = false;

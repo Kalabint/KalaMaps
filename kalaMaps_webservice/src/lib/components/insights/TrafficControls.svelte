@@ -119,7 +119,11 @@
 
 <div class="traffic-controls">
 	<div class="fld">
-		<span>Show</span>
+		<!-- The hint shares the label's line: it comes and goes without moving the panel. -->
+		<span
+			>Show{#if flow && view?.flow?.status === 'zoom'}
+				&nbsp;· <b class="zoom-hint">Zoom in to see the flow</b>{/if}</span
+		>
 		<div class="btn-group">
 			{#each SHOWS as s (s.show)}
 				<button
@@ -131,10 +135,6 @@
 			{/each}
 		</div>
 	</div>
-
-	{#if flow && view?.flow?.status === 'zoom'}
-		<span class="zoom-hint">Zoom in to see the flow</span>
-	{/if}
 
 	<div class="fld">
 		<span>Aggregate</span>
@@ -233,12 +233,7 @@
 		</div>
 	{/if}
 
-	{#if flow}
-		<span class="fhint"
-			>Each stroke sets out on a driven road and finds its way on, at the speed usually driven
-			there: a minute of driving a second.</span
-		>
-	{:else}
+	{#if !flow}
 		<div class="fld">
 			<span>Color</span>
 			<div class="btn-group">
@@ -458,6 +453,8 @@
 		border: none;
 	}
 	.cache-label {
+		/* Empty while the flow has nothing to say of the hour: the line stays. */
+		min-height: 1lh;
 		font-size: 10px;
 		color: var(--km-text-faint-2);
 		text-align: right;

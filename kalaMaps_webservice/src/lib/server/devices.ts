@@ -4,6 +4,7 @@ import type { DeviceRef } from '$lib/deviceRef';
 import { isImportId } from '$lib/shared/trackImport';
 import { endSharesWithoutRight } from '$lib/server/security/shareToken';
 import { publishShareChange } from '$lib/shared/shareBus';
+import { publishListChange } from '$lib/shared/pushBus';
 
 export interface KmDevice {
 	// device_id is unique only WITHIN a server; the real identity is (serverId, id).
@@ -147,6 +148,7 @@ export async function setUserDevices(userId: number, devices: DeviceRef[]): Prom
 		);
 	}
 	await endSharesWithoutRight(userId);
+	publishListChange();
 }
 
 /** Set or clear a per-user block on a device (deny-override; non-admin only). */
@@ -170,6 +172,7 @@ export async function setUserDeviceBlock(
 		);
 	}
 	await endSharesWithoutRight(userId);
+	publishListChange();
 }
 
 /**
@@ -212,6 +215,7 @@ export async function upsertDevices(
 			devices.map((d) => d.lastUpdate ?? null)
 		]
 	);
+	publishListChange();
 	return r.rows
 		.filter((row) => row.created)
 		.map((row) => ({ id: parseInt(row.device_id), name: row.name }));
@@ -236,6 +240,7 @@ export async function importDevicesForUser(
 		 SELECT $1, $2, unnest($3::bigint[]), 'allow' ON CONFLICT DO NOTHING`,
 		[serverId, userId, devices.map((d) => d.id)]
 	);
+	publishListChange();
 }
 
 /**
@@ -365,6 +370,7 @@ export async function setCoverage(
 			[serverId, deviceId, days]
 		);
 	}
+	publishListChange();
 }
 
 /** server_id -> connection display name, for labelling multi-server device sections. */
@@ -501,6 +507,7 @@ export async function deleteDevice(
 		return { name, source, deleted, purge: 'pending' };
 	});
 	publishShareChange();
+	publishListChange();
 	return done;
 }
 
