@@ -12,6 +12,7 @@
  */
 import type maplibregl from 'maplibre-gl';
 import { FADE, type SelfFading } from '$lib/utils/fade';
+import { createVolume, FINE, VARIANT, type Frame } from '$lib/utils/fogVolume';
 
 export interface CoverLook {
 	/** [zoom, radius px] stops of the brush, interpolated exponentially (base 2) between them. */
@@ -362,6 +363,10 @@ export function mountCover(
 		[0, 0]
 	];
 	const still = matchMedia('(prefers-reduced-motion: reduce)');
+	/** Mock-up (fogVolume.ts): a fog with volume in place of the drifting cover. */
+	let volume: ReturnType<typeof createVolume> | null = null;
+	let frame: Frame | null = null;
+	const top = `${id}-top`;
 
 	const u = (name: string, of: WebGLProgram = program!): Uniform => {
 		let names = at.get(of);
@@ -387,6 +392,7 @@ export function mountCover(
 	};
 	const build = () => {
 		program = link(VERTEX, FRAGMENT);
+		if (VARIANT) volume = createVolume(gl!, VARIANT, OCTAVES, LEVEL);
 		format = halfFloat(gl!);
 		easing = format ? link(EASE_VERTEX, EASE_FRAGMENT) : null;
 		quad = gl!.createBuffer();
@@ -530,10 +536,67 @@ export function mountCover(
 		timer = null;
 	};
 
+	/** What a variant needs of this picture. No drift: the swells lie still on the ground. */
+	function volumeFrame(matrix: unknown): Frame {
+		const now = performance.now();
+		const zoom = map.getZoom();
+		const { middle, world } = view();
+		const canvas = map.getCanvas();
+		const today = density();
+		const eased = was ? pictures[latest].texture : null;
+		const shown = eased ?? today;
+		if (today && !openedAt) openedAt = now;
+		const seen = shown && openedAt ? ease(Math.min(1, (now - openedAt) / OPEN_MS)) : 0;
+		const down = fallen(now);
+		const local = localMatrix(matrix as number[], middle, world);
+		const edge = Math.min(look.edge, EDGE_OF_RADIUS * radiusAt(look.radius, zoom));
+		return {
+			matrix: local,
+			pitch: map.getPitch(),
+			lift: initial.ground.onDark && seen > 0 ? look.lift * down : 0,
+			set(u) {
+				gl!.uniform1f(u('u_reach'), reach());
+				gl!.uniform2f(u('u_size'), canvas.width, canvas.height);
+				gl!.uniform1f(u('u_ratio'), canvas.width / canvas.clientWidth);
+				gl!.uniform1f(u('u_seen'), seen);
+				gl!.uniform1f(u('u_down'), down);
+				gl!.uniform1f(u('u_thick'), look.thick);
+				gl!.uniform1f(u('u_clear'), look.clearAt);
+				gl!.uniform1f(u('u_eased'), eased ? 1 : 0);
+				gl!.uniform1f(u('u_edge'), edge);
+				gl!.uniform1f(u('u_cell'), look.swell);
+				gl!.uniform4fv(u('u_first'), cells(middle, zoom, look.swell, 1, [0, 0]));
+				gl!.uniform4fv(u('u_second'), cells(middle, zoom, look.swell, FINE[VARIANT!], [0, 0]));
+				gl!.uniform3fv(u('u_turn'), turns(zoom, look.swell));
+				gl!.activeTexture(gl!.TEXTURE0);
+				gl!.bindTexture(gl!.TEXTURE_2D, shown);
+				gl!.uniform1i(u('u_density'), 0);
+			}
+		};
+	}
+	/** Full speed while a fade or the easing runs, else nothing. */
+	function settle(): void {
+		const now = performance.now();
+		const settling = was !== null && now - changed < SETTLE_MS;
+		if (now - fall.at < fall.ms || settling || (heat && now - openedAt < OPEN_MS))
+			map.triggerRepaint();
+	}
+	const names: SelfFading = {
+		id: top,
+		type: 'custom',
+		renderingMode: '3d',
+		fadeTo() {},
+		render() {
+			if (!gl || !volume || !frame) return;
+			ground();
+			volume.drawTop(frame);
+		}
+	};
+
 	const layer: SelfFading = {
 		id,
 		type: 'custom',
-		renderingMode: '2d',
+		renderingMode: VARIANT === 'b' ? '3d' : '2d',
 		fadeTo(opacity, ms) {
 			const now = performance.now();
 			fall = { from: fallen(now), to: opacity, at: now, ms };
@@ -546,6 +609,8 @@ export function mountCover(
 		onRemove() {
 			stop();
 			dropPictures();
+			volume?.destroy();
+			volume = null;
 			gl?.deleteProgram(program);
 			gl?.deleteProgram(easing);
 			gl?.deleteBuffer(quad);
@@ -554,9 +619,21 @@ export function mountCover(
 		},
 		prerender(_gl: WebGLRenderingContext, matrix: unknown) {
 			follow(matrix);
+			if (!gl || !volume) return;
+			frame = volumeFrame(matrix);
+			ground();
+			const { width, height } = map.getCanvas();
+			volume.prepare(frame, width, height);
 		},
 		render(_gl: WebGLRenderingContext, matrix: unknown) {
 			if (!gl || !program) return;
+			if (volume) {
+				if (frame) {
+					ground();
+					volume.draw(frame);
+				}
+				return settle();
+			}
 			const now = performance.now();
 			const zoom = map.getZoom();
 			const world = WORLD * 2 ** zoom;
@@ -626,7 +703,11 @@ export function mountCover(
 	map.on('sourcedata', data);
 	map.on('webglcontextlost', lost);
 	map.on('webglcontextrestored', restored);
-	map.addLayer(layer, initial.ground.before);
+	// b stands among the names: under them, and its highest sheet over them.
+	const firstName =
+		VARIANT === 'b' ? map.getStyle().layers.find((l) => l.type === 'symbol')?.id : undefined;
+	map.addLayer(layer, initial.ground.before ?? firstName);
+	if (VARIANT === 'b') map.addLayer(names);
 
 	return {
 		id,
@@ -649,6 +730,7 @@ export function mountCover(
 			map.off('sourcedata', data);
 			map.off('webglcontextlost', lost);
 			map.off('webglcontextrestored', restored);
+			if (map.getLayer(top)) map.removeLayer(top);
 			if (map.getLayer(id)) map.removeLayer(id);
 		}
 	};

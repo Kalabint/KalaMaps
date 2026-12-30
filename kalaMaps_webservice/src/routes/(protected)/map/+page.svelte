@@ -45,6 +45,7 @@
 
 	import { subYears } from 'date-fns';
 	import { DENSITY_FACTOR, trackPointsUrl } from '$lib/utils/trackPoints';
+	import { VARIANT } from '$lib/utils/fogVolume';
 	import { FOG_DEFAULTS, mountFog, type Fog, type FogSettings } from '$lib/utils/fogLayer';
 	import {
 		loadHeatTuning,
@@ -395,7 +396,8 @@
 			label: 'Fog of war',
 			icon: 'cloud',
 			ranged: true,
-			buildings3d: false,
+			// Mock-up: b's fog has the buildings standing in it.
+			buildings3d: VARIANT === 'b',
 			// The tuner is dev-only: no controls otherwise.
 			controls: import.meta.env.DEV ? fogControls : undefined,
 			onmapready: (m, _container, dark) => {
