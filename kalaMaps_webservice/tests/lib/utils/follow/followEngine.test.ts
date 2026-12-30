@@ -14,7 +14,8 @@ const at = (s: number, m: number, v = V, ahead = 0): FollowFix => ({
 	lat: 47 + m / M,
 	lng: 8,
 	speed: v * 3.6,
-	course: 0
+	// North; a course of 0 is what some protocols send for none.
+	course: 360
 });
 const drive = (s: number) => at(s, V * s);
 const north = (lat: number) => (lat - 47) * M;
@@ -71,6 +72,29 @@ describe('a followed vehicle stands where it is now', () => {
 		}
 	});
 
+	it.each([1, 5])('starts where it should be, a fix every %i s', (spacing) => {
+		const updates = feed(60).filter((_, i) => i % spacing === 0);
+		const frames = watch(updates, 30);
+		expect(Math.max(...frames.map((f) => Math.abs(f.m - V * f.s)))).toBeLessThan(2);
+	});
+
+	it('stands on a stored place, and runs the way from it in a moment once live', () => {
+		const engine = new FollowEngine();
+		engine.push(drive(0), T0 + 600_000);
+		engine.step(T0 + 600_000);
+		expect(north(engine.step(T0 + 600_500)!.sample.latitude)).toBeCloseTo(0, 3);
+		engine.push(drive(30), T0 + 601_000);
+		let m = 0;
+		for (let ms = 601_000; ms <= 604_000; ms += FRAME)
+			m = north(engine.step(T0 + ms)!.sample.latitude);
+		expect(m).toBeGreaterThan(V * 30);
+	});
+
+	it('is not left behind where every update is delivered late', () => {
+		const frames = from(watch(feed(60, 1, 1.2), 55), 20);
+		expect(Math.max(...frames.map((f) => Math.abs(f.m - V * f.s)))).toBeLessThan(3);
+	});
+
 	it('never goes back where updates come late and unevenly', () => {
 		const late = [0.2, 1.4, 0.3, 0.2, 2.5, 0.4, 0.2, 0.9];
 		const updates: Feed = Array.from({ length: 60 }, (_, s) => [s + late[s % 8], [drive(s)]]);
@@ -98,7 +122,7 @@ describe('a followed vehicle stands where it is now', () => {
 		const newest = V * 19;
 		const end = frames.at(-1)!.m;
 		expect(end).toBeGreaterThan(newest + V);
-		expect(end).toBeLessThan(newest + 2 * V);
+		expect(end).toBeLessThan(newest + 2.2 * V);
 		expect(frames.at(-500)!.m).toBeCloseTo(end, 1);
 		expect(engine.step(T0 + 60_000)!.settled).toBe(true);
 	});
@@ -198,7 +222,13 @@ describe('a followed vehicle stands where it is now', () => {
 
 describe('a steady speed', () => {
 	/** Per half second, the speed on screen over the driven one, after the feed is learnt. */
-	function ratios(kmh: number, spacing: number, pairs: boolean, jitter: number): number[] {
+	function ratios(
+		kmh: number,
+		spacing: number,
+		pairs: boolean,
+		jitter: number,
+		delay = 0.2
+	): number[] {
 		const v = kmh / 3.6;
 		const fix = (s: number) => at(s, v * s, v);
 		const engine = new FollowEngine();
@@ -207,7 +237,7 @@ describe('a steady speed', () => {
 		let k = 0;
 		let was: number | null = null;
 		for (let ms = 0; ms <= spacing * 40_000; ms += FRAME) {
-			while (ms >= (k * spacing + 0.2 + jitter * late[k % late.length]) * 1000) {
+			while (ms >= (k * spacing + delay + jitter * late[k % late.length]) * 1000) {
 				const s = k++ * spacing;
 				engine.push(pairs ? [fix(s - spacing / 2), fix(s)] : [fix(s)], T0 + ms);
 			}
@@ -235,6 +265,56 @@ describe('a steady speed', () => {
 			expect(Math.max(...r)).toBeLessThan(1.25);
 		}
 	);
+
+	/** Per half second on screen over driven at 27 km/h, a fix a second, two seconds an update. */
+	function paced(records: (s: number) => FollowFix[], way?: [number, number][], kmh?: number[]) {
+		const engine = new FollowEngine();
+		if (way) engine.setWay(way, kmh);
+		const out: number[] = [];
+		let s = 0;
+		let was: number | null = null;
+		for (let ms = 0; ms <= 60_000; ms += FRAME) {
+			while (ms >= s * 1000 + 1200) {
+				engine.push([...records(s), ...records(s + 1)], T0 + ms);
+				s += 2;
+			}
+			const step = engine.step(T0 + ms);
+			if (!step || ms % 500) continue;
+			const m = north(step.sample.latitude);
+			if (was !== null && ms > 15_000) out.push((m - was) / 0.5 / 7.5);
+			was = m;
+		}
+		return out;
+	}
+	const slow = (s: number) => at(s, 7.5 * s, 7.5);
+
+	// A tracker writes the next place 10 ms after most records, already a record ahead.
+	it('holds with a second record that is already at the next place', () => {
+		const r = paced((s) =>
+			[0, 2, 3, 6].includes(s % 7) ? [slow(s), { ...slow(s + 1), ts: T0 + s * 1000 + 10 }] : [slow(s)]
+		);
+		expect(Math.min(...r)).toBeGreaterThan(0.75);
+		expect(Math.max(...r)).toBeLessThan(1.25);
+	});
+
+	it('holds where the forecast slows and the device does not', () => {
+		const north0 = (m: number): [number, number] => [8, 47 + m / M];
+		// Every 60 m, 30 m that earlier drives crept over.
+		const way = Array.from({ length: 21 }, (_, i) => north0(30 * i));
+		const r = paced(
+			(s) => [slow(s)],
+			way,
+			way.slice(1).map((_, i) => (i % 2 ? 3 : 30))
+		);
+		expect(Math.min(...r)).toBeGreaterThan(0.75);
+		expect(Math.max(...r)).toBeLessThan(1.25);
+	});
+
+	it.each([1, 2, 5])('also where each fix arrives 1.2 s late, every %i s', (spacing) => {
+		const r = ratios(80, spacing, false, 0, 1.2);
+		expect(Math.min(...r)).toBeGreaterThan(0.95);
+		expect(Math.max(...r)).toBeLessThan(1.05);
+	});
 });
 
 describe('FollowEngine course', () => {

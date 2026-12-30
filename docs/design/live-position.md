@@ -27,10 +27,22 @@ the forecast's way or the heading.
 | what shortens or slows the run-on | why |
 | --- | --- |
 | the braking the last fixes show | a device that stops is not run far past |
-| forecast stretches driven much slower than here | earlier drives brake there |
-| an even slowing to rest, from a little past the usual spacing (at most 5 s) on | past it the guess has nothing to stand on |
+| forecast stretches driven much slower than here, by a fifth at most | earlier drives brake there, this one may not |
+| an even slowing to rest once the next update is overdue by a little (usual spacing at most 5 s) | past it the guess has nothing to stand on |
 | a correction of at most a fifth of the speed, never backwards | no surge, no hop, no way back |
 | a long way is run in about 2 s | no jump |
+
+**A second record already at the next place** (some trackers write one 10 ms
+after the regular one) holds one record interval later, not one update later:
+until then the run-on is short of it by the time left.
+
+**Overdue counts from the last arrival, not from the fix.** A fix's age holds
+its delivery delay too; measured against it, a feed delivering a second late
+slowed down in every interval and fell further behind than a correction could
+make up.
+
+On the first fix the spacing is not known yet: a fresh one runs on for 5 s, so
+that the icon starts where it should be; an old one (a stored place) stands.
 
 The costs: an abrupt stop with updates every 5 s is overrun by several seconds
 of driving, and after a change of speed the icon takes seconds to close the
