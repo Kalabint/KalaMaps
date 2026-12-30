@@ -14,6 +14,7 @@
 	import DeviceFrame from '../devices/DeviceFrame.svelte';
 	import DeviceName from '../devices/DeviceName.svelte';
 	import ServerRow from '../devices/ServerRow.svelte';
+	import BulkBar from '../devices/BulkBar.svelte';
 	import NoDevices from '../devices/NoDevices.svelte';
 	import FileList from './FileList.svelte';
 	import { searchDevices } from '$lib/utils/deviceSearch';
@@ -520,7 +521,7 @@
 				<NoDevices isAdmin={data.isAdmin} onchange={() => fileList?.refresh()} />
 			{/if}
 			{#if shown.length > 1 || tickedShown.length}
-				<div class="bulk">
+				<BulkBar>
 					<span class="bulk-what"
 						>{tickedShown.length
 							? `${plural(tickedShown.length)} ticked`
@@ -558,7 +559,7 @@
 							>Delete</button
 						>
 					{/if}
-				</div>
+				</BulkBar>
 			{/if}
 			<div class="tscroll km-scroll" hidden={data.devices.length === 0}>
 				<table class="dtable">
@@ -829,53 +830,6 @@
 <style>
 	.import-open {
 		margin-bottom: 1rem;
-	}
-	/* What applies to every device shown: one line between the search and the table. */
-	.bulk {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.5rem 1.25rem;
-		padding: 0.625rem 12px;
-		background: var(--km-surface-sunk);
-		border-bottom: 1px solid var(--km-line-faint);
-		font-size: 0.8125rem;
-		color: var(--km-text-muted);
-	}
-	.bulk-group {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.35rem;
-	}
-	.bulk-name {
-		margin-right: 0.15rem;
-		color: var(--km-text-strong);
-	}
-	.bulk button {
-		padding: 0.2rem 0.6rem;
-		border-radius: 999px;
-		border: 1px solid var(--km-border);
-		background: transparent;
-		color: inherit;
-		font-size: inherit;
-		cursor: pointer;
-	}
-	.bulk button:hover:not(:disabled) {
-		border-color: var(--km-accent);
-		color: var(--km-text-strong);
-	}
-	.bulk button:disabled {
-		opacity: 0.5;
-		cursor: default;
-	}
-	.bulk .bulk-delete {
-		color: var(--km-danger);
-		border-color: var(--km-danger-line);
-	}
-	.bulk .bulk-delete:hover:not(:disabled) {
-		color: var(--km-danger);
-		border-color: var(--km-danger);
-		background: var(--km-danger-wash);
 	}
 	/* A tick: the label around the box is the target and takes no room of its own. */
 	.tick {
@@ -1153,11 +1107,6 @@
 		.act {
 			width: 40px;
 			height: 40px;
-		}
-		.bulk button {
-			min-height: 44px;
-			min-width: 44px;
-			padding: 0 0.8rem;
 		}
 		.tick {
 			margin: -12px;

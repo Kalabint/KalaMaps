@@ -38,7 +38,7 @@ export const categoryIcon = (category: string | null | undefined): string =>
 export interface DeviceLook {
 	/** A slot of deviceColor's swatches; absent = the automatic colour. */
 	color?: number;
-	/** false = not ticked as the map opens; absent = ticked. */
+	/** "Tracks on Map": false = not ticked as Map or Places opens; absent = ticked. */
 	atStart?: false;
 	/** true = off this user's map and device lists (shownDevices); absent = shown. */
 	hidden?: true;

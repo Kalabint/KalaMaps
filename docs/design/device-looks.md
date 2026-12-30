@@ -5,7 +5,7 @@ parent: Design
 
 # Device looks
 
-A user's own view of a device: colour, main device, "Show tracks when the map opens", "Hide this
+A user's own view of a device: colour, main device, "Tracks on Map", "Hide this
 device", card rows.
 Set on the device's settings page, `/settings/devices/[ref]`, which the gear of the `/map` device
 card opens, beside the device's details, which are one for all users. The main device is also set by
@@ -37,8 +37,14 @@ the star of the [device list](device-selection.html) on Pulse, Review and Drives
   it shows raw.
 - **"Speed" and "Parked since" share one place on the card,** as only one of them says something.
   A row the card has shown stays while it is open: nothing is taken away under the finger.
-- **Show tracks when the map opens** only sets the first tick of a page load; an address that names the
+- **Tracks on Map** only sets the first tick of a page load: on, the device's tracks are drawn as
+  soon as Map opens; off, they come when it is ticked in Map's list. Places starts with the same
+  ticks where no page has set a selection. Replay picks its own device. An address that names the
   device ticks it all the same.
+- **A tick on Settings > Devices selects, it stores nothing.** A tick that is a switch reads as a
+  selection with nothing to do with it. The selected are changed together (Tracks on Map, Hide,
+  Show) in one write; a line says only the exception, "not on Map" or "Hidden". The bar is that of
+  Stored data (`BulkBar`), and nothing of the data stands in it.
 - **Hiding is a flag of its own** (`deviceLooks.hidden`), apart from the tracks' tick and from
   "disabled": the device leaves the user's map, device lists, Replay, the Insights device lists, Pulse's
   choice and "All devices" tab and the panel's "Show all devices". Its data goes on being loaded,
