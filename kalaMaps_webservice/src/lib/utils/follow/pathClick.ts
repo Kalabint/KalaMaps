@@ -82,9 +82,11 @@ export function headSegment(
 	at: { lat: number; lng: number } | null
 ): TrackSegment[] {
 	const p = positions[i];
-	if (!at || !positions[i + 1] || (at.lat === p.lat && at.lng === p.lng)) return [];
-	const { path, ...rest } = trackSegment(positions, i);
-	return [{ ...rest, path: [path[0], [at.lng, at.lat]] }];
+	if (!at || !p || (at.lat === p.lat && at.lng === p.lng)) return [];
+	// Past the newest fix, run on from it, the piece looks as the last one does.
+	if (!positions[i + 1] && i === 0) return [];
+	const { path, ...rest } = trackSegment(positions, positions[i + 1] ? i : i - 1);
+	return [{ ...rest, path: [positions[i + 1] ? path[0] : path[1], [at.lng, at.lat]] }];
 }
 
 /**

@@ -205,7 +205,7 @@
 	import { startLiveBackfill } from '$lib/utils/live/liveBackfill';
 	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
 	import { anchorPrediction, leadIn } from '$lib/utils/flybyCorridor';
-	import { KNOTS_TO_KMH } from '$lib/shared/units';
+	import { followFixes } from '$lib/utils/follow/liveMotion';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { escStopsFollow } from '$lib/utils/follow/escStopsFollow';
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
@@ -932,25 +932,16 @@
 	let deviceCard = $state<HTMLDivElement | null>(null);
 
 	function pushFix(p: TraccarPosition | undefined): void {
-		if (!p) return;
-		viewportManager?.pushFix(
-			// typeof NaN === 'number', so isFinite has to be explicit: a bad fix would
-			// interpolate to a NaN centre and crash MapLibre ("failed to invert matrix").
-			(p.fixes ?? [p]).flatMap((f) => {
-				const ts = Date.parse(f.fixTime ?? '');
-				if (!Number.isFinite(ts)) return [];
-				return {
-					ts,
-					lat: f.latitude,
-					lng: f.longitude,
-					course: typeof f.course === 'number' && Number.isFinite(f.course) ? f.course : undefined,
-					// Traccar reports knots; the VM buffer is km/h.
-					speed:
-						typeof f.speed === 'number' && Number.isFinite(f.speed) ? f.speed * KNOTS_TO_KMH : 0
-				};
-			})
-		);
+		if (p) viewportManager?.pushFix(followFixes(p.fixes ?? [p]));
 	}
+
+	// The followed vehicle runs on along the forecast, where there is one.
+	$effect(() => {
+		const hops = $futurePathData;
+		if ($followDevice === null) return;
+		const way = hops.length ? [hops[0].path[0], ...hops.map((h) => h.path[1])] : [];
+		viewportManager?.setWay(way as [number, number][]);
+	});
 
 	// A device list that grows (a late device's refresh) draws its icon without
 	// waiting for the next frame: processData reads deviceData non-reactively.

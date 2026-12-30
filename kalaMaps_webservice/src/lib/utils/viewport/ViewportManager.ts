@@ -8,6 +8,7 @@ import { updateURL } from '$lib/utils/viewStateUrl';
 import { HeadingSpring } from '$lib/utils/viewport/headingSpring';
 import { CameraRecenter, isOffLeash } from '$lib/utils/viewport/cameraRecenter';
 import { FollowEngine, type FollowFix, type FollowSample } from '$lib/utils/follow/followEngine';
+import { motionOf } from '$lib/utils/follow/liveMotion';
 import { browser } from '$app/environment';
 import { FOLLOW_BAND_PX } from '$lib/utils/cardPlacement';
 
@@ -193,7 +194,9 @@ export class ViewportManager {
 	private holdWindowW = 0; // window width holdX was chosen at
 
 	// ── Follow session ──────────────────────────────────────────────────────
-	private engine = new FollowEngine(); // live buffer for pushFix-fed sessions
+	private ownEngine = new FollowEngine(); // live buffer for pushFix-fed sessions
+	// The store-driven follow takes the device's own, which its marker steps otherwise.
+	private engine = this.ownEngine;
 	private followSource: FollowSource | null = null;
 	private followActive = false;
 	private followRaf: number | null = null;
@@ -239,6 +242,7 @@ export class ViewportManager {
 					console.log(`[ViewportManager] starting follow on device ${deviceId}`);
 					this.beginFollow();
 					this.storeDriven = true;
+					this.engine = motionOf(deviceId);
 				}
 			})
 		);
@@ -324,6 +328,8 @@ export class ViewportManager {
 		this.followSource = null;
 		this.transientFollow = false;
 		this.storeDriven = false;
+		this.engine.setWay([]);
+		this.engine = this.ownEngine;
 		this.engine.reset();
 		this.publishPoint(null);
 		this.resetFollowSmoothing();
@@ -344,6 +350,11 @@ export class ViewportManager {
 			(f) => Number.isFinite(f.lat) && Number.isFinite(f.lng) && (f.lat !== 0 || f.lng !== 0)
 		);
 		this.engine.push(good);
+	}
+
+	/** The forecast's way ahead of the followed device, for it to run on between fixes. */
+	public setWay(way: [number, number][]): void {
+		this.engine.setWay(way);
 	}
 
 	/**

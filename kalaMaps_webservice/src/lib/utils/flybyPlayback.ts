@@ -20,8 +20,7 @@
  *    toward it at 1 + deficit / SERVO_TAU_MS of the nominal rate, kept within
  *    [MIN_RATE, CATCHUP_RATE]. It never moves backwards, never passes the
  *    newest fix (the cursor holds there, no extrapolation) and after a gap
- *    catches up at a bounded rate instead of sprinting. With catchUpMs it
- *    never leaves a stretch out: far behind, it runs through it in CATCH_MS.
+ *    catches up at a bounded rate instead of sprinting.
  *
  * Pure: arrival and now are arguments, so it runs under vitest.
  */
@@ -35,8 +34,6 @@ export interface PlaybackFix {
 }
 
 export interface PlaybackSample {
-	/** The device time the cursor is at. */
-	t: number;
 	x: number;
 	kmh: number;
 	/** The cursor is at the newest fix and nothing more will move it until a fix arrives. */
@@ -69,58 +66,16 @@ const B_MAX = 4;
 const MAX_OBS = 256;
 const MAX_FIXES = 2000;
 const SPACING_N = 16;
-/** The time a cursor far behind takes to reach its sample time, local ms (catchUpMs). */
-export const CATCH_MS = 2000;
-/** The most one frame moves such a cursor on, local ms. */
-const CATCH_STEP_MS = 100;
-/** A frame this long after the one before is the first of a hidden page's return: it moves nothing. */
-const PAUSE_MS = 1000;
-/** A gap under this share of the usual spacing, and under PAIR_MAX_MS, makes a pair: a
- *  second record a tracker writes right after its regular one. */
-const PAIR_SHARE = 0.25;
-/** Fixes further apart are never a pair: after long gaps the usual spacing is that of a
- *  stand, and the driving that follows keeps every fix. */
-const PAIR_MAX_MS = 1000;
-
-/** Two fixes closer in time than this are a pair, in a feed of this usual spacing. */
-export const pairBelow = (spacingMs: number): number =>
-	Math.min(PAIR_MAX_MS, PAIR_SHARE * spacingMs);
-
-/** The median of the gaps that are not a pair's own, told by the upper quartile, which
- *  stays a regular gap while up to three in four are pairs; 0 without gaps. */
-function usualSpacing(gaps: number[]): number {
-	if (!gaps.length) return 0;
-	gaps.sort((p, q) => p - q);
-	const min = pairBelow(gaps[Math.floor(0.75 * gaps.length)]);
-	const regular = gaps.filter((g) => g >= min);
-	return regular[regular.length >> 1];
-}
-
-/** A consumer's own bounds; the defaults are the fly-by's. */
-export interface PlaybackOptions {
-	lagMaxMs?: number;
-	delayWindowMs?: number;
-	minRate?: number;
-	maxRate?: number;
-	/** A cursor still on the first fix rests there until that fix is due, not creeping ahead. */
-	waitAtStart?: boolean;
-	/** A cursor further behind its sample time than this runs there in CATCH_MS. */
-	catchUpMs?: number;
-}
 
 export interface Playback {
 	/** A live fix, with the local time (ms, any monotonic clock) it arrived at. */
 	push(fix: PlaybackFix, arrivalMs: number): void;
-	/** The cursor may go on to `t` without a fix there. */
-	runOn(t: number): void;
 	/** History: joins the buffer for interpolation, does not touch the clock fit. */
 	seed(fixes: readonly PlaybackFix[]): void;
 	/** The cursor at local time `nowMs` (same clock as the arrivals); null before any fix. */
 	sample(nowMs: number): PlaybackSample | null;
 	reset(): void;
 	readonly lagMs: number;
-	/** The feed's usual time between two fixes, on the device's clock; 0 before two live ones. */
-	readonly spacingMs: number;
 	/** The fitted clock: local = a + b * (fix time - t0), relative to the first live fix. */
 	readonly model: { a: number; b: number };
 }
@@ -159,14 +114,7 @@ function hullSlope(pts: { u: number; w: number }[]): number | null {
 	return edges[edges.length - 1].k;
 }
 
-export function createPlayback({
-	lagMaxMs = LAG_MAX_MS,
-	delayWindowMs = DELAY_WINDOW_MS,
-	minRate = MIN_RATE,
-	maxRate = CATCHUP_RATE,
-	waitAtStart = false,
-	catchUpMs = Infinity
-}: PlaybackOptions = {}): Playback {
+export function createPlayback(): Playback {
 	let fixes: PlaybackFix[] = [];
 	let obs: { u: number; w: number }[] = [];
 	let t0: number | null = null;
@@ -177,9 +125,6 @@ export function createPlayback({
 	let lag = LAG_MIN_MS;
 	let ph: number | null = null;
 	let lastNow: number | null = null;
-	let gap = 0; // usual spacing, device ms
-	let until = -Infinity; // runOn
-	let catching = 0; // the rate of a catch-up under way; 0 without one
 
 	function insert(f: PlaybackFix): boolean {
 		let i = fixes.length;
@@ -200,16 +145,16 @@ export function createPlayback({
 		a = Math.min(...obs.map((o) => o.w - b * o.u));
 		const wNew = Math.max(...obs.map((o) => o.w));
 		let d = 0;
-		for (const o of obs) if (o.w >= wNew - delayWindowMs) d = Math.max(d, o.w - (a + b * o.u));
+		for (const o of obs) if (o.w >= wNew - DELAY_WINDOW_MS) d = Math.max(d, o.w - (a + b * o.u));
 		const gaps: number[] = [];
 		for (let i = Math.max(1, fixes.length - SPACING_N); i < fixes.length; i++) {
 			const g = fixes[i].t - fixes[i - 1].t;
 			if (g > 0) gaps.push(g);
 		}
-		gap = usualSpacing(gaps);
-		const spacing = gap * b;
+		gaps.sort((p, q) => p - q);
+		const spacing = (gaps.length ? gaps[gaps.length >> 1] : 0) * b;
 		const margin = Math.max(60, 0.1 * spacing);
-		desiredLag = Math.min(lagMaxMs, Math.max(LAG_MIN_MS, d + spacing + margin));
+		desiredLag = Math.min(LAG_MAX_MS, Math.max(LAG_MIN_MS, d + spacing + margin));
 	}
 
 	return {
@@ -226,52 +171,29 @@ export function createPlayback({
 			refit();
 			if (desiredLag > lag) lag = desiredLag;
 		},
-		runOn(t) {
-			until = t;
-		},
 		seed(history) {
 			for (const f of history) insert(f);
 		},
 		sample(nowMs) {
 			if (!fixes.length) return null;
 			const newest = fixes[fixes.length - 1];
-			if (t0 === null)
-				return { t: newest.t, x: newest.x, kmh: newest.kmh, settled: true, lagMs: lag };
+			if (t0 === null) return { x: newest.x, kmh: newest.kmh, settled: true, lagMs: lag };
 			const dt = lastNow === null ? 0 : Math.max(0, nowMs - lastNow);
 			lastNow = nowMs;
 			if (lag > desiredLag) lag = Math.max(desiredLag, lag - LAG_DOWN_RATE * dt);
-			const end = Math.max(newest.t, until);
-			const newestU = end - t0;
+			const newestU = newest.t - t0;
 			const firstU = fixes[0].t - t0;
 			const target = (nowMs - a0 - lag - a) / b;
 			if (ph === null) ph = Math.min(newestU, Math.max(firstU, target));
 			else {
 				const deficit = target - ph;
-				const onWay = Number.isFinite(catchUpMs);
-				if (!onWay && deficit > MAX_DEFICIT_MS) ph = target - MAX_DEFICIT_MS;
-				if (deficit <= 100) catching = 0;
-				else if (!catching && deficit * b > catchUpMs) catching = 1 + (deficit * b) / CATCH_MS;
-				const due = waitAtStart && ph === firstU && deficit < 0;
-				const rate = due
-					? 0
-					: Math.max(
-							catching,
-							Math.min(maxRate, Math.max(minRate, 1 + (target - ph) / SERVO_TAU_MS))
-						);
-				const step = !onWay ? dt : dt > PAUSE_MS ? 0 : Math.min(dt, CATCH_STEP_MS);
-				ph = Math.min(newestU, ph + (rate * step) / b);
-				if (ph === newestU) catching = 0;
+				if (deficit > MAX_DEFICIT_MS) ph = target - MAX_DEFICIT_MS;
+				const rate = Math.min(CATCHUP_RATE, Math.max(MIN_RATE, 1 + (target - ph) / SERVO_TAU_MS));
+				ph = Math.min(newestU, ph + (rate * dt) / b);
 			}
 			const t = t0 + ph;
 			let hi = fixes.length - 1;
-			if (t >= newest.t)
-				return {
-					t: Math.min(t, end),
-					x: newest.x,
-					kmh: newest.kmh,
-					settled: t >= end,
-					lagMs: lag
-				};
+			if (t >= newest.t) return { x: newest.x, kmh: newest.kmh, settled: true, lagMs: lag };
 			let lo = 0;
 			while (hi - lo > 1) {
 				const mid = (lo + hi) >> 1;
@@ -280,10 +202,9 @@ export function createPlayback({
 			}
 			const p = fixes[lo];
 			const q = fixes[hi];
-			if (t <= p.t) return { t: p.t, x: p.x, kmh: p.kmh, settled: false, lagMs: lag };
+			if (t <= p.t) return { x: p.x, kmh: p.kmh, settled: false, lagMs: lag };
 			const f = (t - p.t) / (q.t - p.t);
 			return {
-				t,
 				x: p.x + f * (q.x - p.x),
 				kmh: p.kmh + f * (q.kmh - p.kmh),
 				settled: false,
@@ -301,15 +222,9 @@ export function createPlayback({
 			lag = LAG_MIN_MS;
 			ph = null;
 			lastNow = null;
-			gap = 0;
-			until = -Infinity;
-			catching = 0;
 		},
 		get lagMs() {
 			return lag;
-		},
-		get spacingMs() {
-			return gap;
 		},
 		get model() {
 			return { a, b };
