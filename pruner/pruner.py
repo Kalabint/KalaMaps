@@ -1459,6 +1459,18 @@ def run_backfill(km, job_id, params, tiers, now_ts):
     return "done", {"kept": total_kept, "devices": len(units), "left": total_left}
 
 
+def switch_statistics_on(km, params):
+    """For the demo's devices (loader/demo_import.py), after their first backfill: the
+    statistics walk forward only, so they start on a complete archive."""
+    with km.cursor() as cur:
+        cur.execute(
+            "UPDATE km_devices SET h3_enabled = true WHERE server_id = %s "
+            "AND device_id = ANY(%s) AND source = 'import' AND unique_id LIKE 'demo:%%'",
+            (params["server_id"], params["device_ids"]),
+        )
+    km.commit()
+
+
 def loader_despiked(km, server_id, device):
     """The loader's despiked (clean) watermark for this device, as an epoch — the
     fixtime up to which is_spike is RESOLVED. The pruner must never advance past it:
@@ -2132,6 +2144,8 @@ def run_job(km, job, tiers, now_ts):
         _drain_in_flight(km)
         if kind == "pruner.backfill":
             status, result = run_backfill(km, job_id, params, tiers, now_ts)
+            if status == "done" and params.get("statistics"):
+                switch_statistics_on(km, params)
         elif kind == "pruner.reprune":
             # self-heal a loader-recovered span; _drain_in_flight above
             # already cleared any incremental slice racing this device's band

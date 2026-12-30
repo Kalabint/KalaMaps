@@ -64,6 +64,7 @@ from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+import demo_import
 import psycopg2
 import psycopg2.extras
 import requests
@@ -1889,6 +1890,7 @@ def reconcile_deleted(km):
                 (server_id, device_id) + gone_args,
             )
             if cur.rowcount == 1:
+                demo_import.forget(cur, server_id, device_id)
                 _deleted_purge_started.discard(key)
                 log.info(f"reconcile_deleted: server={server_id} dev={device_id} purge finished")
             else:

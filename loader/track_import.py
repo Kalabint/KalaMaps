@@ -21,6 +21,7 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
+import demo_import
 import psycopg2
 import psycopg2.extras
 import track_parse
@@ -386,7 +387,10 @@ def _load(km, server_id, device, file_id, source, track):
         if source != "traccar":
             loader.touch_last_fixtime(km, server_id, device)
         with km.cursor() as cur:
-            queue_reprune(cur, server_id, device, file_id, span[0] / 1000, span[1] / 1000)
+            if demo_import.key_of(cur, server_id, device):
+                demo_import.queue_backfill(cur, server_id, device)
+            else:
+                queue_reprune(cur, server_id, device, file_id, span[0] / 1000, span[1] / 1000)
         km.commit()
     return out
 
@@ -458,9 +462,14 @@ def process(km, file_id, now_ms=None):
             _finish(km, file_id, "removed", {"removed": removed})
             return
         with km.cursor() as cur:
-            cur.execute("SELECT file FROM km_file_import WHERE id = %s", (file_id,))
-            blob = bytes(cur.fetchone()[0])
+            cur.execute("SELECT file, kind FROM km_file_import WHERE id = %s", (file_id,))
+            blob, kind = cur.fetchone()
+            blob = bytes(blob)
         km.commit()
+        if kind == "demo" and not blob:
+            blob = demo_import.make_file(
+                km, file_id, server_id, device, now_ms or time.time() * 1000
+            )
         stream = io.BufferedReader(gzip.GzipFile(fileobj=io.BytesIO(blob)))
         track = track_parse.parse(stream, now_ms or time.time() * 1000)
         if status == "checking":

@@ -130,7 +130,10 @@ services:
         condition: service_healthy
 
   kalamaps_loader:
-    build: ./loader
+    build:
+      context: ./loader
+      additional_contexts:
+        demo: ./demo
     env_file:
       - path: .env
         required: false
