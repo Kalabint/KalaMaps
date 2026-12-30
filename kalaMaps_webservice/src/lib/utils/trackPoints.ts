@@ -266,7 +266,8 @@ export function buildTrackPointsConfig(opts: {
 		},
 		extensions: [
 			new DataFilterExtension({ filterSize: 1 }),
-			new TileFadeExtension(),
+			// By size where the points have a depth of their own, by alpha under extruded layers.
+			new TileFadeExtension(under3d ? undefined : { bySize: true }),
 			// After the fade: it reads the drawn alpha.
 			...(under3d ? [] : [new PointOrderExtension()])
 		],
