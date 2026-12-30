@@ -7,11 +7,11 @@
 	// The tile decoder's worker ships with the app. Left unset, loaders.gl fetches it from unpkg.com.
 	import mvtWorkerUrl from '@loaders.gl/mvt/mvt-worker.js?url';
 	// Import specific layer types we need
-	import { IconLayer, ScatterplotLayer, PathLayer } from '@deck.gl/layers';
+	import { ScatterplotLayer, PathLayer } from '@deck.gl/layers';
 	// Extensions that might be used in configs
 	import { MapboxOverlay } from '@deck.gl/mapbox';
 	import type { Layer } from '@deck.gl/core';
-	import type { ScatterEntry, IconEntry } from '$lib/stores/shared';
+	import type { ScatterEntry } from '$lib/stores/shared';
 
 	// deck.gl draws a layer at opacity ** (1 / 2.2) (its layer uniforms): a fade's alpha is
 	// raised by this, so the alpha drawn is the one fade.ts gives.
@@ -172,8 +172,7 @@
 		// Ensure data exists for layers that require it
 		if (
 			!commonProps.data &&
-			(config.type === 'IconLayer' ||
-				config.type === 'ScatterplotLayer' ||
+			(config.type === 'ScatterplotLayer' ||
 				config.type === 'MVTLayer' ||
 				config.type === 'H3HexagonLayer')
 		) {
@@ -220,26 +219,6 @@
 						((d: ScatterEntry) => d.color ?? [255, 0, 0, 255]),
 					radiusMinPixels: commonProps.radiusMinPixels ?? config.radiusMinPixels ?? 2,
 					radiusMaxPixels: commonProps.radiusMaxPixels ?? config.radiusMaxPixels ?? 5,
-					...pickOverride
-				});
-
-			case 'IconLayer':
-				return new IconLayer({
-					...config,
-					...commonProps,
-					iconAtlas:
-						commonProps.iconAtlas ??
-						'https://raw.githubusercontent.com/visgl/deck.gl-data/master/website/icon-atlas.png', // Default Atlas
-					iconMapping: commonProps.iconMapping ?? {
-						// Default mapping
-						marker: { x: 0, y: 0, width: 128, height: 128, mask: true }
-					},
-					// Default accessors if not provided in config.props
-					getPosition: commonProps.getPosition ?? ((d: IconEntry) => d.coordinates),
-					getIcon: commonProps.getIcon ?? ((d: IconEntry) => d.icon ?? 'marker'),
-					getSize: commonProps.getSize ?? ((d: IconEntry) => d.size ?? 20),
-					getColor: commonProps.getColor ?? ((d: IconEntry) => d.color ?? [0, 0, 0, 255]),
-					sizeScale: commonProps.sizeScale ?? 1, // Ensure sizeScale is defined
 					...pickOverride
 				});
 
