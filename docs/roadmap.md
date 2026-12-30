@@ -35,8 +35,6 @@ nav_order: 9
   managed under Settings, and made by any user from a device's card or a drive
 - A drive as a picture, drawn in the browser
 - Named places, on the map, in drives, in Pulse and, by a switch, on share links
-- Messages when a device arrives, leaves, falls silent or runs low, to a webhook
-  or an ntfy topic
 - A month or a year in review
 - Import of track files into a device's history, the files kept in the database
 - Access keys, the API description and the MCP server

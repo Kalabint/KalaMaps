@@ -24,7 +24,7 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 - Trip replay: scrub through historical trips
 - A drive as a picture to send: the line coloured by speed and the drive's figures, as a story, a square or a transparent sticker; drawn in the browser; with the device's name, the places and an OpenStreetMap map behind the line, each a switch, and coordinates when switched on
 - [Import tracks](import.md) from GPX, GeoJSON and Google Timeline files
-- Share links with a time limit and a password; named places; messages when a device arrives, leaves, falls silent or runs low
+- Share links with a time limit and a password; named places
 - Read-only [access keys, HTTP API and MCP server](api.md)
 
 ## Screenshots
