@@ -157,17 +157,26 @@ function processParsedData(data: TraccarWSData): void {
 			}
 
 			if (data.positions) {
-				data.positions.forEach((newPosition) => {
-					// Key by the device's ref, overwriting previous entry for this device
-					const key = deviceRefKey({ serverId, deviceId: newPosition.deviceId });
-					if (gone.has(key)) return;
-					updatedPositions[key] = { ...newPosition, serverId };
+				// A tracker can send several fixes at once: the newest is the device's
+				// position, the others ride along for the trail and the follow.
+				const byDevice = new Map<string, TraccarPosition[]>();
+				for (const position of data.positions) {
+					const key = deviceRefKey({ serverId, deviceId: position.deviceId });
+					if (gone.has(key)) continue;
+					const list = byDevice.get(key);
+					if (list) list.push({ ...position, serverId });
+					else byDevice.set(key, [{ ...position, serverId }]);
+				}
+				for (const [key, fixes] of byDevice) {
+					fixes.sort((a, b) => Date.parse(a.fixTime ?? '') - Date.parse(b.fixTime ?? ''));
+					const newest = fixes[fixes.length - 1];
+					updatedPositions[key] = fixes.length > 1 ? { ...newest, fixes } : newest;
 
 					// Update positionId on the corresponding device (if it exists)
 					if (updatedDevices[key]) {
-						updatedDevices[key].positionId = newPosition.id;
+						updatedDevices[key].positionId = newest.id;
 					}
-				});
+				}
 			}
 			// --- End Update positions logic ---
 

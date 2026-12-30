@@ -8,7 +8,9 @@
  * preference is one entry here plus its consumer.
  */
 
-import { parseDeviceRefKey } from '$lib/deviceRef';
+import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+import { SWATCH_COUNT } from '$lib/utils/deviceColor';
+import { DEVICE_ICONS, type DeviceLook, type DeviceLooks } from '$lib/utils/deviceLooks';
 import { isSpeedMarks } from '$lib/shared/speedMarks';
 
 /**
@@ -68,6 +70,8 @@ export interface UserPrefs {
 	positionItems: string;
 	/** deviceRefKey of the device Pulse opens on; null = pick automatically. */
 	mainDevice: string | null;
+	/** By deviceRefKey: the user's own colour, icon and "on the map at start" of a device. */
+	deviceLooks: DeviceLooks;
 	/** Home map view, copied from the user's Traccar record on OIDC login and on
 	 * connection Sync (Traccar wins); null = the KalaMaps-wide map default. */
 	mapDefault: MapView | null;
@@ -142,6 +146,41 @@ function isPulseWidgets(v: unknown): v is string[] | null {
 	return true;
 }
 
+/** Keeps the blob small; far above any fleet. */
+const DEVICE_LOOKS_MAX = 2000;
+
+const LOOK_GUARDS: { [K in keyof DeviceLook]-?: (v: unknown) => boolean } = {
+	color: (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) < SWATCH_COUNT,
+	icon: (v) => DEVICE_ICONS.includes(v as string),
+	atStart: (v) => v === false
+};
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+	typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** What is known of a stored map: unknown devices, fields and values fall away. */
+export function parseDeviceLooks(v: unknown): DeviceLooks {
+	const out: DeviceLooks = {};
+	if (!isObject(v)) return out;
+	for (const [key, entry] of Object.entries(v).slice(0, DEVICE_LOOKS_MAX)) {
+		const ref = parseDeviceRefKey(key);
+		if (!ref || deviceRefKey(ref) !== key || !isObject(entry)) continue;
+		const known = Object.entries(LOOK_GUARDS).filter(([f, ok]) => ok(entry[f]));
+		if (known.length) out[key] = Object.fromEntries(known.map(([f]) => [f, entry[f]]));
+	}
+	return out;
+}
+
+/** For the write: nothing in it that parseDeviceLooks would drop. */
+function isDeviceLooks(v: unknown): v is DeviceLooks {
+	if (!isObject(v)) return false;
+	const kept = parseDeviceLooks(v);
+	return Object.entries(v).every(
+		([key, entry]) =>
+			isObject(entry) && Object.keys(entry).length === Object.keys(kept[key] ?? {}).length
+	);
+}
+
 export const USER_PREFS_DEFAULTS: UserPrefs = {
 	// Also what a page without a user gets: the look stays until the user chooses.
 	theme: 'dark',
@@ -156,6 +195,7 @@ export const USER_PREFS_DEFAULTS: UserPrefs = {
 	showInternalNames: false,
 	positionItems: DEFAULT_POSITION_ITEMS,
 	mainDevice: null,
+	deviceLooks: {},
 	mapDefault: null,
 	speedMarks: null,
 	pulseWidgets: null
@@ -192,6 +232,7 @@ export const USER_PREFS_GUARDS: { [K in keyof UserPrefs]: (v: unknown) => v is U
 	positionItems: isPositionItems,
 	mainDevice: (v): v is string | null =>
 		v === null || (typeof v === 'string' && parseDeviceRefKey(v) !== null),
+	deviceLooks: isDeviceLooks,
 	mapDefault: (v): v is MapView | null => v === null || isMapView(v),
 	speedMarks: (v): v is number[] | null => v === null || isSpeedMarks(v),
 	pulseWidgets: isPulseWidgets
@@ -210,6 +251,8 @@ export function normalizeUserPrefs(raw: unknown): UserPrefs {
 	for (const k of USER_PREFS_KEYS) {
 		if (USER_PREFS_GUARDS[k](o[k])) Object.assign(out, { [k]: o[k] });
 	}
+	// Entry by entry: one unknown value must not cost the other devices theirs.
+	out.deviceLooks = parseDeviceLooks(o.deviceLooks);
 	return out;
 }
 

@@ -4,6 +4,7 @@ import { render, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import type { Writable } from 'svelte/store';
 
+vi.mock('$app/navigation', () => ({ invalidateAll: vi.fn() }));
 // The Route analysis action follows statsAccess, which reads the layout data from $page.
 vi.mock('$app/stores', async () => {
 	const { writable } = await import('svelte/store');
@@ -44,6 +45,24 @@ beforeEach(() => {
 		events: []
 	});
 });
+
+/** Preference writes that are not answered before `stored()`: every tap comes before the read back. */
+function heldWrites() {
+	const sent: unknown[] = [];
+	let stored!: () => void;
+	const answer = new Promise<void>((r) => (stored = r));
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async (url: string, init?: RequestInit) => {
+			if (url === '/api/user/prefs') {
+				sent.push(JSON.parse(String(init?.body)));
+				await answer;
+			}
+			return Response.json({ shares: [] });
+		})
+	);
+	return { sent, stored };
+}
 
 describe('DeviceCard', () => {
 	it('a standing device gets "Parked since" and its place', async () => {
@@ -286,7 +305,8 @@ describe('DeviceCard', () => {
 			'/insights/drives?device=a1b2%3A7',
 			'/insights?device=a1b2%3A7',
 			'/insights/route-analysis?device=a1b2%3A7',
-			'/settings/devices?device=a1b2%3A7'
+			// The gear unfolds the card's own part.
+			null
 		]);
 		expect(actions[2].querySelector('.material-icons')?.textContent).toBe('timeline');
 		expect(actions[3].querySelector('.material-icons')?.textContent).toBe('route');
@@ -322,5 +342,99 @@ describe('DeviceCard', () => {
 		expect(getByTestId('device-card').querySelector('[data-row=speed] td')?.textContent).toBe(
 			'7.4 km/h'
 		);
+	});
+
+	it('the gear unfolds "For you" with the link to the table, and folds it again', async () => {
+		const { queryByTestId, getByTestId, getByLabelText } = render(DeviceCard, { devices, prefs });
+		pick('a1b2:7');
+		await tick();
+		const gear = getByLabelText('Device settings');
+		expect(queryByTestId('device-you')).toBeNull();
+		await fireEvent.click(gear);
+		expect(gear).toHaveAttribute('aria-expanded', 'true');
+		expect(getByTestId('device-you').querySelector('.dc-all')).toHaveAttribute(
+			'href',
+			'/settings/devices?device=a1b2%3A7'
+		);
+		await fireEvent.click(gear);
+		expect(queryByTestId('device-you')).toBeNull();
+	});
+
+	it('"For you" folds with another device and with the card', async () => {
+		const { queryByTestId, getByLabelText } = render(DeviceCard, { devices, prefs });
+		const unfold = async () => {
+			await tick();
+			await fireEvent.click(getByLabelText('Device settings'));
+		};
+		pick('a1b2:7');
+		await unfold();
+		pick('a1b2:8');
+		await tick();
+		expect(queryByTestId('device-you')).toBeNull();
+		pick('a1b2:7');
+		await tick();
+		expect(queryByTestId('device-you')).toBeNull();
+		await unfold();
+		await fireEvent.click(getByLabelText('Close the card'));
+		pick('a1b2:7');
+		await tick();
+		expect(queryByTestId('device-you')).toBeNull();
+	});
+
+	it('each switch writes its preference, a second tap builds on the first', async () => {
+		const { sent, stored } = heldWrites();
+		try {
+			const { getByTestId, getByLabelText } = render(DeviceCard, {
+				devices,
+				prefs: { ...prefs, deviceLooks: { 'osm:7': { icon: 'train' } } }
+			});
+			LiveData.update((d) => ({ ...d, devices: { 'a1b2:7': { category: 'van' } as never } }));
+			pick('a1b2:7');
+			await tick();
+			await fireEvent.click(getByLabelText('Device settings'));
+			const you = getByTestId('device-you');
+			const el = (q: string) => you.querySelector<HTMLElement>(q)!;
+			const [main, atStart] = [...you.querySelectorAll('[role=switch]')];
+			expect(el('[data-icon=airport_shuttle]')).toHaveAttribute('aria-checked', 'true');
+			expect(el('[data-colour=auto]')).toHaveAttribute('aria-checked', 'true');
+			await fireEvent.click(atStart);
+			await fireEvent.click(el('[data-icon=pets]'));
+			await fireEvent.click(el('[data-colour]:not([data-colour=auto])'));
+			await fireEvent.click(main);
+			expect(main).toHaveAttribute('aria-checked', 'true');
+			stored();
+			await vi.waitFor(() => expect(sent).toHaveLength(4));
+			const other = { 'osm:7': { icon: 'train' } };
+			const colour = Number(el('[data-colour]:not([data-colour=auto])').dataset.colour);
+			expect(sent).toEqual([
+				{ deviceLooks: { ...other, 'a1b2:7': { atStart: false } } },
+				{ deviceLooks: { ...other, 'a1b2:7': { atStart: false, icon: 'pets' } } },
+				{ deviceLooks: { ...other, 'a1b2:7': { atStart: false, icon: 'pets', color: colour } } },
+				{ mainDevice: 'a1b2:7' }
+			]);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('picking the automatic colour and the category icon stores nothing for them', async () => {
+		const { sent, stored } = heldWrites();
+		try {
+			const { getByTestId, getByLabelText } = render(DeviceCard, {
+				devices,
+				prefs: { ...prefs, deviceLooks: { 'a1b2:7': { color: 2, icon: 'pets' } } }
+			});
+			pick('a1b2:7');
+			await tick();
+			await fireEvent.click(getByLabelText('Device settings'));
+			const you = getByTestId('device-you');
+			await fireEvent.click(you.querySelector('[data-colour=auto]')!);
+			await fireEvent.click(you.querySelector('[data-icon=location_on]')!);
+			stored();
+			await vi.waitFor(() => expect(sent).toHaveLength(2));
+			expect(sent[1]).toEqual({ deviceLooks: {} });
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });

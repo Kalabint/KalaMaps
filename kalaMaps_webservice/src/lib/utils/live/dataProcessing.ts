@@ -4,7 +4,8 @@ import {
 	scatterplot_data,
 	pendingTrail_data,
 	iconLayer_data,
-	type IconEntry
+	type IconEntry,
+	trailSeconds
 } from '$lib/stores/shared';
 import { trailAgeMs } from '$lib/shared/liveTrail';
 import { KNOTS_TO_KMH } from '$lib/shared/units';
@@ -25,6 +26,7 @@ interface TrailPoint {
 	color: number[];
 	timestamp: string | undefined;
 	key?: string;
+	t?: number;
 }
 
 function toTrailPoint(p: {
@@ -42,7 +44,8 @@ function toTrailPoint(p: {
 		position: [p.longitude, p.latitude],
 		size: 5, // Constant size
 		color: [255, 0, 0, 255], // Constant color
-		timestamp: p.fixTime // Ensure timestamp is included
+		timestamp: p.fixTime, // Ensure timestamp is included
+		t: p.fixTime ? trailSeconds(Date.parse(p.fixTime)) : undefined
 	};
 }
 
@@ -204,7 +207,10 @@ function updateScatterplotData() {
 		_lastAppended[key] = p.fixTime!;
 		noteMovement(key, p);
 	}
-	const fresh = changed.filter(([key, p]) => markOnTrail(key, p.fixTime!));
+	// Every fix of the update, not the newest alone.
+	const fresh = changed
+		.flatMap(([key, p]) => (p.fixes ?? [p]).map((fix) => [key, fix] as const))
+		.filter(([key, p]) => p.fixTime && markOnTrail(key, p.fixTime));
 	if (fresh.length) appendTrailPoints(fresh.map(([key, p]) => ({ ...toTrailPoint(p), key })));
 }
 

@@ -19,6 +19,7 @@ vi.mock('maplibre-gl', () => {
 			return this.ll && { lng: this.ll[0], lat: this.ll[1] };
 		}
 		addTo() {
+			(this.el as HTMLElement & { at: () => unknown }).at = () => this.ll;
 			document.body.append(this.el);
 			return this;
 		}
@@ -46,7 +47,13 @@ vi.mock('maplibre-gl', () => {
 });
 
 import LiveDeviceMarkers from '$lib/components/map/LiveDeviceMarkers.svelte';
-import { followDevice, iconLayer_data, LiveData, type IconEntry } from '$lib/stores/shared';
+import {
+	followDevice,
+	followPoint,
+	iconLayer_data,
+	LiveData,
+	type IconEntry
+} from '$lib/stores/shared';
 
 const map = {
 	project: ([lng]: [number, number]) => ({ x: lng * 1000, y: 0 }),
@@ -94,6 +101,7 @@ beforeEach(() => {
 	window.history.replaceState({}, '', '/map');
 	document.body.innerHTML = '';
 	followDevice.set(null);
+	followPoint.set(null);
 	iconLayer_data.set([]);
 	LiveData.set({ devices: {}, positions: {}, events: [] });
 });
@@ -132,6 +140,16 @@ describe('LiveDeviceMarkers', () => {
 				.querySelector<HTMLElement>('.ldm-icon')!;
 		expect(icon('B').textContent).toBe('person');
 		expect(icon('A').textContent).toBe('location_on');
+	});
+
+	it("wears the user's own icon over the category's, and drops it again", async () => {
+		const r = render(LiveDeviceMarkers, { map: map as never, looks: { 'trc:1': { icon: 'pets' } } });
+		iconLayer_data.set([entry('trc', 'A', 1)]);
+		await tick();
+		const icon = () => document.querySelector('.ldm-icon')!.textContent;
+		expect(icon()).toBe('pets');
+		await r.rerender({ looks: {} });
+		expect(icon()).toBe('location_on');
 	});
 
 	it('groups close markers of two servers under ref keys without joining bare ids', async () => {
@@ -279,5 +297,45 @@ describe('LiveDeviceMarkers', () => {
 		marker.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
 		await vi.waitFor(() => expect(names()).toEqual([]));
 		expect(m.doubleClickZoom.enable).toHaveBeenCalled();
+	});
+});
+
+describe('LiveDeviceMarkers and the followed device', () => {
+	const at = () =>
+		(document.querySelector('.ldm') as HTMLElement & { at: () => [number, number] }).at();
+	const point = (lng: number) => ({ key: 'osm:1', lat: 0, lng, ts: 0, passedTs: 0, ahead: [] });
+
+	it('stands where the camera looks, not at the newest fix, and goes there once released', async () => {
+		render(LiveDeviceMarkers, { map: map as never });
+		iconLayer_data.set([entry('osm', 'Phone one', 1)]);
+		await tick();
+		followPoint.set(point(0.5));
+		expect(at()).toEqual([0.5, 0]);
+		// A newer fix does not pull it ahead.
+		iconLayer_data.set([entry('osm', 'Phone one', 2)]);
+		await tick();
+		expect(at()).toEqual([0.5, 0]);
+		// Tens of kilometres: too far to glide.
+		followPoint.set(null);
+		expect(at()).toEqual([2, 0]);
+	});
+
+	it('glides over a short way once released', async () => {
+		const frames: ((now: number) => void)[] = [];
+		vi.stubGlobal('requestAnimationFrame', (fn: (now: number) => void) => frames.push(fn));
+		render(LiveDeviceMarkers, { map: map as never });
+		iconLayer_data.set([entry('osm', 'Phone one', 0.001)]);
+		await tick();
+		followPoint.set(point(0));
+		frames.length = 0;
+		followPoint.set(null);
+		expect(at()).toEqual([0, 0]);
+		const start = performance.now();
+		frames.shift()!(start + 300);
+		expect(at()[0]).toBeGreaterThan(0.0003);
+		expect(at()[0]).toBeLessThan(0.0007);
+		frames.shift()!(start + 700);
+		expect(at()).toEqual([0.001, 0]);
+		vi.unstubAllGlobals();
 	});
 });

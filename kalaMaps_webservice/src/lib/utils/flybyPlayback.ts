@@ -34,6 +34,8 @@ export interface PlaybackFix {
 }
 
 export interface PlaybackSample {
+	/** The device time the cursor is at. */
+	t: number;
 	x: number;
 	kmh: number;
 	/** The cursor is at the newest fix and nothing more will move it until a fix arrives. */
@@ -66,6 +68,18 @@ const B_MAX = 4;
 const MAX_OBS = 256;
 const MAX_FIXES = 2000;
 const SPACING_N = 16;
+
+/** A consumer's own bounds; the defaults are the fly-by's. */
+export interface PlaybackOptions {
+	lagMaxMs?: number;
+	delayWindowMs?: number;
+	minRate?: number;
+	maxRate?: number;
+	/** A cursor still on the first fix rests there until that fix is due, not creeping ahead. */
+	waitAtStart?: boolean;
+	/** A cursor further behind its sample time than this is put there at once. */
+	jumpMs?: number;
+}
 
 export interface Playback {
 	/** A live fix, with the local time (ms, any monotonic clock) it arrived at. */
@@ -114,7 +128,14 @@ function hullSlope(pts: { u: number; w: number }[]): number | null {
 	return edges[edges.length - 1].k;
 }
 
-export function createPlayback(): Playback {
+export function createPlayback({
+	lagMaxMs = LAG_MAX_MS,
+	delayWindowMs = DELAY_WINDOW_MS,
+	minRate = MIN_RATE,
+	maxRate = CATCHUP_RATE,
+	waitAtStart = false,
+	jumpMs = Infinity
+}: PlaybackOptions = {}): Playback {
 	let fixes: PlaybackFix[] = [];
 	let obs: { u: number; w: number }[] = [];
 	let t0: number | null = null;
@@ -145,7 +166,7 @@ export function createPlayback(): Playback {
 		a = Math.min(...obs.map((o) => o.w - b * o.u));
 		const wNew = Math.max(...obs.map((o) => o.w));
 		let d = 0;
-		for (const o of obs) if (o.w >= wNew - DELAY_WINDOW_MS) d = Math.max(d, o.w - (a + b * o.u));
+		for (const o of obs) if (o.w >= wNew - delayWindowMs) d = Math.max(d, o.w - (a + b * o.u));
 		const gaps: number[] = [];
 		for (let i = Math.max(1, fixes.length - SPACING_N); i < fixes.length; i++) {
 			const g = fixes[i].t - fixes[i - 1].t;
@@ -154,7 +175,7 @@ export function createPlayback(): Playback {
 		gaps.sort((p, q) => p - q);
 		const spacing = (gaps.length ? gaps[gaps.length >> 1] : 0) * b;
 		const margin = Math.max(60, 0.1 * spacing);
-		desiredLag = Math.min(LAG_MAX_MS, Math.max(LAG_MIN_MS, d + spacing + margin));
+		desiredLag = Math.min(lagMaxMs, Math.max(LAG_MIN_MS, d + spacing + margin));
 	}
 
 	return {
@@ -177,7 +198,8 @@ export function createPlayback(): Playback {
 		sample(nowMs) {
 			if (!fixes.length) return null;
 			const newest = fixes[fixes.length - 1];
-			if (t0 === null) return { x: newest.x, kmh: newest.kmh, settled: true, lagMs: lag };
+			if (t0 === null)
+				return { t: newest.t, x: newest.x, kmh: newest.kmh, settled: true, lagMs: lag };
 			const dt = lastNow === null ? 0 : Math.max(0, nowMs - lastNow);
 			lastNow = nowMs;
 			if (lag > desiredLag) lag = Math.max(desiredLag, lag - LAG_DOWN_RATE * dt);
@@ -187,13 +209,18 @@ export function createPlayback(): Playback {
 			if (ph === null) ph = Math.min(newestU, Math.max(firstU, target));
 			else {
 				const deficit = target - ph;
-				if (deficit > MAX_DEFICIT_MS) ph = target - MAX_DEFICIT_MS;
-				const rate = Math.min(CATCHUP_RATE, Math.max(MIN_RATE, 1 + (target - ph) / SERVO_TAU_MS));
+				if (deficit * b > jumpMs) ph = Math.min(newestU, target);
+				else if (deficit > MAX_DEFICIT_MS) ph = target - MAX_DEFICIT_MS;
+				const due = waitAtStart && ph === firstU && deficit < 0;
+				const rate = due
+					? 0
+					: Math.min(maxRate, Math.max(minRate, 1 + (target - ph) / SERVO_TAU_MS));
 				ph = Math.min(newestU, ph + (rate * dt) / b);
 			}
 			const t = t0 + ph;
 			let hi = fixes.length - 1;
-			if (t >= newest.t) return { x: newest.x, kmh: newest.kmh, settled: true, lagMs: lag };
+			if (t >= newest.t)
+				return { t: newest.t, x: newest.x, kmh: newest.kmh, settled: true, lagMs: lag };
 			let lo = 0;
 			while (hi - lo > 1) {
 				const mid = (lo + hi) >> 1;
@@ -202,9 +229,10 @@ export function createPlayback(): Playback {
 			}
 			const p = fixes[lo];
 			const q = fixes[hi];
-			if (t <= p.t) return { x: p.x, kmh: p.kmh, settled: false, lagMs: lag };
+			if (t <= p.t) return { t: p.t, x: p.x, kmh: p.kmh, settled: false, lagMs: lag };
 			const f = (t - p.t) / (q.t - p.t);
 			return {
+				t,
 				x: p.x + f * (q.x - p.x),
 				kmh: p.kmh + f * (q.kmh - p.kmh),
 				settled: false,
