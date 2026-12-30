@@ -719,6 +719,7 @@
 	}
 	.card.full .map {
 		height: 60vh;
+		height: 60dvh;
 		aspect-ratio: auto;
 		max-height: none;
 	}
