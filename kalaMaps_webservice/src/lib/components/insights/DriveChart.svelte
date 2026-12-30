@@ -79,13 +79,15 @@
 
 	/**
 	 * 4 to 6 round values that enclose `lo` to `hi`, ascending, for a value axis;
-	 * none below zero where the values have none.
+	 * none below zero where the values have none. `whole`: the values are whole
+	 * numbers, so no tick lies between two of them.
 	 */
-	export function valueTicks(lo: number, hi: number): number[] {
+	export function valueTicks(lo: number, hi: number, whole = false): number[] {
 		const span = hi > lo ? hi - lo : 1;
 		for (let p = 10 ** Math.floor(Math.log10(span / 5)); ; p *= 10) {
 			for (const m of [1, 2, 2.5, 5]) {
 				const step = m * p;
+				if (whole && !Number.isInteger(step)) continue;
 				let a = Math.floor(lo / step + 1e-9);
 				let b = Math.ceil(hi / step - 1e-9);
 				if (b - a > 5) continue;
@@ -369,6 +371,9 @@
 			: null
 	);
 
+	/** A gear or a count of satellites: whole over the whole drive, not only the window. */
+	const bigWhole = $derived(!!big && big.col.every((v) => v === null || Number.isInteger(v)));
+
 	const bigH = $derived(
 		fit ? Math.max(BIG_MIN_H, Math.floor(fit - axisH)) : W < 500 ? BIG_PHONE_H : BIG_H
 	);
@@ -386,7 +391,7 @@
 			let y = yScale(lo, hi, 4, h - 18);
 			if (big) {
 				h = bigH;
-				values = valueTicks(lo, hi);
+				values = valueTicks(lo, hi, bigWhole);
 				[lo, hi] = [values[0], values[values.length - 1]];
 				// Under the name, with room for the highest and lowest value's text.
 				y = yScale(lo, hi, 38, h - 16);

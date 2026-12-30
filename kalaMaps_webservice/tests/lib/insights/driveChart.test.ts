@@ -392,6 +392,20 @@ describe('DriveChart one row alone', () => {
 		}
 	});
 
+	it('sets no tick between the values of a row of whole numbers', async () => {
+		expect(valueTicks(3, 5, true)).toEqual([3, 4, 5, 6]);
+		expect(valueTicks(0, 0, true)).toEqual([0, 1, 2, 3]);
+		expect(valueTicks(0, 12, true)).toEqual([0, 5, 10, 15]);
+		const ticks = (rpm: number[]) =>
+			[
+				...render(DriveChart, { series: { ...series, rpm }, openRow: 'rpm' }).container.querySelectorAll(
+					'text.value'
+				)
+			].map((n) => Number(n.textContent));
+		expect(ticks([3, 4, 5]).every(Number.isInteger)).toBe(true);
+		expect(ticks([3, 4.2, 5]).every(Number.isInteger)).toBe(false);
+	});
+
 	it('opens from its name over the whole box, with axis and extremes', async () => {
 		const onpick = vi.fn();
 		const { container, getByRole } = render(DriveChart, { series, fit: 18 + 300, onpick });
