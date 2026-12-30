@@ -3,7 +3,7 @@ for its four made-up people.
 
 The webservice adds their devices (source 'import') and a 'loader.demo' job. The job writes
 the ready archive (demo/demo_archive.py) into km_pruned, newest week first; nothing is
-parsed or pruned. km_positions stays empty, as for any device whose raw rows have aged out.
+parsed or pruned. km_positions gets each device's newest fix alone, for the live layer.
 """
 
 import io
@@ -19,6 +19,7 @@ log = logging.getLogger("loader.demo")
 
 KIND = "loader.demo"
 PLACE_RADIUS_M = 300  # the webservice's default (utils/places.ts)
+NEVER_IDLE = 1e11  # an epoch far ahead of any clock
 # In the image beside this file, in a checkout beside the loader's folder.
 _DIRS = (Path(__file__).with_name("demo"), Path(__file__).resolve().parents[1] / "demo")
 
@@ -193,7 +194,19 @@ def _copy_lines(out, server_id, device, columns, rows, notes):
 def _complete(cur, server_id, device):
     """What the pipeline would have said of a device whose history is all in: its newest
     fix, the pruner's front, and its speed statistics on. They walk forward only, so they
-    start after the oldest week."""
+    start after the oldest week.
+
+    The newest fix is in km_positions too: the live marker and the device list's readings
+    come from there."""
+    cur.execute(
+        "INSERT INTO km_positions (server_id, id, deviceid, fixtime, lon, lat, speed, course, "
+        "altitude, accuracy, attributes, is_spike) "
+        "SELECT server_id, id, deviceid, fixtime, ST_X(geom), ST_Y(geom), speed, course, "
+        "altitude, accuracy, attributes, false FROM km_pruned "
+        "WHERE server_id = %s AND deviceid = %s ORDER BY fixtime DESC, id DESC LIMIT 1 "
+        "ON CONFLICT (server_id, deviceid, id) DO NOTHING",
+        (server_id, device),
+    )
     cur.execute(
         "SELECT max(fixtime) FROM km_pruned WHERE server_id = %s AND deviceid = %s",
         (server_id, device),
@@ -206,7 +219,12 @@ def _complete(cur, server_id, device):
         "WHERE server_id = %s AND device_id = %s",
         (newest, server_id, device),
     )
-    state = {"last_fixtime": newest.replace(tzinfo=timezone.utc).timestamp()}
+    # No band may start on that row: it would have one row to prune, keep nothing of it and
+    # delete its bead (pruner.py prune_band). The front lies past the row, and the idle clock
+    # of commit_ceiling is set never to run out, so the ceiling of the ticks and of a backfill
+    # stays short of it until newer rows arrive.
+    past = newest.replace(tzinfo=timezone.utc).timestamp() + 1
+    state = {"last_fixtime": past, "despiked_seen": past, "despiked_seen_at": NEVER_IDLE}
     cur.execute(
         "INSERT INTO km_pruner_state (server_id, deviceid, state) VALUES (%s, %s, %s::jsonb) "
         "ON CONFLICT (server_id, deviceid) DO UPDATE SET state = EXCLUDED.state",

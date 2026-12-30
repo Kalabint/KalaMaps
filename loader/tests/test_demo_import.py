@@ -1,13 +1,18 @@
 """The demo data's job (demo_import.py) and its archive (demo/demo_archive.py)."""
 
 import io
+import json
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "pruner"))
+
 import demo_import  # noqa: E402
+
+import pruner  # noqa: E402
 
 people, archive = demo_import._demo()
 
@@ -115,3 +120,18 @@ def test_only_a_demo_device_takes_places_and_jobs_along():
     assert cur.sql[1][0].startswith("DELETE FROM km_jobs")
     home = next(p for p in people.PEOPLE if p.key == "retired").home
     assert [params for sql, params in cur.sql if "km_user_places" in sql] == [home]
+
+
+def test_the_newest_fix_is_a_raw_row_the_pruner_stays_short_of():
+    newest = datetime(2026, 12, 30, 12)
+    cur = Cursor((newest,))
+    demo_import._complete(cur, "osmand", 3)
+    assert cur.sql[0][0].startswith("INSERT INTO km_positions")
+    assert cur.sql[0][0].endswith("ON CONFLICT (server_id, deviceid, id) DO NOTHING")
+    state = json.loads(cur.sql[-1][1][2])
+    at = newest.replace(tzinfo=timezone.utc).timestamp()
+    assert state["last_fixtime"] > at and state["despiked_seen"] > at
+    # the pruner's ceiling is HORIZON_S short of the row for as long as no newer one comes
+    now = at + 10 * 365 * 86_400
+    ceiling = pruner.commit_ceiling(at, state, now)[0]
+    assert ceiling < at

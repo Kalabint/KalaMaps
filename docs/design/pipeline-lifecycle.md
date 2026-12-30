@@ -57,10 +57,13 @@ deliberate, announced backfill.
 The demo data of an empty KalaMaps ([endpoint](../dataflow.md#demo-data)) is a ready
 `km_pruned` in `demo/archive.xz`, made by the pruner itself (`demo/make_archive.py`):
 parsing, despiking and pruning at the press would leave an empty map for minutes. It has
-no raw positions, the state of a device whose buffer has rolled, and no statistics,
-which are too large for the repository and are built from the archive. So nothing that
-reads raw rows only has anything of these devices: the live marker and its battery and
-ignition readings above all.
+no statistics, which are too large for the repository and are built from the archive, and
+of the raw positions only each device's newest fix, which the live marker and the device
+list's battery, voltage and ignition are read from. A pruner band starting on that row
+would prune one row, keep nothing and delete its bead, so the device's pruner state keeps
+the commit ceiling short of it until newer rows arrive. What
+reads a stretch of raw rows gets that one alone: the live trail and the arrival
+prediction of a share.
 
 The file holds times on the local clock since a Monday, so any week can be its last.
 The loader writes it newest week first and commits each, so tracks show at once, then
