@@ -2,13 +2,13 @@
   <img src="docs/assets/kalamaps-logo-white.svg" alt="KalaMaps: Mapping your Adventure, one Track at a Time!" width="100%">
 </h1>
 
-![KalaMaps: every stored GPS point at once, coloured by speed](docs/screenshots/map.png)
+![KalaMaps: years of tracks at once, coloured by speed](docs/screenshots/map.png)
 
-KalaMaps is a Traccar add-on that puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with Insights tools and trip replay on top.
+KalaMaps puts your entire position history on one map, from Traccar, from phones that send directly, or from imported files. Years of tracks appear at once, and the closer you zoom, the more detail you get. It runs with over 130 million stored positions, and adds Insights into your drives and places, trip replay and live positions.
 
 ## Key Features
 
-- Full dataset: every historical GPS point at once, not just recent positions
+- The whole history at once, not just recent positions; the points are thinned to what a zoom level can show, down to 8 m
 - High-performance WebGL rendering (DeckGL + MapLibre GL)
 - Traffic map: per-H3-cell speed, direction, and density statistics
 - Travel-time isochrones and route analysis
@@ -34,7 +34,7 @@ Then open `http://<your-host>:27195` and log in as `demo` / `kalamaps-demo`. See
 
 ## Quick Start
 
-Needs Docker with Compose and an existing Traccar installation.
+Needs Docker with Compose. Positions come from a Traccar server, from phones and trackers that send to KalaMaps over the OsmAnd protocol, or from track files.
 
 ```bash
 git clone https://github.com/Kalabint/KalaMaps.git
@@ -43,7 +43,7 @@ cp .env.template .env    # set KM_ADMIN_PASSWORD and POSTGRES_PASSWORD
 docker compose up -d
 ```
 
-Open `http://<your-host>:27155`, log in as the seeded admin, and register your Traccar server under **Settings → Connections**. Plain HTTP works as is; behind an HTTPS proxy set `KM_TRUSTED_PROXIES` (see [Deployment](docs/deployment.md)).
+Open `http://<your-host>:27155`, log in as the seeded admin, and add your Traccar server or a phone under **Settings → Connections**. Plain HTTP works as is; behind an HTTPS proxy set `KM_TRUSTED_PROXIES` (see [Deployment](docs/deployment.md)).
 
 Directions on the map, and Route analysis along them, need your own OSRM server: set `PUBLIC_OSRM_BASE_URL` in `.env` to the address that serves `/routed-car`, `/routed-bike` and `/routed-foot`.
 

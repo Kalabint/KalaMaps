@@ -7,7 +7,7 @@ nav_order: 1
 
 # KalaMaps
 
-KalaMaps is a Traccar add-on that renders the full position history (every stored GPS point at once) as a zoom-adaptive point map, with H3 cell statistics and trip replay on top.
+KalaMaps puts your entire position history on one map, from Traccar, from phones that send directly, or from imported files. Years of tracks appear at once, and the closer you zoom, the more detail you get. It runs with over 130 million stored positions, and adds Insights into your drives and places, trip replay and live positions.
 
 ## Motivation
 
@@ -15,7 +15,7 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 
 ## Key Features
 
-- Full dataset visualisation: all historical GPS points, not just recent positions
+- The whole history at once, not just recent positions
 - High-performance rendering: DeckGL + WebGL handles millions of points smoothly
 - Real-time integration: live position updates via WebSocket alongside historical data
 - Map tools, layers on `/map`: Traffic map (per-H3-cell speed, direction, and density, using Uber's H3 indexing), Travel-time isochrones, Fog of war, Heatmap, Passes
@@ -31,7 +31,7 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 
 <!-- Rendered by kalaMaps_webservice/tests/ui/doc_shots.cjs. -->
 
-**Map**: every stored point at once, coloured by speed:
+**Map**: the whole history at once, coloured by speed:
 
 ![KalaMaps map: full-dataset, speed-coloured point cloud](screenshots/map.png)
 
