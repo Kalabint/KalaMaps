@@ -253,6 +253,10 @@
 	// trip loads or shows its error (no stats is not "no trip"); stats arriving,
 	// the card closing or the source switching ends it.
 	let linkPending = false;
+	// Until the linked trip is asked for, the link alone says that a drive opens.
+	let driveArriving =
+		analysisUrl.read(get(page).url).src !== 'route' &&
+		!!linkedTrip(get(page).url, data.authorizedDevices ?? [])?.window;
 	function writeUrl(): void {
 		if (!mounted) return;
 		// A standing device's last drive is not the link: reopened, it is followed.
@@ -969,6 +973,7 @@
 				Math.round(link.window.at / 1000)
 			);
 		}
+		driveArriving = false;
 		mounted = true;
 		writeUrl();
 		// The live source reads $LiveData, which is only fed while the socket is up.
@@ -1310,6 +1315,7 @@
 	insightsMenuHref={TOOL.href}
 	bind:insightsMenuOpen={menuOpen}
 	insightsBusy={source !== null}
+	{driveArriving}
 	dock={source && !($isMobile && filtersOpen) ? chartDock : undefined}
 	foldDriveCard
 	filters={controlPanel}
