@@ -19,6 +19,12 @@ vi.mock('maplibre-gl', () => ({
 			fitBounds = map.fitBounds;
 			getZoom = () => 9;
 			getCenter = () => ({ lat: 46 });
+			getBounds = () => ({
+				getWest: () => 8,
+				getSouth: () => 46,
+				getEast: () => 9,
+				getNorth: () => 47
+			});
 			setPaintProperty = map.setPaintProperty;
 			once = (_: string, cb: () => void) => queueMicrotask(cb);
 			on = (_: string, cb: () => void) => map.resize.push(cb);
@@ -313,5 +319,19 @@ describe('the period in the sheet of picture and video', () => {
 		await v.api.track('2025-08');
 		expect(state().current).toBe(true);
 		expect(state().subject.review.period).toBe('2025-08');
+	});
+});
+
+describe('the ways on a map zoomed in past their points', () => {
+	it('asks for the part in view from a finer tier', async () => {
+		const v = await setup();
+		await v.api.track('2025-10', { ...track('2025-10'), tier: 12 });
+		await v.api.figures('2025-10');
+		const asked = vi.mocked(fetch).mock.calls.map((c) => String(c[0])).filter((u) => u.includes('view='));
+		expect(asked).toHaveLength(1);
+		const q = new URL(asked[0], 'http://km.test').searchParams;
+		expect([q.get('tier'), q.get('period')]).toEqual(['9', '2025-10']);
+		// Half the view around it.
+		expect(q.get('view')!.split(',').map(Number)).toEqual([7.5, 45.5, 9.5, 47.5]);
 	});
 });

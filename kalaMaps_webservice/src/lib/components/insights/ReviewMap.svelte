@@ -24,7 +24,9 @@
 		bounds,
 		padding,
 		of,
-		dim
+		dim,
+		tier,
+		finer
 	}: {
 		ways: readonly Way[];
 		bounds: Bounds | null;
@@ -34,6 +36,10 @@
 		of: string | null;
 		/** The ways are those of the period before the one asked for. */
 		dim: boolean;
+		/** The tier the ways were taken from. */
+		tier: number;
+		/** The ways within [w, s, e, n] from `tier`; null where they cannot be read. */
+		finer: (view: number[], tier: number, signal: AbortSignal) => Promise<Way[] | null>;
 	} = $props();
 
 	const WIDTHS = [2.2, 2.6, 3.2, 4];
@@ -49,7 +55,45 @@
 	/** The lines on the map: the former ones stay until the new count is there. */
 	let levels = $state.raw<Way[][]>([]);
 
-	const settle = (m: maplibregl.Map) => (cell = cellAtZoom(m.getZoom(), m.getCenter().lat));
+	/** The finest tier there is to ask for. */
+	const FINEST_TIER = 6;
+	/** A finer part of the ways, for the view the map is zoomed in on. */
+	let detail = $state.raw<{ of: readonly Way[]; box: number[]; tier: number; ways: Way[] } | null>(
+		null
+	);
+	let asking: AbortController | undefined;
+
+	function settle(m: maplibregl.Map) {
+		const grid = cellAtZoom(m.getZoom(), m.getCenter().lat);
+		cell = grid;
+		refine(m, Math.max(FINEST_TIER, Math.floor(Math.log2(grid)) + 1));
+	}
+
+	/** Asks for finer ways where the grid is finer than the points the ways have. */
+	function refine(m: maplibregl.Map, wanted: number) {
+		asking?.abort();
+		if (wanted >= tier) return void (detail = null);
+		const b = m.getBounds();
+		const [w, s, e, n] = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+		const holds =
+			detail?.of === ways &&
+			w >= detail.box[0] &&
+			s >= detail.box[1] &&
+			e <= detail.box[2] &&
+			n <= detail.box[3];
+		if (holds && detail!.tier <= wanted) return;
+		// Outside the part held, all of the ways stand in until the next one is there.
+		if (!holds) detail = null;
+		// Half the view around it, for a small move.
+		const [x, y] = [(e - w) / 2, (n - s) / 2];
+		const box = [w - x, s - y, e + x, n + y];
+		const of_ = ways;
+		asking = new AbortController();
+		const { signal } = asking;
+		void finer(box, wanted, signal).then((found) => {
+			if (found && !signal.aborted) detail = { of: of_, box, tier: wanted, ways: found };
+		});
+	}
 
 	const ground = () => (get(mapDark) ? 'night' : 'day');
 
@@ -133,10 +177,13 @@
 		counter.onmessage = ({ data }: MessageEvent<CountResult>) => {
 			if (data.id === asked) levels = data.levels;
 		};
-	onDestroy(() => counter?.terminate());
+	onDestroy(() => {
+		counter?.terminate();
+		asking?.abort();
+	});
 
 	$effect(() => {
-		const [of_, grid] = [ways, cell];
+		const [of_, grid] = [detail?.of === ways ? detail.ways : ways, cell];
 		const id = ++asked;
 		if (!of_.length) levels = [];
 		else if (grid === null) return;

@@ -111,7 +111,9 @@
 		data: T;
 	}
 	let figuresAnswer = $state.raw<Answer<ReviewData> | null>(null);
-	let trackAnswer = $state.raw<Answer<{ ways: Way[]; starts: number[] }> | null>(null);
+	let trackAnswer = $state.raw<Answer<{ ways: Way[]; starts: number[]; tier: number }> | null>(
+		null
+	);
 	let failed = $state(false);
 	let all = $state(false);
 	let headH = $state(0);
@@ -186,11 +188,31 @@
 		}, fail);
 		get('/api/review/track').then((t: ReviewTrack) => {
 			if (ctl.signal.aborted) return;
-			trackAnswer = { ...asked, data: { ways: decodeTrack(t), starts: t.starts } };
+			trackAnswer = { ...asked, data: { ways: decodeTrack(t), starts: t.starts, tier: t.tier } };
 			all = false;
 		}, fail);
 		return () => ctl.abort();
 	});
+
+	/** The part of the ways on screen from a finer tier, for a map zoomed in. */
+	async function finer(view: number[], tier: number, signal: AbortSignal): Promise<Way[] | null> {
+		if (!trackAnswer || gone) return null;
+		const { device, period: of_ } = trackAnswer;
+		const q = new URLSearchParams({
+			device,
+			period: periodKey(of_),
+			tz,
+			view: view.map((v) => v.toFixed(5)).join(),
+			tier: String(tier)
+		});
+		try {
+			const res = await fetch(`/api/review/track?${q}`, { signal });
+			return res.ok ? decodeTrack(await res.json()) : null;
+		} catch {
+			// Aborted, or no answer: the coarser ways stay.
+			return null;
+		}
+	}
 
 	const wanted = $derived(`${selected}|${periodKey(period)}`);
 	const review = $derived(figuresAnswer?.data ?? null);
@@ -478,6 +500,8 @@
 			{padding}
 			of={trackAnswer?.device ?? null}
 			dim={oldTrack}
+			tier={trackAnswer?.data.tier ?? 0}
+			{finer}
 		/>
 		<div class="head" bind:clientHeight={headH}>
 			<div class="row">

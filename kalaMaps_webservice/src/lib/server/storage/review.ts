@@ -404,9 +404,20 @@ export const TRACK_MAX = 60_000;
 /** The finest tier asked for: 128 m for a month, 256 m for a year, 1 km for all. */
 const TRACK_TIER = { month: 7, year: 8, all: 10 } as const;
 const COARSEST_TIER = 12;
+/** The finest tier of a part in view: 64 m, the finest with an index by device. */
+const VIEW_TIER = 6;
+
+/** The part of the ways a zoomed map asks for again, finer. */
+export interface TrackPart {
+	/** West, south, east, north. */
+	view: [number, number, number, number];
+	tier: number;
+}
 /** Fixes (epoch s, lon, lat) as delta-coded runs, broken between drives. */
 export function encodeTrack(
-	rows: readonly { t: number; lon: number; lat: number }[]
+	rows: readonly { t: number; lon: number; lat: number }[],
+	/** Longest step, in degrees of either axis; a longer one breaks the run. */
+	step = Infinity
 ): Pick<ReviewTrack, 'runs' | 'starts'> {
 	const runs: number[][] = [];
 	const starts: number[] = [];
@@ -422,7 +433,11 @@ export function encodeTrack(
 	let px = 0;
 	let py = 0;
 	for (const r of rows) {
-		const broken = !prev || !droveOn(r.t - prev.t);
+		const broken =
+			!prev ||
+			!droveOn(r.t - prev.t) ||
+			Math.abs(r.lon - prev.lon) > step ||
+			Math.abs(r.lat - prev.lat) > step;
 		const x = Math.round(r.lon * 1e5);
 		const y = Math.round(r.lat * 1e5);
 		if (broken) {
@@ -443,24 +458,30 @@ export async function queryReviewTrack(
 	serverId: string,
 	deviceId: number,
 	period: ReviewPeriod,
-	now: Date = new Date()
+	now: Date = new Date(),
+	part?: TrackPart
 ): Promise<ReviewTrack> {
 	// Of the whole record the track starts wherever the fixes do.
 	const { first, next } = periodBounds(period, { first: '2000-01-01', last: isoDate(tz, now) });
 	const from = zonedMidnight(tz, first)!;
 	const to = zonedMidnight(tz, next)!;
-	for (let tier: number = TRACK_TIER[period.kind]; ; tier++) {
+	const own = TRACK_TIER[period.kind];
+	// A way that leaves the part and comes back must not be drawn across it: such a
+	// step is longer than the room the caller left around what it shows.
+	const step = part && Math.min(part.view[2] - part.view[0], part.view[3] - part.view[1]) / 4;
+	for (let tier: number = part ? Math.max(VIEW_TIER, Math.min(part.tier, own)) : own; ; tier++) {
 		// One row over the cap says the tier is too fine.
 		const r = await kmQueryLong<{ t: number; lon: number; lat: number }>(
 			`SELECT extract(epoch FROM fixtime)::float8 AS t, ST_X(geom) AS lon, ST_Y(geom) AS lat
 			 FROM km_pruned
 			 WHERE server_id = $1 AND deviceid = $2 AND ${tiersFrom(tier)}
 			   AND fixtime >= $3 AND fixtime < $4 AND ${NOT_NULL_ISLAND}
+			   ${part ? 'AND geom && ST_MakeEnvelope($5, $6, $7, $8, 4326)' : ''}
 			 ORDER BY fixtime
 			 LIMIT ${TRACK_MAX + 1}`,
-			[serverId, deviceId, from.toISOString(), to.toISOString()]
+			[serverId, deviceId, from.toISOString(), to.toISOString(), ...(part?.view ?? [])]
 		);
 		if (r.rows.length <= TRACK_MAX || tier === COARSEST_TIER)
-			return { ...encodeTrack(r.rows.slice(0, TRACK_MAX)), tier };
+			return { ...encodeTrack(r.rows.slice(0, TRACK_MAX), step), tier };
 	}
 }

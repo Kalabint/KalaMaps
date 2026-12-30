@@ -163,6 +163,33 @@ describe('the review of the whole record', () => {
 	});
 });
 
+describe('a part of the track in view', () => {
+	it('reads that box alone from the finer tier, and draws no chord across it', async () => {
+		long.mockResolvedValue({
+			rows: [
+				{ t: 0, lon: 8, lat: 47 },
+				{ t: 10, lon: 8.01, lat: 47 },
+				// Left the box and came back by another side.
+				{ t: 400, lon: 8.3, lat: 47.3 },
+				{ t: 410, lon: 8.31, lat: 47.3 }
+			]
+		});
+		const r = await queryReviewTrack(
+			'UTC',
+			'srv',
+			1,
+			parseReviewPeriod('all')!,
+			new Date('2026-12-04T12:00:00Z'),
+			{ view: [8, 47, 8.4, 47.4], tier: 2 }
+		);
+		expect(r.tier).toBe(6);
+		expect(r.runs).toHaveLength(2);
+		const [sql, params] = long.mock.calls[0];
+		expect(sql).toContain('geom && ST_MakeEnvelope($5, $6, $7, $8, 4326)');
+		expect(params.slice(4)).toEqual([8, 47, 8.4, 47.4]);
+	});
+});
+
 describe('the stays of a review', () => {
 	it('walks past empty months for the drive before and the one after', async () => {
 		trips = [
