@@ -227,7 +227,13 @@ export const ENDPOINTS: readonly Endpoint[] = [
 		route: '/(protected)/api/drives/series',
 		summary:
 			'Columns of one drive for its chart, at most 24 h, one row per instant (rows at one time are combined): speed, height, body and engine values',
-		query: [DEVICE, FROM, TO, p('more', 'integer', '1: also the columns of `others`')],
+		query: [
+			DEVICE,
+			FROM,
+			TO,
+			p('more', 'integer', '1: also the columns of `others`'),
+			p('only', 'string', 'alarms: answer {alarms} alone')
+		],
 		answer: {
 			t: 'Epoch ms per row',
 			kmh: 'km/h per row',
@@ -236,7 +242,9 @@ export const ENDPOINTS: readonly Endpoint[] = [
 			rpm: 'Where the tracker sends it',
 			note: '1 on a point from a value note: only the noted values are set',
 			others: 'Names of the other numbers the positions carry',
-			more: 'With more=1: a column per name in others'
+			more: 'With more=1: a column per name in others',
+			alarms:
+				'Where the drive has any: {t, alarm, kmh, lat, lon, noted}, one per alarm, earliest first'
 		}
 	},
 	{

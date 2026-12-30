@@ -70,6 +70,24 @@ describe('queryDriveSeries', () => {
 		expect(asked[0]).toContain('DISTINCT ON (fixtime)');
 	});
 
+	it('answers the alarms of the fixes and of the notes, and no key without one', async () => {
+		vi.mocked(kmQueryLong).mockImplementation((async (sql: string) => {
+			if (sql.includes('jsonb_array_elements')) return { rows: [{ t: 3000, alarm: 'sos' }] };
+			if (sql.includes('ST_Y(geom)')) {
+				// a raw row has no geom of its own
+				expect(sql).toContain('attributes, lat, lon');
+				return { rows: [{ t: 1000, alarm: 'hardBraking', kmh: 5, lat: 1, lon: 2 }] };
+			}
+			return { rows: [] };
+		}) as never);
+		const got = await queryDriveSeries('s', 1, new Date(0), new Date(10_000));
+		expect(got.alarms).toEqual([
+			{ t: 1000, alarm: 'hardBraking', kmh: 5, lat: 1, lon: 2 },
+			{ t: 3000, alarm: 'sos', kmh: null, lat: null, lon: null, noted: true }
+		]);
+		expect((await series([], [{ t: 1, kmh: 5 }])).got).not.toHaveProperty('alarms');
+	});
+
 	it('fails while the column is missing, and asks again at the next request', async () => {
 		vi.mocked(kmQueryLong).mockImplementation((async (sql: string) => {
 			if (sql.includes('jsonb_each')) throw new Error('column "att_compressed" does not exist');
