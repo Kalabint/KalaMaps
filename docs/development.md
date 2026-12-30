@@ -69,16 +69,11 @@ NODE_PATH=<dir holding puppeteer-core> KM_CHROME=<chrome binary> \
   node kalaMaps_webservice/tests/ui/smoke.cjs [base-url]
 ```
 
-It opens the map, Replay, Insights and the device settings with a session minted in the database, selects every device, switches each overlay on and off, and fails on a console error, a failed request, or a host contacted besides the app and its base map. The unit tests, the type check and the build do not load the map; this does. The other scripts in `tests/ui/` check single behaviours the same way.
+It opens the map, Replay, Insights and the device settings with a session minted in the database, selects every device, switches each overlay on and off, and fails on a console error, a failed request, or a host contacted besides the app and its base map. The unit tests, the type check and the build do not load the map; this does. The other scripts in `tests/ui/` check single behaviours and expect recorded drives.
 
-### Shell integration tests (from repo root)
+### Shell integration tests
 
-```bash
-bash kalaMaps_webservice/tests/shell/basic_setup_tests.sh    # Test users + OIDC flow + health
-bash kalaMaps_webservice/tests/shell/test_oidc_flow.sh       # OIDC flow
-bash kalaMaps_webservice/tests/shell/test_oidc_security.sh   # Security tests
-bash kalaMaps_webservice/tests/shell/test_mvt_filtering.sh   # MVT filtering/security tests
-```
+The OIDC and tile permission scripts need a Traccar test instance with OIDC and create users and devices in it: see their [README](https://github.com/Kalabint/KalaMaps/blob/main/kalaMaps_webservice/tests/shell/README_SETUP.md).
 
 ## Project Structure
 
