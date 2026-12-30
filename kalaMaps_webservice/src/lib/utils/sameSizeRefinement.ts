@@ -1,7 +1,9 @@
 /**
  * Which cached hexagon tiles deck's TileLayer draws (its `refinementStrategy`). Deck's own rule
  * stands any loaded zoom in for a missing tile, and another zoom can hold hexagons of another
- * size (shared/h3Resolution.ts), which then come back over the map on a pan or a zoom.
+ * size (shared/h3Resolution.ts), which then come back over the map on a pan or a zoom. It also
+ * draws a parent and those of its children that are in on top of each other; here the parent
+ * stays alone until all that replaces it is in.
  */
 import { zoomToResolution } from '$lib/shared/h3Resolution';
 
@@ -53,6 +55,17 @@ export function sameSizeRefinement(sizeOf: (z: number) => number = zoomToResolut
 			if (standIn(tile, (t) => sizeOf(t.index.z) === size) || complete === wanted) continue;
 			// Before the first complete view there is no old size: anything loaded helps.
 			standIn(tile, (t) => complete === null || sizeOf(t.index.z) === complete);
+		}
+		// Never one tile over another: what lies under a drawn one waits, or two sizes of cells
+		// (or the same cells twice) would show on one spot.
+		for (const t of tiles) {
+			if (!t.isVisible) continue;
+			for (let p = t.parent; p; p = p.parent) {
+				if (p.isVisible) {
+					t.isVisible = false;
+					break;
+				}
+			}
 		}
 		if (selected.every((t) => t.isLoaded)) complete = wanted;
 	};
