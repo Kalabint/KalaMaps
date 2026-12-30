@@ -42,7 +42,7 @@ def _run(monkeypatch, push_chunk):
         "catch_up_chunk",
         lambda *a: pytest.fail("Traccar path taken for a push unit"),
     )
-    return loader._device_catch_up((CONN, 7, 1.0, NOW, NOW)), km
+    return loader._device_catch_up((CONN, 7, 1.0, NOW, NOW, loader.DespikeConfig())), km
 
 
 def test_push_branch_returns_six_tuple(monkeypatch):

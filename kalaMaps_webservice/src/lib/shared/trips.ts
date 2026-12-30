@@ -5,19 +5,29 @@
  */
 import { haversineM } from '$lib/utils/flybyCorridor';
 
-/** A silence this long ends a trip. */
-export const TRIP_GAP_S = 15 * 60;
+export interface DriveRules {
+	/** A silence this long ends a trip, seconds. */
+	tripGapS: number;
+	/** How far from its start a run has to get to count as a trip, metres. */
+	minTripM: number;
+	/** Standing at a place this long counts as parked, seconds. */
+	stopS: number;
+}
 
-/**
- * Whether the car drove on between two fixes `seconds` apart: within a trip they
- * belong together, however far apart (a tunnel). Wild fixes are the despiker's
- * to remove: a bound on the speed over the chord also cuts a tracker that holds
- * its position in a tunnel and jumps at the far end.
- *
- * The statistics keep the passes through such holes by the same rule, in SQL:
- * km_h3_jumps_set (future_position_stats/ingestor.sql). Change both.
+export const DEFAULT_DRIVE_RULES: Readonly<DriveRules> = {
+	tripGapS: 15 * 60,
+	minTripM: 200,
+	stopS: 5 * 60
+};
+
+/*
+ * The rules in force: the settings webservice.trip_gap_min, min_trip_m and stop_min. The
+ * server sets them from the database (server/driveRules.ts), pages from the layout's data.
+ * Live bindings: read them where they are used, never into a constant.
  */
-export const droveOn = (seconds: number) => seconds <= TRIP_GAP_S;
+
+/** A silence this long ends a trip. */
+export let TRIP_GAP_S = DEFAULT_DRIVE_RULES.tripGapS;
 
 /**
  * A run only counts as a trip if one of its fixes lies this far from where it
@@ -27,14 +37,39 @@ export const droveOn = (seconds: number) => seconds <= TRIP_GAP_S;
  * days a phone had 69 of 130 such runs under 200 m from their start, around a
  * dwell point, and 2 between 200 and 400 m.
  */
-export const MIN_TRIP_EXTENT_M = 200;
+export let MIN_TRIP_EXTENT_M = DEFAULT_DRIVE_RULES.minTripM;
 
 /**
  * A device that has stayed within MIN_TRIP_EXTENT_M of where it is for this long
  * is standing, not driving: the live delta stops (liveDelta.ts) and the device
  * card says since when it is parked (parked.ts).
  */
-export const STOP_S = 300;
+export let STOP_S = DEFAULT_DRIVE_RULES.stopS;
+
+export const driveRules = (): DriveRules => ({
+	tripGapS: TRIP_GAP_S,
+	minTripM: MIN_TRIP_EXTENT_M,
+	stopS: STOP_S
+});
+
+export function setDriveRules(rules: DriveRules): void {
+	TRIP_GAP_S = rules.tripGapS;
+	MIN_TRIP_EXTENT_M = rules.minTripM;
+	// A stand longer than the silence that ends a trip would never end a drive.
+	STOP_S = Math.min(rules.stopS, rules.tripGapS);
+}
+
+/**
+ * Whether the car drove on between two fixes `seconds` apart: within a trip they
+ * belong together, however far apart (a tunnel). Wild fixes are the despiker's
+ * to remove: a bound on the speed over the chord also cuts a tracker that holds
+ * its position in a tunnel and jumps at the far end.
+ *
+ * The statistics keep the passes through such holes by a rule of their own, in
+ * SQL, fixed at 15 minutes whatever TRIP_GAP_S is: km_h3_jumps_set
+ * (future_position_stats/ingestor.sql).
+ */
+export const droveOn = (seconds: number) => seconds <= TRIP_GAP_S;
 
 /**
  * Whether the drive the fixes end in still goes on at `now`, by the two rules

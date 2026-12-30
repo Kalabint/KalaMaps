@@ -7,7 +7,7 @@ parent: Design
 
 One statement cuts for Drives, Pulse, Review and the routine tiles (`TRIP_CTE`, `storage/pulse.ts`), on read, from `km_pruned`. What is stored of finished days answers only for the code that made it (see "Kept"), so a change applies to all of history.
 
-- **A silence of 15 min** ends a drive, for every device.
+- **A silence of 15 min** ends a drive, for every device. The three figures of this page that are settings (this silence, the 200 m and the 5 min of a stand, `webservice.trip_gap_min`, `min_trip_m`, `stop_min`) stand here at their defaults; a change makes all drives anew, but the traffic statistics keep 15 min (`km_h3_jumps_set`).
 - **Within a drive every fix is joined to the next** (`droveOn`, `shared/trips.ts`), a tunnel as a
   straight line: the drive picture, drive chart, Review map, passes and the way ahead. Wild fixes
   are the despiker's to remove. Against the odometer on simulated cars, a bound on the speed over
@@ -25,7 +25,7 @@ Of finished days, the drives (drive list, routine tiles, places map, Pulse) and 
 - **A part is closed** once its end is 30 min old. No value in memory stands beside the table.
 - **What a stored value answers for,** checked on every use, or it is made again and replaced:
   - the same rows: per part the row before it, the number of rows and the sum of their times' hashes, so an import, a deletion, a late backlog or a jump check that drops rows shows at the next load;
-  - the same code: a hash of the four statements and their constants (and `FORMAT`, raised by hand when `keptTrips.ts` shapes a value differently);
+  - the same code and rules: a hash of the four statements, their constants and the three drive settings (and `FORMAT`, raised by hand when `keptTrips.ts` shapes a value differently);
   - no `pruner.reprune` or `backfill` job of its device and range that finished after its stamp was taken, or runs: that is what sees a rewrite keeping every time (an import taken out and another put in), also one run while no web service was up. Read in the same statement, so `km_jobs` rows must not be pruned.
 - **The stamp** comes with the cuts, in one statement, from `km_pruned_fix_idx`; the stored values of all parts and kinds come in a second. No writer rewrites what a figure reads without a job: raw rows are never updated, the pruner copies them, and what it rewrites in place (tiers, skip credit, notes) no drive or Pulse figure reads.
 - **Its price,** on real data over 63 days: median 44 ms, worst device 259 ms (without the stamp 18 and 35 ms for the cuts alone). One statement per server and request, for all its devices.

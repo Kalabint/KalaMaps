@@ -4,6 +4,7 @@
  * the consuming worker. Adding a setting = one entry here + one worker default.
  */
 import { DEFAULT_QR_PARAMS, validateQrParams } from '$lib/shared/phoneQr';
+import { DEFAULT_DRIVE_RULES } from '$lib/shared/trips';
 import { DEFAULT_SPEED_MARKS, parseSpeedMarks, SPEED_MARKS_RULE } from '$lib/shared/speedMarks';
 
 export interface SettingSchema {
@@ -14,6 +15,10 @@ export interface SettingSchema {
 	enum?: string[];
 	min?: number;
 	max?: number;
+	/** Shown beside a number. */
+	unit?: string;
+	/** The heading the settings pages put it under; without one, the page's general one. */
+	group?: string;
 	/** The plain name the settings pages show. */
 	label: string;
 	/** One plain line on what the setting does. */
@@ -112,6 +117,45 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		consumer: 'webservice'
 	},
 	{
+		key: 'webservice.trip_gap_min',
+		label: 'Trip interruption',
+		help: 'A silence this long ends a drive. Higher keeps a long tunnel or a short stop within one drive. Lower gives more, shorter drives. The traffic statistics keep 15 minutes.',
+		type: 'number',
+		default: DEFAULT_DRIVE_RULES.tripGapS / 60,
+		min: 5,
+		max: 120,
+		unit: 'min',
+		group: 'Drives',
+		description: 'TRIP_GAP_S (shared/trips.ts). Drives are made anew from the stored positions.',
+		consumer: 'webservice'
+	},
+	{
+		key: 'webservice.min_trip_m',
+		label: 'Minimum trip displacement',
+		help: 'A drive has to get this far from its start. Higher leaves out short errands. Lower lets a phone drifting indoors show up as drives.',
+		type: 'number',
+		default: DEFAULT_DRIVE_RULES.minTripM,
+		min: 50,
+		max: 2000,
+		unit: 'm',
+		group: 'Drives',
+		description: 'MIN_TRIP_EXTENT_M (shared/trips.ts); also how far a parked device may wander.',
+		consumer: 'webservice'
+	},
+	{
+		key: 'webservice.stop_min',
+		label: 'Stationary detection period',
+		help: 'Staying at one place this long is standing: the device card says parked and the live view stops. Higher does not take a red light or a jam for a stop. Lower notices stops sooner. At most the trip interruption.',
+		type: 'number',
+		default: DEFAULT_DRIVE_RULES.stopS / 60,
+		min: 1,
+		max: 30,
+		unit: 'min',
+		group: 'Drives',
+		description: 'STOP_S (shared/trips.ts).',
+		consumer: 'webservice'
+	},
+	{
 		key: 'loader.coverage_window_days',
 		label: 'N of “Last N days”',
 		help: 'Days a device with History “Last N days” is loaded and kept in the input cache. Applies when a device is next set to it.',
@@ -133,6 +177,73 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		max: 3600,
 		description:
 			'Loader steady-state poll cadence, in seconds. Read per-tick by the worker. Falls back to LOADER_TICK_S, then 60.',
+		consumer: 'loader'
+	},
+	{
+		key: 'loader.jump_kmh',
+		label: 'Jump speed discrepancy',
+		help: "A step this much faster than the device's own speed is a jump; a jump aside and back is dropped. Lower drops more reflections, e.g. of a phone indoors. Higher keeps more, e.g. network positions on a train that report 0 km/h.",
+		type: 'number',
+		default: 50,
+		min: 20,
+		max: 300,
+		unit: 'km/h',
+		group: 'Position filter',
+		description:
+			'Despike jump_kmh. Positions checked from then on; the job “Check the stored positions again” applies it to stored ones.',
+		consumer: 'loader'
+	},
+	{
+		key: 'loader.slow_excursion_kmh',
+		label: 'Slow excursion threshold',
+		help: 'A way out from a resting place with a middle speed below this is drift unless it was really travelled. Higher drops more, e.g. a phone indoors reporting a few km/h, but also a slow stroll. Lower keeps more drift.',
+		type: 'number',
+		default: 2.778,
+		min: 0.5,
+		max: 15,
+		unit: 'km/h',
+		group: 'Position filter',
+		description:
+			'Despike jitter_gate_kmh; also the speed from which a position of poor accuracy counts as moving.',
+		consumer: 'loader'
+	},
+	{
+		key: 'loader.drift_reach_m',
+		label: 'Drift reach',
+		help: 'How far a resting device may wander when its speed says nothing; a way that ends farther out can count as a departure. Higher drops larger jumps, e.g. in an underground car park, and short drives reported without speed.',
+		type: 'number',
+		default: 400,
+		min: 100,
+		max: 5000,
+		unit: 'm',
+		group: 'Position filter',
+		description: 'Despike drift_reach_m.',
+		consumer: 'loader'
+	},
+	{
+		key: 'loader.departure_edge_kmh',
+		label: 'Departure-edge teleport threshold',
+		help: 'Getting away from a resting place faster than this is taken as a false position, not a departure. Higher keeps more, e.g. the first position after a tunnel. Lower drops more, down to the quick start of a train.',
+		type: 'number',
+		default: 150,
+		min: 60,
+		max: 500,
+		unit: 'km/h',
+		group: 'Position filter',
+		description: 'Despike edge_kmh.',
+		consumer: 'loader'
+	},
+	{
+		key: 'loader.speed_share_pct',
+		label: 'Speed-supported movement share',
+		help: "How much of a slow way the device's own speed has to account for to count as travelled. Higher drops more, e.g. a walk tracked by network positions at 0 km/h. Lower keeps more drift with stray speeds.",
+		type: 'number',
+		default: 25,
+		min: 5,
+		max: 90,
+		unit: '%',
+		group: 'Position filter',
+		description: 'Despike carried_share, in per cent.',
 		consumer: 'loader'
 	},
 	{
