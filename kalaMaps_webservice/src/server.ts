@@ -18,7 +18,6 @@ import {
 	resolveShareRelay,
 	allowedDeviceIds,
 	latestPushPositions,
-	isPushDevice,
 	shareTokenDevice,
 	type RelayTarget
 } from './lib/shared/relayDb.js';
@@ -181,17 +180,12 @@ async function upgradeShare(
 	const unlocked = (secretHash: string | null) =>
 		!secretHash || shareUnlockValid(token, secretHash, unlockCookie);
 	let share: Awaited<ReturnType<typeof shareTokenDevice>>;
-	// The link's own connection (without one: the sole enabled connection), or none
-	// for a device that sends straight here.
+	// The link's own connection (of a link that names no server: the sole enabled
+	// one). null = the socket is fed from our own tables and the push bus.
 	let upstream: RelayTarget | null = null;
-	let pushed = false;
 	try {
 		share = await shareTokenDevice(token);
-		if (share) {
-			upstream = await resolveShareRelay(share.serverId);
-			pushed =
-				!upstream && !!share.serverId && (await isPushDevice(share.serverId, share.deviceId));
-		}
+		if (share) upstream = await resolveShareRelay(share.serverId);
 	} catch (err) {
 		console.error(
 			`WSS: share-token upgrade error (client: ${clientIp}):`,
@@ -200,8 +194,8 @@ async function upgradeShare(
 		reject(socket, 500, 'Internal Server Error', clientIp);
 		return;
 	}
-	// Unknown/expired token, nothing to relay, or locked → refuse.
-	if (!share || (!upstream && !pushed) || !unlocked(share.secretHash)) {
+	// Unknown/expired token, no server to tell the device by, or locked → refuse.
+	if (!share || (!upstream && !share.serverId) || !unlocked(share.secretHash)) {
 		reject(socket, 401, 'Unauthorized', clientIp);
 		return;
 	}
@@ -212,12 +206,9 @@ async function upgradeShare(
 		const { send } = guardShareSocket(clientWs, link, view, {
 			reload: () => shareTokenDevice(token),
 			unlocked,
-			// The link's connection disabled, removed, re-pointed or given a new token:
-			// the open backend socket belongs to the old one.
-			upstreamChanged: async (now) =>
-				pushed
-					? !(await isPushDevice(serverId!, deviceId))
-					: !sameUpstream(upstream, await resolveShareRelay(now.serverId))
+			// The link's connection enabled, disabled, removed, re-pointed or given a
+			// new token: the page reconnects and is fed from what is there then.
+			upstreamChanged: async (now) => !sameUpstream(upstream, await resolveShareRelay(now.serverId))
 		});
 		clientWs.on('error', (error) =>
 			console.error(`WSS: share client connection error (${clientIp}):`, error.message)

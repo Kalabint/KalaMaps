@@ -2,22 +2,25 @@
  * What one share link's page and track are cut to (docs/design/sharing.md): where
  * the device's track is read from and the link's window.
  */
-import { isPushDevice, resolveShareRelay, type RelayTarget } from '$lib/shared/relayDb';
+import { resolveShareRelay, type RelayTarget } from '$lib/shared/relayDb';
 import { isLiveWindow } from '$lib/shared/shareRules';
 import type { ShareTokenScope } from '$lib/server/security/shareToken';
 
 export interface ShareSource {
 	serverId: string;
-	/** The upstream of its connection; null = the device sends straight here. */
+	/** The upstream of its connection; null = none usable, or the device sends straight here. */
 	relay: RelayTarget | null;
 }
 
-/** null when the link's device cannot be served: its connection is disabled or gone. */
+/**
+ * Where the link's track comes from: our tables, by the server it names, with or
+ * without a connection. null only for a link that names no server while no sole
+ * connection tells which one it means.
+ */
 export async function shareSource(scope: ShareTokenScope): Promise<ShareSource | null> {
 	const relay = await resolveShareRelay(scope.serverId);
-	if (relay) return { serverId: relay.serverId, relay };
-	const { serverId, deviceId } = scope;
-	return serverId && (await isPushDevice(serverId, deviceId)) ? { serverId, relay: null } : null;
+	const serverId = relay?.serverId ?? scope.serverId;
+	return serverId ? { serverId, relay } : null;
 }
 
 export interface ShareWindow {

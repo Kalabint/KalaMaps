@@ -105,13 +105,11 @@ export async function GET(event: RequestEvent) {
 	const unlock = event.cookies.get(shareUnlockCookieName(event.params.token!));
 	if (!shareGateOpen(event.params.token!, scope, unlock)) throw error(403, 'Locked');
 
-	// The link's own connection, or none for a device that sends straight here:
-	// then everything but the Traccar prefill of the last minutes is in our tables.
+	// Without a connection everything but the Traccar prefill of the last minutes
+	// is in our tables.
 	const source = await shareSource(scope);
 	if (!source) {
-		logger.error('share track: no Traccar connection for this link', {
-			serverId: scope.serverId
-		});
+		logger.error('share track: cannot tell which server this link means');
 		throw error(503, 'Upstream unavailable');
 	}
 	const { serverId, relay } = source;

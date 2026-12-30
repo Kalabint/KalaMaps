@@ -30,6 +30,8 @@ The server cuts. A field, position or name that a link leaves out is in no answe
 
 Access keys reach none of these: they are read only, by the list in `api/catalog.ts`.
 
+A link ends by its own rules only: expired, ended, revoked, its maker without the device. A connection that is disabled or removed does not darken the links of its devices: a link names its server, and its track is read from KalaMaps' tables. The socket then sends the last stored position the link may show, and positions arrive again once the connection is back.
+
 The app's answers name a link by its path (`/tripshare/{token}`) unless `PUBLIC_SHARE_BASE` is set: the browser adds the address it uses, since the server takes itself for https.
 
 ## The maker's right

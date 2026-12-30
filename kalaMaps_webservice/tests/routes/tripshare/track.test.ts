@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const m = vi.hoisted(() => ({
 	validate: vi.fn(),
 	relay: vi.fn(),
-	pushed: vi.fn(),
 	query: vi.fn(),
 	lod: vi.fn(),
 	tail: vi.fn(),
@@ -22,8 +21,7 @@ vi.mock('$lib/server/security/shareToken', () => ({
 	shareGateOpen: () => true
 }));
 vi.mock('$lib/shared/relayDb', () => ({
-	resolveShareRelay: m.relay,
-	isPushDevice: m.pushed
+	resolveShareRelay: m.relay
 }));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	kmQuery: m.query,
@@ -185,12 +183,10 @@ describe('GET /tripshare/[token]/track', () => {
 	});
 });
 
-describe('a link without a Traccar connection', () => {
-	const live = { deviceId: 7, serverId: 'osmand', viewFrom: FROM, viewTo: null, shows: ALL };
-
+// No connection row and a disabled one both resolve to no relay (relayDb.test).
+describe('a link without a usable Traccar connection', () => {
 	beforeEach(() => {
 		m.relay.mockResolvedValue(null);
-		m.validate.mockResolvedValue(live);
 		m.lod.mockResolvedValue({
 			positions: [{ ts: FROM.getTime() + 1000, lat: 1, lng: 2 }],
 			level: 12,
@@ -198,18 +194,32 @@ describe('a link without a Traccar connection', () => {
 		});
 	});
 
-	it('to a device that sends straight here serves the track from our own tables', async () => {
-		m.pushed.mockResolvedValue(true);
+	it.each([
+		['a finished drive', TO],
+		['a live link', null]
+	])('serves %s from our own tables, without the Traccar prefill', async (_, viewTo) => {
+		m.validate.mockResolvedValue({
+			deviceId: 7,
+			serverId: 'alpha',
+			viewFrom: FROM,
+			viewTo,
+			shows: ALL
+		});
 		const res = await GET(event('zoom=4'));
 		expect(res.status).toBe(200);
 		expect((await res.json()).positions).toHaveLength(1);
-		expect(m.pushed).toHaveBeenCalledWith('osmand', 7);
-		expect(m.lod.mock.calls[0][0]).toBe('osmand');
+		expect(m.lod.mock.calls[0][0]).toBe('alpha');
 		expect(m.prefill).not.toHaveBeenCalled();
 	});
 
-	it('to a device of a removed connection is refused', async () => {
-		m.pushed.mockResolvedValue(false);
+	it('refuses only a link that names no server while none can be told', async () => {
+		m.validate.mockResolvedValue({
+			deviceId: 7,
+			serverId: null,
+			viewFrom: FROM,
+			viewTo: null,
+			shows: ALL
+		});
 		await expect(GET(event('zoom=4'))).rejects.toMatchObject({ status: 503 });
 		expect(m.lod).not.toHaveBeenCalled();
 	});
