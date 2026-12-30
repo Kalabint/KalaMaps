@@ -102,13 +102,62 @@ describe('a followed vehicle, against the clock of its feed', () => {
 		console.info('stopped stream: rests', (end.newest - end.at).toFixed(2), 's short');
 	});
 
-	it('jumps to the vehicle when a silent feed is back', () => {
+	/** Fed for 10 s, watched; the metres of each frame from `fromMs` to `toMs`. */
+	function after(fromMs: number, toMs: number, then: (engine: FollowEngine) => void, idle = true) {
 		const engine = new FollowEngine();
 		for (let s = 0; s <= 10; s++) engine.push(fix(s, 0), T0 + s * 1000);
-		for (let ms = 10_000; ms <= 80_000; ms += FRAME) engine.step(T0 + ms);
-		engine.push(fix(80, 0), T0 + 80_000);
-		const step = engine.step(T0 + 80_000 + FRAME)!;
-		expect((step.ts - T0) / 1000).toBeGreaterThan(60);
+		let was = engine.step(T0 + 10_000)!.sample.latitude;
+		for (let ms = 10_000; idle && ms < fromMs; ms += FRAME)
+			was = engine.step(T0 + ms)!.sample.latitude;
+		then(engine);
+		const metres: number[] = [];
+		for (let ms = fromMs; ms <= toMs; ms += FRAME) {
+			const lat = engine.step(T0 + ms)!.sample.latitude;
+			metres.push((lat - was) * M);
+			was = lat;
+		}
+		return { metres, at: ((was - 47) * M) / V };
+	}
+
+	// 1.4 km to make up in about 2 s: some 12 m a frame, never the whole way in one.
+	it.each([
+		['a silent feed is back', true, (e: FollowEngine) => e.push(fix(80, 0), T0 + 80_000)],
+		[
+			'the page was hidden and the fixes came in meanwhile',
+			false,
+			(e: FollowEngine) => {
+				for (let s = 11; s <= 80; s++) e.push(fix(s, 0), T0 + s * 1000);
+			}
+		]
+	])('runs after the vehicle, on its way, when %s', (_, idle, then) => {
+		const { metres, at } = after(80_000, 84_000, then, idle);
+		expect(Math.max(...metres)).toBeLessThan(25);
+		expect(Math.min(...metres)).toBeGreaterThanOrEqual(0);
+		expect(at).toBeGreaterThan(75);
+	});
+
+	it.each([
+		['two batches at once', [11, 20, 21, 30], 30_000],
+		['a batch 20 s late', [11, 40], 40_000]
+	])('does not jump at %s', (_, ranges, atMs) => {
+		const { metres } = after(atMs, atMs + 5000, (e) => {
+			for (let i = 0; i < ranges.length; i += 2) {
+				const [from, to] = [ranges[i], ranges[i + 1]];
+				e.push(
+					Array.from({ length: to - from + 1 }, (_, k) => fix(from + k, 0)),
+					T0 + atMs
+				);
+			}
+		});
+		expect(Math.max(...metres)).toBeLessThan(25);
+		expect(Math.min(...metres)).toBeGreaterThanOrEqual(0);
+	});
+
+	it('moves across, not at once, where the clock has to start over', () => {
+		// A backlog: two minutes of driving delivered 5 s after the last fix.
+		const { metres, at } = after(15_000, 19_000, (e) => e.push(fix(130, 0), T0 + 15_000));
+		expect(Math.max(...metres)).toBeLessThan(25);
+		expect(at).toBeCloseTo(130, 1);
 	});
 
 	it('starts over when the device clock is set back', () => {
@@ -139,4 +188,20 @@ describe('a followed vehicle, against the clock of its feed', () => {
 		expect(crossed).toBeGreaterThanOrEqual(1);
 		expect(crossed).toBeLessThanOrEqual(2);
 	});
+
+	it('draws no way from a place days old to the first live fix, and is there in a moment', () => {
+		const engine = new FollowEngine();
+		const stored = { ts: T0 - 3 * 86_400_000, lat: 46, lng: 7 };
+		engine.push(stored, T0);
+		expect(engine.step(T0)!.sample.latitude).toBe(46);
+		engine.push(fix(2, 0), T0 + 2000);
+		let step = engine.step(T0 + 2000 + FRAME)!;
+		expect(step.crossed).toBe(0);
+		for (let t = 2 * FRAME; t <= 3000; t += FRAME) {
+			step = engine.step(T0 + 2000 + t)!;
+			expect(step.crossed).toBe(0);
+		}
+		expect(step.sample.latitude).toBe(fix(2, 0).lat);
+	});
+
 });

@@ -1877,7 +1877,7 @@
 
 	/* ── /tripshare-scoped: lift the BOTTOM map controls clear of the play bar ─────
 	   MapShell's bottom offsets are written for the app-chrome pages: `bottom: 56px`
-	   to clear the BottomMenu (≤1023px) and `left: var(--sidebar-width, 400px)` to
+	   to clear the BottomMenu (≤1023px) and `left: var(--km-column)` to
 	   clear the sidebar (≥1024px). This page is chromeless — no BottomMenu, no
 	   sidebar — so those offsets were meaningless here: the scale bar floated 400px
 	   in from the left, and the attribution + info button sat ON the play bar, where

@@ -436,7 +436,8 @@
 				minLabel: '1',
 				maxLabel: 'most'
 			},
-			controls: heatControls,
+			// The tuner is dev-only: no controls otherwise.
+			controls: import.meta.env.DEV ? heatControls : undefined,
 			onmapready: (m) => {
 				const h = mountHeat(m, data.tiers, heatSettings, (st) => (heatStatus = st));
 				heat = h;
@@ -659,13 +660,5 @@
 		padding: 5px 8px;
 		border-radius: 4px;
 		pointer-events: none; /* Important */
-	}
-
-	/* Control placement lives in MapShell (left offset past the sidebar on
-	   desktop, 56px chrome offsets on mobile) — this page only declares its
-	   wider sidebar. The old page-local rules also moved the scale to the
-	   RIGHT on mobile, colliding with the attribution. */
-	:root {
-		--sidebar-width: 450px; /* keep in sync with sidebar width */
 	}
 </style>

@@ -276,17 +276,19 @@
 		top: 0;
 	}
 	.framed .map-container :global(.maplibregl-ctrl-bottom-left) {
-		left: 0;
+		left: var(--km-column, 0px);
 		bottom: 0;
 	}
 
-	/* ≥1024px the scale lives bottom-left (mapInit) — clear of the floating
-	   sidebar column (pages with a wider one override --sidebar-width) and
-	   raised level with the sidebar's bottom-menu row, not the viewport edge. */
+	/* ≥1024px the scale lives bottom-left (mapInit), beside the sidebar column and low enough to
+	   pass under the device card's foot (30px): one place with a card or without. */
 	@media (min-width: 1024px) {
 		.map-container :global(.maplibregl-ctrl-bottom-left) {
-			left: var(--sidebar-width, 400px);
-			bottom: 20px;
+			left: var(--km-column, 0px);
+			bottom: 0;
+		}
+		.map-container :global(.maplibregl-ctrl-scale) {
+			margin-bottom: 6px;
 		}
 	}
 </style>

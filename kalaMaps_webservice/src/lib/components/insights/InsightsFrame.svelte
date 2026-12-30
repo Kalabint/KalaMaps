@@ -303,6 +303,12 @@
 		color: var(--km-text-3);
 		cursor: pointer;
 	}
+	/* The device card and the scale start past the handle. */
+	@media (min-width: 1024px) {
+		:global(.page-container:has(> .ins-panel-handle)) {
+			--km-column: 22px;
+		}
+	}
 	.ins-panel-handle:hover {
 		color: var(--km-text-strong);
 		background: var(--km-surface);

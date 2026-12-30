@@ -5,6 +5,7 @@
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { browser } from '$app/environment';
 	import { followDevice, LiveData } from '$lib/stores/shared';
+	import { followedLive } from '$lib/stores/deviceInfo';
 	import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
 	import { RPM_DIAL_START, rpmDialStep, type RpmSample } from '$lib/utils/rpmDial';
 	import Dial from './Dial.svelte';
@@ -44,7 +45,12 @@
 		rpmShouldDisplay = window.innerWidth > 800;
 	}
 
-	// --- Clear of the device card ----------------------------------------------
+	// --- Clear of a phone's device card ------------------------------------------
+	/** A phone's card is as wide as the map, so the gauges stand on it. A desktop's is at the
+	 *  side and the gauges have one place. */
+	let phone = false;
+	let unfollowWidth = () => {};
+
 	/** What the gauges must not cover on their way up: the top bar and the map's buttons. */
 	const BLOCKERS =
 		'.sidebar-header, .strip, .maplibregl-ctrl-top-left > *, .maplibregl-ctrl-top-right > *';
@@ -53,7 +59,7 @@
 	let lift: number | null = 0;
 
 	function place() {
-		const card = $cardNode;
+		const card = phone ? $cardNode : null;
 		const map = row?.offsetParent;
 		if (!card || !map || !row.offsetHeight) {
 			lift = 0;
@@ -88,7 +94,7 @@
 	}
 	let unwatch = () => {};
 
-	$: if (mounted) watchCard($cardNode);
+	$: if (mounted) watchCard(phone ? $cardNode : null);
 	// The map's buttons and the route strip arrive on their own time: looked at with each fix.
 	$: if (mounted && liveDataValue) tick().then(place);
 
@@ -96,10 +102,16 @@
 		mounted = true;
 		updateDisplayConditions();
 		window.addEventListener('resize', updateDisplayConditions);
+		const mq = window.matchMedia('(max-width: 1023px)');
+		const update = () => (phone = mq.matches);
+		update();
+		mq.addEventListener('change', update);
+		unfollowWidth = () => mq.removeEventListener('change', update);
 	});
 
 	onDestroy(() => {
 		unwatch();
+		unfollowWidth();
 		if (browser) {
 			window.removeEventListener('resize', updateDisplayConditions);
 		}
@@ -167,7 +179,7 @@
 <!-- --------------------------- MARKUP ------------------------------------- -->
 <div
 	class="gauges"
-	class:hidden={speed === null && !$followDevice}
+	class:hidden={speed === null && !$followedLive}
 	class:no-room={lift === null}
 	style:translate={lift ? `0 ${-lift}px` : undefined}
 	bind:this={row}
@@ -195,7 +207,7 @@
 <style>
 	.gauges {
 		position: absolute;
-		bottom: 60px;
+		bottom: 30px;
 		right: 20px;
 		display: flex;
 		gap: 1rem;
@@ -230,6 +242,25 @@
 			right: 56px;
 		}
 		.gauge {
+			width: 130px;
+			height: 130px;
+		}
+	}
+
+	/* Beside the column and the device card there is no room for two side by side. By the width
+	   alone, so nothing that opens rearranges them. */
+	@media (min-width: 1024px) and (max-width: 1265px) {
+		:global(.page-container:has(> .sidebar)) .gauges {
+			flex-direction: column;
+			gap: 0.5rem;
+		}
+		:global(.page-container:has(> .sidebar)) .gauge {
+			width: 160px;
+			height: 160px;
+		}
+	}
+	@media (min-width: 1024px) and (max-width: 1265px) and (max-height: 500px) {
+		:global(.page-container:has(> .sidebar)) .gauge {
 			width: 130px;
 			height: 130px;
 		}

@@ -52,9 +52,10 @@ PEOPLE = [
 # day of a taxi with its waits cut short (make_loop.py), round after round without a gap. It
 # knows no calendar: a taxi is at the time since the epoch, less its shift, modulo LOOP_MS.
 TAXI_LOOP = "taxi"
-LOOP_MS = 39_752_520
-# The second taxi's shift is the one, of all in steps of 1 s, at which the two stand at the
-# same time the least: 1.9 % of the time, never over 22 s (one alone stands 17.2 %).
+LOOP_MS = 39_890_570
+# The second taxi's shift leaves both standing at the same time 1.9 % of the time, never over
+# 22 s (one alone stands 17.4 %). make_loop.py searches it in steps of 1 s; a shift within
+# a few seconds of its best holds as well.
 TAXIS = [
     Person("taxi1", "Taxi 1", None, None),
     Person("taxi2", "Taxi 2", None, None, 11_315),

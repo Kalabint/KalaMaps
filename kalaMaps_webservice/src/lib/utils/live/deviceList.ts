@@ -15,6 +15,7 @@ import {
 	websocket_connection_lost
 } from '$lib/stores/shared';
 import { dropTrail } from './dataProcessing';
+import { resyncTRCWebSocket } from './traccar_ws';
 
 interface Listed {
 	serverId: string;
@@ -69,7 +70,7 @@ export function stillListed<T extends { key: string; name: string }>(
 		.map((r) => ({ ...r, name: names.get(r.key) ?? r.name }));
 }
 
-let listed = new Set<string>();
+let listed: Set<string> | null = null;
 
 /**
  * Takes a list that was read. What it no longer holds leaves the selection, the
@@ -77,7 +78,10 @@ let listed = new Set<string>();
  */
 export function takeList(list: readonly Listed[]): void {
 	const after = new Set(list.map(keyOf));
-	const gone = goneAfter(get(goneDevices), listed, after);
+	const gone = goneAfter(get(goneDevices), listed ?? [], after);
+	// A device that joins has its place only in the socket's first frames. They
+	// arrive after this call, so the gone keys below are in force by then.
+	if (listed && [...after].some((k) => !listed!.has(k))) resyncTRCWebSocket();
 	listed = after;
 	const before = get(goneDevices);
 	if (gone.size === before.size && [...gone].every((k) => before.has(k))) return;
@@ -162,7 +166,7 @@ export function followDeviceList(opts: {
 		stopHint();
 		mine.stop();
 		if (asker === mine) asker = null;
-		listed = new Set();
+		listed = null;
 		goneDevices.set(new Set());
 	};
 }

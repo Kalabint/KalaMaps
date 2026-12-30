@@ -206,7 +206,9 @@ export function createLiveFeed(fly: FlyByEngine, opts: LiveFeedOptions = {}): Li
 		}
 		if (live !== prevLive) {
 			prevLive = live;
-			if (live) fly.tick(live.positions[follow]);
+			// A stored place is no fix of the way: the trail would join it to the first live one.
+			const p = live?.positions[follow];
+			if (p && !p.stored) fly.tick(p);
 		}
 	}
 
