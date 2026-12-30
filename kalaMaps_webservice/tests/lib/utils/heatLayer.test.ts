@@ -71,12 +71,21 @@ describe('mountHeat', () => {
 		// A tile asked for through the protocol fetches its blocks from /api/heat.
 		const load = protocols.get('trackheat') as (
 			p: { url: string },
-			cb: () => void
-		) => { cancel: () => void };
-		load({ url: tiles[0].replace('{z}', '12').replace('{x}', '2140').replace('{y}', '1436') }, () => {});
+			abort: AbortController
+		) => Promise<unknown>;
+		const at = (x: string) => ({
+			url: tiles[0].replace('{z}', '12').replace('{x}', x).replace('{y}', '1436')
+		});
+		load(at('2140'), new AbortController()).catch(() => {});
 		await new Promise((r) => setTimeout(r, 0));
 		expect(fetches.length).toBeGreaterThan(0);
 		expect(fetches.every((x) => x.url.startsWith('/api/heat?'))).toBe(true);
+
+		// MapLibre frees a request slot only once the promise settles.
+		const abort = new AbortController();
+		const cancelled = load(at('2150'), abort);
+		abort.abort();
+		await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
 
 		heat.destroy();
 		expect(f.layers.size).toBe(0);

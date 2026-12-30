@@ -99,7 +99,7 @@ export async function renderBasemap(
 			pixelRatio: MAP_RATIO,
 			interactive: false,
 			attributionControl: false,
-			preserveDrawingBuffer: true,
+			canvasContextAttributes: { preserveDrawingBuffer: true },
 			fadeDuration: 0,
 			trackResize: false
 		});

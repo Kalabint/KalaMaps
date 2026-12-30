@@ -118,10 +118,7 @@ describe('the fog protocol', () => {
 		expect(protocols.size).toBe(0);
 	});
 
-	const load = (url: string) => {
-		const callback = vi.fn();
-		return { callback, request: loadFogTile({ url }, callback) };
-	};
+	const load = (url: string, abort = new AbortController()) => loadFogTile({ url }, abort);
 
 	it('asks the store for the URL behind it and hands the bytes on', async () => {
 		const asked: string[] = [];
@@ -129,21 +126,17 @@ describe('the fog protocol', () => {
 			asked.push(url);
 			return { ok: true, arrayBuffer: async () => new Uint8Array([7]).buffer };
 		});
-		const { callback } = load('kmtrack://http://p/1/0/0.mvt?q');
-		await vi.waitFor(() => expect(callback).toHaveBeenCalled());
+		const { data } = await load('kmtrack://http://p/1/0/0.mvt?q');
 		expect(asked).toEqual(['http://p/1/0/0.mvt?q']);
-		expect(new Uint8Array(callback.mock.calls[0][1])).toEqual(new Uint8Array([7]));
-		expect(callback.mock.calls[0][0]).toBeNull();
+		expect(new Uint8Array(data)).toEqual(new Uint8Array([7]));
 	});
 
 	it('hands an error on with its status', async () => {
 		vi.stubGlobal('fetch', async () => ({ ok: false, status: 404, statusText: 'x' }));
-		const { callback } = load('kmtrack://http://p/1/0/1.mvt?q');
-		await vi.waitFor(() => expect(callback).toHaveBeenCalled());
-		expect(callback.mock.calls[0][0]).toMatchObject({ status: 404 });
+		await expect(load('kmtrack://http://p/1/0/1.mvt?q')).rejects.toMatchObject({ status: 404 });
 	});
 
-	it('answers nothing once cancelled', async () => {
+	it('a cancel drops the request and rejects', async () => {
 		let dropped = false;
 		vi.stubGlobal(
 			'fetch',
@@ -155,11 +148,11 @@ describe('the fog protocol', () => {
 					})
 				)
 		);
-		const { callback, request } = load('kmtrack://http://p/1/1/0.mvt?q');
-		request.cancel();
-		await new Promise((r) => setTimeout(r));
+		const abort = new AbortController();
+		const tile = load('kmtrack://http://p/1/1/0.mvt?q', abort);
+		abort.abort();
+		await expect(tile).rejects.toMatchObject({ name: 'AbortError' });
 		expect(dropped).toBe(true);
-		expect(callback).not.toHaveBeenCalled();
 	});
 });
 
