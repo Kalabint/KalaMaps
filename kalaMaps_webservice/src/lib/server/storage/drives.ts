@@ -213,7 +213,7 @@ const MAX_OTHERS = 64;
 
 /** Asked once per process, as the pruner does: the column comes only with a remade table. */
 let notesColumn: Promise<boolean> | null = null;
-function hasNotes(): Promise<boolean> {
+export function hasNotes(): Promise<boolean> {
 	notesColumn ??= kmQueryLong(
 		// migrations-lint: allow (run-time check like the pruner's _has_notes, converts nothing)
 		`SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()

@@ -5,15 +5,19 @@
  */
 import type { RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
-import { keyMayCall, MCP_ROUTE } from '$lib/server/api/catalog';
+import { keyMayCall, MCP_ROUTE, OBSERVATIONS_ROUTE } from '$lib/server/api/catalog';
 import { validateKey } from './apiKeys';
 import { rateLimit, rateWait } from './rateLimiter';
 import { redactToken } from './redactToken';
 import { clientKey } from './requestIdentity';
 
-/** Requests a minute per key, and wrong keys a minute per client address. */
+/**
+ * Requests a minute per key, and wrong keys a minute per client address. Reads of the
+ * stored observations are large and count apart, so that the server stays free for others.
+ */
 export const KEY_PER_MIN = 120;
 export const BAD_PER_MIN = 30;
+export const OBSERVATIONS_PER_MIN = 20;
 const MINUTE_MS = 60_000;
 
 function refuse(
@@ -27,6 +31,10 @@ function refuse(
 		headers: { 'content-type': 'application/json', ...headers }
 	});
 }
+
+/** Counts one read of observations: 0, or the seconds to wait. */
+export const observationsWait = (keyId: number): number =>
+	rateLimit('apikey-observations', String(keyId), OBSERVATIONS_PER_MIN, MINUTE_MS);
 
 const tooMany = (waitS: number) =>
 	refuse(429, 'too_many_requests', `Too many requests. Try again in ${waitS} s.`, {
@@ -76,7 +84,10 @@ export async function keyAuth(
 	}
 
 	if (counted) {
-		const wait = rateLimit('apikey', String(found.keyId), KEY_PER_MIN, MINUTE_MS);
+		const wait =
+			event.route.id === OBSERVATIONS_ROUTE
+				? observationsWait(found.keyId)
+				: rateLimit('apikey', String(found.keyId), KEY_PER_MIN, MINUTE_MS);
 		if (wait) return tooMany(wait);
 	}
 
