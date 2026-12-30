@@ -37,8 +37,9 @@ All identity data lives in `kalamaps_db` (see the
 | `km_audit`           | append-only log of auth + admin actions, actor denormalised                                                                                                                                | `LogAction`         |
 
 **Device details** (name, category, model, phone, contact, note) are KalaMaps'
-own columns, so every reader reads one place. Traccar only prefills them: a field
-changed here is named in `edited` and the sync leaves it alone until it is given
+own, so every reader reads one place: the name a column, the rest keys of
+`km_devices.attributes`, so that a further detail needs no column. Traccar only
+prefills them: a field changed here is named in `attributes.edited` and the sync leaves it alone until it is given
 back. They describe the device and are the same for all its users: whoever may see
 the device reads them, admins change them ([Data flow](../dataflow.html#device-details-kept-here)).
 

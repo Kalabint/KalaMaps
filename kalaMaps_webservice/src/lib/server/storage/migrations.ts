@@ -128,19 +128,36 @@ export const MIGRATIONS: MigrationStep[] = [
 		])
 	},
 	{
-		id: 'device-details',
+		id: 'device-attributes',
 		since: '2026-12-30',
-		what: 'km_devices without its details → category, model, phone, contact, note text, nullable, and edited text[] NOT NULL DEFAULT {}',
+		what: 'km_devices without attributes, or with category, model, phone, contact, note, edited as columns → attributes jsonb holding what those said, the columns dropped',
 		removeWhen: REMOVE_WHEN,
 		runs: 'before-schema',
-		sql: addColumnsIfMissing('km_devices', [
-			['category', 'text'],
-			['model', 'text'],
-			['phone', 'text'],
-			['contact', 'text'],
-			['note', 'text'],
-			['edited', "text[] NOT NULL DEFAULT '{}'"]
-		])
+		// Reads the catalogue first: with nothing to do it takes no lock on the table. One DO
+		// block, so it moves everything or nothing; some of the six may be missing.
+		sql: `DO $$
+DECLARE
+	present text[];
+	c text;
+BEGIN
+	IF to_regclass('km_devices') IS NULL THEN RETURN; END IF;
+	SELECT coalesce(array_agg(attname::text), '{}') INTO present FROM pg_attribute
+	 WHERE attrelid = to_regclass('km_devices') AND NOT attisdropped
+	   AND attname IN ('attributes', 'category', 'model', 'phone', 'contact', 'note', 'edited');
+	IF NOT 'attributes' = ANY(present) THEN
+		ALTER TABLE km_devices ADD COLUMN attributes jsonb NOT NULL DEFAULT '{}'::jsonb;
+	END IF;
+	FOREACH c IN ARRAY array_remove(present, 'attributes') LOOP
+		IF c = 'edited' THEN
+			EXECUTE 'UPDATE km_devices SET attributes = attributes || jsonb_build_object(''edited'', to_jsonb(edited))
+			          WHERE cardinality(edited) > 0';
+		ELSE
+			EXECUTE format('UPDATE km_devices SET attributes = attributes || jsonb_build_object(%L, %I)
+			          WHERE %I <> ''''', c, c, c);
+		END IF;
+		EXECUTE format('ALTER TABLE km_devices DROP COLUMN %I', c);
+	END LOOP;
+END $$;`
 	},
 	{
 		id: 'user-places-rename',

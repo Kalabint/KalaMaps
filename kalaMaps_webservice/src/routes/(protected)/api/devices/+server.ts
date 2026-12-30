@@ -3,15 +3,21 @@ import { logger, genReqId } from '$lib/logger';
 import { listDevices, listUserDevices, type KmDevice } from '$lib/server/devices';
 import { hiddenKeys } from '$lib/utils/deviceLooks';
 import { deviceRefKey } from '$lib/deviceRef';
+import { DEVICE_FIELDS } from '$lib/shared/deviceFields';
 
 /**
- * A device as an access key gets it. Without the uniqueId, which a phone posts positions
- * with (/api/osmand): a read-only key must not hand out the means to write. Without the
- * personal details and `edited`, which is for the page.
+ * What an access key does not get: the uniqueId, which a phone posts positions with
+ * (/api/osmand), as a read-only key must not hand out the means to write; the personal
+ * details; and `edited`, which is for the page.
  */
-function forKey({ uniqueId: _u, phone: _p, contact: _c, note: _n, edited: _e, ...d }: KmDevice) {
-	return d;
-}
+const NOT_FOR_KEYS: string[] = [
+	'uniqueId',
+	'edited',
+	...DEVICE_FIELDS.filter((f) => f.personal).map((f) => f.key)
+];
+
+const forKey = (device: KmDevice) =>
+	Object.fromEntries(Object.entries(device).filter(([k]) => !NOT_FOR_KEYS.includes(k)));
 
 /**
  * Devices the session user may see, from km_device_access in kalamaps_db
