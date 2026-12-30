@@ -282,6 +282,17 @@ describe('drivenWay', () => {
 		for (const p of w?.segments ?? []) expect(Number.isFinite(p.speed_kmh + p.heading)).toBe(true);
 	});
 
+	it('goes as far as it is asked to, past the horizon', () => {
+		const slow = times(5, () => drive(north(4000), { kmh: 20 }));
+		const car = { ...CAR, kmh: 20 };
+		const n = (w: ReturnType<typeof drivenWay>) => metres(w!.segments.at(-1)!)[1];
+		expect(n(drivenWay(slow, car))).toBeLessThan(900);
+		expect(n(drivenWay(slow, { ...car, reachM: 3000 }))).toBeGreaterThan(2999);
+		// Where the drives stopped it still ends.
+		const parks = times(5, () => drive(north(900), { kmh: 20, standS: 1800 }));
+		expect(n(drivenWay(parks, { ...car, reachM: 3000 }))).toBeLessThan(1000);
+	});
+
 	it('does not count a red light as an end, but the time it takes', () => {
 		const lights = (): PassTrack => {
 			const a = drive(north(400), { standS: 60 }).fixes;

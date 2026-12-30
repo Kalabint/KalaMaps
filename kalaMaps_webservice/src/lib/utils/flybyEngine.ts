@@ -32,6 +32,7 @@ import {
 	OFF_CORRIDOR_COOLDOWN_MS,
 	OFF_CORRIDOR_M,
 	REFRESH_M,
+	SHORT_AHEAD_M,
 	rebuildReason,
 	trimTrail,
 	usablePrediction,
@@ -335,6 +336,17 @@ export function createFlyBy(opts: FlyByOptions = {}): FlyByEngine {
 		const ahead = cur.coords.filter((_, i) => cur.cumM[i] >= xM - AHEAD_BACK_M);
 		if (ahead.length < 2) return;
 		const aheadM = cur.cumM[cur.cumM.length - 1] - xM;
+		// The strip would run out of history before the next rebuild by travel.
+		if (aheadM < SHORT_AHEAD_M) {
+			const predictedM = segs.reduce(
+				(m, { path: [a, b] }) => m + haversineM(a[0], a[1], b[0], b[1]),
+				0
+			);
+			if (predictedM > aheadM + REFRESH_M) {
+				void rebuild(fixes[fixes.length - 1]);
+				return;
+			}
+		}
 		let run = 0;
 		for (const seg of segs) {
 			const [a, b] = seg.path;

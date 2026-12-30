@@ -38,6 +38,11 @@ export const REFRESH_M = 250;
  * straight chord across a fix gap.
  */
 export const OFF_CORRIDOR_M = 60;
+/**
+ * A corridor with less than this ahead is priced again as soon as the prediction
+ * reaches REFRESH_M further, m: the strip shows 1 km ahead.
+ */
+export const SHORT_AHEAD_M = 1500;
 /** Least time between two rebuilds forced by leaving the corridor, so a device that is
  * genuinely nowhere near any corridor (or is reversing) cannot rebuild on every fix. */
 export const OFF_CORRIDOR_COOLDOWN_MS = 10_000;
