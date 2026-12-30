@@ -30,12 +30,22 @@ const TRACKS_BOX = '.layers-panel [data-layer="tracks"] input';
  * their controls (none for Fog of war: its tuner is dev-only), and the page each replaced.
  */
 const FOG = { name: 'fog', label: 'Fog of war', mark: 'fog-cover', prefix: ['fog-'], controls: null, old: '/statistics/fog', fade: [{ name: 'fog heatmap', style: 'fog-' }] };
-const HEAT = { name: 'heat', label: 'Heatmap', mark: DARKEN, prefix: [DARKEN, 'trackheat'], controls: '.heat-controls', old: '/statistics/heat', fade: [{ name: 'heat raster', style: 'trackheat' }, { name: 'darkening', style: DARKEN }] };
-const TRAFFIC = { name: 'traffic', label: 'Traffic map', deck: 'h3-heatmap', prefix: [], controls: '.traffic-controls', old: '/statistics/heatmap', fade: [{ name: 'cells', deck: 'h3-heatmap' }] };
+const HEAT = { name: 'heat', label: 'Heatmap', mark: DARKEN, prefix: [DARKEN, 'trackheat'], controls: '.heat-controls', old: '/statistics/heat', one: true, fade: [{ name: 'heat raster', style: 'trackheat' }, { name: 'darkening', style: DARKEN }] };
+const TRAFFIC = { name: 'traffic', label: 'Traffic map', deck: 'h3-heatmap', prefix: [], controls: '.traffic-controls', old: '/statistics/heatmap', one: true, fade: [{ name: 'cells', deck: 'h3-heatmap' }] };
 const OVERLAYS = [FOG, HEAT, TRAFFIC];
 /** Travel-time is a mode, not an overlay: its row, its deck layers (cells, origin pin) and the routes it replaced. */
-const TRAVEL = { name: 'travel', label: 'Travel-time', cells: 'reachability', origin: 'reachability-origin', controls: '.tt-controls', gone: ['/statistics/travel-time', '/travel-time'] };
+const TRAVEL = { name: 'travel', label: 'Travel-time', cells: 'reachability', origin: 'reachability-origin', controls: '.tt-controls', one: true, gone: ['/statistics/travel-time', '/travel-time'] };
 const boxOf = (t) => `.layers-panel [data-layer="${t.name}"] input`;
+/**
+ * What is on beside `t` while it is switched. A "show one" row (`one`) takes Tracks
+ * off, so it starts from Place names alone; the others from the default.
+ */
+const beside = (t) => (t.one ? ['places'] : ['places', 'tracks']);
+/** layers= for these names: sorted, no key for the default. */
+const paramOf = (names) => {
+	const v = [...names].sort().join(',');
+	return v === 'places,tracks' ? null : v;
+};
 
 /** In the page: the map's layers and sources. */
 function readMap() {
@@ -272,12 +282,15 @@ async function veilFade(page, check, id, t) {
  * overlay is left in the style, its sources or deck.
  */
 async function fadeOut(page, check, id, t) {
-	const all0 = await (async () => {
-		if (!(await openAtDrive(page, check, id))) return null;
-		return page.evaluate(readAll);
-	})();
-	if (!all0) return;
-	await openMap(page, `${await page.evaluate(() => location.search.slice(1))}&layers=${t.name},tracks`);
+	const rest = beside(t);
+	if (!(await openAtDrive(page, check, id, rest.join()))) return;
+	const all0 = await page.evaluate(readAll);
+	const q = await page.evaluate(() => {
+		const p = new URLSearchParams(location.search);
+		p.delete('layers');
+		return p.toString();
+	});
+	await openMap(page, `${q}&layers=${[...rest, t.name]}`);
 	await cameraSettled(page);
 	await openLayersPanel(page);
 	await waitMarked(page, t);
@@ -318,7 +331,7 @@ const BURST_GAPS = [0, 37, 150, 200, 90, 10, 180, 60, 120, 0];
 
 /** Bursts of on/off clicks 0-200 ms apart that end off leave the style, sources, deck layers and handlers (click too) as before. */
 async function bursts(page, check, id, t) {
-	if (!(await openAtDrive(page, check, id))) return;
+	if (!(await openAtDrive(page, check, id, beside(t).join()))) return;
 	await openLayersPanel(page);
 	const snap = async () => ({ ...(await page.evaluate(readAll)), clicks: await page.evaluate(clickHandlers) });
 	const all0 = await snap();
@@ -337,7 +350,9 @@ async function bursts(page, check, id, t) {
 
 /** Whether the overlay is on the map: its deck layer, else its mark among the style layers. */
 async function marked(page, t) {
-	return t.deck ? (await page.evaluate(deckLayerIds)).includes(t.deck) : (await page.evaluate(toolLayers, t.prefix)).includes(t.mark);
+	if (t.deck) return (await page.evaluate(deckLayerIds)).includes(t.deck);
+	// By id: the fog's cover is a custom layer, which getStyle() does not list.
+	return page.evaluate((v) => !!window.__kalaMap.getLayer(v), t.mark);
 }
 const markOf = (t) => t.deck ?? t.mark;
 
@@ -362,10 +377,11 @@ function readAll() {
 	};
 }
 
-/** An overlay's row: ten rounds leave the style as it was; layers=, reload, and with Tracks on too. */
+/** An overlay's row: ten rounds leave the style as it was; layers=, reload, and how it goes with Tracks. */
 async function overlayRow(page, check, id, t) {
 	const box = boxOf(t);
-	if (!(await openAtDrive(page, check, id))) return;
+	const rest = beside(t);
+	if (!(await openAtDrive(page, check, id, rest.join()))) return;
 	const cam0 = await page.evaluate(camera);
 	const map0 = await page.evaluate(readMap);
 	const all0 = await page.evaluate(readAll);
@@ -380,8 +396,7 @@ async function overlayRow(page, check, id, t) {
 			const there = await marked(page, t);
 			if (on && Date.now() - t0 > 2000) console.log(`     ${markOf(t)} took ${Date.now() - t0} ms (round ${round})`);
 			const param = await layersParam(page);
-			// The key is written sorted.
-			if (there !== on || param !== (on ? [t.name, 'tracks'].sort().join(',') : null))
+			if (there !== on || param !== paramOf(on ? [...rest, t.name] : rest))
 				bad = `round ${round} ${on ? 'on' : 'off'}: ${markOf(t)} ${there ? 'there' : 'gone'}, layers=${param}`;
 		}
 	}
@@ -410,7 +425,11 @@ async function overlayRow(page, check, id, t) {
 		check(n > 0, `device ${id}: ${t.label}, ${t.deck} draws cells while on`, `${n} cells in the viewport's tiles`);
 	} else {
 		const on = await page.evaluate(toolLayers, t.prefix);
-		check(on.includes(t.mark) && on.length > 1, `device ${id}: ${t.label}, ${t.mark} and its drawing layer while on`, on.join(' '));
+		check(
+			(await marked(page, t)) && on.some((l) => l !== t.mark),
+			`device ${id}: ${t.label}, ${t.mark} and its drawing layer while on`,
+			on.join(' ')
+		);
 	}
 	if (t.controls)
 		check(
@@ -422,7 +441,10 @@ async function overlayRow(page, check, id, t) {
 			(await page.$('.lp-ctl .fog-tuner')) === null && (await page.$(`.layers-panel [data-layer="${t.name}"] ~ .lp-ctl`)) === null,
 			`device ${id}: ${t.label}, nothing under the row (no tuning in production)`
 		);
-	check((await page.evaluate(deckLayerIds)).includes(CLOUD), `device ${id}: Tracks and ${t.label} both draw`);
+	check(
+		(await page.evaluate(deckLayerIds)).includes(CLOUD) === !t.one,
+		`device ${id}: ${t.one ? `no track cloud under ${t.label}` : `Tracks and ${t.label} both draw`}`
+	);
 	// A reload keeps it.
 	await openMap(page);
 	await openLayersPanel(page);
@@ -432,17 +454,39 @@ async function overlayRow(page, check, id, t) {
 		`device ${id}: a reload keeps ${t.label} on`,
 		`layers=${await layersParam(page)}`
 	);
-	// Either one off leaves the other.
-	await page.click(TRACKS_BOX);
-	await waitDeck(page, CLOUD, false);
-	check((await marked(page, t)) && !(await page.evaluate(deckLayerIds)).includes(CLOUD), `device ${id}: Tracks off leaves ${t.label}`);
-	await page.click(TRACKS_BOX);
+	if (t.one) {
+		// Show one: Tracks takes it off, and it takes Tracks off.
+		await page.click(TRACKS_BOX);
+		await waitDeck(page, CLOUD, true);
+		await waitMarked(page, t, false);
+		check(
+			!(await marked(page, t)) && (await page.evaluate(deckLayerIds)).includes(CLOUD),
+			`device ${id}: choosing Tracks takes ${t.label} off`,
+			`layers=${await layersParam(page)}`
+		);
+		await page.click(box);
+		await waitDeck(page, CLOUD, false);
+		await waitMarked(page, t);
+		check(
+			(await marked(page, t)) && !(await page.evaluate(deckLayerIds)).includes(CLOUD),
+			`device ${id}: choosing ${t.label} takes Tracks off`,
+			`layers=${await layersParam(page)}`
+		);
+	} else {
+		// Either one off leaves the other.
+		await page.click(TRACKS_BOX);
+		await waitDeck(page, CLOUD, false);
+		check((await marked(page, t)) && !(await page.evaluate(deckLayerIds)).includes(CLOUD), `device ${id}: Tracks off leaves ${t.label}`);
+		await page.click(TRACKS_BOX);
+	}
 	await page.click(box);
 	await waitMarked(page, t, false);
 	await sleep(300);
 	check(
-		!(await page.evaluate(toolLayers, t.prefix)).length && !(await marked(page, t)) && (await page.evaluate(deckLayerIds)).includes(CLOUD),
-		`device ${id}: ${t.label} off leaves the cloud and nothing of it`
+		!(await page.evaluate(toolLayers, t.prefix)).length &&
+			!(await marked(page, t)) &&
+			(await page.evaluate(deckLayerIds)).includes(CLOUD) === !t.one,
+		`device ${id}: ${t.label} off leaves ${t.one ? 'no layer chosen' : 'the cloud'} and nothing of it`
 	);
 }
 
@@ -454,11 +498,10 @@ function cellCount(id) {
 	return tiles.reduce((n, t) => n + (Array.isArray(t.content) ? t.content.length : 0), 0);
 }
 
-/** Heatmap, Fog of war, Traffic map and Tracks on together; each one switched off leaves the others. */
-async function allOn(page, check, id) {
-	if (!(await openAtDrive(page, check, id, 'fog,heat,tracks,traffic'))) return;
+/** Fog of war stays while the one shown is changed; the one before it goes, the darkening with Heatmap. */
+async function showOne(page, check, id) {
+	if (!(await openAtDrive(page, check, id, 'fog,tracks'))) return;
 	await openLayersPanel(page);
-	await page.waitForFunction((v) => window.__kalaMap.getLayer(v), { timeout: 15000 }, 'trackheat').catch(() => {});
 	const state = () =>
 		page.evaluate((cloud, dark, cells) => {
 			const ls = window.__kalaMap.getStyle().layers.map((l) => l.id);
@@ -466,41 +509,27 @@ async function allOn(page, check, id) {
 			const deck = overlay ? overlay._deck.props.layers.map((l) => l.id) : [];
 			return {
 				fog: ls.some((i) => i.startsWith('fog-')),
+				tracks: deck.includes(cloud),
 				heat: ls.includes('trackheat'),
 				traffic: deck.includes(cells),
-				tracks: deck.includes(cloud),
-				darkLayers: ls.filter((i) => i === dark).length,
-				level: ls.includes(dark) ? window.__kalaMap.getPaintProperty(dark, 'background-opacity') : null,
-				// Deck's order: the cells above the cloud, the live trail above both.
-				order: ['device-tracks-mvt', cells, 'live-track-scatterplot-layer'].map((i) => deck.indexOf(i))
+				darkLayers: ls.filter((i) => i === dark).length
 			};
 		}, CLOUD, DARKEN, TRAFFIC.deck);
-	const all = await state();
-	const KEYS = ['fog', 'heat', 'traffic', 'tracks'];
-	check(KEYS.every((k) => all[k]), `device ${id}: Heatmap, Fog of war, Traffic map and Tracks all draw`, JSON.stringify(all));
-	check(all.darkLayers === 1, `device ${id}: all on, the map darkens with one layer`, JSON.stringify(all));
-	const [cloudAt, cellsAt, liveAt] = all.order;
-	check(cloudAt < cellsAt && cellsAt < liveAt, `device ${id}: deck order cloud < cells < live trail`, all.order.join(' < '));
-	const level = all.level;
-	for (const [name, sel] of [
-		['fog', boxOf(FOG)],
-		['heat', boxOf(HEAT)],
-		['traffic', boxOf(TRAFFIC)],
-		['tracks', TRACKS_BOX]
-	]) {
-		await page.click(sel);
-		await sleep(800);
-		// The cloud stays in deck's list, drawn on unpickable, until its fade has ended (a frame can take over a second).
-		if (name === 'tracks') await waitDeck(page, CLOUD, false);
+	const settle = (name) =>
+		name === 'tracks'
+			? waitDeck(page, CLOUD, true)
+			: waitMarked(page, name === 'heat' ? HEAT : TRAFFIC);
+	for (const name of ['heat', 'traffic', 'tracks']) {
+		await page.click(boxOf({ name }));
+		await settle(name);
+		// The one before fades out; a frame can take over a second.
+		await sleep(2000);
 		const s = await state();
-		const others = KEYS.filter((k) => k !== name);
-		check(!s[name] && others.every((k) => s[k]), `device ${id}: ${name} off leaves the others`, JSON.stringify(s));
-		if (name === 'heat')
-			check(s.darkLayers === 0, `device ${id}: ${name} off takes the darkening with it`, JSON.stringify(s));
-		else if (name !== 'tracks')
-			check(s.darkLayers === 1 && s.level === level, `device ${id}: ${name} off keeps the darkening, one layer at ${level}`, JSON.stringify(s));
-		await page.click(sel);
-		await sleep(800);
+		check(
+			s.fog && ['tracks', 'heat', 'traffic'].every((k) => s[k] === (k === name)) && s.darkLayers === (name === 'heat' ? 1 : 0),
+			`device ${id}: ${name} chosen, Fog of war stays and the one before is gone`,
+			JSON.stringify(s)
+		);
 	}
 }
 
@@ -556,7 +585,7 @@ async function darkness(page, check) {
 
 /** After Heatmap is switched off, panning sends no /api/heat request; while on, it does. */
 async function heatQuietWhenOff(page, check, id) {
-	if (!(await openAtDrive(page, check, id, 'heat,tracks'))) return;
+	if (!(await openAtDrive(page, check, id, 'heat'))) return;
 	await openLayersPanel(page);
 	const seen = [];
 	const onRequest = (r) => r.url().includes('/api/heat') && seen.push(r.url());
@@ -615,37 +644,43 @@ async function disabledNeverSent(page, check) {
 		return l ? String(l.props.data ?? '') : '';
 	};
 
-	await openMap(page, 'layers=heat,tracks');
-	await page.waitForSelector(MASTER);
-	check(sent.length > 0, 'default selection: overlays and tiles send device_ids', `${sent.length} requests`);
-	check(leaked(0).length === 0, 'default selection: no coverage-off device in any request', leaked(0).join(' '));
+	// Heatmap asks /api/heat, the track cloud its tiles: one is shown at a time, so each in turn.
+	for (const layers of ['heat', 'tracks']) {
+		let from = Date.now();
+		await openMap(page, `layers=${layers}`);
+		await page.waitForSelector(MASTER);
+		check(sent.some((s) => s.t >= from), `${layers}, default selection: requests send device_ids`, `${sent.length} requests so far`);
+		check(leaked(from).length === 0, `${layers}, default selection: no coverage-off device in any request`, leaked(from).join(' '));
 
-	// Show the coverage-off devices if the viewer's pref hides them; their rows then list but cannot be ticked.
-	const showAll = await page.$('.show-disabled input');
-	if (showAll) await showAll.click();
-	await sleep(1000);
-	const rows = await page.$$eval('.device-item.coverage-off input[type=checkbox]', (els) => els.map((e) => e.disabled));
-	check(rows.length > 0 && rows.every(Boolean), 'shown coverage-off rows have an unticked, disabled box', `${rows.length} rows`);
+		// Show the coverage-off devices if the viewer's pref hides them; their rows then list but cannot be ticked.
+		const showAll = await page.$('.show-disabled input');
+		if (showAll) await showAll.click();
+		await sleep(1000);
+		const rows = await page.$$eval('.device-item.coverage-off input[type=checkbox]', (els) => els.map((e) => e.disabled));
+		check(rows.length > 0 && rows.every(Boolean), `${layers}: shown coverage-off rows have an unticked, disabled box`, `${rows.length} rows`);
 
-	// Master box: untick all, then tick all; neither sends a coverage-off device.
-	let t = Date.now();
-	for (const want of ['none', 'all']) {
-		const checked = await page.$eval(MASTER, (el) => el.checked);
-		if (want === 'none' && !checked) await page.click(MASTER); // indeterminate/none -> all, then none
-		await page.click(MASTER);
-		await sleep(2500);
-		if (want === 'none') {
-			const url = await page.evaluate(cloudUrl);
-			check(!url.includes('device_ids='), 'select-none: no device in the tile URL', url.slice(0, 120));
-			const left = await page.$$eval('.device-item .form-checkbox', (els) => els.filter((e) => e.checked).length);
-			check(left === 0, 'select-none: every row unticked', `${left} ticked`);
-		} else {
-			const url = await page.evaluate(cloudUrl);
-			const ids = (new URL(url.replace('{z}/{x}/{y}', '0/0/0')).searchParams.get('device_ids') ?? '').split(',');
-			check(!ids.some((k) => off.has(k)), 'select-all: no coverage-off device in the tile URL', ids.join(','));
+		// Master box: untick all, then tick all; neither sends a coverage-off device.
+		from = Date.now();
+		for (const want of ['none', 'all']) {
+			const checked = await page.$eval(MASTER, (el) => el.checked);
+			if (want === 'none' && !checked) await page.click(MASTER); // indeterminate/none -> all, then none
+			await page.click(MASTER);
+			await sleep(2500);
+			if (want === 'none') {
+				if (layers === 'tracks') {
+					const url = await page.evaluate(cloudUrl);
+					check(!url.includes('device_ids='), 'select-none: no device in the tile URL', url.slice(0, 120));
+				}
+				const left = await page.$$eval('.device-item .form-checkbox', (els) => els.filter((e) => e.checked).length);
+				check(left === 0, `${layers}, select-none: every row unticked`, `${left} ticked`);
+			} else if (layers === 'tracks') {
+				const url = await page.evaluate(cloudUrl);
+				const ids = (new URL(url.replace('{z}/{x}/{y}', '0/0/0')).searchParams.get('device_ids') ?? '').split(',');
+				check(!ids.some((k) => off.has(k)), 'select-all: no coverage-off device in the tile URL', ids.join(','));
+			}
+			check(leaked(from).length === 0, `${layers}, select-${want}: no coverage-off device in any request`, leaked(from).join(' '));
+			from = Date.now();
 		}
-		check(leaked(t).length === 0, `select-${want}: no coverage-off device in any request`, leaked(t).join(' '));
-		t = Date.now();
 	}
 	page.off('request', onRequest);
 }
@@ -674,7 +709,7 @@ const cards = (page) =>
 
 /** Traffic map's cells: hover shows a card, a click pins one and opens no trip; with routing on the cells answer nothing and the click is the route's. */
 async function cellClick(page, check, id) {
-	if (!(await openAtDrive(page, check, id, 'tracks,traffic'))) return;
+	if (!(await openAtDrive(page, check, id, 'traffic'))) return;
 	await page.waitForFunction(cellCount, { timeout: 30000, polling: 500 }, TRAFFIC.deck).catch(() => {});
 	await sleep(1500);
 	const at = await page.evaluate(findCell, TRAFFIC.deck);
@@ -732,7 +767,7 @@ async function cellClick(page, check, id) {
 
 /** Traffic map's quick toggling leaves the deck layer only on an odd count, and the camera handlers as they were; off, panning asks no cells. */
 async function trafficQuick(page, check, id) {
-	if (!(await openAtDrive(page, check, id))) return;
+	if (!(await openAtDrive(page, check, id, beside(TRAFFIC).join()))) return;
 	await openLayersPanel(page);
 	const all0 = await page.evaluate(readAll);
 	for (const n of [8, 9]) {
@@ -799,7 +834,7 @@ const reachCells = (id) => {
 async function travelTime(page, check, id) {
 	const T = TRAVEL;
 	const box = boxOf(T);
-	if (!(await openAtDrive(page, check, id))) return;
+	if (!(await openAtDrive(page, check, id, beside(T).join()))) return;
 	const requests = [];
 	const onRequest = (r) => r.url().includes('/api/reachability') && requests.push(r.url());
 	page.on('request', onRequest);
@@ -912,7 +947,7 @@ async function travelTime(page, check, id) {
 	check(requests.length === 0, `device ${id}: ${T.label} off, a click on the map asks no flood`, `${requests.length}`);
 
 	// A reload keeps it, and the click works there.
-	await openMap(page, `longitude=${cam0[0]}&latitude=${cam0[1]}&zoom=13&pitch=0&bearing=0&layers=tracks,${T.name}`);
+	await openMap(page, `longitude=${cam0[0]}&latitude=${cam0[1]}&zoom=13&pitch=0&bearing=0&layers=${[...beside(T), T.name]}`);
 	await cameraSettled(page);
 	requests.length = 0;
 	const at2 = await page.evaluate(emptyMapPoint);
@@ -941,9 +976,8 @@ function legendState() {
 	};
 }
 
-const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
-/** The map's one legend stack: a titled card per colour scale that is on, none overlapping, above the bottom menu on a phone. */
+/** The map's legend stack: a titled card for the scale of the one shown, above the bottom menu on a phone. */
 async function legendStack(page, check, id, where) {
 	const tag = `device ${id}, ${where}`;
 	const ON = [
@@ -951,88 +985,78 @@ async function legendStack(page, check, id, where) {
 		['traffic', 'Traffic map', 'Speed P50 (km/h)'],
 		['travel', 'Travel-time', 'Travel time (minutes)']
 	];
-	if (!(await openAtDrive(page, check, id, 'tracks,heat,traffic,travel'))) return;
-	await sleep(1500);
-	const at = await page.evaluate(emptyMapPoint);
-	if (!check(!!at, `${tag}: an empty map point to click for Travel-time`)) return;
-	await page.mouse.click(at.x, at.y);
-	await page.waitForFunction(reachCells, { timeout: 90000, polling: 500 }, TRAVEL.cells).catch(() => {});
-	await page.waitForSelector('[data-legend="travel"]', { timeout: 10000 }).catch(() => {});
-	// A card that arrives fades in while the others slide up to make room (MapLegendStack):
-	// the boxes are read once that is over.
-	await page
-		.waitForFunction(() => !document.querySelector('[data-testid="legend-stack"]')?.getAnimations({ subtree: true }).length, { timeout: 30000 })
-		.catch(() => {});
-	let st = await page.evaluate(legendState);
-	check(
-		st.cards.map((c) => c.layer).join() === 'heat,traffic,travel',
-		`${tag}: one legend per enabled layer, in Layers-panel order`,
-		st.cards.map((c) => c.layer).join()
-	);
-	for (const [name, label, what] of ON) {
-		const c = st.cards.find((x) => x.layer === name);
-		check(!!c && c.title.includes(label) && c.title.includes(what), `${tag}: ${label} legend is titled with its layer and what it measures`, c?.title ?? 'missing');
-	}
-	const pairs = [];
-	for (let i = 0; i < st.cards.length; i++)
-		for (let j = i + 1; j < st.cards.length; j++)
-			if (overlaps(st.cards[i].box, st.cards[j].box)) pairs.push(`${st.cards[i].layer}/${st.cards[j].layer}`);
-	check(pairs.length === 0, `${tag}: legend boxes do not overlap each other`, pairs.join() || st.cards.map((c) => `${c.layer} ${Math.round(c.box.top)}-${Math.round(c.box.bottom)}`).join(' '));
-	check(st.cards.every((c) => c.events === 'none'), `${tag}: the legend stack is click-through`);
-	const low = Math.max(...st.cards.map((c) => c.box.bottom));
-	// Desktop has no bottom menu: its legends sit 64 px up, clear of the sidebar column (MapShell's rule).
-	if (where === 'phone')
-		check(low <= st.menuTop, `${tag}: legends end above the bottom menu`, `lowest edge ${Math.round(low)} px, menu top ${Math.round(st.menuTop)} px`);
-	if (process.env.KM_SHOTS) await page.screenshot({ path: path.join(process.env.KM_SHOTS, `legends-${where}.png`) });
-
-	// Panel open: the legends stay, and the heat bar is not in its controls any more.
-	await openLayersPanel(page);
-	await sleep(500);
-	const open = await page.evaluate(legendState);
-	check(open.cards.length === 3, `${tag}: the legends stay with the Layers panel open`, `${open.cards.length}`);
-	// The colour mode renames the Traffic legend.
-	const titles = [];
-	const maxes = [];
-	for (const mode of ['Braking', 'Density']) {
-		await page.evaluate((m) => [...document.querySelectorAll('.traffic-controls button')].find((b) => b.textContent.trim() === m)?.click(), mode);
-		await sleep(600);
-		const c = (await page.evaluate(legendState)).cards.find((x) => x.layer === 'traffic');
-		titles.push(c?.title ?? '');
-		maxes.push(c?.labels ?? '');
-	}
-	check(
-		titles[0].includes('Traffic map') && titles[0].includes('Braking') && titles[1].includes('Density') && titles[0] !== titles[1],
-		`${tag}: switching the Traffic map's colour mode renames its legend`,
-		titles.join(' | ')
-	);
-	check(maxes[0] !== maxes[1] && maxes[1].includes('1000+'), `${tag}: the Traffic legend's labels follow the colour mode`, maxes.join(' | '));
-
-	// Unticking a layer takes its legend off and leaves the others; ticking it brings it back.
 	const ids = async () => (await page.evaluate(legendState)).cards.map((c) => c.layer).join();
-	for (const [name, label] of [['heat', 'Heatmap'], ['traffic', 'Traffic map'], ['travel', 'Travel-time']]) {
+	/** Travel-time's legend comes with its cells: a click on the empty map. */
+	const flood = async () => {
+		// On a phone the open panel covers the map: close it for the click, then open it again.
+		const panel = (await page.$('.layers-panel')) !== null;
+		const covered = !(await page.evaluate(emptyMapPoint));
+		if (panel && covered) await page.click('[aria-label="Toggle layers"]');
+		await sleep(600);
+		const at = await page.evaluate(emptyMapPoint);
+		if (!check(!!at, `${tag}: an empty map point to click for Travel-time`)) return;
+		await page.mouse.click(at.x, at.y);
+		await page.waitForFunction(reachCells, { timeout: 90000, polling: 500 }, TRAVEL.cells).catch(() => {});
+		await page.waitForSelector('[data-legend="travel"]', { timeout: 60000 }).catch(() => {});
+		if (panel && covered) await openLayersPanel(page);
+	};
+	/** A card fades in (MapLegendStack): its box is read once that is over. */
+	const landed = () =>
+		page
+			.waitForFunction(() => !document.querySelector('[data-testid="legend-stack"]')?.getAnimations({ subtree: true }).length, { timeout: 30000 })
+			.catch(() => {});
+	for (const [name, label, what] of ON) {
+		if (!(await openAtDrive(page, check, id, name))) return;
+		await sleep(1500);
+		if (name === 'travel') await flood();
+		await page.waitForSelector(`[data-legend="${name}"]`, { timeout: 30000 }).catch(() => {});
+		await landed();
+		const st = await page.evaluate(legendState);
+		const c = st.cards.find((x) => x.layer === name);
+		check(st.cards.length === 1 && !!c, `${tag}: ${label} on, its legend and no other`, st.cards.map((x) => x.layer).join());
+		if (!c) continue;
+		check(c.title.includes(label) && c.title.includes(what), `${tag}: ${label} legend is titled with its layer and what it measures`, c.title);
+		check(c.events === 'none', `${tag}: ${label}, the legend stack is click-through`);
+		// Desktop has no bottom menu: its legends sit 64 px up, clear of the sidebar column (MapShell's rule).
+		if (where === 'phone')
+			check(c.box.bottom <= st.menuTop, `${tag}: ${label} legend ends above the bottom menu`, `lowest edge ${Math.round(c.box.bottom)} px, menu top ${Math.round(st.menuTop)} px`);
+		if (process.env.KM_SHOTS) await page.screenshot({ path: path.join(process.env.KM_SHOTS, `legends-${name}-${where}.png`) });
+
+		// Panel open: the legend stays, and the heat bar is not in its controls any more.
+		await openLayersPanel(page);
+		await sleep(500);
+		check((await ids()) === name, `${tag}: the ${label} legend stays with the Layers panel open`, await ids());
+		if (name === 'traffic') {
+			// The colour mode renames the Traffic legend.
+			const titles = [];
+			const maxes = [];
+			for (const mode of ['Braking', 'Density']) {
+				await page.evaluate((m) => [...document.querySelectorAll('.traffic-controls button')].find((b) => b.textContent.trim() === m)?.click(), mode);
+				await sleep(600);
+				const x = (await page.evaluate(legendState)).cards.find((y) => y.layer === 'traffic');
+				titles.push(x?.title ?? '');
+				maxes.push(x?.labels ?? '');
+			}
+			check(
+				titles[0].includes('Traffic map') && titles[0].includes('Braking') && titles[1].includes('Density') && titles[0] !== titles[1],
+				`${tag}: switching the Traffic map's colour mode renames its legend`,
+				titles.join(' | ')
+			);
+			check(maxes[0] !== maxes[1] && maxes[1].includes('1000+'), `${tag}: the Traffic legend's labels follow the colour mode`, maxes.join(' | '));
+		}
+
+		// Unticking the layer takes its legend off; ticking it brings it back.
 		await page.$eval(boxOf({ name }), (e) => e.scrollIntoView({ block: 'center' }));
 		await page.click(boxOf({ name }));
 		// The fade runs on frames, and a frame can take over a second here.
 		await page.waitForFunction((n) => !document.querySelector(`[data-legend="${n}"]`), { timeout: 8000 }, name).catch(() => {});
-		const rest = ['heat', 'traffic', 'travel'].filter((n) => n !== name).join();
-		const off = await ids();
-		check(off === rest, `${tag}: ${label} unticked, its legend is gone and the others stay`, off);
+		check((await ids()) === '', `${tag}: ${label} unticked, its legend is gone`, await ids());
 		await page.$eval(boxOf({ name }), (e) => e.scrollIntoView({ block: 'center' }));
 		await page.click(boxOf({ name }));
 		await sleep(FADE_MS + 400);
-		if (name === 'travel') {
-			// Its cells went with the mode: a click on the empty map brings them, and the legend with them.
-			// On a phone the open panel covers the map: close it for the click, then open it again.
-			const closed = !(await page.evaluate(emptyMapPoint));
-			if (closed) await page.click('[aria-label="Toggle layers"]');
-			await sleep(600);
-			const pt = await page.evaluate(emptyMapPoint);
-			if (pt) await page.mouse.click(pt.x, pt.y);
-			await page.waitForSelector('[data-legend="travel"]', { timeout: 60000 }).catch(() => {});
-			if (closed) await openLayersPanel(page);
-		}
-		const back = await ids();
-		check(back.split(',').includes(name) && back.split(',').length === 3, `${tag}: ${label} ticked again, its legend is back`, back);
+		// Its cells went with the mode.
+		if (name === 'travel') await flood();
+		check((await ids()) === name, `${tag}: ${label} ticked again, its legend is back`, await ids());
 	}
 }
 
@@ -1040,21 +1064,35 @@ async function legendStack(page, check, id, where) {
 async function liveOnTop(page, check, id) {
 	const d = await newestDrive(page, id);
 	if (!check(!!d, `device ${id}: a drive to open as a point route`)) return;
-	await openMap(page, `${tripQuery(d)}&layers=tracks,traffic`);
 	const ids = () => page.evaluate(deckLayerIds);
-	await page.waitForFunction(() => window.__kalaMap._controls.find((c) => c._deck)?._deck.props.layers.some((l) => l.id === 'point-route-core'), { timeout: 60000, polling: 500 }).catch(() => {});
-	const deck = await ids();
 	const live = 'live-track-scatterplot-layer';
 	// The trail is two layers: the drawn points, and over them those still queued.
 	const trail = [live, 'live-track-pending-scatterplot-layer'];
-	const at = (i) => deck.indexOf(i);
-	check(
-		[CLOUD, TRAFFIC.deck, 'point-route-core', live].every((i) => at(i) >= 0),
-		`device ${id}: Tracks, the Traffic map, a point route and the live trail are all in deck`,
-		deck.join(' ')
-	);
-	check(deck.slice(-trail.length).join() === trail.join(), `device ${id}: the live trail is last in deck`, deck.join(' < '));
-	check(at(CLOUD) < at(TRAFFIC.deck) && at(TRAFFIC.deck) < at('point-route-core'), `device ${id}: below it the order stays cloud < cells < point route`, deck.join(' < '));
+	for (const [layers, under, what] of [
+		['tracks', CLOUD, 'Tracks'],
+		['traffic', TRAFFIC.deck, 'the Traffic map']
+	]) {
+		await openMap(page, `${tripQuery(d)}&layers=${layers}`);
+		await page
+			.waitForFunction(
+				(u) => {
+					const l = window.__kalaMap._controls.find((c) => c._deck)?._deck.props.layers;
+					return !!l && [u, 'point-route-core'].every((i) => l.some((x) => x.id === i));
+				},
+				{ timeout: 60000, polling: 500 },
+				under
+			)
+			.catch(() => {});
+		const deck = await ids();
+		const at = (i) => deck.indexOf(i);
+		check(
+			[under, 'point-route-core', live].every((i) => at(i) >= 0),
+			`device ${id}: ${what}, a point route and the live trail are all in deck`,
+			deck.join(' ')
+		);
+		check(deck.slice(-trail.length).join() === trail.join(), `device ${id}: ${what}: the live trail is last in deck`, deck.join(' < '));
+		check(at(under) < at('point-route-core'), `device ${id}: ${what} lies under the point route`, deck.join(' < '));
+	}
 }
 
 /** A moved tool's old route is gone: 404, and not in the Statistics list. */
@@ -1068,7 +1106,7 @@ async function routeGone(page, check, t) {
 	check(!listed, `${t.label} is not in the Statistics list`);
 }
 
-/** Desktop, then a phone, the legend stack with all three scales on. */
+/** Desktop, then a phone, the legend stack with each scale. */
 async function legends(page, check) {
 	await legendStack(page, check, DEVICE_IDS[0], 'desktop');
 	await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
@@ -1085,7 +1123,7 @@ run(async ({ page, check }) => {
 	for (const id of DEVICE_IDS) await veilFade(page, check, id, HEAT);
 	for (const t of OVERLAYS) for (const id of DEVICE_IDS) await fadeOut(page, check, id, t);
 	for (const t of [...OVERLAYS, TRAVEL]) for (const id of DEVICE_IDS) await bursts(page, check, id, t);
-	for (const id of DEVICE_IDS) await allOn(page, check, id);
+	for (const id of DEVICE_IDS) await showOne(page, check, id);
 	for (const id of DEVICE_IDS) await liveOnTop(page, check, id);
 	for (const id of DEVICE_IDS) await heatQuietWhenOff(page, check, id);
 	for (const id of DEVICE_IDS) await cellClick(page, check, id);
