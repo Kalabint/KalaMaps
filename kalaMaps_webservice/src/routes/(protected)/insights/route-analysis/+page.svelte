@@ -1279,6 +1279,11 @@
 	}
 	/** Whether a plain wheel scrolls Drive's rows (DriveChart). */
 	let driveScrolls = true;
+	/** The height of Drive's box, which its rows share. */
+	let driveBoxH = 0;
+	/** Drive's button for the other values, in the bar above; on a phone it follows the rows. */
+	let moreValues: { label: string; toggle: () => void } | null = null;
+	const takeMoreValues = (more: typeof moreValues) => (moreValues = more);
 	// A followed window is scaled by the wheel and never left for another.
 	$: chartZoomed =
 		mode === 'drive'
@@ -1478,13 +1483,15 @@
 			{/if}
 		</div>
 	{:else if mode === 'drive' && driveView}
-		<div class="drive-rows km-scroll" class:dock-chart={inDock}>
+		<div class="drive-rows km-scroll" class:dock-chart={inDock} bind:clientHeight={driveBoxH}>
 			{#if series}
 				<DriveChart
 					speedMarks={data.speedMarks}
 					{series}
 					bar={false}
 					bind:scrolls={driveScrolls}
+					fit={inDock ? driveBoxH : null}
+					offerMore={$isMobile ? undefined : takeMoreValues}
 					trip={driveView}
 					cursor={driveAt}
 					view={msView}
@@ -1532,6 +1539,11 @@
 				ctrl={mode === 'drive' && driveScrolls}
 				onclick={wholeChart}
 			/>
+			{#if mode === 'drive' && moreValues}
+				<button type="button" class="more-values" on:click={moreValues.toggle}
+					>{moreValues.label}</button
+				>
+			{/if}
 		</div>
 		{#if mode === 'speed'}
 			<!-- The live speed corridor is priced by the fly-by's own rebuild. -->
@@ -1726,9 +1738,21 @@
 		display: flex;
 		flex-direction: column;
 	}
-	/* Engine rows outgrow a short band: they scroll in it. */
+	/* Its height is what the bar leaves, whatever is in it: the rows share it, and
+	   scroll in it once they are at their lowest. */
 	.drive-rows {
+		flex-basis: 0;
 		overflow-y: auto;
+	}
+	.more-values {
+		padding: 0 4px;
+		background: none;
+		border: none;
+		color: var(--km-text-muted);
+		font-size: 12px;
+		text-decoration: underline;
+		white-space: nowrap;
+		cursor: pointer;
 	}
 
 	/* ── Controls ── */
