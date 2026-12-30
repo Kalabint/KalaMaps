@@ -63,3 +63,23 @@ export function kmAtTs(timeline: Timeline, ts: number): number | null {
 export function tsAtKm(timeline: Timeline, km: number): number | null {
 	return interpOn(timeline, 'km', 'ts', km);
 }
+
+/**
+ * The time the drive first reached `km`, clamped as tsAtKm: a stop holds one
+ * distance over many fixes, and tsAtKm answers the last of them.
+ */
+export function firstTsAtKm(timeline: Timeline, km: number): number | null {
+	if (!timeline.length) return null;
+	const at = Math.min(km, timeline[timeline.length - 1].km);
+	let lo = 0;
+	let hi = timeline.length - 1;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (timeline[mid].km < at) lo = mid + 1;
+		else hi = mid;
+	}
+	if (lo === 0) return timeline[0].ts;
+	const a = timeline[lo - 1];
+	const b = timeline[lo];
+	return a.ts + ((at - a.km) / (b.km - a.km)) * (b.ts - a.ts);
+}

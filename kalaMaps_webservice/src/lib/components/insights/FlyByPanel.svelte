@@ -34,7 +34,7 @@
 	import { tipLeft } from '$lib/components/insights/routeChart';
 	import type { Playback } from '$lib/utils/flybyPlayback';
 	import { chartZoom, type Win } from './chartZoom';
-	import WholeButton from './WholeButton.svelte';
+	import { drawTickClocks } from './timeAxis';
 
 	type TrailPoint = { km: number; kmh: number; ts?: number };
 
@@ -61,6 +61,8 @@
 	export let speedMarks: number[] = [];
 	/** The device's own fixes: distance along the corridor, speed and, for a trip, epoch ms. */
 	export let trail: TrailPoint[] = [];
+	/** A recorded drive's clock time (epoch ms) at a km; null = no times under the axis. */
+	export let clockOf: ((km: number) => number | null) | null = null;
 	/** Speed for the columns with no history, by km: a planned route's OSRM estimate. */
 	export let gapSpeed: { km: number; kmh: number }[] = [];
 	/** Where the corridor stops being history and becomes prediction, km; null = all history. */
@@ -463,14 +465,17 @@
 		const step =
 			TICK_STEPS_KM.find((st) => (st / span) * pw >= TICK_MIN_PX) ??
 			TICK_STEPS_KM[TICK_STEPS_KM.length - 1];
+		const ticks: number[] = [];
 		for (let k = Math.ceil(km0 / step) * step; k < km1; k += step) {
 			const x = X(k);
+			ticks.push(k);
 			ctx.beginPath();
 			ctx.moveTo(x, py + ph);
 			ctx.lineTo(x, py + ph + 3);
 			ctx.stroke();
 			ctx.fillText(step < 1 ? k.toFixed(1) : String(Math.round(k)), x, py + ph + 5);
 		}
+		if (clockOf) drawTickClocks(ctx, ticks, clockOf, X, [py + ph + 5, py + ph + 16], cssW);
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
 		// The axis carries the two ends and the two speeds actually drawn on the
@@ -645,7 +650,12 @@
 	};
 	// Without a cursor the whole trail is drawn, so the pointer reads it too.
 	$: hoverKmh = positionKm == null && hoverKm != null ? trailAt(trail, hoverKm, 'kmh') : null;
-	$: hoverTs = positionKm == null && hoverKm != null ? trailAt(trail, hoverKm, 'ts') : null;
+	$: hoverTs =
+		positionKm == null && hoverKm != null
+			? clockOf
+				? clockOf(hoverKm)
+				: trailAt(trail, hoverKm, 'ts')
+			: null;
 	$: wake(
 		speedMarks,
 		corridor,
@@ -655,6 +665,7 @@
 		speedKmh,
 		playback,
 		trail,
+		clockOf,
 		gapSpeed,
 		predictionFromKm,
 		mode,
@@ -702,9 +713,6 @@
 		on:wheel|nonpassive={zoom.wheel}
 		on:dblclick={zoom.reset}
 	></canvas>
-	{#if view && mode === 'whole'}
-		<div class="out"><WholeButton label="Whole route" onclick={zoom.reset} /></div>
-	{/if}
 	{#if hoverKm != null && hoverCol != null && corridor}
 		<div
 			class="tip"
@@ -782,12 +790,6 @@
 		width: 100%;
 		border-radius: 4px;
 		background: var(--km-surface-sunk);
-	}
-	.out {
-		position: absolute;
-		top: 2px;
-		right: 2px;
-		z-index: 1;
 	}
 	.tip {
 		position: absolute;

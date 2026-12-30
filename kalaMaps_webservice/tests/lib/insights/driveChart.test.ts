@@ -4,6 +4,7 @@ import DriveChart, {
 	nearestIndex,
 	hasDriveRows
 } from '$lib/components/insights/DriveChart.svelte';
+import { clockSecAt } from '$lib/utils/dateLabels';
 
 // A trip's point times, epoch ms: 1 Hz, then a 100 s stop, then a 10 min gap.
 const T0 = Date.parse('2026-11-14T18:59:30.010Z');
@@ -152,9 +153,9 @@ describe('DriveChart rows', () => {
 	});
 
 	it('offers none without a drive to ask for, or without any', () => {
-		expect(render(DriveChart, { series }).container.querySelector('button')).toBeNull();
+		expect(render(DriveChart, { series }).container.querySelector('button.more')).toBeNull();
 		const none = { ...series, others: [] };
-		expect(render(DriveChart, { series: none, trip }).container.querySelector('button')).toBeNull();
+		expect(render(DriveChart, { series: none, trip }).container.querySelector('button.more')).toBeNull();
 	});
 });
 
@@ -186,7 +187,7 @@ describe('DriveChart zoomed', () => {
 		await fireEvent.click(getByRole('button', { name: 'Whole drive' }));
 		expect(onview).toHaveBeenCalledWith(null);
 		expect(ranges(container)[1]).toBe('1000 rpm – 6000 rpm');
-		expect(container.querySelector('button.whole')).toBeNull();
+		expect(container.querySelector('button.whole')!.classList).toContain('off');
 	});
 
 	it('keeps the highest and lowest of the fixes that share a pixel column', () => {
@@ -210,5 +211,75 @@ describe('DriveChart zoomed', () => {
 		const { container } = render(DriveChart, { series, view: [t[100], t[101]] });
 		const [a, b] = container.querySelector('svg.chart')!.getAttribute('data-view-ms')!.split(',');
 		expect(Number(b) - Number(a)).toBe(20_000);
+	});
+});
+
+describe('DriveChart time axis and zoom hint', () => {
+	beforeAll(() =>
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			}
+		)
+	);
+	afterAll(() => vi.unstubAllGlobals());
+
+	// Twenty minutes at 1 Hz from a local time, so that no midnight falls inside.
+	const start = new Date(2026, 10, 14, 9, 0, 30).getTime();
+	const t = Array.from({ length: 1200 }, (_, i) => start + i * 1000);
+	const series = { t, kmh: t.map(() => 30), rpm: t.map(() => 900) };
+
+	it('draws a line through the rows at each tick of the axis, and the cursor time', () => {
+		const { container } = render(DriveChart, { series, cursor: t[600] });
+		const xs = (q: string) => [...container.querySelectorAll(q)].map((l) => l.getAttribute('x1'));
+		expect(xs('svg.chart line.tick').length).toBeGreaterThan(1);
+		expect(xs('svg.time-axis line.tick')).toEqual(xs('svg.chart line.tick'));
+		expect(container.querySelector('text.now')?.textContent).toBe(clockSecAt(t[600]));
+		expect(container.querySelector('text.day')).toBeNull();
+	});
+
+	it('names both days of a drive across midnight', () => {
+		const eve = new Date(2026, 10, 14, 23, 50).getTime();
+		const late = t.map((ms) => ms - start + eve);
+		const { container } = render(DriveChart, { series: { ...series, t: late } });
+		expect(container.querySelectorAll('text.day').length).toBe(2);
+	});
+
+	it('says how to zoom in the room of the button, one of the two at a time', () => {
+		const off = (c: HTMLElement) =>
+			['button.whole', '.hint'].map((q) => c.querySelector(q)!.classList.contains('off'));
+		const whole = render(DriveChart, { series }).container;
+		expect(off(whole)).toEqual([true, false]);
+		expect(whole.querySelector('.zoom-hint .wheel')?.textContent).toBe('Scroll to zoom');
+		expect(off(render(DriveChart, { series, view: [t[0], t[100]] }).container)).toEqual([
+			false,
+			true
+		]);
+		expect(render(DriveChart, { series, bar: false }).container.querySelector('.slot')).toBeNull();
+	});
+
+	it('lights the row at the pointer height, and none once the pointer has left', async () => {
+		const { container } = render(DriveChart, { series });
+		const svg = container.querySelector('svg.chart')!;
+		const lit = () => [...svg.querySelectorAll('g.lit text.lab')].map((l) => l.firstChild!.textContent!.trim());
+		expect(lit()).toEqual([]);
+		// Rows are 58 px: speed, then RPM.
+		await fireEvent(svg, new MouseEvent('pointermove', { bubbles: true, clientY: 80 }));
+		expect(lit()).toEqual(['RPM']);
+		expect(svg.querySelectorAll('.now-dot').length).toBe(1);
+		await fireEvent(svg, new MouseEvent('pointermove', { bubbles: true, clientY: 10 }));
+		expect(lit()).toEqual(['Speed']);
+		await fireEvent(svg, new MouseEvent('pointerleave'));
+		expect(lit()).toEqual([]);
+		expect(svg.querySelector('.ground')).toBeNull();
+	});
+
+	it('lights no row for a cursor that comes from elsewhere', () => {
+		const { container } = render(DriveChart, { series, cursor: t[600] });
+		expect(container.querySelector('g.lit')).toBeNull();
+		expect(container.querySelector('tspan.val')?.textContent).toBe('30 km/h');
 	});
 });
