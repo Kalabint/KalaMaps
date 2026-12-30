@@ -210,7 +210,7 @@ export async function updateUser(
 		);
 		// A password change, disabling the account or setting its expiry in the past must
 		// not leave sessions (stolen ones included) alive to come back when the account is
-		// enabled again: delete all of the user's sessions. findSession already refuses
+		// enabled again: delete all of the user's sessions. validateSession already refuses
 		// them meanwhile; this ends them for good. Every disable path goes through here.
 		// An account that was already disabled or past its expiry before this write (it
 		// lapsed on its own, or was disabled elsewhere, and nothing deleted its sessions)
@@ -304,7 +304,7 @@ export async function upsertOidcUser(
 	return {
 		id: parseInt(row.id),
 		disabled: row.disabled,
-		// `<=` matches findSession's `expires_at > now()`
+		// `<=` matches validateSession's `expires_at > now()`
 		expired: row.expires_at != null && row.expires_at.getTime() <= Date.now(),
 		created: row.created
 	};

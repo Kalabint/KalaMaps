@@ -8,7 +8,7 @@ import fs from 'fs'; // Import fs to read cert files
 import { handler } from '../build/handler.js';
 import { WebSocketServer, WebSocket } from 'ws';
 import { parse } from 'url';
-import { sessionCandidates } from './lib/shared/cookies.js';
+import { SESSION_COOKIE } from './lib/shared/cookies.js';
 import { addressedHost } from './lib/shared/requestHost.js';
 import { shareUnlockCookieName, shareUnlockValid } from './lib/shared/shareUnlock.js';
 import {
@@ -147,14 +147,13 @@ interface SessionScope {
  * (no remote IdP) and unmatched issuers fall back to the sole enabled connection,
  * if unambiguous; otherwise there is no live upstream.
  */
-async function sessionScope(tokens: string[]): Promise<(SessionScope & { token: string }) | null> {
-	const user = await sessionUser(tokens);
+async function sessionScope(sessionToken: string): Promise<SessionScope | null> {
+	const user = await sessionUser(sessionToken);
 	if (!user) return null;
 	const target =
 		(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
 		(await resolveSoleTraccarRelay());
 	return {
-		token: user.token,
 		userId: user.id,
 		isAdmin: user.isAdmin,
 		target,
@@ -338,29 +337,18 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		return;
 	}
 
-	// --- Identity: the session cookie, DB-validated (no Traccar cookie anymore) ---
-	const cookies = Object.entries(parseCookies(req.headers.cookie)).map(([name, value]) => ({
-		name,
-		value
-	}));
-	const tokens = sessionCandidates(
-		cookies,
-		addressedHost(
-			clientIp ?? '',
-			req.headers['x-forwarded-host'] as string | undefined,
-			req.headers.host
-		)
-	).map((c) => c.value);
-	if (!tokens.length) {
+	// --- Identity: the km_session cookie, DB-validated (no Traccar cookie anymore) ---
+	const sessionToken = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+	if (!sessionToken) {
 		reject(socket, 401, 'Unauthorized', clientIp);
 		return;
 	}
 
 	// Validate the session and resolve the live upstream + this user's device authz
 	// BEFORE upgrading, so failures 401/500 cleanly at the raw socket.
-	let resolved: Awaited<ReturnType<typeof sessionScope>>;
+	let resolved: SessionScope | null;
 	try {
-		resolved = await sessionScope(tokens);
+		resolved = await sessionScope(sessionToken);
 	} catch (err) {
 		console.error(
 			`WSS: upgrade auth error (client: ${clientIp}):`,
@@ -374,8 +362,6 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		return;
 	}
 	const initial: SessionScope = resolved;
-	// The re-checks ask for the session this socket was opened with, no other.
-	const sessionToken = resolved.token;
 
 	wss.handleUpgrade(req, socket, head, (clientWs) => {
 		// The scope in force: the upgrade's, then whatever the last re-check found.
@@ -417,7 +403,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 				)
 			);
 		recheckSocket(clientWs, async () => {
-			const now = await sessionScope([sessionToken]);
+			const now = await sessionScope(sessionToken);
 			if (!now) return { code: CLOSE_UNAUTHORISED, reason: 'Session no longer valid' };
 			// Another upstream (a connection disabled, enabled, re-pointed or given a new
 			// service token): the open backend socket and the device ids belong to the

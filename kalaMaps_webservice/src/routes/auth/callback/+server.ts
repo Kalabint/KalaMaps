@@ -4,7 +4,12 @@ import type { RequestHandler } from './$types';
 import { traccarConfig, getOidcDiscovery, toInternalUrl } from '$lib/server/config';
 import { resolveOidcConfig } from '$lib/server/connections';
 import { logger } from '$lib/logger';
-import { createSession, cookieOptions, setSessionCookie } from '$lib/server/security/session';
+import {
+	SESSION_COOKIE,
+	createSession,
+	cookieOptions,
+	sessionCookieOptions
+} from '$lib/server/security/session';
 import { upsertOidcUser } from '$lib/server/users';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { importDevicesForUser } from '$lib/server/devices';
@@ -214,7 +219,7 @@ export const GET: RequestHandler = async (event) => {
 		await audit({ id: user.id, username: `traccar-${profile.sub}` }, 'login', '', {
 			provider: 'oidc'
 		});
-		await setSessionCookie(event, sessionToken);
+		cookies.set(SESSION_COOKIE, sessionToken, sessionCookieOptions(event));
 
 		// Check for redirect destination from cookie (set during OIDC start)
 		const redirectParam = cookies.get('oidc_redirect') ?? null;

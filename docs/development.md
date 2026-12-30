@@ -92,8 +92,8 @@ Under `kalaMaps_webservice/src/`:
 
 ### Authentication
 
-Every request is gated in `hooks.server.ts` by validating the session
-cookie ([name](design/identity-and-access.md)) against `kalamaps_db`, or an [access key](api.md) on a route listed in
+Every request is gated in `hooks.server.ts` by validating the `km_session`
+cookie against `kalamaps_db`, or an [access key](api.md) on a route listed in
 `lib/server/api/catalog.ts`. Device-scoped endpoints call
 `authorizeDevices()` / `requireDeviceAccess()` from
 `$lib/server/security/permissions.ts`; admin endpoints call `requireAdmin()`

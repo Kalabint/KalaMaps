@@ -8,6 +8,7 @@ import {
 	MAX_KEYS_PER_USER,
 	type KeyLifetime
 } from '$lib/server/security/apiKeys';
+import { SESSION_COOKIE } from '$lib/server/security/session';
 
 /**
  * The session user's own access keys. Session only: these routes are not in
@@ -30,7 +31,7 @@ export async function POST(event: RequestEvent) {
 		throw error(400, `expires must be one of ${Object.keys(KEY_LIFETIMES).join(', ')}`);
 	}
 
-	const token = event.locals.sessionToken ?? '';
+	const token = event.cookies.get(SESSION_COOKIE) ?? '';
 	const made = await createKey(user.id, token, name, expires as KeyLifetime);
 	if (!made.ok) {
 		if (made.reason === 'signed-out') throw error(401, 'Sign in again.');

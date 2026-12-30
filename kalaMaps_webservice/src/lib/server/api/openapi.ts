@@ -92,12 +92,7 @@ export function openApiDocument() {
 		components: {
 			securitySchemes: {
 				accessKey: { type: 'http', scheme: 'bearer' },
-				session: {
-					type: 'apiKey',
-					in: 'cookie',
-					name: 'km_session',
-					description: 'Set as km_session_<port> when the address has a port.'
-				}
+				session: { type: 'apiKey', in: 'cookie', name: 'km_session' }
 			}
 		},
 		paths

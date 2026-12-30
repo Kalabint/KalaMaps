@@ -13,8 +13,6 @@ declare global {
 		}
 		interface Locals {
 			user?: SessionUser;
-			/** The token of the session that authenticated the request. */
-			sessionToken?: string;
 			/** Set when an access key, not a session, authenticated the request. */
 			apiKey?: { id: number };
 		}

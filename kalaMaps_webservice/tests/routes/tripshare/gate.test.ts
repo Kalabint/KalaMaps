@@ -40,7 +40,6 @@ function cookies(init: Record<string, string> = {}) {
 	return {
 		jar,
 		get: (n: string) => jar[n],
-		getAll: () => Object.entries(jar).map(([name, value]) => ({ name, value })),
 		set: vi.fn((n: string, v: string, _o?: Record<string, unknown>) => (jar[n] = v))
 	};
 }

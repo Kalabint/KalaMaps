@@ -25,8 +25,6 @@ let firstAttemptTime: Date | null = null;
 let gaveUp = false; // reconnect loop exhausted its 30-min window
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let wakeWired = false;
-let wanted = false; // a page asked for the socket
-let suspended = false; // the session is reported gone
 
 // Function to construct WebSocket URL - Use SvelteKit backend endpoint
 function getWebSocketUrl(): string {
@@ -36,7 +34,6 @@ function getWebSocketUrl(): string {
 
 // Functions
 export function openTRCWebSocket(): void {
-	wanted = true;
 	if (!wakeWired) {
 		wakeWired = true;
 		document.addEventListener('visibilitychange', () => {
@@ -50,7 +47,6 @@ export function openTRCWebSocket(): void {
 			else sendFollow(key);
 		});
 	}
-	if (suspended) return;
 	if (socket === null || socket.readyState === WebSocket.CLOSED) {
 		gaveUp = false;
 		// An open now supersedes a reconnect still waiting out its backoff.
@@ -70,38 +66,10 @@ export function openTRCWebSocket(): void {
  */
 export function resyncTRCWebSocket(): void {
 	if (!socket) return;
-	dropSocket();
-	openTRCWebSocket();
-}
-
-function dropSocket(): void {
-	if (!socket) return;
 	socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
 	socket.close();
 	socket = null;
-}
-
-/**
- * Closes the socket while the session is reported gone: the relay ends it only at its
- * next re-check, and a page saying so must not go on moving. Nothing opens it until
- * resumeTRCWebSocket.
- */
-export function suspendTRCWebSocket(): void {
-	if (suspended) return;
-	suspended = true;
-	if (retryTimer !== null) clearTimeout(retryTimer);
-	retryTimer = null;
-	if (!socket) return;
-	dropSocket();
-	websocket_connection_lost.set(true);
-}
-
-/** Opens the socket again after suspendTRCWebSocket, when a page had asked for one. */
-export function resumeTRCWebSocket(): void {
-	if (!suspended) return;
-	suspended = false;
-	firstAttemptTime = null;
-	if (wanted) openTRCWebSocket();
+	openTRCWebSocket();
 }
 
 /**

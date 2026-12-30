@@ -175,23 +175,3 @@ describe('resyncTRCWebSocket', () => {
 		stop();
 	});
 });
-
-describe('traccar_ws while the session is reported gone', () => {
-	it('closes the socket, delivers nothing and opens none until resumed', () => {
-		ws.suspendTRCWebSocket();
-		expect(sockets[0].readyState).toBe(3);
-		expect(get(stores.websocket_connection_lost)).toBe(true);
-		deliver({ serverId: 'trc', positions: [pos(1, 5)] });
-		expect(get(stores.LiveData)?.positions?.['trc:1']).toBeUndefined();
-		ws.openTRCWebSocket();
-		expect(sockets).toHaveLength(1);
-		ws.resumeTRCWebSocket();
-		expect(sockets).toHaveLength(2);
-	});
-
-	it('resume without a suspension opens nothing', () => {
-		sockets[0].readyState = 3;
-		ws.resumeTRCWebSocket();
-		expect(sockets).toHaveLength(1);
-	});
-});

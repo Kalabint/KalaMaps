@@ -72,12 +72,10 @@ it. It does not affect anything else the server emits.
 ### Host names and referrer policy
 
 - Use different host names for the plain-http and the https paths (for example the
-  bare LAN IP and the proxy's domain), or at least different ports. Cookies are
-  `Secure` only on https, and the session cookie is named after the port
-  ([identity](design/identity-and-access.md)). A browser that holds a `Secure` one
-  refuses the non-`Secure` one of the same name that an http login on the same host
-  sets (both addresses without a port, or with the same one), so that login bounces
-  back to the login page until the cookie expires or is cleared over https.
+  bare LAN IP and the proxy's domain). Cookies are `Secure` only on https. A browser
+  that holds a `Secure` `km_session` for a host refuses the non-`Secure` one that an
+  http login on the same host sets, so on one shared name the http login bounces back
+  to the login page until the cookie expires or is cleared over https.
 - The proxy must not send `Referrer-Policy: no-referrer`. A plain (non-JavaScript)
   form post then carries `Origin: null`, which the CSRF guard refuses with 403;
   enhanced forms and fetches are unaffected. Leave the app's

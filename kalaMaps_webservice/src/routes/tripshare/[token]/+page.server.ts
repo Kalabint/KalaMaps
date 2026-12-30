@@ -4,7 +4,11 @@ import type { Actions, PageServerLoad } from './$types';
 import { shareGateOpen, unlockShare, validateShareToken } from '$lib/server/security/shareToken';
 import { shareWindow } from '$lib/server/shareView';
 import { isLiveWindow } from '$lib/shared/shareRules';
-import { findSession, sessionCookieOptions, sessionCookies } from '$lib/server/security/session';
+import {
+	SESSION_COOKIE,
+	sessionCookieOptions,
+	validateSession
+} from '$lib/server/security/session';
 import { beginPasswordAttempt, passwordAttemptOk } from '$lib/server/security/rateLimiter';
 import { clientAddress, clientKey } from '$lib/server/security/requestIdentity';
 import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
@@ -50,11 +54,11 @@ async function linkName(scope: ShareTokenScope): Promise<string | null> {
  * the app, and nothing about who. A guest gets no key at all, so their page does not
  * tell that there is one. A check that fails counts as no.
  */
-async function wayBack(event: RequestEvent): Promise<{ back?: true }> {
-	const tokens = sessionCookies(event).map((c) => c.value);
-	if (!tokens.length) return {};
+async function wayBack(cookies: RequestEvent['cookies']): Promise<{ back?: true }> {
+	const token = cookies.get(SESSION_COOKIE);
+	if (!token) return {};
 	try {
-		return (await findSession(tokens)) ? { back: true } : {};
+		return (await validateSession(token)) ? { back: true } : {};
 	} catch (e) {
 		logger.warn('share page: session not checked', {
 			message: e instanceof Error ? e.message : String(e)
@@ -71,7 +75,7 @@ async function wayBack(event: RequestEvent): Promise<{ back?: true }> {
  */
 export const load: PageServerLoad = async (event) => {
 	const { params, request, cookies } = event;
-	const back = await wayBack(event);
+	const back = await wayBack(cookies);
 	// An answer for a signed-in viewer is theirs alone; no cache may hand it on.
 	if (back.back) event.setHeaders({ 'cache-control': 'private, no-store' });
 	const scope = await validateShareToken(params.token);
@@ -127,7 +131,7 @@ export const actions: Actions = {
 	unlock: async (event) => {
 		const { params, request, cookies } = event;
 		const scope = await validateShareToken(params.token);
-		if (!scope) throw error(404, { message: 'Not found', ...(await wayBack(event)) });
+		if (!scope) throw error(404, { message: 'Not found', ...(await wayBack(cookies)) });
 		const candidate = String((await request.formData()).get('secret') ?? '');
 		if (!candidate) return fail(400, { unlockError: 'Enter the password.' });
 		const ip = clientKey(event);

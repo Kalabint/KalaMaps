@@ -3,6 +3,7 @@ import { logger } from '$lib/logger';
 import { audit } from '$lib/server/security/audit';
 import { changeOwnPassword } from '$lib/server/security/ownPassword';
 import { clientKey } from '$lib/server/security/requestIdentity';
+import { SESSION_COOKIE } from '$lib/server/security/session';
 
 /**
  * The session user's OWN password: the id comes from the session, never from the
@@ -18,7 +19,7 @@ export async function PUT(event: RequestEvent) {
 
 	const result = await changeOwnPassword(
 		user.id,
-		event.locals.sessionToken ?? '',
+		event.cookies.get(SESSION_COOKIE) ?? '',
 		current,
 		next,
 		clientKey(event)

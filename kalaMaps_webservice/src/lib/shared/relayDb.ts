@@ -5,7 +5,7 @@
 // process.env, mirroring the connection params the app pool uses (dbConfig).
 //
 // It provides precisely what the relay needs on a /ws/traccar upgrade:
-//   - sessionUser(token)     identity from the session cookie (DB-validated)
+//   - sessionUser(token)     identity from the km_session cookie (DB-validated)
 //   - resolveTraccarRelay()  the enabled Traccar data source: ws URL + service token
 //   - resolveShareRelay()    the upstream of a share link (its own connection, or the sole one)
 //   - allowedDeviceIds(...)  the km-side device authz set used to filter the feed
@@ -46,29 +46,23 @@ export interface RelayUser {
 }
 
 /**
- * The first of the tokens that holds a session here, and its user: same sha256 scheme
- * and validity predicate as the app's security/session.ts findSession (unknown/expired
- * token, disabled or expired user all count for nothing). Read-only.
+ * Validate a km_session token — same sha256 scheme and validity predicate as the
+ * app's security/session.ts (unknown/expired token, disabled or expired user all
+ * return null). Read-only. Sessions have a fixed 7-day life (see validateSession).
  */
-export async function sessionUser(
-	tokens: string[]
-): Promise<(RelayUser & { token: string }) | null> {
-	const hashes = tokens.map((t) => createHash('sha256').update(t).digest('hex'));
+export async function sessionUser(token: string): Promise<RelayUser | null> {
+	const tokenHash = createHash('sha256').update(token).digest('hex');
 	const r = await pool().query(
-		`SELECT s.token_hash, u.id, u.is_admin, u.oidc_issuer
+		`SELECT u.id, u.is_admin, u.oidc_issuer
 		   FROM km_sessions s
 		   JOIN km_users u ON u.id = s.user_id
-		  WHERE s.token_hash = ANY($1::text[]) AND s.expires_at > now()
-		    AND s.created_at > now() - interval '7 days'
+		  WHERE s.token_hash = $1 AND s.expires_at > now() AND s.created_at > now() - interval '7 days'
 		    AND NOT u.disabled
-		    AND (u.expires_at IS NULL OR u.expires_at > now())
-		  ORDER BY array_position($1::text[], s.token_hash)
-		  LIMIT 1`,
-		[hashes]
+		    AND (u.expires_at IS NULL OR u.expires_at > now())`,
+		[tokenHash]
 	);
 	if (r.rowCount === 0) return null;
 	return {
-		token: tokens[hashes.indexOf(r.rows[0].token_hash)],
 		id: Number(r.rows[0].id),
 		isAdmin: r.rows[0].is_admin === true,
 		oidcIssuer: r.rows[0].oidc_issuer ?? null

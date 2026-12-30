@@ -6,12 +6,11 @@ import { resolveOidcConfig } from '$lib/server/connections';
 import { env } from '$env/dynamic/public';
 import { logger } from '$lib/logger';
 import {
+	SESSION_COOKIE,
 	createSession,
-	findSession,
+	validateSession,
 	cookieOptions,
-	ownSessionCookie,
-	sessionCookies,
-	setSessionCookie
+	sessionCookieOptions
 } from '$lib/server/security/session';
 import {
 	createFirstAdmin,
@@ -72,24 +71,23 @@ function accountCreateRetryAfter(event: Parameters<typeof clientKey>[0]): number
 
 export const load: PageServerLoad = async (event) => {
 	const { cookies, url } = event;
-	const candidates = sessionCookies(event);
+	const sessionToken = cookies.get(SESSION_COOKIE);
 	const redirectPath = url.searchParams.get('redirect');
 
 	// Already logged in — skip the login page
-	if (candidates.length) {
-		let session = null;
+	if (sessionToken) {
+		let user = null;
 		try {
-			session = await findSession(candidates.map((c) => c.value));
+			user = await validateSession(sessionToken);
 		} catch (err) {
 			logger.error('Login page session check failed', {
 				error: err instanceof Error ? err.message : String(err)
 			});
 		}
-		if (session) {
+		if (user) {
 			throw redirect(303, isValidRedirectPath(redirectPath) ? redirectPath! : '/map');
 		}
-		const own = ownSessionCookie(event);
-		if (candidates.some((c) => c.name === own)) cookies.delete(own, cookieOptions(event));
+		cookies.delete(SESSION_COOKIE, cookieOptions(event));
 	}
 
 	// OIDC discovery is optional — local login must work with Traccar absent
@@ -141,7 +139,7 @@ export const load: PageServerLoad = async (event) => {
 
 export const actions: Actions = {
 	login: async (event) => {
-		const { request } = event;
+		const { request, cookies } = event;
 		const form = await request.formData();
 		const username = String(form.get('username') ?? '').trim();
 		const password = String(form.get('password') ?? '');
@@ -231,7 +229,7 @@ export const actions: Actions = {
 		}
 		if (!token) return fail(400, { loginError: 'Invalid username or password' });
 		passwordAttemptOk(ip, subject);
-		await setSessionCookie(event, token);
+		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('Local login', { userId: user.id, username });
 		await audit({ id: user.id, username }, 'login');
 
@@ -254,7 +252,7 @@ export const actions: Actions = {
 
 	// First-run only: create the initial admin account while km_users is empty.
 	setup: async (event) => {
-		const { request } = event;
+		const { request, cookies } = event;
 		if (accountCreateRetryAfter(event) > 0) {
 			return fail(429, { setupError: TOO_MANY_ATTEMPTS });
 		}
@@ -280,7 +278,7 @@ export const actions: Actions = {
 		if (id === null) return fail(403, { setupError: 'Setup is already completed' });
 		const token = await createSession(id);
 		if (!token) throw error(500, 'Could not start a session');
-		await setSessionCookie(event, token);
+		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('First-run setup: admin account created', { id, username: fields.username });
 		await audit({ id, username: fields.username }, 'setup', `user:${id}`);
 
@@ -290,7 +288,7 @@ export const actions: Actions = {
 	// Self-registration of a non-admin account, gated by KM_REGISTRATION (like
 	// Traccar's server registration flag).
 	register: async (event) => {
-		const { request } = event;
+		const { request, cookies } = event;
 		if (accountCreateRetryAfter(event) > 0) {
 			return fail(429, { registerError: TOO_MANY_ATTEMPTS });
 		}
@@ -318,7 +316,7 @@ export const actions: Actions = {
 		}
 		const token = await createSession(id);
 		if (!token) throw error(500, 'Could not start a session');
-		await setSessionCookie(event, token);
+		cookies.set(SESSION_COOKIE, token, sessionCookieOptions(event));
 		logger.info('Self-registration', { id, username: fields.username });
 		await audit({ id, username: fields.username }, 'register', `user:${id}`);
 

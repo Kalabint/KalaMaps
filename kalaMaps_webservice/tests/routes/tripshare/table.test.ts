@@ -55,7 +55,7 @@ import { load } from '../../../src/routes/tripshare/[token]/+page.server';
 import { GET } from '../../../src/routes/tripshare/[token]/track/+server';
 import { _resetForTests } from '../../../src/lib/server/security/rateLimiter';
 
-const cookies = { get: () => undefined, getAll: () => [], set: () => {} };
+const cookies = { get: () => undefined, set: () => {} };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const page = (): any =>
 	load({
