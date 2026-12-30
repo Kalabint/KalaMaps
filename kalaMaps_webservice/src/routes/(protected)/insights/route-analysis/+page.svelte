@@ -71,6 +71,7 @@
 	import { chartZoom, clampWindow, type Win } from '$lib/components/insights/chartZoom';
 	import { drawTickClocks } from '$lib/components/insights/timeAxis';
 	import ZoomHint from '$lib/components/insights/ZoomHint.svelte';
+	import DriveNav, { type RowNav } from '$lib/components/insights/DriveNav.svelte';
 	import DriveChart, {
 		driveSeries,
 		hasDriveRows
@@ -1284,6 +1285,11 @@
 	/** Drive's button for the other values, in the bar above; on a phone it follows the rows. */
 	let moreValues: { label: string; toggle: () => void } | null = null;
 	const takeMoreValues = (more: typeof moreValues) => (moreValues = more);
+	/** The value Drive shows alone, kept from drive to drive; null = all rows. */
+	let driveRow: string | null = null;
+	/** Its buttons in the bar above. */
+	let rowNav: RowNav | null = null;
+	const takeRowNav = (nav: RowNav | null) => (rowNav = nav);
 	// A followed window is scaled by the wheel and never left for another.
 	$: chartZoomed =
 		mode === 'drive'
@@ -1492,6 +1498,8 @@
 					bind:scrolls={driveScrolls}
 					fit={inDock ? driveBoxH : null}
 					offerMore={$isMobile ? undefined : takeMoreValues}
+					bind:openRow={driveRow}
+					offerNav={takeRowNav}
 					trip={driveView}
 					cursor={driveAt}
 					view={msView}
@@ -1543,6 +1551,9 @@
 				<button type="button" class="more-values" on:click={moreValues.toggle}
 					>{moreValues.label}</button
 				>
+			{/if}
+			{#if mode === 'drive' && rowNav}
+				<DriveNav {...rowNav} />
 			{/if}
 		</div>
 		{#if mode === 'speed'}
@@ -1760,6 +1771,12 @@
 	.btn-group {
 		display: flex;
 		gap: 4px;
+	}
+	/* A row's buttons go to a line of their own where the bar is full. */
+	.dock-bar > .btn-group {
+		flex-wrap: wrap;
+		min-width: 0;
+		max-width: 100%;
 	}
 	.btn {
 		flex: 1;

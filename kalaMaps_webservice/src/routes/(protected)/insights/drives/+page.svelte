@@ -79,6 +79,8 @@
 	let openDrive = $state<Drive | null>(null);
 	const open = $derived(openDrive?.startedAt ?? null);
 	let series = $state(new Map<number, DriveSeries>());
+	/** The value the open drive shows alone, kept from drive to drive; null = all rows. */
+	let driveRow = $state<string | null>(null);
 	interface Compare {
 		n: number;
 		thisMin: number;
@@ -152,6 +154,8 @@
 
 	function onKeydown(e: KeyboardEvent): void {
 		if (e.key !== 'Escape' || !marks.length) return;
+		// The open row's own mark stays through a reset: the key is the chart's then.
+		if (marks.length === 1 && marks[0].key === String(open)) return;
 		e.preventDefault();
 		resetMarks();
 	}
@@ -267,7 +271,12 @@
 				<div class="detail">
 					<div class="chart">
 						{#if series.has(d.startedAt)}
-							<DriveChart series={series.get(d.startedAt)!} trip={t} speedMarks={data.speedMarks} />
+							<DriveChart
+								series={series.get(d.startedAt)!}
+								trip={t}
+								speedMarks={data.speedMarks}
+								bind:openRow={driveRow}
+							/>
 						{:else}
 							<p class="muted">Loading…</p>
 						{/if}

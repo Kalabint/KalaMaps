@@ -3,7 +3,8 @@ import { render, fireEvent, waitFor } from '@testing-library/svelte';
 import DriveChart, {
 	nearestIndex,
 	hasDriveRows,
-	rowShare
+	rowShare,
+	valueTicks
 } from '$lib/components/insights/DriveChart.svelte';
 import { clockSecAt } from '$lib/utils/dateLabels';
 
@@ -343,5 +344,138 @@ describe('DriveChart time axis and zoom hint', () => {
 		const { container } = render(DriveChart, { series, cursor: t[600] });
 		expect(container.querySelector('g.lit')).toBeNull();
 		expect(container.querySelector('tspan.val')?.textContent).toBe('30 km/h');
+	});
+});
+
+describe('DriveChart one row alone', () => {
+	beforeAll(() =>
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			}
+		)
+	);
+	afterAll(() => vi.unstubAllGlobals());
+
+	const series = {
+		t: [T0, T0 + 1000, T0 + 2000],
+		kmh: [10, 62, 30],
+		height: [410, 412, 411],
+		rpm: [900, 950, 930],
+		others: ['respiration']
+	};
+	const trip = { serverId: 's', deviceId: 1, from: T0, to: T0 + 2000 };
+	const shown = (c: HTMLElement) =>
+		[...c.querySelectorAll('g[data-row]')].map((g) => g.getAttribute('data-row'));
+	const press = (key: string, target: Element | Window = window) => fireEvent.keyDown(target, { key });
+
+	it('gives 4 to 6 round values around any range', () => {
+		expect(valueTicks(0, 96)).toEqual([0, 20, 40, 60, 80, 100]);
+		expect(valueTicks(92, 96)).toEqual([92, 93, 94, 95, 96]);
+		expect(valueTicks(0, 0)).toEqual([0, 0.1, 0.2, 0.3]);
+		for (const [lo, hi] of [
+			[4.03, 4.03],
+			[-85, 126],
+			[12.8, 12.9],
+			[2256, 2383],
+			[0, 1],
+			[-3, 1_234_567]
+		]) {
+			const v = valueTicks(lo, hi);
+			expect(v.length).toBeGreaterThanOrEqual(4);
+			expect(v.length).toBeLessThanOrEqual(6);
+			expect(v[0]).toBeLessThanOrEqual(lo);
+			expect(v.at(-1)).toBeGreaterThanOrEqual(hi);
+		}
+	});
+
+	it('opens from its name over the whole box, with axis and extremes', async () => {
+		const onpick = vi.fn();
+		const { container, getByRole } = render(DriveChart, { series, fit: 18 + 300, onpick });
+		const name = getByRole('button', { name: 'Speed alone' });
+		await fireEvent.pointerDown(name);
+		expect(onpick).not.toHaveBeenCalled();
+		await fireEvent.click(name);
+		expect(shown(container)).toEqual(['kmh']);
+		expect(container.querySelector('svg.chart')!.getAttribute('height')).toBe('300');
+		expect([...container.querySelectorAll('text.value')].map((n) => n.textContent)).toEqual([
+			'0',
+			'20',
+			'40',
+			'60',
+			'80'
+		]);
+		expect([...container.querySelectorAll('text.peak')].map((n) => n.textContent)).toEqual([
+			'62',
+			'10'
+		]);
+		await fireEvent.click(getByRole('button', { name: 'All values, from Speed' }));
+		expect(shown(container)).toEqual(['kmh', 'height', 'rpm']);
+	});
+
+	it('steps through the rows in their order, round at the ends, and leaves on Escape', async () => {
+		const { container } = render(DriveChart, { series, openRow: 'kmh' });
+		const place = () => container.querySelector('.drive-nav .place')!.textContent;
+		expect(place()).toBe('1 of 3');
+		await press('ArrowUp');
+		expect([shown(container), place()]).toEqual([['rpm'], '3 of 3']);
+		await press('ArrowDown');
+		await press('ArrowDown');
+		expect(shown(container)).toEqual(['height']);
+		await press('Escape');
+		expect(shown(container)).toEqual(['kmh', 'height', 'rpm']);
+	});
+
+	it('leaves the keys to a field, and keeps the zoom from value to value', async () => {
+		const view: [number, number] = [T0, T0 + 1000];
+		const { container, getByRole } = render(DriveChart, { series, view, openRow: 'kmh' });
+		const field = document.body.appendChild(document.createElement('input'));
+		await press('ArrowDown', field);
+		expect(shown(container)).toEqual(['kmh']);
+		field.remove();
+		const window = () => container.querySelector('svg.chart')!.getAttribute('data-view-ms');
+		const before = window();
+		await fireEvent.click(getByRole('button', { name: 'Next value' }));
+		expect([shown(container), window()]).toEqual([['height'], before]);
+	});
+
+	it('shows all rows for a drive without the value, and asks for one of the others', async () => {
+		const { container } = render(DriveChart, { series, openRow: 'coolant' });
+		expect(shown(container)).toEqual(['kmh', 'height', 'rpm']);
+		const get = vi.fn(async () => ({
+			ok: true,
+			json: async () => ({ ...series, more: { respiration: [30, 31, 32] } })
+		}));
+		vi.stubGlobal('fetch', get);
+		const other = render(DriveChart, { series, trip, openRow: 'more:respiration' }).container;
+		await waitFor(() => expect(shown(other)).toEqual(['more:respiration']));
+		expect(get).toHaveBeenCalledTimes(1);
+	});
+
+	it('takes a vertical swipe for the next value and leaves the cursor be', async () => {
+		const onpick = vi.fn();
+		const { container } = render(DriveChart, { series, openRow: 'kmh', onpick });
+		const swipe = async (dx: number, dy: number) => {
+			const svg = container.querySelector('svg.chart')!;
+			const touch = (type: string, x: number, y: number) => {
+				const e = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
+				Object.defineProperties(e, { pointerType: { value: 'touch' }, pointerId: { value: 1 } });
+				return fireEvent(svg, e);
+			};
+			await touch('pointerdown', 100, 200);
+			await touch('pointermove', 100 + dx, 200 + dy);
+			await touch('pointerup', 100 + dx, 200 + dy);
+		};
+		await swipe(5, -80);
+		expect(shown(container)).toEqual(['height']);
+		await swipe(0, 80);
+		expect(shown(container)).toEqual(['kmh']);
+		expect(onpick).not.toHaveBeenCalled();
+		await swipe(80, 5);
+		expect(onpick).toHaveBeenCalled();
+		expect(shown(container)).toEqual(['kmh']);
 	});
 });

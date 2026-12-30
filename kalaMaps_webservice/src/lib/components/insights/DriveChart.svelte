@@ -9,6 +9,8 @@
   The time axis (timeAxis) stays at the foot of whatever scrolls the rows.
   In a box of a given height (`fit`) the rows share it, and scroll only once
   they are at their lowest.
+  A click on a row's name opens that row alone over the whole room, with a value
+  axis; DriveNav steps to its neighbours and back.
 -->
 <script module lang="ts">
 	import { droveOn, TRIP_GAP_S } from '$lib/shared/trips';
@@ -65,19 +67,62 @@
 		return Math.max(MIN_ROW_H, Math.min(MAX_ROW_H, share));
 	}
 
+	/** One row alone: the lowest it goes in a box, and its height without one. */
+	const BIG_MIN_H = 120;
+	const BIG_H = 320;
+	const BIG_PHONE_H = 260;
+	/** Its margin for the value axis: the same for every value, so that the time axis holds still. */
+	const BIG_ML = 46;
+	/** A swipe up or down: at least this long, px, and this quick, ms. */
+	const SWIPE_PX = 48;
+	const SWIPE_MS = 600;
+
+	/**
+	 * 4 to 6 round values that enclose `lo` to `hi`, ascending, for a value axis;
+	 * none below zero where the values have none.
+	 */
+	export function valueTicks(lo: number, hi: number): number[] {
+		const span = hi > lo ? hi - lo : 1;
+		for (let p = 10 ** Math.floor(Math.log10(span / 5)); ; p *= 10) {
+			for (const m of [1, 2, 2.5, 5]) {
+				const step = m * p;
+				let a = Math.floor(lo / step + 1e-9);
+				let b = Math.ceil(hi / step - 1e-9);
+				if (b - a > 5) continue;
+				for (let up = true; b - a < 3; up = !up) {
+					if (up || (lo >= 0 && a <= 0)) b++;
+					else a--;
+				}
+				return Array.from({ length: b - a + 1 }, (_, i) => +((a + i) * step).toPrecision(12));
+			}
+		}
+	}
+
+	/** Whether a key pressed on `target` is that control's own (a field, a list, the map). */
+	function keyTaken(target: EventTarget | null): boolean {
+		return (
+			target instanceof Element &&
+			!!target.closest(
+				'input, select, textarea, canvas, [contenteditable], [role="listbox"], [role="menu"], [role="slider"], [role="dialog"]'
+			)
+		);
+	}
+
 	/** A touchpad pinch sends small steps with Ctrl, a wheel notch 100: both capped. */
 	const ctrlZoom = (dy: number) => Math.exp(Math.max(-0.2, Math.min(0.2, dy * 0.01)));
 
-	/** Whether a plain wheel over `el` has something to scroll. */
-	function canScroll(el: Element): boolean {
+	/** What a plain wheel over `el` scrolls; null where there is nothing to. */
+	function scroller(el: Element): Element | null {
 		for (let n = el.parentElement; n; n = n.parentElement) {
 			if (n.scrollHeight <= n.clientHeight + 1) continue;
 			const overflow = getComputedStyle(n).overflowY;
-			if (overflow === 'auto' || overflow === 'scroll') return true;
-			if (n === document.scrollingElement && overflow !== 'hidden') return true;
+			if (overflow === 'auto' || overflow === 'scroll') return n;
+			if (n === document.scrollingElement && overflow !== 'hidden') return n;
 		}
-		return false;
+		return null;
 	}
+
+	const canScroll = (el: Element) => !!scroller(el);
 
 	/** The first index of ascending `times` at or after `ms`. */
 	function firstFrom(times: readonly number[], ms: number): number {
@@ -104,12 +149,13 @@
 </script>
 
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { clockSecAt } from '$lib/utils/dateLabels';
 	import { wheelPixels } from '$lib/utils/wheel';
 	import { SPEED_MARK_STYLE, speedMarkLines } from '$lib/shared/speedMarks';
 	import { chartZoom, claimPinch, clampWindow, type Win } from './chartZoom';
 	import WholeButton from './WholeButton.svelte';
+	import DriveNav, { type RowNav } from './DriveNav.svelte';
 	import { DATE_PX, dayMarks, timeTicks } from './timeAxis';
 
 	let {
@@ -122,6 +168,8 @@
 		bar = true,
 		fit = null,
 		offerMore,
+		openRow = $bindable(null),
+		offerNav,
 		onview,
 		onhover,
 		onpick
@@ -146,6 +194,13 @@
 		 * reads and does, null while there is none.
 		 */
 		offerMore?: (more: { label: string; toggle: () => void } | null) => void;
+		/**
+		 * The key of the row shown alone; null = all rows. A key the drive has no
+		 * value for shows all rows and stays for the next drive.
+		 */
+		openRow?: string | null;
+		/** Takes over DriveNav where `bar` is false: what it shows, null with all rows. */
+		offerNav?: (nav: RowNav | null) => void;
 		/** The window each time a gesture here moves it. */
 		onview?: (view: Win | null) => void;
 		/** The fix time under the pointer, each time it moves onto another fix; null as it leaves. */
@@ -169,18 +224,48 @@
 	let loaded = $state.raw<{ of: DriveSeries; data: DriveSeries } | null>(null);
 	const shown = $derived(loaded?.of === series ? loaded.data : series);
 
-	async function toggleMore(): Promise<void> {
-		if (loaded?.of === series) {
-			loaded = null;
-			return;
-		}
+	/** Each row the drive has a value for, with its range over the whole drive. */
+	const listed = $derived.by(() => {
+		const known = DRIVE_ROWS.flatMap((r) => ('label' in r ? [{ ...r, col: shown[r.key] }] : []));
+		const others = Object.entries(shown.more ?? {}).map(([name, col]) => ({
+			key: `more:${name}`,
+			label: name,
+			unit: '',
+			color: 'var(--km-series-violet)',
+			col
+		}));
+		return [...known, ...others].flatMap((r) => {
+			if (!r.col) return [];
+			const all = range(r.col, 0, r.col.length - 1);
+			return all ? [{ ...r, col: r.col, all }] : [];
+		});
+	});
+
+	/** The row shown alone. */
+	const big = $derived(listed.find((r) => r.key === openRow) ?? null);
+
+	async function loadMore(): Promise<void> {
 		const of = series;
 		const data = await driveSeries(trip!, undefined, true).catch(() => null);
 		if (data) loaded = { of, data };
 	}
 
+	function toggleMore(): void {
+		if (loaded?.of === series) loaded = null;
+		else void loadMore();
+	}
+
+	// The open row is one of the other values: this drive's are asked for unprompted.
+	$effect(() => {
+		const name = openRow?.startsWith('more:') ? openRow.slice(5) : null;
+		if (name === null || !trip || !series.others?.includes(name)) return;
+		untrack(() => {
+			if (loaded?.of !== series) void loadMore();
+		});
+	});
+
 	const more = $derived(
-		trip && series.others?.length
+		!big && trip && series.others?.length
 			? {
 					label: loaded?.of === series ? 'Fewer values' : `More values (${series.others.length})`,
 					toggle: toggleMore
@@ -200,7 +285,8 @@
 	const span = $derived(Math.max(1, (t[t.length - 1] ?? 0) - t0));
 	/** Every row keeps the marks' right margin, as they share the time axis. */
 	const MR = $derived(speedMarks.length ? SPEED_MARK_STYLE.margin : 6);
-	const plotW = $derived(Math.max(1, W - ML - MR));
+	const ml = $derived(big ? BIG_ML : ML);
+	const plotW = $derived(Math.max(1, W - ml - MR));
 
 	/** `view` inside the drive and no narrower than the zoom goes; null = the whole. */
 	const zoomed = $derived.by(() => {
@@ -215,7 +301,7 @@
 	/** The window drawn. */
 	const from = $derived(zoomed ? zoomed[0] : t0);
 	const to = $derived(zoomed ? zoomed[1] : t0 + span);
-	const x = (ms: number) => ML + ((ms - from) / (to - from)) * plotW;
+	const x = (ms: number) => ml + ((ms - from) / (to - from)) * plotW;
 	const within = (i: number) => t[i] >= from && t[i] <= to;
 	/** The fixes shown, `i0` up to but not `i1`. */
 	const i0 = $derived(firstFrom(t, from));
@@ -258,23 +344,6 @@
 	/** `px` moved so that a label `half` wide each side stays inside the chart. */
 	const inside = (px: number, half: number) => Math.max(half, Math.min(W - half, px));
 
-	/** Each row the drive has a value for, with its range over the whole drive. */
-	const listed = $derived.by(() => {
-		const known = DRIVE_ROWS.flatMap((r) => ('label' in r ? [{ ...r, col: shown[r.key] }] : []));
-		const others = Object.entries(shown.more ?? {}).map(([name, col]) => ({
-			key: `more:${name}`,
-			label: name,
-			unit: '',
-			color: 'var(--km-series-violet)',
-			col
-		}));
-		return [...known, ...others].flatMap((r) => {
-			if (!r.col) return [];
-			const all = range(r.col, 0, r.col.length - 1);
-			return all ? [{ ...r, col: r.col, all }] : [];
-		});
-	});
-
 	/** Lowest and highest of col[a..b]; null without a value there. */
 	function range(col: Col, a: number, b: number): [number, number] | null {
 		let lo = Infinity;
@@ -300,22 +369,132 @@
 			: null
 	);
 
+	const bigH = $derived(
+		fit ? Math.max(BIG_MIN_H, Math.floor(fit - axisH)) : W < 500 ? BIG_PHONE_H : BIG_H
+	);
+
 	const rows = $derived.by(() => {
 		let top = 0;
-		return listed.map((r) => {
+		return (big ? [big] : listed).map((r) => {
 			const seen = zoomed ? range(r.col, i0, i1 - 1) : r.all;
 			// Nothing inside: the line crossing the window sets the scale.
-			const [lo, hi] = seen ?? range(r.col, ...(reach as [number, number])) ?? r.all;
+			let [lo, hi] = seen ?? range(r.col, ...(reach as [number, number])) ?? r.all;
 			const tall = marked(r.key);
 			let h = tall ? MARKED_ROW_H : ROW_H;
 			if (share !== null) h = tall ? Math.floor((share * 4) / 3) : share;
-			const y = yScale(lo, hi, h);
+			let values: number[] = [];
+			let y = yScale(lo, hi, 4, h - 18);
+			if (big) {
+				h = bigH;
+				values = valueTicks(lo, hi);
+				[lo, hi] = [values[0], values[values.length - 1]];
+				// Under the name, with room for the highest and lowest value's text.
+				y = yScale(lo, hi, 38, h - 16);
+			}
 			const marks = tall ? speedMarkLines(speedMarks, lo, hi, y) : [];
-			const row = { ...r, seen, h, top, marks, y, d: path(r.col, y), dot: dotPath(r.col, y) };
+			const extremes = big && seen ? extremesOf(r.col, seen) : [];
+			const d = path(r.col, y);
+			const clipH = big ? h : h - 14;
+			const row = {
+				...r,
+				seen,
+				h,
+				clipH,
+				top,
+				marks,
+				values,
+				extremes,
+				y,
+				d,
+				dot: dotPath(r.col, y)
+			};
 			top += h;
 			return row;
 		});
 	});
+
+	/** Where the window's highest and lowest fix lie; one where they are the same. */
+	function extremesOf(col: Col, [lo, hi]: [number, number]) {
+		const find = (v: number) => {
+			for (let i = i0; i < i1; i++) if (col[i] === v) return i;
+			return -1;
+		};
+		const high = { i: find(hi), v: hi, above: true };
+		return lo === hi ? [high] : [high, { i: find(lo), v: lo, above: false }];
+	}
+
+	// ── One row alone ────────────────────────────────────────────────────────
+	const place = $derived(big ? listed.indexOf(big) : -1);
+	const nav = $derived<RowNav | null>(
+		big
+			? {
+					label: big.label,
+					at: place + 1,
+					of: listed.length,
+					step,
+					close
+				}
+			: null
+	);
+	$effect(() => {
+		const hand = offerNav;
+		if (!hand) return;
+		hand(nav);
+		return () => hand(null);
+	});
+
+	let root = $state<HTMLDivElement | null>(null);
+	/** How far the rows were scrolled as one of them was opened. */
+	let listTop = 0;
+
+	async function open(key: string): Promise<void> {
+		listTop = scroller(root!)?.scrollTop ?? 0;
+		lit = null;
+		openRow = key;
+		await tick();
+		root?.scrollIntoView?.({ block: 'nearest' });
+	}
+
+	/** Back to all rows, scrolled as they were, or as far as shows the row just left. */
+	async function close(): Promise<void> {
+		const key = openRow;
+		lit = null;
+		openRow = null;
+		await tick();
+		const box = root && scroller(root);
+		if (!box) return;
+		box.scrollTop = listTop;
+		const row = root!.querySelector(`[data-row="${CSS.escape(key ?? '')}"]`);
+		if (!row) return;
+		const r = row.getBoundingClientRect();
+		const page = box === document.scrollingElement;
+		const top = page ? 0 : box.getBoundingClientRect().top;
+		const bottom = (page ? innerHeight : box.getBoundingClientRect().bottom) - axisH;
+		if (r.bottom > bottom) box.scrollTop += r.bottom - bottom;
+		else if (r.top < top) box.scrollTop -= top - r.top;
+	}
+
+	/** The row `d` further down the list, round at the ends. */
+	function step(d: number): void {
+		const n = listed.length;
+		openRow = listed[(place + d + n) % n].key;
+	}
+
+	function onKey(e: KeyboardEvent): void {
+		if (!big || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+		if (keyTaken(e.target)) return;
+		if (e.key === 'ArrowUp') step(-1);
+		else if (e.key === 'ArrowDown') step(1);
+		else if (e.key === 'Escape') void close();
+		else return;
+		e.preventDefault();
+	}
+
+	function onNameKey(e: KeyboardEvent, key: string): void {
+		if (e.key !== 'Enter' && e.key !== ' ') return;
+		e.preventDefault();
+		void (big ? close() : open(key));
+	}
 	const chartH = $derived(rows.reduce((h, r) => h + r.h, 0));
 
 	/** The pointer's height on screen while it is over the chart, client px. */
@@ -337,10 +516,10 @@
 		return () => window.removeEventListener('scroll', light, how);
 	});
 
-	/** A row's plot: from 4 px under its top to 18 px above its bottom, `lo` to `hi`. */
-	function yScale(lo: number, hi: number, h: number): (v: number) => number {
+	/** `lo` to `hi` from `bottom` px up to `top` px under a row's top. */
+	function yScale(lo: number, hi: number, top: number, bottom: number): (v: number) => number {
 		const range = hi - lo || 1;
-		return (v) => 4 + (1 - (v - lo) / range) * (h - 22);
+		return (v) => top + (1 - (v - lo) / range) * (bottom - top);
 	}
 
 	/**
@@ -353,7 +532,7 @@
 		const times = t;
 		const note = shown.note;
 		const scale = plotW / (to - from);
-		const left = ML - from * scale;
+		const left = ml - from * scale;
 		let d = '';
 		let open = false;
 		let column = NaN;
@@ -426,7 +605,7 @@
 
 	/** The fix under the pointer: the nearest wherever it is, a stop's gap included. */
 	function fixAt(clientX: number): number {
-		const u = (clientX - svg!.getBoundingClientRect().left - ML) / plotW;
+		const u = (clientX - svg!.getBoundingClientRect().left - ml) / plotW;
 		return nearestIndex(t, from + u * (to - from), Infinity);
 	}
 
@@ -447,7 +626,7 @@
 	}
 
 	const zoom = chartZoom({
-		plot: () => (svg ? { left: svg.getBoundingClientRect().left + ML, width: plotW } : null),
+		plot: () => (svg ? { left: svg.getBoundingClientRect().left + ml, width: plotW } : null),
 		extent: () => [t0, t0 + span],
 		view: () => zoomed,
 		set: setView,
@@ -477,7 +656,42 @@
 		zoom.wheel(e, e.ctrlKey ? ctrlZoom : undefined);
 	}
 
+	/**
+	 * A finger down on a row alone, not yet a swipe or the cursor: neither is
+	 * moved before its direction shows.
+	 */
+	let swipe: { id: number; x: number; y: number; t: number; vertical: boolean } | null = null;
+	/** Swiping takes the vertical drag from the page, so only where nothing scrolls. */
+	const swipes = $derived(!!big && !scrolls);
+
+	function pickFrom(e: PointerEvent): void {
+		const i = fixAt(e.clientX);
+		if (i !== hover) {
+			hover = i;
+			onhover?.(t[i]);
+		}
+		if (!onpick) return;
+		scrubbing = true;
+		(e.currentTarget as SVGSVGElement).setPointerCapture?.(e.pointerId);
+		onpick(t[i], true);
+	}
+
 	function onMove(e: PointerEvent): void {
+		if (swipe && swipe.id === e.pointerId) {
+			const dx = Math.abs(e.clientX - swipe.x);
+			const dy = Math.abs(e.clientY - swipe.y);
+			if (!swipe.vertical && Math.max(dx, dy) > 8) {
+				if (dy > dx) swipe.vertical = true;
+				else {
+					swipe = null;
+					pickFrom(e);
+				}
+			}
+			if (swipe) {
+				zoom.move(e);
+				return;
+			}
+		}
 		pointerY = e.clientY;
 		light();
 		const moved = zoom.move(e);
@@ -492,6 +706,7 @@
 		pointerY = e.clientY;
 		light();
 		if (zoom.down(e) === 'pinch') {
+			swipe = null;
 			scrubbing = dragging = false;
 			onLeave();
 			return;
@@ -502,20 +717,25 @@
 			dragging = zoom.dragStart(e);
 			return;
 		}
-		if (!onpick) return;
-		const i = fixAt(e.clientX);
-		if (i !== hover) {
-			hover = i;
-			onhover?.(t[i]);
+		if (swipes && e.pointerType === 'touch') {
+			swipe = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, vertical: false };
+			return;
 		}
-		scrubbing = true;
-		(e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
-		onpick(t[i], true);
+		if (onpick) pickFrom(e);
 	}
 
 	function endPick(e: PointerEvent): void {
+		const s = swipe && swipe.id === e.pointerId ? swipe : null;
+		if (s) swipe = null;
 		zoom.up(e);
 		scrubbing = dragging = false;
+		if (!s || e.type !== 'pointerup') return;
+		const dy = e.clientY - s.y;
+		if (!s.vertical) {
+			// A tap: the cursor, as a press elsewhere.
+			pickFrom(e);
+			scrubbing = false;
+		} else if (Math.abs(dy) >= SWIPE_PX && e.timeStamp - s.t < SWIPE_MS) step(dy < 0 ? 1 : -1);
 	}
 
 	function onLeave(): void {
@@ -526,12 +746,17 @@
 	}
 </script>
 
-<div class="dc" bind:clientWidth={W}>
+<svelte:window onkeydown={onKey} />
+
+<div class="dc" bind:this={root} bind:clientWidth={W}>
 	{#if t.length < 2}
 		<p class="muted">Not enough fixes to draw this drive.</p>
 	{:else}
 		{#if bar}
 			<div class="bar">
+				{#if nav}
+					<DriveNav {...nav} />
+				{/if}
 				<WholeButton label="Whole drive" zoomed={!!zoomed} ctrl={scrolls} onclick={zoom.reset} />
 			</div>
 		{/if}
@@ -540,6 +765,7 @@
 			class="chart"
 			class:zoomed
 			class:dragging
+			class:swipes
 			width={W}
 			height={chartH}
 			role="img"
@@ -558,19 +784,29 @@
 			onselectstart={(e) => e.preventDefault()}
 			onpointerleave={onLeave}
 		>
-			{#if litRow}
+			{#if litRow && !big}
 				<rect class="ground" y={litRow.top} width={W} height={litRow.h} rx="4" />
 			{/if}
 			{#each ticks as k (k.ms)}
 				<line class="tick" x1={x(k.ms)} x2={x(k.ms)} y1="0" y2={chartH} />
 			{/each}
 			{#each rows as r (r.key)}
-				<g class:lit={r.key === lit} style:--row={r.color} transform="translate(0 {r.top})">
+				<g
+					data-row={r.key}
+					class:lit={r.key === lit}
+					class:big={!!big}
+					style:--row={r.color}
+					transform="translate(0 {r.top})"
+				>
+					{#each r.values as v (v)}
+						<line class="grid" x1={ml} x2={W - MR} y1={r.y(v)} y2={r.y(v)} />
+						<text class="axis value" x={ml - 6} y={r.y(v)}>{v}</text>
+					{/each}
 					{#each r.marks as m (m.kmh)}
 						<line
 							class="mark"
 							data-mark={m.kmh}
-							x1={ML}
+							x1={ml}
 							x2={W - MR + SPEED_MARK_STYLE.overshoot}
 							y1={m.y}
 							y2={m.y}
@@ -586,24 +822,60 @@
 							>
 						{/if}
 					{/each}
-					<line class="base" x1={ML} x2={W - MR} y1={r.h - 18} y2={r.h - 18} />
+					{#if !big}
+						<line class="base" x1={ml} x2={W - MR} y1={r.h - 18} y2={r.h - 18} />
+					{/if}
 					<!-- Cut at the plot's sides: the fix to each side of a window lies outside it. -->
-					<svg x={ML} width={plotW} height={r.h - 14} viewBox="{ML} 0 {plotW} {r.h - 14}">
+					<svg x={ml} width={plotW} height={r.clipH} viewBox="{ml} 0 {plotW} {r.clipH}">
 						<path d={r.d} stroke={r.color} />
 						{#if r.dot}
 							<path class="dot" d={r.dot} stroke={r.color} />
 						{/if}
 					</svg>
-					<text class="lab" x={ML} y={r.h - 5}>
-						{r.label}
-						<tspan class="val">{at === null ? '' : fmt(r.col[at], r.unit)}</tspan>
-					</text>
-					{#if r.key === lit && atShown && r.col[at!] !== null}
+					{#each r.extremes as p (p.above)}
+						<circle class="extreme" cx={x(t[p.i])} cy={r.y(p.v)} r="3" fill={r.color} />
+						<text class="peak" x={inside(x(t[p.i]), 22)} y={r.y(p.v) + (p.above ? -7 : 13)}
+							>{fmt(p.v, '')}</text
+						>
+					{/each}
+					{#if big && r.unit}
+						<text class="axis unit" x={ml - 6} y="17">{r.unit}</text>
+					{/if}
+					<!-- The name opens the row alone, or closes it: its presses are not the chart's. -->
+					<g
+						class="name"
+						role="button"
+						tabindex="0"
+						aria-label={big ? `All values, from ${r.label}` : `${r.label} alone`}
+						onpointerdown={(e) => e.stopPropagation()}
+						ondblclick={(e) => e.stopPropagation()}
+						onclick={() => (big ? close() : open(r.key))}
+						onkeydown={(e) => onNameKey(e, r.key)}
+					>
+						<rect
+							x={ml - 4}
+							y={big ? 0 : r.h - 19}
+							width={r.label.length * 7 + 28}
+							height={big ? 24 : 19}
+						/>
+						<text class="lab" x={ml} y={big ? 17 : r.h - 5}>
+							{r.label}
+							{#if big || r.key === lit}
+								<tspan class="material-icons sign" aria-hidden="true"
+									>{big ? 'close_fullscreen' : 'open_in_full'}</tspan
+								>
+							{/if}
+							<tspan class="val">{at === null ? '' : fmt(r.col[at], r.unit)}</tspan>
+						</text>
+					</g>
+					{#if (big || r.key === lit) && atShown && r.col[at!] !== null}
 						<circle class="now-dot" cx={x(t[at!])} cy={r.y(r.col[at!]!)} r="4" fill={r.color} />
 					{/if}
-					<text class="rng" x={W - MR} y={r.h - 5}
-						>{r.seen ? `${fmt(r.seen[0], r.unit)} – ${fmt(r.seen[1], r.unit)}` : '–'}</text
-					>
+					{#if !big}
+						<text class="rng" x={W - MR} y={r.h - 5}
+							>{r.seen ? `${fmt(r.seen[0], r.unit)} – ${fmt(r.seen[1], r.unit)}` : '–'}</text
+						>
+					{/if}
 				</g>
 			{/each}
 			{#if atShown}
@@ -618,7 +890,7 @@
 				<text class="axis" x={inside(x(k.ms), k.label.length * 2.8)} y="14">{k.label}</text>
 			{/each}
 			{#each days as d (d.ms)}
-				<text class="axis day" x={Math.min(Math.max(ML, x(d.ms)), W - DATE_PX)} y="26"
+				<text class="axis day" x={Math.min(Math.max(ml, x(d.ms)), W - DATE_PX)} y="26"
 					>{d.label}</text
 				>
 			{/each}
@@ -644,6 +916,9 @@
 		touch-action: pan-y;
 		user-select: none;
 	}
+	.chart.swipes {
+		touch-action: none;
+	}
 	.chart.zoomed {
 		cursor: grab;
 	}
@@ -660,9 +935,57 @@
 	}
 	.bar {
 		display: flex;
+		flex-wrap: wrap;
 		justify-content: flex-end;
-		height: 26px;
+		gap: 4px 8px;
+		min-height: 26px;
 		margin-bottom: 4px;
+	}
+	.bar > :global(.drive-nav) {
+		margin-right: auto;
+	}
+	.name {
+		cursor: pointer;
+	}
+	.name rect {
+		fill: transparent;
+	}
+	.name:focus-visible rect {
+		stroke: var(--km-accent);
+	}
+	.name:focus:not(:focus-visible) {
+		outline: none;
+	}
+	.lab .sign {
+		font-size: 12px;
+		font-weight: 400;
+	}
+	.grid {
+		stroke: var(--km-line-soft);
+	}
+	.axis.value,
+	.axis.unit {
+		text-anchor: end;
+		dominant-baseline: central;
+	}
+	.axis.unit {
+		dominant-baseline: auto;
+		font-weight: 600;
+	}
+	.peak {
+		fill: var(--km-text-strong);
+		font-size: 11px;
+		font-weight: 600;
+		text-anchor: middle;
+		paint-order: stroke;
+		stroke: var(--km-surface-deep);
+		stroke-width: 3px;
+	}
+	.extreme {
+		stroke: var(--km-text-strong);
+	}
+	.big path:not(.dot) {
+		stroke-width: 2;
 	}
 	.ground {
 		fill: var(--km-surface);
@@ -684,6 +1007,11 @@
 		stroke: var(--km-text-4);
 		stroke-dasharray: 2 3;
 	}
+	/* The cursor and its dot lie under the pointer: a press goes to what is below. */
+	.cursor,
+	.now-dot {
+		pointer-events: none;
+	}
 	.lab {
 		fill: var(--km-text-muted);
 		font-size: 11px;
@@ -693,6 +1021,8 @@
 		font-weight: 600;
 	}
 	/* Toward the text colour, so that every row's colour reads on the ground. */
+	.big .lab,
+	.big .val,
 	.lit .lab,
 	.lit .val {
 		fill: color-mix(in srgb, var(--row) 80%, var(--km-text-strong));
