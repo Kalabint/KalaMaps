@@ -89,7 +89,7 @@
 </script>
 
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { clockSecAt } from '$lib/utils/dateLabels';
 	import { wheelPixels } from '$lib/utils/wheel';
 	import { SPEED_MARK_STYLE, speedMarkLines } from '$lib/shared/speedMarks';
@@ -257,12 +257,31 @@
 			const h = marked ? MARKED_ROW_H : ROW_H;
 			const y = yScale(lo, hi, h);
 			const marks = marked ? speedMarkLines(speedMarks, lo, hi, y) : [];
-			const row = { ...r, seen, h, top, marks, d: path(r.col, y), dot: dotPath(r.col, y) };
+			const row = { ...r, seen, h, top, marks, y, d: path(r.col, y), dot: dotPath(r.col, y) };
 			top += h;
 			return row;
 		});
 	});
 	const chartH = $derived(rows.reduce((h, r) => h + r.h, 0));
+
+	/** The pointer's height on screen while it is over the chart, client px. */
+	let pointerY: number | null = null;
+	/** The row under the pointer or finger, which stands out. */
+	let lit = $state<string | null>(null);
+	const litRow = $derived(rows.find((r) => r.key === lit));
+
+	/** By height alone: the rows move under a still pointer as they scroll. */
+	function light(): void {
+		const y = pointerY === null || !svg ? null : pointerY - svg.getBoundingClientRect().top;
+		lit = y === null ? null : (rows.find((r) => y >= r.top && y < r.top + r.h)?.key ?? null);
+	}
+
+	onMount(() => {
+		// Scroll does not bubble: caught on the way down, from whatever scrolls.
+		const how = { capture: true, passive: true };
+		window.addEventListener('scroll', light, how);
+		return () => window.removeEventListener('scroll', light, how);
+	});
 
 	/** A row's plot: from 4 px under its top to 18 px above its bottom, `lo` to `hi`. */
 	function yScale(lo: number, hi: number, h: number): (v: number) => number {
@@ -405,6 +424,8 @@
 	}
 
 	function onMove(e: PointerEvent): void {
+		pointerY = e.clientY;
+		light();
 		const moved = zoom.move(e);
 		if (moved) return;
 		hoverOn(fixAt(e.clientX));
@@ -414,6 +435,8 @@
 	function onDown(e: PointerEvent): void {
 		// No native text selection or drag-image from the row labels, with or without onpick.
 		e.preventDefault();
+		pointerY = e.clientY;
+		light();
 		if (zoom.down(e) === 'pinch') {
 			scrubbing = dragging = false;
 			onLeave();
@@ -442,6 +465,8 @@
 	}
 
 	function onLeave(): void {
+		pointerY = null;
+		light();
 		hover = null;
 		onhover?.(null);
 	}
@@ -479,11 +504,14 @@
 			onselectstart={(e) => e.preventDefault()}
 			onpointerleave={onLeave}
 		>
+			{#if litRow}
+				<rect class="ground" y={litRow.top} width={W} height={litRow.h} rx="4" />
+			{/if}
 			{#each ticks as k (k.ms)}
 				<line class="tick" x1={x(k.ms)} x2={x(k.ms)} y1="0" y2={chartH} />
 			{/each}
 			{#each rows as r (r.key)}
-				<g transform="translate(0 {r.top})">
+				<g class:lit={r.key === lit} style:--row={r.color} transform="translate(0 {r.top})">
 					{#each r.marks as m (m.kmh)}
 						<line
 							class="mark"
@@ -516,6 +544,9 @@
 						{r.label}
 						<tspan class="val">{at === null ? '' : fmt(r.col[at], r.unit)}</tspan>
 					</text>
+					{#if r.key === lit && atShown && r.col[at!] !== null}
+						<circle class="now-dot" cx={x(t[at!])} cy={r.y(r.col[at!]!)} r="4" fill={r.color} />
+					{/if}
 					<text class="rng" x={W - MR} y={r.h - 5}
 						>{r.seen ? `${fmt(r.seen[0], r.unit)} – ${fmt(r.seen[1], r.unit)}` : '–'}</text
 					>
@@ -581,6 +612,16 @@
 		height: 26px;
 		margin-bottom: 4px;
 	}
+	.ground {
+		fill: var(--km-surface);
+	}
+	.lit path:not(.dot) {
+		stroke-width: 2.4;
+	}
+	.now-dot {
+		stroke: var(--km-text-strong);
+		stroke-width: 1.5;
+	}
 	.mark-label {
 		dominant-baseline: central;
 	}
@@ -598,6 +639,13 @@
 	.val {
 		fill: var(--km-text-strong);
 		font-weight: 600;
+	}
+	/* Toward the text colour, so that every row's colour reads on the ground. */
+	.lit .lab,
+	.lit .val {
+		fill: color-mix(in srgb, var(--row) 80%, var(--km-text-strong));
+		font-size: 14px;
+		font-weight: 700;
 	}
 	.rng {
 		fill: var(--km-text-faint-2);

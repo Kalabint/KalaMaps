@@ -260,4 +260,26 @@ describe('DriveChart time axis and zoom hint', () => {
 		]);
 		expect(render(DriveChart, { series, bar: false }).container.querySelector('.slot')).toBeNull();
 	});
+
+	it('lights the row at the pointer height, and none once the pointer has left', async () => {
+		const { container } = render(DriveChart, { series });
+		const svg = container.querySelector('svg.chart')!;
+		const lit = () => [...svg.querySelectorAll('g.lit text.lab')].map((l) => l.firstChild!.textContent!.trim());
+		expect(lit()).toEqual([]);
+		// Rows are 58 px: speed, then RPM.
+		await fireEvent(svg, new MouseEvent('pointermove', { bubbles: true, clientY: 80 }));
+		expect(lit()).toEqual(['RPM']);
+		expect(svg.querySelectorAll('.now-dot').length).toBe(1);
+		await fireEvent(svg, new MouseEvent('pointermove', { bubbles: true, clientY: 10 }));
+		expect(lit()).toEqual(['Speed']);
+		await fireEvent(svg, new MouseEvent('pointerleave'));
+		expect(lit()).toEqual([]);
+		expect(svg.querySelector('.ground')).toBeNull();
+	});
+
+	it('lights no row for a cursor that comes from elsewhere', () => {
+		const { container } = render(DriveChart, { series, cursor: t[600] });
+		expect(container.querySelector('g.lit')).toBeNull();
+		expect(container.querySelector('tspan.val')?.textContent).toBe('30 km/h');
+	});
 });
