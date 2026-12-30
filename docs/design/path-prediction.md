@@ -104,47 +104,45 @@ tenths, times how the car compares with them now; that ratio fades over 20 s.
 
 A drive on the way ends at the first of:
 
-- **Where the drives list ends it** ([Drives](drives.html)): the statement cuts the rows it reads by
-  `TRIP_CTE` itself, so ignition off for 60 s, its silent stand and the trip gap are one rule, and
-  `driveEnd` (`passes.ts`) reads the end off it. Ignition still off where the read ends counts from
-  60 s on. The stay of a phone needs a quarter of an hour and is not asked.
-- **A stand** of `stop_min` (5 min) within 150 m, the only end of a short read without an ignition.
-  It holds with an ignition too: leaving it out there changed nothing measurable.
-- **The turn:** it comes back within 20 m of its own way, the other way, for 100 m or more. Whoever
-  drives in and out again had a goal there. The last 100 m up to the car are compared as well, so a
-  turn just ahead is seen. A hairpin's legs and a loop round a block part sooner.
+- **A stand** of `stop_min` (5 min) within 150 m.
+- **The turn:** it comes back within 20 m of its own way, the other way, for 75 m or more. Whoever
+  drives in and out again had a goal there, however short the stay. The last 75 m up to the car are
+  compared as well, so a turn just ahead is seen. A hairpin's legs and a loop round a block part
+  sooner.
 
-The manoeuvring about such an end (within 40 m) is cut off. **The line stops** once more than half of
-the drives, by weight, have stopped on it.
+The manoeuvring about such an end (within 50 m) is cut off: without it the line can end in a zigzag,
+and the figures below differ by no more than 3 lines. **The line stops** once more than half of the drives, by weight, have
+stopped on it.
 
 No mark is drawn at the end: where the line stops at a named end, the car stopped within 60 m of it in
-47 %, against 74 % said, and no better from 80 % said on. `ends` stays a hint in the answer.
+52 %, against 71 % said, and no better from 80 % said on. `ends` stays a hint in the answer.
+
+**The drives list's rule is not used** (ignition off for 60 s, [Drives](drives.html)). Cutting the
+tracks read by it, with all else alike (a turn of 100 m), left 211 wrong lines in the measure below
+against 205, and reading the ignition took the statement from 29 / 122 ms to 59 / 214 ms (median /
+p95).
 
 Measured on the 3,348 moments of driving of the report half (18 days, 10 devices; constants chosen on
-2,397 moments of the other days), 120 s ahead. The car "stopped" where its drive ended, where it stood
-for 5 minutes without an ignition, or where it turned back for 100 m. "Runs on" is a line more than
-60 m past that place; "stops short" a line ending before the horizon with the car going 60 m further.
+2,397 moments of the other days), 120 s ahead. The car "stopped" where its ignition was off for 60 s,
+where it stood for 5 minutes without one, or where it turned back for 100 m. "Runs on" is a line more
+than 60 m past that place; "stops short" a line ending before the horizon with the car going 60 m
+further.
 
 |                                    | stand of 5 min only | as above      |
 | ---------------------------------- | ------------------- | ------------- |
-| moments with a driven answer       | 3,042               | 3,037         |
-| runs on past the stop (409 stops)  | 254                 | 163           |
-| stops short of where the car drove | 12                  | 48            |
-| both                               | 266                 | 211           |
-| ends within 60 m of the stop       | 60                  | 153           |
-| right to 60 / 120 s                | 83.7 / 75.7 %       | 83.7 / 75.3 % |
-| leaves the road by 60 / 120 s      | 16.1 / 23.6 %       | 15.1 / 22.6 % |
+| moments with a driven answer       | 3,042               | 3,040         |
+| runs on past the stop (409 stops)  | 254                 | 158           |
+| stops short of where the car drove | 12                  | 46            |
+| both                               | 266                 | 204           |
+| ends within 60 m of the stop       | 60                  | 159           |
+| right to 60 / 120 s                | 83.7 / 75.7 %       | 83.9 / 75.5 % |
+| leaves the road by 60 / 120 s      | 16.1 / 23.6 %       | 15.1 / 22.5 % |
 
-With the turns left out of what counts as stopped, both together are 253 and 210.
+With the turns left out of what counts as stopped, both together are 253 and 203. Without the half
+that stops the line they are 250, without the turn 217. A turn of 75 or 100 m did alike on the half
+for choosing, one of 50 m worse.
 
-What each part is worth, as runs on + stops short: without the half that stops the line 254, without
-the turn 226, without the drives list's rule 205 (that rule costs 11 more lines stopping short for 5 fewer that
-run on; it is here so that a drive ends in one place in the app), without cutting the manoeuvring 211.
-A turn of 75 or 150 m did no better than 100 m.
-
-Reading the ignition and cutting the rows makes the statement dearer: 29 / 122 ms before and 59 / 214
-ms with it (median / p95 of its run time, 300 moments, both in turn, load 12). The walk through the
-tracks takes 2 / 29 ms against 2 / 18.
+The statement is unchanged; the walk through the tracks takes 3 / 32 ms against 2 / 24.
 
 The statistics walk has no drive to follow back out, and knows no end either: it goes on as long as
 some traffic ahead agrees with its heading.

@@ -193,34 +193,36 @@ describe('drivenWay', () => {
 		expect(all.ends[0].share).toBeCloseTo(1, 2);
 	});
 
-	it('ends where the drives list says the drive ended, however short the stop', () => {
-		// Two minutes at the goal and on again, fixes going on all the while.
-		const errand = (end: number | null): PassTrack => {
-			const there = drive(north(400), { standS: 120 }).fixes;
-			const back = drive([
-				[0, 400],
-				[300, 400],
-				[300, 2000]
+	it('ends a short errand up a side way at its goal, not where the car went after it', () => {
+		// 90 m in, a minute and a half there, out the same way and on to the north.
+		const errand = (): PassTrack => {
+			const there = drive(
+				[
+					[0, -400],
+					[0, 300],
+					[90, 300]
+				],
+				{ standS: 90 }
+			).fixes;
+			const out = drive([
+				[90, 300],
+				[0, 300],
+				[0, 2000]
 			]).fixes;
 			const on = there[there.length - 1];
-			const fixes = Float64Array.from([
-				...there,
-				...back.map((v, i) => (i % 3 === 2 ? v - back[2] + on : v))
-			]);
-			return { ...drive(north(400)), fixes, end };
+			return {
+				...drive(north(300)),
+				fixes: Float64Array.from([
+					...there,
+					...out.map((v, i) => (i % 3 === 2 ? v - out[2] + on : v))
+				])
+			};
 		};
-		const goalS = 400 / (50 / 3.6);
-		const off = drivenWay(times(4, () => errand(goalS)), CAR)!;
-		expect(metres(off.segments.at(-1)!)[1]).toBeCloseTo(400, -2);
-		expect(metres(off.segments.at(-1)!)[0]).toBeCloseTo(0, 0);
-		expect(off.ends[0].share).toBeCloseTo(1, 2);
-		// Without an ignition two minutes are no end.
-		const on = drivenWay(
-			times(4, () => errand(null)),
-			{ ...CAR, horizonS: 200 }
-		)!;
-		expect(metres(on.segments.at(-1)!)[0]).toBeGreaterThan(250);
-		expect(on.ends).toEqual([]);
+		const w = drivenWay(times(4, errand), { ...CAR, horizonS: 200 })!;
+		const [e, n] = metres(w.segments.at(-1)!);
+		expect(e).toBeGreaterThan(60);
+		expect(n).toBeCloseTo(300, -2);
+		expect(w.ends[0].share).toBeCloseTo(1, 2);
 	});
 
 	it('ends a way that goes in and comes out again at the turn', () => {

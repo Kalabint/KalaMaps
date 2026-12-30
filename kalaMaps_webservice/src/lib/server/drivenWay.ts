@@ -22,9 +22,9 @@ const MIN_SHARED = 2;
 /** Fixes this close to each other while the clock runs for STOP_S are a car that stands. */
 const STAND_M = 150;
 /** A way that comes back along itself this far has turned round; a hairpin's legs part sooner. */
-const BACK_M = 100;
+const BACK_M = 75;
 /** Manoeuvring about the place where a way ends stays within this of where it got there. */
-const PARK_M = 40;
+const PARK_M = 50;
 /** Drives of unknown opinion added to the count: one drive alone is not a certainty. */
 const DOUBT = 0.5;
 /** A drive of the car itself says this many times as much as another's. */
@@ -107,7 +107,7 @@ interface Line {
 	x: number[];
 	y: number[];
 	t: number[];
-	/** The drive ended or turned round at the last point; else the track is not known any further. */
+	/** The car stood or turned round at the last point; else the track is not known any further. */
 	stood: boolean;
 }
 
@@ -117,18 +117,15 @@ interface Drive {
 	weight: number;
 }
 
-/**
- * Walks the points of `next` (x, y, t) from (x, y, t), leaving one every STEP_M,
- * up to the time `end` at which that drive ended.
- */
-function stepLine(from: number[], next: Iterable<number[]>, end = Infinity): Line {
+/** Walks the points of `next` (x, y, t) from (x, y, t), leaving one every STEP_M. */
+function stepLine(from: number[], next: Iterable<number[]>): Line {
 	let [px, py, pt] = from;
 	const line: Line = { x: [px], y: [py], t: [pt], stood: false };
 	let need = STEP_M;
 	for (const [x, y, t] of next) {
 		const hop = Math.hypot(x - px, y - py);
 		const wait = Math.abs(t - pt);
-		if (t > end || (hop < STAND_M && wait >= STOP_S)) {
+		if (hop < STAND_M && wait >= STOP_S) {
 			line.stood = true;
 			break;
 		}
@@ -375,7 +372,7 @@ export function drivenWay(
 ): DrivenWay | null {
 	const { kx, ky, x, y } = plane(car);
 	const all: Drive[] = [];
-	for (const { serverId, deviceId, first, last, fixes, end } of tracks) {
+	for (const { serverId, deviceId, first, last, fixes } of tracks) {
 		const p: number[][] = [];
 		for (let i = 0; i < fixes.length; i += 3) p.push([x(fixes[i]), y(fixes[i + 1]), fixes[i + 2]]);
 		// The point of the pass nearest the car, on the segments it was seen passing on.
@@ -389,7 +386,7 @@ export function drivenWay(
 		if (!foot || !getsAway(p, foot)) continue;
 		const back = stepLine(foot.at, p.slice(0, foot.i + 1).reverse());
 		all.push({
-			on: toItsEnd(stepLine(foot.at, p.slice(foot.i + 1), end ?? Infinity), back),
+			on: toItsEnd(stepLine(foot.at, p.slice(foot.i + 1)), back),
 			back,
 			weight:
 				(car.device?.serverId === serverId && car.device.deviceId === deviceId ? OWN_WEIGHT : 1) *
