@@ -5,13 +5,17 @@ It holds the km_pruned rows of the four people for WEEKS calendar weeks. Times a
 milliseconds of the local clock since the first week's Monday, as demo_people reads the
 people files, so that the weeks can be laid to end with any week.
 
+The taxi is one block of one day, its times since the midnight before that day, laid once
+on each of the last TAXI_DAYS days.
+
 The file is xz of text, in blocks of one week of one person, the newest week first, so that a
 load has the newest tracks at once and holds one block at a time. A block is a line
 "key<TAB>week<TAB>rows", then one line per column of COLUMNS, its values tab separated, empty
 for NULL. t, lon and lat are differences to the row before, the first of a block to zero
 (lon and lat in 1e-5 degrees). claimed is a bead's skipped_points. idsum stands for its
-skipped_idsum (the sum of the ids, minus the epoch milliseconds, of those fixes): the sum
-of how much later than the bead each of them is, so that it moves with it.
+skipped_idsum (the sum of the ids of those fixes; an id is the epoch millisecond, minus it
+for a fix of a file): the sum of how much later than the bead each of them is, so that it
+moves with it.
 """
 
 import lzma
@@ -25,6 +29,7 @@ FILE = Path(__file__).with_name("archive.xz")
 WEEKS = 11  # ten weeks up to now need the running one besides
 WEEK_MS = 7 * 86_400_000
 DAYS_KEPT = 70
+TAXI_DAYS = 14
 HOUR_MS = 3_600_000
 COLUMNS = (
     "t",
@@ -90,11 +95,20 @@ def clock(monday):
     return epoch
 
 
-def laid(columns, epoch, now_ms):
-    """(row number, epoch ms) of a block's rows, those of the DAYS_KEPT days up to
-    `now_ms`."""
-    since = now_ms - DAYS_KEPT * 86_400_000
+def laid(columns, epoch, now_ms, days=DAYS_KEPT):
+    """(row number, epoch ms) of a block's rows, those of the `days` days up to `now_ms`."""
+    since = now_ms - days * 86_400_000
     for i, t in enumerate(columns["t"]):
         ms = epoch(t)
         if ms is not None and since <= ms <= now_ms:
             yield i, ms
+
+
+def laid_daily(columns, now_ms):
+    """(row number, epoch ms) of the taxi's block, laid on each day up to `now_ms`."""
+    today = datetime.fromtimestamp(now_ms / 1000, TZ).date()
+    # one day more than asked: the block's day may run past midnight
+    for back in reversed(range(TAXI_DAYS + 2)):
+        day = today - timedelta(days=back)
+        epoch = clock(datetime(day.year, day.month, day.day))
+        yield from laid(columns, epoch, now_ms, TAXI_DAYS)

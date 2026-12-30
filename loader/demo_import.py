@@ -1,7 +1,8 @@
 """The demo data of an empty KalaMaps (webservice lib/server/demo.ts): what the loader does
-for its four simulated people.
+for its four simulated people and the taxi.
 
-The webservice adds their devices (source 'import') and a 'loader.demo' job. The job writes
+The webservice adds their devices (the people with source 'import', the taxi as a phone,
+for it goes on sending) and a 'loader.demo' job. The job writes
 the ready archive (demo/demo_archive.py) into km_pruned, newest week first; nothing is
 parsed or pruned. km_positions gets each device's newest fix alone, for the live layer.
 """
@@ -19,6 +20,7 @@ log = logging.getLogger("loader.demo")
 
 KIND = "loader.demo"
 PLACE_RADIUS_M = 300  # the webservice's default (utils/places.ts)
+TAXI_ID = "demo:taxi"
 NEVER_IDLE = 1e11  # an epoch far ahead of any clock
 # In the image beside this file, in a checkout beside the loader's folder.
 _DIRS = (Path(__file__).with_name("demo"), Path(__file__).resolve().parents[1] / "demo")
@@ -83,8 +85,9 @@ def _devices(cur, server_id, ids):
     waits for the rows written beside it, so that none stay behind."""
     cur.execute(
         "SELECT substr(unique_id, 6), device_id FROM km_devices WHERE server_id = %s "
-        "AND device_id = ANY(%s) AND source = 'import' AND unique_id LIKE 'demo:%%' FOR SHARE",
-        (server_id, ids),
+        "AND device_id = ANY(%s) AND (source = 'import' AND unique_id LIKE 'demo:%%' "
+        "OR source = 'osmand' AND unique_id = %s) FOR SHARE",
+        (server_id, ids, TAXI_ID),
     )
     return dict(cur.fetchall())
 
@@ -113,10 +116,18 @@ def load(km, job_id, params, user_id, stop, beat):
                 km.commit()
                 return "cancelled", {"kept": written}
             for key, _week, columns in blocks:
-                if key in devices:
+                if key not in devices:
+                    continue
+                if key == people.TAXI.key:
+                    # with the newest week: ids and claims as of fixes that were sent
+                    rows = archive.laid_daily(columns, now)
+                    span = (now - (archive.TAXI_DAYS + 1) * people.DAY_MS, now + 1)
+                    sign = 1
+                else:
                     rows = archive.laid(columns, epoch, now)
                     span = (epoch(w * archive.WEEK_MS) for w in (week, week + 1))
-                    written += _write(cur, server_id, devices[key], columns, rows, span, notes)
+                    sign = -1
+                written += _write(cur, server_id, devices[key], columns, rows, span, notes, sign)
             pct = round(100 * (archive.WEEKS - week) / archive.WEEKS)
             cur.execute(
                 "UPDATE km_jobs SET progress = %s::jsonb WHERE id = %s",
@@ -138,15 +149,15 @@ def _naive(ms):
     return datetime.fromtimestamp(ms / 1000, timezone.utc).replace(tzinfo=None)
 
 
-def _write(cur, server_id, device, columns, rows, span, notes):
-    """One block's rows into km_pruned, in place of what a stopped run left of its week."""
+def _write(cur, server_id, device, columns, rows, span, notes, sign):
+    """One block's rows into km_pruned, in place of what a stopped run left of its span."""
     cur.execute(
         "DELETE FROM km_pruned WHERE server_id = %s AND deviceid = %s "
         "AND fixtime >= %s AND fixtime < %s",
         (server_id, device, *map(_naive, span)),
     )
     out = io.StringIO()
-    n = _copy_lines(out, server_id, device, columns, rows, notes)
+    n = _copy_lines(out, server_id, device, columns, rows, notes, sign)
     out.seek(0)
     cur.copy_expert(
         "COPY km_pruned (server_id, id, deviceid, fixtime, geom, speed, course, altitude, "
@@ -158,8 +169,9 @@ def _write(cur, server_id, device, columns, rows, span, notes):
     return n
 
 
-def _copy_lines(out, server_id, device, columns, rows, notes):
-    """(row number, epoch ms) of a block as lines of COPY's text format; their number."""
+def _copy_lines(out, server_id, device, columns, rows, notes, sign):
+    """(row number, epoch ms) of a block as lines of COPY's text format; their number.
+    An id is `sign` times the epoch millisecond: -1 as a file's fix has it, 1 as a sent one."""
 
     def text(v):
         return v.replace("\\", "\\\\") if v else "\\N"
@@ -170,7 +182,7 @@ def _copy_lines(out, server_id, device, columns, rows, notes):
         claimed = c["claimed"][i]
         line = [
             server_id,
-            str(-ms),
+            str(sign * ms),
             str(device),
             _naive(ms).isoformat(" "),
             f"SRID=4326;POINT({c['lon'][i] / 1e5:.5f} {c['lat'][i] / 1e5:.5f})",
@@ -182,7 +194,7 @@ def _copy_lines(out, server_id, device, columns, rows, notes):
             c["d_log2"][i],
             c["t_log2"][i] or "\\N",
             claimed or "\\N",
-            str(-(int(claimed or 0) * ms + int(c["idsum"][i]))) if c["idsum"][i] else "\\N",
+            str(sign * (int(claimed or 0) * ms + int(c["idsum"][i]))) if c["idsum"][i] else "\\N",
         ]
         if notes:
             line.append(text(c["notes"][i]))
@@ -224,7 +236,10 @@ def _complete(cur, server_id, device):
     # of commit_ceiling is set never to run out, so the ceiling of the ticks and of a backfill
     # stays short of it until newer rows arrive.
     past = newest.replace(tzinfo=timezone.utc).timestamp() + 1
-    state = {"last_fixtime": past, "despiked_seen": past, "despiked_seen_at": NEVER_IDLE}
+    # Where newer rows do arrive (the taxi), the pruner goes on from the front. Seen lies
+    # past the front, or it would take the front for a stream's finished tail and redo the
+    # 300 s before it from raw rows that are not there, dropping their beads.
+    state = {"last_fixtime": past, "despiked_seen": past + 1, "despiked_seen_at": NEVER_IDLE}
     cur.execute(
         "INSERT INTO km_pruner_state (server_id, deviceid, state) VALUES (%s, %s, %s::jsonb) "
         "ON CONFLICT (server_id, deviceid) DO UPDATE SET state = EXCLUDED.state",

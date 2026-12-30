@@ -1,8 +1,8 @@
-"""Four simulated people for the demo stack: their past weeks, then live.
+"""Four simulated people and a taxi for the demo stack: their past weeks, then live.
 
 Talks to KalaMaps over HTTP only, as an administrator and as their phones would. The fixes
 come from demo_people.py, laid on the calendar so that the weeks end with the current one,
-and repeated after that. The Monday they start on is part
+and repeated after that; the taxi's one day is repeated every day. The Monday they start on is part
 of each device's identifier: a restart continues where it stopped, and a fix sent twice
 (same id, the epoch millisecond) adds nothing.
 """
@@ -18,17 +18,18 @@ import urllib.request
 from datetime import datetime, timedelta
 
 from demo_people import (
-    DATA,
     DAYS,
     PEOPLE,
+    TAXI,
     TZ,
     first_monday,
-    fixes,
     metres,
     spots,
+    stream,
 )
 
 log = logging.getLogger("demo-cars")
+DEVICES = [*PEOPLE, TAXI]
 # Above the history, so the rolling window cuts nothing off its front.
 WINDOW_DAYS = DAYS + 8
 BATCH = 1000  # fixes per upload, well below the receiver's 512 KB
@@ -151,10 +152,10 @@ def iso_ms(text):
 
 
 def known_devices(km):
-    """{key: device} of the people who have one."""
+    """{key: device} of the people and the taxi, where they have one."""
     out = {}
     for d in km.call("GET", "/api/devices"):
-        for p in PEOPLE:
+        for p in DEVICES:
             if (d.get("uniqueId") or "").startswith(f"demo-{p.key}-"):
                 out[p.key] = d
     return out
@@ -170,7 +171,7 @@ def monday_of(devices, today):
 def add_people(km, monday):
     """The missing devices. Returns {key: device}."""
     known = known_devices(km)
-    missing = [p for p in PEOPLE if p.key not in known]
+    missing = [p for p in DEVICES if p.key not in known]
     if missing:
         # A device takes the window's length when it is added.
         km.call("PUT", "/api/settings/loader.coverage_window_days", {"value": WINDOW_DAYS})
@@ -297,9 +298,9 @@ def main():
     since = max(monday, today - timedelta(days=days))
     since_ms = int(datetime(since.year, since.month, since.day, tzinfo=TZ).timestamp() * 1000)
     feeds = {}
-    for p in PEOPLE:
+    for p in DEVICES:
         after = max(iso_ms(devices[p.key].get("lastFixtime")), since_ms - 1)
-        feeds[p.key] = Feed(devices[p.key], fixes(DATA / f"{p.key}.csv.gz", monday, after))
+        feeds[p.key] = Feed(devices[p.key], stream(p, monday, after))
     history_long = not set_up_before(km, devices) or any(
         f.next[0] < now_ms - 86_400_000 for f in feeds.values()
     )

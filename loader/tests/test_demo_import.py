@@ -71,6 +71,18 @@ def test_rows_older_than_ten_weeks_or_still_to_come_are_left_out():
     assert got == [zurich_ms(*wall[1]), zurich_ms(*wall[2])]
 
 
+def test_the_taxis_day_is_laid_on_each_of_the_last_fourteen_days():
+    now = zurich_ms(2026, 12, 30, 12)
+    # one day from 03:00 to 03:00: a fix at its start, at noon and just before its end
+    t = [3 * archive.HOUR_MS, 12 * archive.HOUR_MS, 26 * archive.HOUR_MS]
+    got = [ms for _, ms in archive.laid_daily({"t": t}, now)]
+    assert got == sorted(got)
+    # 02:00 is the end of the turn of the day before; 12:00 today is now itself
+    assert got[-3:] == [zurich_ms(2026, 12, 30, h) for h in (2, 3, 12)]
+    # both ends of the fourteen days are in
+    assert got[0] == now - 14 * 86_400_000 and len(got) == 3 * 14 + 1
+
+
 def test_a_row_as_copy_reads_it():
     out = io.StringIO()
     columns = block(
@@ -82,7 +94,7 @@ def test_a_row_as_copy_reads_it():
         claimed=["2"],
         idsum=["-3000"],
     )
-    n = demo_import._copy_lines(out, "osmand", 5, columns, [(0, 1000)], notes=True)
+    n = demo_import._copy_lines(out, "osmand", 5, columns, [(0, 1000)], notes=True, sign=-1)
     line = out.getvalue().rstrip("\n").split("\t")
     assert n == 1
     assert line[:5] == [
@@ -96,6 +108,12 @@ def test_a_row_as_copy_reads_it():
     assert line[9] == '{"a":"\\\\\\\\"}'  # COPY's escape of each backslash
     # the two fixes it stands for were 1 and 2 s before: their ids were 0 and 1000 - 2000
     assert line[10:] == ["7", "\\N", "2", "1000", "\\N"]
+
+    # the taxi's: ids as of fixes that were sent, those two 1 and 2 s before at 0 and -1000
+    sent = io.StringIO()
+    demo_import._copy_lines(sent, "osmand", 5, columns, [(0, 1000)], notes=True, sign=1)
+    line = sent.getvalue().rstrip("\n").split("\t")
+    assert (line[1], line[13]) == ("1000", "-1000")
 
 
 class Cursor:
