@@ -30,6 +30,7 @@ nav_order: 9
 - Layers panel on `/map`: one of Tracks, Heatmap, Traffic map and Travel-time,
   with Fog of war and Place names added to it; a link to the Traffic map in Flow
   has `traffic=flow`
+- Device card on `/map`, with the values each user picks; device lists grouped by server
 - Trip replay, with speed and RPM gauges
 - Trip share links, token-based public replay with minimal data on the socket;
   managed under Settings, and made by any user from a device's card or a drive
@@ -43,18 +44,12 @@ nav_order: 9
   `/map` tool
 - Live delta and live groove, a live drive against all history on its road
 - Forecast of a live drive along the roads of earlier ones
+- Zoom in every chart of a drive or route, down to the single recorded values
+- The rules of the position filter and of the drives as settings
+- Export of a device with every stored position; a backup restored beside the live
+  database, checked, then switched
+- Server-side caches for tiles, statistics and finished drives; indexes per zoom level
 - Settings & control plane, per-service settings, job queue, LOD tier editor,
   system observability
 - Settings area works on phones; notices module (session/connection banners)
 - Per-device processing consent (opt-in pipelines, opt-out purges)
-
-## In Progress
-
-- Device info tooltips
-- Performance optimisations (PostGIS tuning, server caching)
-- UI enhancements (device grouping)
-- Comprehensive test coverage & user documentation
-
-## Planned
-
-- Mobility analysis, a side branch, not wired into the main stack
