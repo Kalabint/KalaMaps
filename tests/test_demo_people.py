@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "demo"))
 
 import cars  # noqa: E402
 import demo_people  # noqa: E402
+import make_loop  # noqa: E402
 
 ZURICH = ZoneInfo("Europe/Zurich")
 HEADER = (
@@ -279,38 +280,77 @@ def test_the_webservice_frames_their_homes_and_works():
     assert (west, south, east, north) == (min(lons), min(lats), max(lons), max(lats))
 
 
-def test_a_taxis_day_follows_itself_every_day(tmp_path):
-    # begins at 03:00 and ends at the same standing place 24 h later, a row that is the
-    # next day's first
-    path = write(
-        tmp_path,
-        "10800,4700000,800000,0,0,0,0,0,,,,,",
-        "43200,100,0,30,0,0,0,1,,,,,",
-        "43200,-100,0,0,0,0,0,0,,,,,",
-    )
-    got = [
-        (local(ms), p["coords"]["latitude"])
-        for ms, p in islice(demo_people.fixes(path, date(2026, 6, 29), days=1), 5)
-    ]
-    assert [(at.day, at.hour) for at, _ in got] == [(29, 3), (29, 15), (30, 3), (30, 15), (1, 3)]
-    assert [lat for _, lat in got] == [47.0, 47.001, 47.0, 47.001, 47.0]
-    # from any point in time on, without the turns before it
-    after = ms_of(2026, 12, 30, 12)
-    assert local(next(demo_people.fixes(path, date(2026, 6, 29), after, days=1))[0]).hour == 15
-    # a shifted taxi comes that much later, also on the round it starts in
-    got = [local(ms) for ms, _ in islice(demo_people.fixes(path, date(2026, 6, 29), 0, 1, 200), 3)]
-    assert [(at.day, at.hour, at.minute) for at in got] == [(29, 6, 20), (29, 18, 20), (30, 6, 20)]
+def test_a_loop_follows_itself_from_the_epoch_on(tmp_path):
+    path = write(tmp_path, "0,4700000,800000,30,0,0,0,1,,,,,", "40,100,0,0,0,0,0,0,,,,,")
+    rounds = demo_people.loop_fixes(path, 0, 199_999, length=100_000)
+    got = [(ms, p["coords"]["latitude"]) for ms, p in islice(rounds, 4)]
+    assert got == [(200_000, 47.0), (240_000, 47.001), (300_000, 47.0), (340_000, 47.001)]
+    # a shifted taxi drives the same rounds that much later
+    later = demo_people.loop_fixes(path, 7, 199_999, length=100_000)
+    assert [ms for ms, _ in islice(later, 3)] == [207_000, 247_000, 307_000]
 
 
-def test_the_webservice_names_the_same_taxis():
+def test_the_webservice_names_the_same_taxis_and_loop():
     ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
-    named = re.findall(r"\{ key: '(\w+)', name: '([^']+)', shiftMin: (\d+) \}", ts)
-    assert named == [(p.key, p.name, str(p.shift_min)) for p in demo_people.TAXIS]
+    named = re.findall(r"\{ key: '(\w+)', name: '([^']+)', shiftS: (\d+) \}", ts)
+    assert named == [(p.key, p.name, str(p.shift_s)) for p in demo_people.TAXIS]
+    assert int(re.search(r"DEMO_LOOP_MS = ([\d_]+)", ts)[1]) == demo_people.LOOP_MS
 
 
-def test_a_taxi_has_a_week_of_history_and_the_people_their_days():
+def test_the_loop_in_the_repository_is_as_long_as_said():
+    rows = list(demo_people.read_rows(demo_people.DATA / f"{demo_people.TAXI_LOOP}.csv.gz"))
+    times = [t for t, *_ in rows]
+    assert times[0] == 0 and times == sorted(set(times))
+    # its last row is followed by the first of the next round without a gap or a jump
+    assert 0 < demo_people.LOOP_MS - times[-1] < 75_000
+    assert demo_people.metres(rows[0][1:3], rows[-1][1:3]) < 30
+
+
+def row(s, lat, speed, ignition=1):
+    """A row of make_loop's input: time in s, latitude in m from a point."""
+    fields = {"speed_kmh": str(speed), "ignition": str(ignition)}
+    return s * 1000, 47 + lat / 111_195, 8.0, fields
+
+
+def test_waits_are_cut_and_ways_are_kept():
+    day = [
+        row(0, 0, 0, ignition=0),  # in the yard over the day's end
+        row(100, 0, 0),  # the engine starts, 60 s before it moves
+        row(130, 0, 0),
+        row(160, 0, 30),
+        row(170, 80, 30),
+        row(180, 160, 0),  # a stand, and out of it a way with no reception
+        row(230, 160, 0),
+        row(300, 900, 30),
+        row(310, 980, 0, ignition=0),  # switched off for 690 s
+        row(350, 980, 0, ignition=0),
+        row(500, 980, 0, ignition=0),
+        row(1000, 980, 0),
+        row(1010, 1060, 30),
+        row(1020, 1060, 0, ignition=0),
+    ]
+    rows, length = make_loop.loop(day)
+    got = [(t // 1000, r["ignition"], r["speed_kmh"]) for t, _, _, r in rows]
+    assert got == [
+        (0, "1", "0"),  # 20 s of the minute before the car moves
+        (20, "1", "30"),
+        (30, "1", "30"),
+        (40, "1", "0"),  # the stand before the way: 20 s, the way itself as it was
+        (60, "1", "0"),
+        (130, "1", "30"),
+        (140, "0", "0"),  # on again 75 s after off
+        (180, "0", "0"),
+        (215, "1", "0"),
+        (225, "1", "30"),
+        (235, "0", "0"),
+    ]
+    # the yard at the day's end and start: 75 s from off to the next round
+    assert length == 310_000
+
+
+def test_a_taxi_has_three_days_of_history_and_the_people_their_days():
     monday, today = date(2026, 7, 6), date(2026, 12, 30)
     early, taxi = cars.PEOPLE[0], cars.TAXIS[1]
     assert cars.history_from(early, monday, today, 182) == monday
-    assert cars.history_from(taxi, monday, today, 182) == date(2026, 12, 23)
-    assert cars.history_from(taxi, monday, today, 3) == date(2026, 12, 27)
+    assert cars.history_from(taxi, monday, today, 182) == date(2026, 12, 27)
+    assert cars.history_from(taxi, monday, today, 1) == date(2026, 12, 29)
