@@ -325,11 +325,27 @@ Read from `km_pruned`, so a curve has the kept points only. The pruner keeps a p
 | `speed`  | on      | `0` leaves out `<speed>`, `<course>` and `<accuracy>`                                                                                                                                                       |
 | `height` | on      | `0` leaves out `<ele>`                                                                                                                                                                                      |
 | `name`   | off     | `1` names the track after the device (`km_devices.name`) and leads the file name with it                                                                                                                    |
-| `other`  | off     | `1` adds each stored attribute as an element of `<extensions>`: engine channels under the names of `ENGINE_ATTRS`, the rest as stored; objects, arrays, nulls and names the point already uses are left out |
+| `other`  | off     | `1` adds each stored attribute as an element of `<extensions>`: engine channels under the names of `ENGINE_ATTRS`, the rest as stored, a text marked `type="string"`; objects, arrays, nulls and names the point already uses are left out |
 
 Every `km_positions` row of the window that is not `is_spike`; a `km_pruned` row only where its raw row (same id) is gone. `(0, 0)` is left out. A null is left out, never written as 0; a stored 0 is written, although Traccar stores 0 for an altitude a tracker did not send.
 
-`<speed>` is m/s with no unit attribute, here and in the device export (`/api/devices/[id]/export`), as OsmAnd and Garmin's extension read it.
+`<speed>` is m/s with no unit attribute, here and in the device export, as OsmAnd and Garmin's extension read it.
+
+### Device export
+
+**Path:** `GET /api/devices/[id]/export?serverId=&points=`, admin only, every position of one device as GPX (`streamDeviceGpx`), with the other values as `other=1` above. 409 for an unknown or deleted device.
+
+| Param    | Default | Description                                                                            |
+| -------- | ------- | -------------------------------------------------------------------------------------- |
+| `points` | `all`   | `all`: the rows the drive export takes, over the device's whole time; `thinned`: `km_pruned` alone |
+
+`<metadata><desc>` says which of the two the file is, and from when to when raw positions are missing.
+
+Both exports are one read (`readPositions`): windows that end a bounded number of rows further on, each a statement of its own, so there is no transaction over the download and rows that arrive during it may be included. The body is written only as fast as the client reads, and the read ends when the client goes away.
+
+`GET /api/devices/[id]/export/figures?serverId=` answers `{all, thinned, gaps}`: the two counts (`{n, kind}`, estimates from the planner's statistics for a large device) and the stretches without raw positions (`{from, to}`, `null` for an open end). The stretches are found by looking at evenly spaced places of the device's time: one in the middle that is shorter than 1/200 of it can go unnoticed.
+
+`/api/devices/import` reads either file back. It takes numbers, booleans and marked texts; a file may hold at most 5 million points, 40 million values and 1 GB, less than the whole of a large device.
 
 ### Drive comparison, timeline and groove
 

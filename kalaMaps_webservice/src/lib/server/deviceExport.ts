@@ -1,16 +1,18 @@
 import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
-import { kmTransaction } from '$lib/server/storage/kalamapsDb';
+import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { devicePoints } from '$lib/server/devicePoints';
+import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
+import { thinnedOnlyText, type ExportFigures, type ThinnedOnly } from '$lib/utils/exportFigures';
 
 /**
- * Streaming export of a device's thinned positions (km_pruned), ordered by fix time:
- * what the delete dialog offers as a download before the archive goes. Rows are read
- * through a cursor and handed to `write` a batch at a time, so a device with millions
- * of rows never builds the file in memory.
+ * A device's stored positions as GPX: one drive (streamDriveGpx) or all of them
+ * (streamDeviceGpx, what one takes before deleting a device). Both are one read
+ * (readPositions): the time is walked in windows of a bounded number of rows, each a
+ * statement of its own, so nothing sorts the whole set, no transaction is held while the
+ * client downloads, and the file is never built in memory.
  *
- * One drive as GPX (streamDriveGpx) is read the same way, from every stored position.
- *
- * The time column is km_pruned.fixtime, a naive UTC timestamp; node-pg would read it
- * as local time, so it is cast to text in SQL and the formatter treats it as UTC.
+ * The time column is a naive UTC timestamp; node-pg would read it as local time, so it
+ * is cast to text in SQL and the formatter treats it as UTC.
  */
 
 /** One pruned fix in the export shape: `fixtime` is the SQL text 'YYYY-MM-DD HH:MM:SS.fff' (naive UTC). */
@@ -27,12 +29,12 @@ export interface ExportRow {
 	attributes?: string | null;
 }
 
-/** Rows per FETCH of the cursor: bounded per statement and per chunk. */
-const FETCH_BATCH = 10_000;
+/** Rows of each table in one window: bounds every statement, its sort and its chunk. */
+export const WINDOW_ROWS = 5_000;
 /** With the attributes a row is several times as large. */
-const FETCH_BATCH_ATTRIBUTES = 2_000;
+export const WINDOW_ROWS_ATTRIBUTES = 2_000;
 
-/** km_pruned row -> ExportRow, with the numeric columns as numbers. */
+/** Row as SQL returns it -> ExportRow, with the numeric columns as numbers. */
 export function exportRow(r: {
 	fixtime: string;
 	lat: unknown;
@@ -119,7 +121,8 @@ function readAttributes(text: string | null | undefined): Record<string, unknown
 
 /**
  * One element for each attribute: the engine channels under their own names, the rest
- * as stored. Objects, arrays and nulls are left out.
+ * as stored. A text is marked type="string": the import keeps it as one.
+ * Objects, arrays and nulls are left out.
  */
 function otherValues(text: string | null | undefined): string {
 	const attributes = new Map(
@@ -138,14 +141,20 @@ function otherValues(text: string | null | undefined): string {
 		const element = elementName(name);
 		if (!written.has(element)) out.push([element, value]);
 	}
-	return out.map(([name, v]) => `<${name}>${xmlEscape(String(v))}</${name}>`).join('');
+	return out
+		.map(([name, v]) => {
+			const type = typeof v === 'string' ? ' type="string"' : '';
+			return `<${name}${type}>${xmlEscape(String(v))}</${name}>`;
+		})
+		.join('');
 }
 
-/** `name` is the track's; null leaves the track unnamed. */
-export function gpxOpen(name: string | null): string {
+/** `name` is the track's; null leaves the track unnamed. `desc` says what the file holds. */
+export function gpxOpen(name: string | null, desc?: string): string {
 	return (
 		`<?xml version="1.0" encoding="UTF-8"?>\n` +
 		`<gpx version="1.1" creator="KalaMaps" xmlns="http://www.topografix.com/GPX/1/1">` +
+		(desc ? `<metadata><desc>${xmlEscape(desc)}</desc></metadata>` : '') +
 		`<trk>${name === null ? '' : `<name>${xmlEscape(name)}</name>`}<trkseg>\n`
 	);
 }
@@ -175,62 +184,238 @@ export function gpxClose(): string {
 	return '</trkseg></trk></gpx>\n';
 }
 
-/**
- * Stream the device's km_pruned rows (oldest first) through `write`, in batches.
- * The whole read is one transaction: the cursor lives for its duration, and every
- * statement (DECLARE, each FETCH) stays far below the pool's 5 s statement_timeout.
- */
-export async function streamPrunedExport(
-	serverId: string,
-	deviceId: number,
-	name: string,
-	write: (chunk: string) => void | Promise<void>
-): Promise<void> {
-	await kmTransaction(async (db) => {
-		// All tiers, no (0,0) sentinel: the full thinned archive, the same rows the
-		// map and trip reads filter, ordered by the (server_id, deviceid, fixtime) index.
-		await db.query(
-			`DECLARE ex CURSOR FOR
-			 SELECT fixtime::text AS fixtime,
-			        ST_Y(geom)::float8 AS lat,
-			        ST_X(geom)::float8 AS lon,
-			        speed, course, altitude, accuracy
-			 FROM km_pruned
-			 WHERE server_id = $1 AND deviceid = $2
-			   AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
-			 ORDER BY fixtime`,
-			[serverId, deviceId]
-		);
-		await write(gpxOpen(name));
-		await writeCursor(db, (row) => gpxPoint(row), write);
-		await write(gpxClose());
-	});
+interface ReadOptions {
+	/** Both inclusive; absent: the device's whole time. */
+	from?: Date;
+	to?: Date;
+	/** km_pruned alone. */
+	thinned?: boolean;
+	attributes?: boolean;
 }
 
-/** The rows of cursor `ex`, formatted and written a batch at a time. */
-async function writeCursor(
-	db: Parameters<Parameters<typeof kmTransaction>[0]>[0],
-	line: (row: ExportRow) => string,
-	write: (chunk: string) => void | Promise<void>,
-	batch = FETCH_BATCH
-): Promise<void> {
-	for (;;) {
-		const r = await db.query(`FETCH ${batch} FROM ex`, []);
-		if (!r.rows.length) return;
-		await write(
-			r.rows
-				.map((row) => line(exportRow(row as unknown as Parameters<typeof exportRow>[0])))
-				.join('')
+const naiveUtc = (d: Date): string => d.toISOString().replace('T', ' ').replace('Z', '');
+
+const DEVICE = 'server_id = $1 AND deviceid = $2';
+const RAW_POINT = 'is_spike IS NOT TRUE AND NOT (lat = 0 AND lon = 0)';
+const PRUNED_POINT = 'NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)';
+
+/**
+ * The device's positions, oldest first, a window at a time: every km_positions row that
+ * is not marked as a jump, and a km_pruned row only where its own raw row is gone, so a
+ * buffer that has rolled, wholly or in patches, leaves no hole and nothing twice.
+ *
+ * A window ends at the time of the row WINDOW_ROWS further on in whichever table gets
+ * there first, found by the (server_id, deviceid, fixtime) indexes: empty stretches cost
+ * nothing, and a window never holds much more than that many rows.
+ */
+export async function* readPositions(
+	serverId: string,
+	deviceId: number,
+	opts: ReadOptions = {}
+): AsyncGenerator<ExportRow[]> {
+	const size = opts.attributes ? WINDOW_ROWS_ATTRIBUTES : WINDOW_ROWS;
+	const attributes = opts.attributes ? ', attributes' : '';
+	const columns = `speed, course, altitude, accuracy${attributes}`;
+	const tables = opts.thinned ? ['km_pruned'] : ['km_positions', 'km_pruned'];
+	const to = opts.to ? [naiveUtc(opts.to)] : [];
+	let start: string | null = opts.from ? naiveUtc(opts.from) : '-infinity';
+
+	while (start !== null) {
+		const rest = `${DEVICE} AND fixtime >= $3::timestamp` + (to.length ? ' AND fixtime <= $4' : '');
+		const ends = tables.map(
+			(t) => `(SELECT fixtime FROM ${t} WHERE ${rest} ORDER BY fixtime OFFSET ${size} LIMIT 1)`
 		);
-		if (r.rows.length < batch) return;
+		const found: { rows: { next: string | null }[] } = await kmQuery<{ next: string | null }>(
+			// more rows at one instant than a window holds: the window is that instant
+			`SELECT CASE WHEN n IS NOT NULL
+			   THEN greatest(n, $3::timestamp + interval '1 microsecond') END::text AS next
+			 FROM (SELECT least(${ends.join(', ')}) AS n) e`,
+			[serverId, deviceId, start, ...to]
+		);
+		const next: string | null = found.rows[0]?.next ?? null;
+
+		const params = [serverId, deviceId, start, ...to, ...(next === null ? [] : [next])];
+		const window = rest + (next === null ? '' : ` AND fixtime < $${params.length}`);
+		const pruned = `SELECT id, fixtime, ST_Y(geom)::float8 AS lat, ST_X(geom)::float8 AS lon, ${columns}
+			FROM km_pruned p WHERE ${window} AND ${PRUNED_POINT}`;
+		const both = `SELECT id, fixtime, lat, lon, ${columns}
+			FROM km_positions WHERE ${window} AND ${RAW_POINT}
+			UNION ALL
+			${pruned} AND NOT EXISTS (SELECT 1 FROM km_positions r
+			  WHERE r.server_id = p.server_id AND r.deviceid = p.deviceid AND r.id = p.id)`;
+		const r = await kmQuery(
+			`SELECT w.fixtime::text AS fixtime, lat, lon, ${columns}
+			 FROM (${opts.thinned ? pruned : both}) w
+			 ORDER BY w.fixtime, w.id`,
+			params
+		);
+		if (r.rows.length) {
+			yield r.rows.map((row) => exportRow(row as Parameters<typeof exportRow>[0]));
+		}
+		start = next;
 	}
 }
 
+/** Takes one piece of the file; resolves when the next one is wanted. */
+type Write = (chunk: string) => void | Promise<void>;
+
 /**
- * Stream one window of a device as GPX: every stored position that is not marked as a
- * jump. km_positions holds them; a km_pruned row stands in only where its own raw row
- * is gone, so a buffer that has rolled, wholly or in patches, leaves no hole and
- * nothing twice. `name` is the track's, null for none.
+ * A body written only as fast as the client reads it. When the client goes away, the next
+ * write throws, which ends the read of the database.
+ */
+export function fileStream(run: (write: Write) => Promise<void>): ReadableStream<Uint8Array> {
+	const encoder = new TextEncoder();
+	let gone = false;
+	let wanted = () => {};
+	return new ReadableStream<Uint8Array>({
+		start(controller) {
+			const write = async (chunk: string) => {
+				if (!gone) {
+					controller.enqueue(encoder.encode(chunk));
+					if ((controller.desiredSize ?? 0) <= 0) {
+						await new Promise<void>((resolve) => (wanted = resolve));
+					}
+				}
+				if (gone) throw new Error('the client has gone away');
+			};
+			// not returned: pull() is only called once start() is done
+			run(write).then(
+				() => {
+					if (!gone) controller.close();
+				},
+				(err: unknown) => {
+					if (!gone) controller.error(err instanceof Error ? err : new Error(String(err)));
+				}
+			);
+		},
+		pull() {
+			wanted();
+		},
+		cancel() {
+			gone = true;
+			wanted();
+		}
+	});
+}
+
+/** How many rows of km_pruned are counted where raw positions are missing. */
+const MISSING_BOUND = 200_000;
+/** Places of the device's time that are looked at for missing raw positions. */
+const PROBES = 200;
+
+interface Stretch {
+	/** The raw fixes on either side, naive UTC; null: there is none on that side. */
+	after: string | null;
+	before: string | null;
+}
+
+/**
+ * The stretches that only km_pruned holds, found by index: the pruned row at each of
+ * PROBES evenly spaced times, both ends among them, is asked for its raw row. A patch in
+ * the middle that is shorter than the space between two of them can go unnoticed. Oldest
+ * first; empty where nothing is missing.
+ */
+async function thinnedStretches(serverId: string, deviceId: number): Promise<Stretch[]> {
+	const end = (table: string, cond: string, dir: string) =>
+		`(SELECT fixtime FROM ${table} WHERE ${DEVICE} AND ${cond} ORDER BY fixtime ${dir} LIMIT 1)::text`;
+	const ends = await kmQuery<{ raw: string | null; first: string | null; last: string | null }>(
+		`SELECT ${end('km_positions', RAW_POINT, 'ASC')} AS raw,
+		        ${end('km_pruned', PRUNED_POINT, 'ASC')} AS first,
+		        ${end('km_pruned', PRUNED_POINT, 'DESC')} AS last`,
+		[serverId, deviceId]
+	);
+	const { raw, first, last } = ends.rows[0] ?? {};
+	if (!first) return [];
+	if (!raw) return [{ after: null, before: null }];
+
+	const beside = (cmp: string, dir: string) =>
+		`(SELECT fixtime FROM km_positions WHERE ${DEVICE} AND fixtime ${cmp} a.fixtime
+		   ORDER BY fixtime ${dir} LIMIT 1)::text`;
+	const r = await kmQuery<{ after: string | null; before: string | null }>(
+		`SELECT DISTINCT ${beside('<', 'DESC')} AS after, ${beside('>', 'ASC')} AS before
+		 FROM generate_series(0, ${PROBES}) k
+		 CROSS JOIN LATERAL (
+		   SELECT id, fixtime FROM km_pruned
+		   WHERE ${DEVICE} AND ${PRUNED_POINT}
+		     AND fixtime >= least($3::timestamp + ($4::timestamp - $3::timestamp) * (k / ${PROBES}.0),
+		                          $4::timestamp)
+		   ORDER BY fixtime LIMIT 1) a
+		 WHERE NOT EXISTS (SELECT 1 FROM km_positions r
+		   WHERE r.server_id = $1 AND r.deviceid = $2 AND r.id = a.id)
+		 ORDER BY after NULLS FIRST`,
+		[serverId, deviceId, first, last]
+	);
+	return r.rows;
+}
+
+const isoStretches = (stretches: Stretch[]): ThinnedOnly[] =>
+	stretches.map(({ after, before }) => ({
+		from: after === null ? null : isoUtc(after),
+		to: before === null ? null : isoUtc(before)
+	}));
+
+/**
+ * What the two exports of a device hold, without counting its raw rows. `refs` are the
+ * devices that share its id, which the planner's statistics cannot tell apart.
+ */
+export async function exportFigures(ref: DeviceRef, refs: DeviceRef[]): Promise<ExportFigures> {
+	const [points, stretches] = await Promise.all([
+		devicePoints(refs),
+		thinnedStretches(ref.serverId, ref.deviceId)
+	]);
+	const mine = points.get(deviceRefKey(ref));
+	if (!mine) throw new Error('the positions could not be counted');
+	const { raw, kept } = mine;
+
+	let missing = 0;
+	if (stretches.length) {
+		const r = await kmQuery<{ n: string }>(
+			`SELECT count(*) AS n FROM (
+			   SELECT 1 FROM unnest($3::timestamp[], $4::timestamp[]) s(after, before)
+			   CROSS JOIN LATERAL (SELECT 1 FROM km_pruned
+			     WHERE ${DEVICE} AND fixtime > s.after AND fixtime < s.before) p
+			   LIMIT ${MISSING_BOUND}) bounded`,
+			[
+				ref.serverId,
+				ref.deviceId,
+				stretches.map((s) => s.after ?? '-infinity'),
+				stretches.map((s) => s.before ?? 'infinity')
+			]
+		);
+		missing = Number(r.rows[0]?.n ?? 0);
+	}
+	const bounded = raw.kind === 'atLeast' || missing >= MISSING_BOUND;
+	return {
+		all: { n: raw.n + missing, kind: bounded ? 'atLeast' : 'estimate' },
+		thinned: kept,
+		gaps: isoStretches(stretches)
+	};
+}
+
+/** Every position of a device as GPX, or the thinned ones alone, with the other values. */
+export async function streamDeviceGpx(
+	serverId: string,
+	deviceId: number,
+	name: string,
+	thinned: boolean,
+	write: Write
+): Promise<void> {
+	const gaps = isoStretches(await thinnedStretches(serverId, deviceId));
+	const desc = [
+		thinned ? 'Thinned positions.' : 'All stored positions.',
+		...(gaps.length ? [thinnedOnlyText(gaps, (iso) => iso.slice(0, 10))] : [])
+	].join(' ');
+	const parts = { ...DEFAULT_PARTS, other: true };
+	await write(gpxOpen(name, desc));
+	for await (const rows of readPositions(serverId, deviceId, { thinned, attributes: true })) {
+		await write(rows.map((r) => gpxPoint(r, parts)).join(''));
+	}
+	await write(gpxClose());
+}
+
+/**
+ * One window of a device as GPX, every stored position of it. `name` is the track's,
+ * null for none.
  */
 export async function streamDriveGpx(
 	serverId: string,
@@ -239,34 +424,15 @@ export async function streamDriveGpx(
 	to: Date,
 	name: string | null,
 	parts: GpxParts,
-	write: (chunk: string) => void | Promise<void>
+	write: Write
 ): Promise<void> {
-	const inWindow = `server_id = $1 AND deviceid = $2
-		AND fixtime >= $3::timestamptz AT TIME ZONE 'UTC'
-		AND fixtime <= $4::timestamptz AT TIME ZONE 'UTC'`;
-	const attributes = parts.other ? ', attributes' : '';
-	await kmTransaction(async (db) => {
-		await db.query(
-			`DECLARE ex CURSOR FOR
-			 SELECT w.fixtime::text AS fixtime, lat, lon, speed, course, altitude, accuracy${attributes}
-			 FROM (
-			   SELECT id, fixtime, lat, lon, speed, course, altitude, accuracy${attributes}
-			   FROM km_positions
-			   WHERE ${inWindow} AND is_spike IS NOT TRUE AND NOT (lat = 0 AND lon = 0)
-			   UNION ALL
-			   SELECT id, fixtime, ST_Y(geom)::float8, ST_X(geom)::float8,
-			          speed, course, altitude, accuracy${attributes}
-			   FROM km_pruned p
-			   WHERE ${inWindow} AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
-			     AND NOT EXISTS (SELECT 1 FROM km_positions r
-			       WHERE r.server_id = p.server_id AND r.deviceid = p.deviceid AND r.id = p.id)
-			 ) w
-			 ORDER BY w.fixtime, w.id`,
-			[serverId, deviceId, from.toISOString(), to.toISOString()]
-		);
-		await write(gpxOpen(name));
-		const batch = parts.other ? FETCH_BATCH_ATTRIBUTES : FETCH_BATCH;
-		await writeCursor(db, (row) => gpxPoint(row, parts), write, batch);
-		await write(gpxClose());
-	});
+	await write(gpxOpen(name));
+	for await (const rows of readPositions(serverId, deviceId, {
+		from,
+		to,
+		attributes: parts.other
+	})) {
+		await write(rows.map((r) => gpxPoint(r, parts)).join(''));
+	}
+	await write(gpxClose());
 }
