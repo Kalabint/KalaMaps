@@ -5,26 +5,31 @@ parent: Design
 
 # Device looks
 
-A user's own view of a device: colour, icon, main device, "Show tracks when the map opens", card
-rows. Set on the device's own settings page, `/settings/devices/[ref]`, which the gear of the `/map`
-device card opens.
+A user's own view of a device: colour, main device, "Show tracks when the map opens", card rows.
+Set on the device's settings page, `/settings/devices/[ref]`, which the gear of the `/map` device
+card opens, beside the device's details, which are one for all users
+([Data flow](../dataflow.html#device-details-kept-here)).
 
 - **Per user** (`km_users.prefs`), not on the device: it changes nothing for anybody else, so
   every user may set it. Shared pages and the machine interface do not read it.
-- **A page, not a part of the card:** the list of what a device sends does not fit on a card, and
-  one place for a device's settings is enough. Each part of the page is a component of its own.
-  Everyone who may see the device may open it; another's answers 404.
+- **The page is Traccar's form:** one narrow column, the parts Required, Extra and Attributes,
+  the note below them and Cancel and Save. Traccar's way is known and works on a phone and a
+  desktop alike. Nothing is stored before Save. Group, calendar, expiry and "disabled" are left
+  out, as KalaMaps knows none, and there is no device image.
+- **The note stands outside the folding parts,** so that it is always in sight.
+- **A field emptied is given back to the sync.** That is all a user needs to know of `edited`.
+- **The category is the icon,** one for all users: there is no icon of a user's own.
+- Everyone who may see the device may open it; another's answers 404.
 - **No data actions there.** History, traffic statistics, export, import and delete stand on
   Settings > Stored data; the page does not link to them, so that a stray tap on the map cannot
   reach them.
 - **One place decides a colour** (`deviceColor.ts`): an own colour, else the automatic one.
   Own colours are slots of the first eight automatic ones, so an unknown value cannot be stored.
-- **The automatic colour and the category's icon are not stored:** picking them goes back to
-  following the list and Traccar.
+  The automatic colour is not stored: picking it goes back to following the list.
 - **Card rows** are one list for all devices (`positionItems`), and a list of its own for a device
-  where the user says "This device"; it starts as a copy of what the card shows and is dropped by
-  going back to "All devices". Traccar keeps this per device or group; KalaMaps knows no groups.
-  `deviceCardKeys` is the one reading of it.
+  where "For all devices" is off; it starts as a copy of what the card shows and is dropped by
+  ticking it again. Traccar keeps this per device or group; KalaMaps knows no groups.
+  `deviceCardKeys` is the one reading of it. The note can be ticked like an attribute.
 - **The device decides what there is to choose,** as in Traccar: every field and attribute it
   sends, by its own keys. `values.ts` is the one table of names and formats; a key that is not in
   it shows raw.

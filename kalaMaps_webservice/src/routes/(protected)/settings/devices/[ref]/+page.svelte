@@ -1,92 +1,104 @@
 <!--
-  The settings of one device: its head, the user's look of it and the values it sends.
-  Each part is a component that takes its data from here.
+  The settings of one device, arranged as Traccar's form: folding parts, the note, Cancel
+  and Save. Nothing is stored before Save.
 -->
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
-	import { afterNavigate, beforeNavigate } from '$app/navigation';
+	import { onDestroy, onMount, untrack } from 'svelte';
+	import { afterNavigate, beforeNavigate, goto, invalidateAll } from '$app/navigation';
 	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { cardOpen, isMapPath } from '$lib/stores/cardDismissed';
 	import { deviceInfo, loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import { parseDeviceRefKey } from '$lib/deviceRef';
-	import { apiFetch, agoSeconds } from '$lib/utils/settingsPage';
-	import { deviceCss, setOwnColors, swatches } from '$lib/utils/deviceColor';
-	import { categoryIcon, withLook, type DeviceLook } from '$lib/utils/deviceLooks';
-	import { DEFAULT_POSITION_ITEMS, deviceCardKeys, type UserPrefs } from '$lib/userPrefs';
+	import { agoSeconds } from '$lib/utils/settingsPage';
+	import { setOwnColors, swatches, type Swatch } from '$lib/utils/deviceColor';
+	import { CATEGORY_ICONS, DEFAULT_ICON, withLook, type DeviceLook } from '$lib/utils/deviceLooks';
+	import { deviceCardKeys, parsePositionItems, type UserPrefs } from '$lib/userPrefs';
+	import { DEVICE_FIELDS, type DeviceFieldKey } from '$lib/shared/deviceFields';
 	import {
-		buildCardRows,
 		mergeKnown,
 		readValue,
+		togglePositionItem,
 		OWN_KEYS,
 		type CardSource,
 		type Known
 	} from '$lib/utils/deviceCardRows';
-	import { statusText } from '$lib/utils/deviceStatus';
 	import { watchParked } from '$lib/utils/parkedState.svelte';
-	import DeviceDetails from '$lib/components/devices/DeviceDetails.svelte';
-	import DeviceHead from './DeviceHead.svelte';
-	import DeviceLookPart from './DeviceLookPart.svelte';
-	import DeviceValues from './DeviceValues.svelte';
+	import PhoneCard, { type CardState } from '../../PhoneCard.svelte';
+	import { errorOf } from '../../connections/phoneSetup';
+	import FormPart from './FormPart.svelte';
+	import FormField from './FormField.svelte';
+	import AttributeList from './AttributeList.svelte';
 
 	let { data } = $props();
 
 	let ref = $derived(data.ref);
 	let target = $derived(parseDeviceRefKey(ref)!);
-	let now = $state(Date.now());
-
-	// ── Saving: what is chosen and not yet read back, so that a second tap builds on the first ──
-	type Patch = Partial<Pick<UserPrefs, 'deviceLooks' | 'mainDevice' | 'positionItems'>>;
-	let draft = $state.raw<Patch>({});
-	let errorMsg = $state('');
-	let mine = $derived({ ...data.prefs, ...draft });
-	let look = $derived(mine.deviceLooks[ref] ?? {});
-	let unsaved = 0;
-	let saving = Promise.resolve();
-	/** One write at a time, in the order tapped; apiFetch reads the page's data again. */
-	function save(patch: Patch): void {
-		draft = { ...draft, ...patch };
-		unsaved++;
-		saving = saving.then(async () => {
-			try {
-				errorMsg = (await apiFetch('PUT', '/api/user/prefs', patch)).message;
-			} catch {
-				// Not stored: the switch goes back to what is.
-				errorMsg = 'Could not reach the server.';
-			}
-			if (--unsaved === 0) draft = {};
-		});
-	}
-	const setLook = (change: Partial<DeviceLook>) =>
-		save({ deviceLooks: withLook(mine.deviceLooks, ref, change) });
-
-	// ── The device ──
 	let listed = $derived(
 		(data.authorizedDevices ?? []).find(
 			(d) => d.serverId === target.serverId && d.id === target.deviceId
 		)
 	);
 	let name = $derived(listed?.name ?? `Device ${target.deviceId}`);
-	let position = $derived($LiveData.positions[ref]);
-	let info = $derived($deviceInfo.byDevice[ref] ?? null);
-	let status = $derived(
-		info
-			? statusText(info, now)
-			: listed?.lastFixtime
-				? `Last fix ${agoSeconds((now - Date.parse(listed.lastFixtime)) / 1000)}`
-				: ''
-	);
+	let synced = $derived(data.details.source === 'traccar');
+	/** A phone KalaMaps receives itself: its identifier is set here. */
+	let phone = $derived(data.details.source === 'osmand');
 
-	let autoIcon = $derived(categoryIcon(listed?.category));
-	// The automatic colour follows the order of the whole list, as on the map.
-	let dot = $derived.by(() => {
-		listDevices(data.authorizedDevices ?? [], data.prefs, true);
-		setOwnColors(mine.deviceLooks);
-		return { css: deviceCss(target), choices: swatches(target, look.color) };
+	// ── The form: what is typed and ticked, and what it was as the page opened ──
+	function read() {
+		const look = data.prefs.deviceLooks[data.ref] ?? {};
+		return {
+			values: Object.fromEntries(
+				DEVICE_FIELDS.map((f) => [f.key, data.details.values[f.key] ?? ''])
+			) as Record<DeviceFieldKey, string>,
+			uniqueId: listed?.uniqueId ?? '',
+			color: look.color,
+			atStart: look.atStart !== false,
+			main: data.prefs.mainDevice === data.ref,
+			forAll: look.positionItems === undefined,
+			common: parsePositionItems(data.prefs.positionItems),
+			own: deviceCardKeys(data.prefs, data.ref)
+		};
+	}
+	// Read once per device: a reload of the page's data leaves what is typed.
+	let filled = untrack(() => data.ref);
+	let start = $state.raw(untrack(read));
+	let draft = $state(untrack(read));
+	$effect.pre(() => {
+		if (data.ref === filled) return;
+		filled = data.ref;
+		untrack(() => {
+			start = read();
+			draft = read();
+			errorMsg = '';
+			qrCard = null;
+		});
 	});
 
+	const fieldOf = (key: DeviceFieldKey) => DEVICE_FIELDS.find((f) => f.key === key)!;
+	const extra = DEVICE_FIELDS.filter((f) => f.key !== 'name' && f.key !== 'note');
+	const sentence = (v: string) => v.charAt(0).toUpperCase() + v.slice(1);
+	let categories = $derived([
+		{ value: '', label: 'Default', icon: DEFAULT_ICON },
+		...[...new Set([...Object.keys(CATEGORY_ICONS), start.values.category])]
+			.filter(Boolean)
+			.sort()
+			.map((c) => ({ value: c, label: sentence(c), icon: CATEGORY_ICONS[c] ?? DEFAULT_ICON }))
+	]);
+
+	// The automatic colour follows the order of the whole list, as on the map.
+	let choices = $derived.by(() => {
+		listDevices(data.authorizedDevices ?? [], data.prefs, true);
+		setOwnColors(data.prefs.deviceLooks);
+		return swatches(target, draft.color);
+	});
+	const isChosen = (s: Swatch) => (draft.color === undefined ? s.auto : s.slot === draft.color);
+
 	// ── Its values ──
+	let now = $state(Date.now());
+	let position = $derived($LiveData.positions[ref]);
+	let info = $derived($deviceInfo.byDevice[ref] ?? null);
 	const parked = watchParked(
 		() => ref,
 		() => position,
@@ -100,9 +112,6 @@
 		if (position) at.known = mergeKnown(at.known, position.fixes ?? [position]);
 		return at.known;
 	});
-	let shownKeys = $derived(deviceCardKeys(mine, ref));
-	let commonKeys = $derived(deviceCardKeys(mine, null));
-	let own = $derived(look.positionItems !== undefined);
 	/** A value the newest fix does not have carries its age. */
 	let reports = $derived.by(() => {
 		const entries = Object.entries(known);
@@ -115,7 +124,7 @@
 		const has = new Map(Object.entries(source.position!.attributes!));
 		const newest = Math.max(0, ...entries.map(([, v]) => v.at));
 		const keys = [...new Set([...OWN_KEYS, ...entries.map(([k]) => k)])];
-		return new Map(
+		const out = new Map(
 			keys.map((key) => {
 				const r = readValue(key, has, source);
 				if (!r) return [key, ''];
@@ -123,22 +132,122 @@
 				return [key, at === undefined ? r.value : `${r.value} (${agoSeconds((now - at) / 1000)})`];
 			})
 		);
+		const note = draft.values.note.trim();
+		if (note) out.set('note', note);
+		return out;
 	});
-	let rows = $derived(buildCardRows(shownKeys, { position, info, parked: since, now }));
+	let chosen = $derived(draft.forAll ? draft.common : draft.own);
 
-	function choose(keys: string[]): void {
-		const positionItems = keys.join(',');
-		if (own) setLook({ positionItems });
-		else save({ positionItems });
+	function toggle(key: string): void {
+		if (draft.forAll) draft.common = togglePositionItem(draft.common, key);
+		else draft.own = togglePositionItem(draft.own, key);
+	}
+	function forAll(on: boolean): void {
+		// A list of its own starts as a copy of what the card shows; one ticked here stays.
+		if (!on && start.forAll && draft.own.join() === start.own.join()) draft.own = [...draft.common];
+		draft.forAll = on;
 	}
 
-	// ── The way to the map: with this device chosen, and the view as it was left ──
-	let mapHref = $state('/map');
+	// ── A phone's QR code (admin) ──
+	let qrCard = $state.raw<CardState | null>(null);
+	let savedQr = $state.raw<typeof data.qrParams>(undefined);
+	function showQr(): void {
+		qrCard = qrCard
+			? null
+			: {
+					kind: 'setup',
+					serverId: target.serverId,
+					id: target.deviceId,
+					name,
+					uniqueId: start.uniqueId
+				};
+	}
+
+	// ── Save and Cancel ──
+	let errorMsg = $state('');
+	let busy = $state(false);
+
+	async function send(method: string, url: string, body: unknown): Promise<void> {
+		const res = await fetch(url, {
+			method,
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(body)
+		}).catch(() => {
+			throw new Error('Could not reach the server.');
+		});
+		if (!res.ok) throw new Error(await errorOf(res));
+	}
+
+	/** The details changed; a field emptied is given back to the sync, where there is one. */
+	function detailChange() {
+		const change: Partial<Record<DeviceFieldKey, string>> = {};
+		const reset: DeviceFieldKey[] = [];
+		for (const { key } of DEVICE_FIELDS) {
+			const value = draft.values[key].trim();
+			if (value === start.values[key]) continue;
+			if (!value && synced && fieldOf(key).sync) {
+				reset.push(key);
+				// A name is never empty: it stays until the sync's arrives.
+				if (key === 'name') continue;
+			}
+			change[key] = value;
+		}
+		return Object.keys(change).length || reset.length
+			? { serverId: target.serverId, ...change, ...(reset.length && { reset }) }
+			: null;
+	}
+
+	/** The user's own preferences changed. */
+	function prefsChange() {
+		const patch: Partial<Pick<UserPrefs, 'deviceLooks' | 'mainDevice' | 'positionItems'>> = {};
+		const look: Partial<DeviceLook> = {};
+		if (draft.color !== start.color) look.color = draft.color;
+		if (draft.atStart !== start.atStart) look.atStart = draft.atStart ? undefined : false;
+		const own = draft.own.join(',');
+		if (draft.forAll) {
+			if (!start.forAll) look.positionItems = undefined;
+			const common = draft.common.join(',');
+			if (common !== start.common.join(',')) patch.positionItems = common;
+		} else if (start.forAll || own !== start.own.join(',')) look.positionItems = own;
+		if (Object.keys(look).length) patch.deviceLooks = withLook(data.prefs.deviceLooks, ref, look);
+		if (draft.main !== start.main) patch.mainDevice = draft.main ? ref : null;
+		return Object.keys(patch).length ? patch : null;
+	}
+
+	async function save(): Promise<void> {
+		busy = true;
+		errorMsg = '';
+		const api = `/api/devices/${target.deviceId}`;
+		try {
+			// The identifier first: it is the one another device can have taken.
+			const uniqueId = draft.uniqueId.trim();
+			if (data.canEdit && phone && uniqueId !== start.uniqueId)
+				await send('PATCH', `${api}/phone`, { serverId: target.serverId, uniqueId });
+			const details = data.canEdit ? detailChange() : null;
+			if (details) await send('PATCH', `${api}/details`, details);
+			const prefs = prefsChange();
+			if (prefs) await send('PUT', '/api/user/prefs', prefs);
+		} catch (e) {
+			errorMsg = (e as Error).message;
+			return;
+		} finally {
+			// Also after a refusal: what was stored before it shows.
+			await invalidateAll();
+			busy = false;
+		}
+		leave();
+	}
+
+	// ── The way back: to where one came from; to the map with this device's card ──
+	let cameFromApp = false;
 	afterNavigate(({ from }) => {
-		if (from?.url && isMapPath(from.url.pathname)) mapHref = from.url.pathname + from.url.search;
+		cameFromApp = !!from?.url;
 	});
+	function leave(): void {
+		if (cameFromApp) history.back();
+		else void goto('/settings/devices');
+	}
 	let toMap = false;
-	const choosing = () => (toMap = true);
 	beforeNavigate((nav) => {
 		if (nav.type === 'popstate') toMap = true;
 	});
@@ -161,56 +270,183 @@
 </svelte:head>
 
 <div class="settings-content">
-	<DeviceHead
-		{name}
-		colour={dot.css}
-		icon={look.icon ?? autoIcon}
-		{status}
-		{mapHref}
-		onmap={choosing}
-	/>
-
-	{#if errorMsg}
-		<div class="notice warn">
-			<span class="material-icons">error_outline</span><span>{errorMsg}</span>
-		</div>
-	{/if}
-
-	<DeviceLookPart
-		{look}
-		choices={dot.choices}
-		{autoIcon}
-		main={mine.mainDevice === ref}
-		onlook={setLook}
-		onmain={() => save({ mainDevice: mine.mainDevice === ref ? null : ref })}
-	/>
-	{#key ref}
-		<DeviceValues
-			chosen={shownKeys}
-			common={commonKeys}
-			{reports}
-			{rows}
-			{own}
-			isDefault={commonKeys.join() === DEFAULT_POSITION_ITEMS}
-			onchoose={choose}
-			onscope={(mineOnly) =>
-				mineOnly !== own && setLook({ positionItems: mineOnly ? shownKeys.join(',') : undefined })}
-			ondefault={() => save({ positionItems: '' })}
-		/>
-	{/key}
-	<div class="blk" data-testid="device-details">
-		<div class="blk-head">
-			<div class="lhs"><h4>Details</h4></div>
-		</div>
+	<div class="form">
 		{#key ref}
-			<DeviceDetails
-				serverId={target.serverId}
-				deviceId={target.deviceId}
-				values={data.details.values}
-				edited={data.details.edited}
-				synced={data.details.source === 'traccar'}
-				canEdit={data.canEdit}
-			/>
+			<div class="parts">
+				<FormPart title="Required" open>
+					<FormField
+						label="Name"
+						maxlength={fieldOf('name').max}
+						disabled={!data.canEdit}
+						bind:value={draft.values.name}
+					/>
+					<FormField
+						label="Identifier"
+						maxlength={64}
+						disabled={!data.canEdit || !phone}
+						bind:value={draft.uniqueId}
+						help={draft.uniqueId === start.uniqueId
+							? 'IMEI, serial number, or other ID. It must match the identifier the device reports to the server.'
+							: 'The phone keeps sending the old identifier until it scans its QR code again.'}
+					/>
+				</FormPart>
+				<FormPart title="Extra">
+					{#each extra as f (f.key)}
+						<FormField
+							label={f.label}
+							kind={f.kind === 'category' ? 'choice' : 'text'}
+							options={f.kind === 'category' ? categories : []}
+							type={f.key === 'phone' ? 'tel' : 'text'}
+							maxlength={f.max}
+							disabled={!data.canEdit}
+							bind:value={draft.values[f.key]}
+						/>
+					{/each}
+					<div class="swatches" role="radiogroup" aria-label="Colour">
+						{#each choices as s, i (i)}
+							<button
+								type="button"
+								role="radio"
+								aria-checked={isChosen(s)}
+								aria-label={s.auto ? 'Automatic colour' : `Colour ${i + 1}`}
+								title={s.auto ? 'Automatic colour' : undefined}
+								data-colour={s.auto ? 'auto' : s.slot}
+								onclick={() => (draft.color = s.auto ? undefined : s.slot!)}
+							>
+								<span style:background={s.css}>
+									{#if isChosen(s)}<span class="material-icons">check</span>{/if}
+								</span>
+							</button>
+						{/each}
+					</div>
+					<label class="tick">
+						<input type="checkbox" bind:checked={draft.main} />Main device
+					</label>
+					<label class="tick">
+						<input type="checkbox" bind:checked={draft.atStart} />Show tracks when the map opens
+					</label>
+					{#if data.canEdit && phone && start.uniqueId}
+						<button type="button" class="btn btn-ghost qr" aria-expanded={!!qrCard} onclick={showQr}
+							>QR code</button
+						>
+						{#if qrCard}
+							<PhoneCard
+								card={qrCard}
+								origin={window.location.origin}
+								qrParams={savedQr ?? data.qrParams}
+								onchange={(from, to) => {
+									if (qrCard === from) qrCard = to;
+								}}
+								onqrsaved={(p) => (savedQr = p)}
+							/>
+						{/if}
+					{/if}
+				</FormPart>
+				<FormPart title="Attributes">
+					<AttributeList
+						{chosen}
+						common={draft.common}
+						{reports}
+						forAll={draft.forAll}
+						onforall={forAll}
+						ontoggle={toggle}
+					/>
+				</FormPart>
+			</div>
+			<div class="note">
+				<FormField
+					label="Note"
+					kind="multiline"
+					maxlength={fieldOf('note').max}
+					disabled={!data.canEdit}
+					bind:value={draft.values.note}
+				/>
+			</div>
 		{/key}
+
+		{#if errorMsg}
+			<div class="notice warn" role="alert">
+				<span class="material-icons">error_outline</span><span>{errorMsg}</span>
+			</div>
+		{/if}
+		<div class="buttons">
+			<button type="button" class="btn btn-ghost" onclick={leave}>Cancel</button>
+			<button type="button" class="btn btn-accent" disabled={busy} onclick={save}>Save</button>
+		</div>
 	</div>
 </div>
+
+<style>
+	.form {
+		max-width: 440px;
+		margin: 0 auto;
+	}
+	.note {
+		--ff-ground: var(--km-ground);
+		margin-top: 20px;
+	}
+	.buttons {
+		display: flex;
+		justify-content: space-evenly;
+		margin-top: 16px;
+	}
+	.buttons .btn {
+		flex-basis: 33%;
+		justify-content: center;
+		min-height: 44px;
+	}
+	.buttons .btn:disabled {
+		opacity: 0.5;
+	}
+	.swatches {
+		display: flex;
+		justify-content: space-between;
+	}
+	.swatches button {
+		display: flex;
+		flex: 1;
+		justify-content: center;
+		min-width: 0;
+		padding: 5px 0;
+		border: 0;
+		background: transparent;
+		cursor: pointer;
+	}
+	.swatches button > span {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 26px;
+		height: 26px;
+		border-radius: 50%;
+	}
+	.swatches [aria-checked='true'] > span {
+		box-shadow:
+			0 0 0 2px var(--km-surface),
+			0 0 0 4px var(--km-text-strong);
+	}
+	.swatches .material-icons {
+		font-size: 18px;
+		/* theme-lint: data colour (the tick on a device's colour) */
+		color: #111;
+	}
+	.tick {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		min-height: 32px;
+		margin: 0;
+		font-size: 14px;
+		color: var(--km-text-strong);
+		cursor: pointer;
+	}
+	.tick input {
+		width: 20px;
+		height: 20px;
+		flex: none;
+	}
+	.qr {
+		justify-content: center;
+		min-height: 44px;
+	}
+</style>

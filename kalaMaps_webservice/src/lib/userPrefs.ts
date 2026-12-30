@@ -10,7 +10,7 @@
 
 import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 import { SWATCH_COUNT } from '$lib/utils/deviceColor';
-import { DEVICE_ICONS, type DeviceLook, type DeviceLooks } from '$lib/utils/deviceLooks';
+import type { DeviceLook, DeviceLooks } from '$lib/utils/deviceLooks';
 import { isSpeedMarks } from '$lib/shared/speedMarks';
 
 /**
@@ -70,7 +70,7 @@ export interface UserPrefs {
 	positionItems: string;
 	/** deviceRefKey of the device Pulse opens on; null = pick automatically. */
 	mainDevice: string | null;
-	/** By deviceRefKey: the user's own colour, icon, start tick and card rows of a device. */
+	/** By deviceRefKey: the user's own colour, start tick and card rows of a device. */
 	deviceLooks: DeviceLooks;
 	/** Home map view, copied from the user's Traccar record on OIDC login and on
 	 * connection Sync (Traccar wins); null = the KalaMaps-wide map default. */
@@ -163,7 +163,6 @@ const DEVICE_LOOKS_MAX = 2000;
 
 const LOOK_GUARDS: { [K in keyof DeviceLook]-?: (v: unknown) => boolean } = {
 	color: (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) < SWATCH_COUNT,
-	icon: (v) => DEVICE_ICONS.includes(v as string),
 	atStart: (v) => v === false,
 	// An own list names a key: an empty one would read as the default.
 	positionItems: (v) => isPositionItems(v) && /[^, ]/.test(v)

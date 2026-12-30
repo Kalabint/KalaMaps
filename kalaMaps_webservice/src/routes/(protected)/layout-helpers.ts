@@ -9,6 +9,7 @@ export interface FrontendDevice {
 	disabled: boolean;
 	/** ISO time of the newest fix; null when the device has none. */
 	lastFixtime?: string | null;
+	uniqueId?: string;
 	category?: string;
 	model?: string;
 	phone?: string;

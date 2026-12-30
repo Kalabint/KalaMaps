@@ -24,9 +24,9 @@ describe('startSelection', () => {
 
 describe('withLook', () => {
 	it('drops a default and then the empty entry, and keeps the others', () => {
-		const looks = { 'a:1': { color: 1, icon: 'pets' }, 'a:2': { color: 2 } };
+		const looks = { 'a:1': { color: 1, atStart: false as const }, 'a:2': { color: 2 } };
 		const less = withLook(looks, 'a:1', { color: undefined });
-		expect(less).toEqual({ 'a:1': { icon: 'pets' }, 'a:2': { color: 2 } });
-		expect(withLook(less, 'a:1', { icon: undefined })).toEqual({ 'a:2': { color: 2 } });
+		expect(less).toEqual({ 'a:1': { atStart: false }, 'a:2': { color: 2 } });
+		expect(withLook(less, 'a:1', { atStart: undefined })).toEqual({ 'a:2': { color: 2 } });
 	});
 });

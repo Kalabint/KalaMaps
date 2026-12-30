@@ -160,7 +160,7 @@ describe('map look pref', () => {
 });
 
 describe('deviceLooks pref', () => {
-	const good = { 'osm:4': { color: 7, icon: 'pets', atStart: false }, 'a1b2:1': { color: 0 } };
+	const good = { 'osm:4': { color: 7, atStart: false as const }, 'a1b2:1': { color: 0 } };
 
 	it('keeps what it knows and lets the rest fall away, entry by entry', () => {
 		expect(normalizeUserPrefs({ deviceLooks: good }).deviceLooks).toEqual(good);
@@ -170,11 +170,11 @@ describe('deviceLooks pref', () => {
 			junk: { color: 1 },
 			'osm:05': { color: 1 },
 			'osm:6': null,
+			// an icon of the user's own is no preference: the category is the icon
 			'osm:7': { icon: 'train' }
 		};
 		expect(normalizeUserPrefs({ deviceLooks: stored }).deviceLooks).toEqual({
-			'osm:4': { atStart: false },
-			'osm:7': { icon: 'train' }
+			'osm:4': { atStart: false }
 		});
 		for (const bad of [null, 'x', [1]])
 			expect(normalizeUserPrefs({ deviceLooks: bad }).deviceLooks).toEqual({});

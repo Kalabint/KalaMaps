@@ -165,7 +165,8 @@ export const VALUES: Record<string, readonly [name: string, kind: Kind]> = {
 	video: ['Video', 'text'],
 	audio: ['Audio', 'text'],
 	speedLimit: ['Speed limit', 'knots'],
-	network: ['Network', 'text']
+	network: ['Network', 'text'],
+	note: ['Note', 'text']
 };
 
 const entry = (key: string) => (Object.hasOwn(VALUES, key) ? VALUES[key] : undefined);

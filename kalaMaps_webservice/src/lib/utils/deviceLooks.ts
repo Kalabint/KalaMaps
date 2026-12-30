@@ -1,7 +1,7 @@
 /**
- * How one user sees a device (the `deviceLooks` preference, userPrefs.ts): the
- * icons to choose from, the change of one entry, and which devices are ticked as
- * the map opens. The colour is deviceColor.ts'.
+ * How one user sees a device (the `deviceLooks` preference, userPrefs.ts): the change of
+ * one entry and which devices are ticked as the map opens. The colour is deviceColor.ts';
+ * the icon is the device's category's, one for all.
  */
 import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 
@@ -32,30 +32,12 @@ export const CATEGORY_ICONS: Record<string, string> = {
 };
 export const DEFAULT_ICON = 'location_on';
 
-/** Every icon a marker can carry, the common ones first. */
-export const DEVICE_ICONS: readonly string[] = [
-	...new Set([
-		'airport_shuttle',
-		'directions_car',
-		'local_shipping',
-		'two_wheeler',
-		'directions_bike',
-		'person',
-		'pets',
-		'directions_boat',
-		...Object.values(CATEGORY_ICONS),
-		DEFAULT_ICON
-	])
-];
-
 export const categoryIcon = (category: string | null | undefined): string =>
 	CATEGORY_ICONS[category ?? ''] ?? DEFAULT_ICON;
 
 export interface DeviceLook {
 	/** A slot of deviceColor's swatches; absent = the automatic colour. */
 	color?: number;
-	/** One of DEVICE_ICONS; absent = the category's. */
-	icon?: string;
 	/** false = not ticked as the map opens; absent = ticked. */
 	atStart?: false;
 	/** The device's own card rows, as the `positionItems` preference; absent = that one. */

@@ -68,7 +68,7 @@ describe('the sync', () => {
 			if (sync) expect(flat(sql)).toContain(rule);
 			else expect(flat(sql)).not.toContain(`EXCLUDED.${key}`);
 		}
-		// name, category, model, phone, contact: cut to length, none when blank
+		// name, phone, model, contact, category: cut to length, none when blank
 		expect(params.slice(4)).toEqual([['Van'], [null], ['x'.repeat(100)], [null], [null]]);
 	});
 });

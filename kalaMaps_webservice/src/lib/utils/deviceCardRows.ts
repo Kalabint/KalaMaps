@@ -42,6 +42,8 @@ export interface CardSource {
 	satAt?: number | null;
 	/** Date.now(), as an argument so a clock tick re-renders the relative times. */
 	now: number;
+	/** The device's note, kept with the device and not sent by it. */
+	note?: string | null;
 	/** IANA zone for the absolute times; the browser's own when unset. */
 	timeZone?: string;
 }
@@ -94,6 +96,9 @@ function reading(key: string, v: unknown, s: CardSource): Reading | null {
 /** The value of `key`, or null when there is nothing to say. */
 export function readValue(key: string, has: Map<string, unknown>, s: CardSource): Reading | null {
 	switch (key) {
+		case 'note':
+			if (s.note) return { value: s.note };
+			break;
 		case 'parkedSince':
 			return underWay(has, s.now) ? null : reading(key, s.parked, s);
 		case 'status':
