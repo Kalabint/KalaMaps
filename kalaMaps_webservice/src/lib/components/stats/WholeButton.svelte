@@ -29,6 +29,8 @@
 	@media (pointer: coarse), (max-width: 1023px) {
 		.whole {
 			min-height: 44px;
+			/* clear of the comment button at the screen's edge */
+			margin-right: 48px;
 		}
 	}
 </style>

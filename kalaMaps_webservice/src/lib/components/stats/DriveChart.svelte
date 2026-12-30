@@ -277,6 +277,11 @@
 	 * extreme.
 	 */
 	function path(col: Col, y: (v: number) => number): string {
+		// Read once: a signal read per fix and row is what costs in a zoom.
+		const times = t;
+		const note = shown.note;
+		const scale = plotW / (to - from);
+		const left = ML - from * scale;
 		let d = '';
 		let open = false;
 		let column = NaN;
@@ -285,7 +290,9 @@
 		let high = 0;
 		let last = 0;
 		const emit = (i: number) => {
-			d += `${open ? 'L' : 'M'}${x(t[i]).toFixed(1)},${y(col[i]!).toFixed(1)}`;
+			// A tenth of a pixel; toFixed is the dearest part of a zoom step.
+			const px = Math.round((left + times[i] * scale) * 10) / 10;
+			d += `${open ? 'L' : 'M'}${px},${Math.round(y(col[i]!) * 10) / 10}`;
 			open = true;
 		};
 		const flush = () => {
@@ -299,20 +306,20 @@
 		};
 		const [start, end] = reach;
 		for (let i = start; i <= end; i++) {
-			if (i > start && !droveOn((t[i] - t[i - 1]) / 1000)) {
+			if (i > start && !droveOn((times[i] - times[i - 1]) / 1000)) {
 				flush();
 				open = false;
 			}
 			const v = col[i];
 			if (v === null) {
 				// A noted point carries its own values only: nothing is said about the rest.
-				if (!shown.note?.[i]) {
+				if (!note?.[i]) {
 					flush();
 					open = false;
 				}
 				continue;
 			}
-			const px = Math.floor(x(t[i]));
+			const px = Math.floor(left + times[i] * scale);
 			if (px !== column) {
 				flush();
 				column = px;
