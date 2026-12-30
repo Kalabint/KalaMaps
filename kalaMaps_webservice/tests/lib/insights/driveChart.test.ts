@@ -493,3 +493,92 @@ describe('DriveChart one row alone', () => {
 		expect(shown(container)).toEqual(['kmh']);
 	});
 });
+
+describe('DriveChart alarms', () => {
+	beforeAll(() =>
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			}
+		)
+	);
+	afterAll(() => vi.unstubAllGlobals());
+
+	const at = (s: number) => T0 + s * 1000;
+	const alarm = (s: number, name: string) => ({
+		t: at(s),
+		alarm: name,
+		kmh: 43,
+		lat: null,
+		lon: null
+	});
+	const series = {
+		t: [at(0), at(100), at(200), at(300)],
+		kmh: [0, 60, 100, 40],
+		alarms: [alarm(100, 'hardBraking'), alarm(200, 'hardCornering'), alarm(300, 'hardBraking')]
+	};
+	const trip = { serverId: 's', deviceId: 1, from: at(0), to: at(300) };
+	const line = (c: HTMLElement) =>
+		[...c.querySelectorAll('.alarm-line button')].map((b) => b.textContent?.trim());
+
+	it('shows nothing without an alarm', () => {
+		const { container } = render(DriveChart, { series: { t: series.t, kmh: series.kmh } });
+		expect(container.querySelector('.alarm-line')).toBeNull();
+		expect(container.querySelector('g.alarm')).toBeNull();
+	});
+
+	it('counts them above the rows and marks each over the curve', () => {
+		const { container } = render(DriveChart, { series });
+		expect(line(container)).toEqual(['2 × Hard braking', '1 × Hard cornering']);
+		expect(container.querySelectorAll('g.alarm')).toHaveLength(3);
+		// The curve's top stays under the marks' strip: they never lie on it.
+		const d = container.querySelector('g[data-row="kmh"] path')!.getAttribute('d')!;
+		const top = Math.min(...[...d.matchAll(/,([\d.]+)/g)].map((m) => Number(m[1])));
+		const mark = container.querySelector('g.alarm circle')!;
+		expect(Number(mark.getAttribute('cy')) + Number(mark.getAttribute('r'))).toBeLessThan(top);
+	});
+
+	it('steps from one to the next, telling the page', async () => {
+		const onpick = vi.fn();
+		const { container, getByRole } = render(DriveChart, { series, trip, onpick });
+		const braking = getByRole('button', { name: '2 × Hard braking' });
+		await fireEvent.click(braking);
+		await fireEvent.click(braking);
+		await fireEvent.click(braking);
+		expect(onpick.mock.calls.map((c) => c[0])).toEqual([at(100), at(300), at(100)]);
+		expect(container.querySelector('.alarm-text')!.textContent).toBe('Hard braking · 43 km/h');
+		// The page shows the place itself: no link to the map.
+		expect(container.querySelector('.alarm-line a')).toBeNull();
+	});
+
+	it('links the picked one to the map at its moment, and picks the one a link named', async () => {
+		const { container } = render(DriveChart, { series, trip, moment: at(200) });
+		await waitFor(() =>
+			expect(container.querySelector('.alarm-text')!.textContent).toBe('Hard cornering · 43 km/h')
+		);
+		const href = container.querySelector('.alarm-line a')!.getAttribute('href')!;
+		expect(href).toContain('/map?device=');
+		expect(href).toContain(`&at=${at(200)}`);
+	});
+
+	it('keeps the marks in a zoomed window and moves it to the next one outside', async () => {
+		const onview = vi.fn();
+		const view: [number, number] = [at(80), at(140)];
+		const { container, getByRole } = render(DriveChart, { series, view, onview });
+		expect(container.querySelectorAll('g.alarm')).toHaveLength(1);
+		await fireEvent.click(getByRole('button', { name: '1 × Hard cornering' }));
+		expect(onview).toHaveBeenCalledWith([at(170), at(230)]);
+	});
+
+	it('draws marks too near to tell apart as one with a count', () => {
+		const near = { ...series, alarms: [alarm(100, 'hardBraking'), alarm(101, 'hardCornering')] };
+		const { container } = render(DriveChart, { series: near });
+		expect(container.querySelectorAll('g.alarm')).toHaveLength(1);
+		expect(container.querySelector('g.alarm .count')!.textContent).toBe('2');
+		const [mark] = container.querySelectorAll('g.alarm');
+		expect(mark.getAttribute('aria-label')).toContain('1 × Hard braking, 1 × Hard cornering');
+	});
+});

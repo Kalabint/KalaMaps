@@ -47,6 +47,8 @@
 	 * holding it opens once that range's first load is in.
 	 */
 	let focus = $state<number | null>(null);
+	/** The instant a link named (an alarm's mark on the map), for the open drive's chart. */
+	const moment = Number(urlSlice('moment').read(arrival).at) || null;
 
 	let menuOpen = $state(false);
 	let insetLeft = $state(0);
@@ -131,6 +133,7 @@
 		if (linked && link?.window) focus = link.window.at;
 		else tripUrl.write({ from: null, to: null });
 		selected = startDevice(devices, linked, mainDevice);
+		if (moment) urlSlice('moment').write({ at: null });
 	});
 
 	// The device changed: the URL names it, and the selection was the old device's.
@@ -286,6 +289,7 @@
 							<DriveChart
 								series={series.get(d.startedAt)!}
 								trip={t}
+								{moment}
 								speedMarks={data.speedMarks}
 								bind:openRow={driveRow}
 								offerNav={(nav) => (valueLarge = !!nav)}

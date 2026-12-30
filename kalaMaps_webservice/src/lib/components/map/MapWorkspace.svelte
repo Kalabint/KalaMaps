@@ -128,7 +128,7 @@
 		setMapMode
 	} from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
-	import { layerSet, urlSlice, type ToolUrl } from '$lib/utils/urlState';
+	import { layerSet, tripHref, urlSlice, type ToolUrl } from '$lib/utils/urlState';
 	import { startSelection } from '$lib/utils/deviceLooks';
 	import { switchLayer, tidyLayers } from '$lib/utils/layerRules';
 	import {
@@ -167,6 +167,7 @@
 		trackLineLayers
 	} from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
+	import { alarmLayer, alarmsAt, createAlarmPopup, placed } from '$lib/utils/alarmMarks';
 	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
 	import { pointRoutePath, type TrackPoint } from '$lib/stores/pointRoute';
 	import { chevronConfig } from '$lib/utils/chevronLayer';
@@ -554,7 +555,12 @@
 			.flatMap((t) => t.layerConfigs ?? [])
 			.map((c) => ($mapClickHeld ? { ...c, pickable: false } : c))
 	);
-	let pick = $derived(picking ?? ($pointRouteMode || toolLayers.some((c) => c.pickable !== false)));
+	/** The alarms of the drive whose track is drawn, those with a place. */
+	let driveAlarmMarks = $state.raw<ReturnType<typeof placed>>([]);
+	let pick = $derived(
+		(driveAlarmMarks.length > 0 && !$mapClickHeld) ||
+			(picking ?? ($pointRouteMode || toolLayers.some((c) => c.pickable !== false)))
+	);
 
 	// The enabled tools' colour scales on the map (mapLegend.ts), in the panel's order.
 	const legendHandles = new Map<string, LegendHandle>();
@@ -772,6 +778,14 @@
 						// A page's refined copy (pointRouteLine) keeps the loaded trip's chevrons.
 						base: $pointRoutePath
 					})
+				]
+			: []),
+		...(g.pointRoute && drawnPointRoute.length > 1 && driveAlarmMarks.length
+			? [
+					{
+						...alarmLayer(driveAlarmMarks, { tap: tapAlarm, hover: hoverAlarm }),
+						pickable: !$mapClickHeld
+					}
 				]
 			: []),
 		...layerConfigs,
@@ -1048,6 +1062,52 @@
 			viewport = null;
 		};
 	}
+
+	// ── The drive's alarms (alarmMarks.ts) ───────────────────────────────────
+	const alarmPopup = createAlarmPopup();
+
+	function tapAlarm(a: (typeof driveAlarmMarks)[number]): void {
+		const trip = $pointRouteStats;
+		if (mapUp && trip)
+			alarmPopup.open(mapUp.m, alarmsAt(mapUp.m, driveAlarmMarks, a), trip, true, a);
+	}
+
+	function hoverAlarm(a: (typeof driveAlarmMarks)[number] | null): void {
+		const trip = $pointRouteStats;
+		if (!a) alarmPopup.leave();
+		else if (mapUp && trip)
+			alarmPopup.open(mapUp.m, alarmsAt(mapUp.m, driveAlarmMarks, a), trip, false, a);
+	}
+
+	// Derived, so that a layer switched elsewhere asks nothing again.
+	let alarmTrip = $derived(g.pointRoute ? $pointRouteStats : null);
+	$effect(() => {
+		const trip = alarmTrip;
+		// The series answers a window of at most 24 h.
+		if (!trip || trip.to - trip.from > 24 * 3_600_000) return;
+		const ctl = new AbortController();
+		fetch(`${tripHref('/api/drives/series', trip)}&only=alarms`, { signal: ctl.signal })
+			.then(async (res) => {
+				if (!res.ok) return;
+				const marks = placed((await res.json()).alarms ?? []);
+				if (ctl.signal.aborted) return;
+				driveAlarmMarks = marks;
+				// A link that names a moment opens its mark, once.
+				const at = Number(urlSlice('moment').read(new URL(location.href)).at);
+				const hit = at ? marks.find((a) => Math.abs(a.t - at) < 1000) : undefined;
+				if (hit && mapUp) {
+					urlSlice('moment').write({ at: null });
+					tapAlarm(hit);
+				}
+			})
+			// Without the marks the drive is still the drive.
+			.catch(() => {});
+		return () => {
+			ctl.abort();
+			driveAlarmMarks = [];
+			alarmPopup.close();
+		};
+	});
 
 	/**
 	 * A track point picks the trip it belongs to; anything else is the page's.
@@ -1520,5 +1580,38 @@
 		letter-spacing: 0.05em;
 		color: var(--km-text-faint);
 		margin-bottom: 10px;
+	}
+	:global(.km-alarm-pop .maplibregl-popup-content) {
+		padding: 8px 12px;
+		background: var(--km-surface-raised);
+		color: var(--km-text);
+		border-radius: 8px;
+		font-size: 13px;
+	}
+	/* The tip takes the content's ground, on whichever side it points from. */
+	:global(.km-alarm-pop .maplibregl-popup-tip) {
+		display: none;
+	}
+	:global(.km-alarm-pop .list) {
+		max-height: 30vh;
+		overflow-y: auto;
+	}
+	:global(.km-alarm-pop p) {
+		display: flex;
+		flex-direction: column;
+		margin: 0 18px 6px 0;
+	}
+	:global(.km-alarm-pop p span) {
+		color: var(--km-text-muted);
+		font-size: 11px;
+	}
+	:global(.km-alarm-pop a) {
+		color: var(--km-accent);
+	}
+	:global(.km-alarm-pop .maplibregl-popup-close-button) {
+		width: 28px;
+		height: 28px;
+		color: var(--km-text-muted);
+		font-size: 18px;
 	}
 </style>

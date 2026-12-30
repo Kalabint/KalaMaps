@@ -78,6 +78,10 @@ Measured over 180 days, all devices, real data, 909 device-days, a day "differin
 - **Scatter is measured on the plane** at the fix's latitude: p90 moves by 5 cm at most, no warning changes.
 - **`med` stays materialised** in the gaps statement: inlined it ran over 20 s on a 4 h drive of 14,000 fixes, 70 ms so.
 
+## Alarms
+
+A drive shows the alarms its tracker sent, under the tracker's own names: marks over the speed curve, a counted line above the chart and marks on the track. Nothing is computed from the speed and no list of names or thresholds exists. Successive fixes with one name are one alarm. Marks too near to tell apart are one with a count, as a drive can hold dozens. `?at=<ms>` carries one alarm's instant between the map and Drives.
+
 ## Measured
 
 Truth: ignition on in the raw fixes (off stretches under 60 s joined), 90 days per device, six real car trackers and the four simulated people. A start or end is off beyond 1 min of the window between ignition and movement.
