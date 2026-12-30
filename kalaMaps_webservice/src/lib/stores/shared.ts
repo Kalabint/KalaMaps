@@ -113,6 +113,8 @@ export interface IconEntry {
 	category: string;
 	name: string | undefined;
 	timestamp: string | undefined;
+	/** All fixes of the update, where it brought several. */
+	fixes?: { latitude: number; longitude: number; fixTime?: string }[];
 }
 export const iconLayer_data = writable<IconEntry[]>([]);
 
