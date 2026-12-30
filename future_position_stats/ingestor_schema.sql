@@ -141,18 +141,18 @@ CREATE TABLE IF NOT EXISTS km_h3_agg_by_dir (
     PRIMARY KEY (resolution, direction_bin, cell)
 );
 
--- ── Forward-compat accumulators (line-hex occupancy + acceleration) ──────────
--- Additive (merge by '+', like sum_speed), default 0 so they are INERT until the
--- line-integrated ingestor path populates them. Derivations: Edie space-mean = sum_dist / t;
--- mean accel = sum_a_dt / t; accel var = sum_a2_dt / t − (sum_a_dt / t)^2; brake_t = Σ Δt with
--- accel below the hard-brake threshold. sum_dist also lets by_dir report a space-mean.
+-- ── Line-hex occupancy + acceleration accumulators ───────────────────────────
+-- Additive (merge by '+', like sum_speed), filled by km_h3_agg_chunk (ingestor.sql).
+-- Derivations: Edie space-mean = sum_dist / t; mean accel = sum_a_dt / t;
+-- accel var = sum_a2_dt / t − (sum_a_dt / t)^2; brake_t = Σ Δt with accel below the
+-- hard-brake threshold. km_h3_agg_by_dir.sum_dist is not filled.
 -- (Columns sum_dist .. brake_t, a_digest_state: the tables above, after t_digest_state.)
 
 -- ── Per-(server,device) ingestion cursor ────────────────────────────────────
--- Per device (Traccar ids are a fleet-wide serial → one global mark strands a device's
--- backfilled low ids) AND per server (two instances' id spaces overlap). One contiguous
--- ascending id stream per (server,device), so no dual front. The cursor's last_pos_id is a
--- presence marker for reconcile; last_pos_id IS the ingest progress (a km_pruned id).
+-- Per device (one global mark would strand a device that is filled later) AND per server
+-- (two instances' id spaces overlap). (last_fixtime, last_pos_id) is the last km_pruned row
+-- ingested: a chunk goes on in (fixtime, id) order, the id only breaks ties, so ids need not
+-- ascend with time (imported rows have negative ones).
 CREATE TABLE IF NOT EXISTS system_cursors (
     worker_name     VARCHAR(50) NOT NULL,
     server_id       TEXT        NOT NULL DEFAULT 'traccar',
