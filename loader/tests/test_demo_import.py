@@ -71,7 +71,7 @@ def test_rows_older_than_ten_weeks_or_still_to_come_are_left_out():
     assert got == [zurich_ms(*wall[1]), zurich_ms(*wall[2])]
 
 
-def test_the_taxis_day_is_laid_on_each_of_the_last_fourteen_days():
+def test_the_taxis_day_is_laid_on_each_of_the_last_fourteen_days_by_its_shift():
     now = zurich_ms(2026, 12, 30, 12)
     # one day from 03:00 to 03:00: a fix at its start, at noon and just before its end
     t = [3 * archive.HOUR_MS, 12 * archive.HOUR_MS, 26 * archive.HOUR_MS]
@@ -81,6 +81,9 @@ def test_the_taxis_day_is_laid_on_each_of_the_last_fourteen_days():
     assert got[-3:] == [zurich_ms(2026, 12, 30, h) for h in (2, 3, 12)]
     # both ends of the fourteen days are in
     assert got[0] == now - 14 * 86_400_000 and len(got) == 3 * 14 + 1
+    # 26:00 and 03:00 of the block's clock, 200 minutes on
+    shifted = [ms for _, ms in archive.laid_daily({"t": t}, now, 200)]
+    assert shifted[-2:] == [zurich_ms(2026, 12, 30, h, 20) for h in (5, 6)]
 
 
 def test_a_row_as_copy_reads_it():
@@ -138,6 +141,51 @@ def test_only_a_demo_device_takes_places_and_jobs_along():
     assert cur.sql[1][0].startswith("DELETE FROM km_jobs")
     home = next(p for p in people.PEOPLE if p.key == "retired").home
     assert [params for sql, params in cur.sql if "km_user_places" in sql] == [home]
+
+
+class Loading:
+    """A cursor for a whole load: the devices there are, and what is written and added."""
+
+    def __init__(self, devices):
+        self.devices, self.written, self.places, self.sql = devices, [], [], ""
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=()):
+        self.sql = sql
+        if sql.startswith("INSERT INTO km_user_places"):
+            self.places.append(params[1])
+        elif sql.startswith("DELETE FROM km_pruned"):
+            self.written.append(params[1])
+
+    def copy_expert(self, sql, out):
+        pass
+
+    def fetchone(self):
+        return (True,) if "information_schema" in self.sql else (None,)
+
+    def fetchall(self):
+        return list(self.devices.items()) if self.sql.startswith("SELECT substr") else []
+
+    def commit(self):
+        pass
+
+
+def test_both_taxis_get_the_one_day_and_no_places(monkeypatch):
+    day = block(t=[0], lon=[1], lat=[1])
+    monkeypatch.setattr(archive, "read", lambda: iter([(people.TAXI_DAY, 10, day)]))
+    km = Loading({"retired": 4, "taxi1": 5, "taxi2": 6})
+    params = {"server_id": "osmand", "demo_devices": [4, 5, 6], "now": zurich_ms(2026, 12, 30, 12)}
+    status, _ = demo_import.load(km, 1, params, 7, lambda: False, lambda: None)
+    assert status == "done" and km.written == [5, 6]
+    assert km.places == ["Home · Retired"]
 
 
 def test_the_newest_fix_is_a_raw_row_the_pruner_stays_short_of():

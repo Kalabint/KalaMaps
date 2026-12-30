@@ -36,7 +36,7 @@ RUN npm ci --omit=dev
 
 # 3. Copy built files from builder with correct ownership
 COPY --from=builder /app/build ./build
-# The day of the demo data's taxi (lib/server/demoTaxi.ts).
+# The day of the demo data's taxis (lib/server/demoTaxi.ts).
 COPY --from=demo people/taxi.csv.gz ./demo/
 
 # 4. Set environment variables

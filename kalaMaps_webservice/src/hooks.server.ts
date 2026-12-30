@@ -17,7 +17,7 @@ import { ensureSchema } from '$lib/server/storage/kalamapsDb';
 // Module load = server startup. The tables first (the workers wait for them), then the
 // background device-freshness poller (keeps km_devices.last_fixtime = the loader's
 // catch-up target current); the poller is a no-op after the first call. The demo data's
-// taxi goes on sending, where there is one.
+// taxis go on sending, where there are any.
 ensureSchema();
 startDevicePoller();
 startDemoTaxi();

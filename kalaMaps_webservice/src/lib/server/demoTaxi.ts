@@ -1,11 +1,12 @@
 /**
- * The demo data's taxi (demo:taxi): its one day, demo/people/taxi.csv.gz, is repeated
- * without end, and the fixes that have become due go in as every phone's do (ingest). The
+ * The demo data's two taxis (DEMO_TAXIS): the one day of demo/people/taxi.csv.gz, each by
+ * its shift, is repeated without end, and the fixes that have become due go in as every
+ * phone's do (ingest). The
  * day is laid on the calendar as demo/demo_people.py lays it, so the ids are those of the
  * history the loader writes: a fix sent twice, after a restart or by a second process,
  * adds nothing.
  *
- * A timer that runs only while the device exists. Where it goes on from is read from
+ * A timer that runs only while such a device exists. Where each goes on from is read from
  * km_positions each time: its newest fix, a day back at most.
  */
 import { readFileSync } from 'node:fs';
@@ -13,7 +14,7 @@ import { gunzipSync } from 'node:zlib';
 import { logger } from '$lib/logger';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { ingest, parseJson, serverId } from '$lib/server/osmand';
-import { DEMO_TAXI, demoDeviceId } from '$lib/shared/demo';
+import { DEMO_TAXIS, demoDeviceId } from '$lib/shared/demo';
 
 const EVERY_MS = 5000;
 const BATCH = 1000;
@@ -107,8 +108,14 @@ function hourStart(wall: number): number | null {
 	return null;
 }
 
-/** The day's fixes with a time in (after, now], oldest first. */
-export function due(day: Row[], after: number, now: number): { at: number; row: Row }[] {
+/** The day's fixes with a time in (after, now], oldest first, every row `shiftMin` later
+ *  than the day says. */
+export function due(
+	day: Row[],
+	after: number,
+	now: number,
+	shiftMin: number = 0
+): { at: number; row: Row }[] {
 	const out: { at: number; row: Row }[] = [];
 	if (!day.length || now <= after) return out;
 	const hours = new Map<number, number | null>();
@@ -118,7 +125,7 @@ export function due(day: Row[], after: number, now: number): { at: number; row: 
 	// two days before: the day's own clock may run past midnight
 	for (let date = Math.floor(from / DAY_MS) - 2; date * DAY_MS <= to; date++) {
 		for (const row of day) {
-			const wall = date * DAY_MS + row.t;
+			const wall = date * DAY_MS + row.t + shiftMin * 60_000;
 			if (wall < from || wall > to) continue;
 			const hour = wall - (wall % HOUR_MS);
 			let start = hours.get(hour);
@@ -170,31 +177,38 @@ export async function sendDue(now: number = Date.now()): Promise<void> {
 	if (sending) return;
 	sending = true;
 	const mine = stops;
-	const uid = demoDeviceId(DEMO_TAXI.key);
 	try {
-		const r = await kmQuery<{ disabled: boolean; loading: boolean; newest: string | null }>(
-			`SELECT d.disabled,
+		const r = await kmQuery<{
+			uid: string;
+			disabled: boolean;
+			loading: boolean;
+			newest: string | null;
+		}>(
+			`SELECT d.unique_id AS uid, d.disabled,
 			        EXISTS (SELECT 1 FROM km_jobs WHERE kind = 'loader.demo'
 			                 AND status IN ('queued', 'running')) AS loading,
 			        (SELECT EXTRACT(EPOCH FROM max(p.fixtime)) * 1000 FROM km_positions p
 			          WHERE p.server_id = d.server_id AND p.deviceid = d.device_id) AS newest
 			   FROM km_devices d
-			  WHERE d.server_id = $1 AND d.unique_id = $2 AND d.source = 'osmand'`,
-			[serverId(), uid]
+			  WHERE d.server_id = $1 AND d.unique_id = ANY($2) AND d.source = 'osmand'`,
+			[serverId(), DEMO_TAXIS.map((t) => demoDeviceId(t.key))]
 		);
-		const taxi = r.rows[0];
 		if (stops !== mine) return;
-		if (!taxi) return stopDemoTaxi();
-		// while the loader writes the history, the newest fix is yet to come
-		if (taxi.disabled || taxi.loading) return;
-		const after = Math.max(Math.round(Number(taxi.newest ?? 0)), now - DAY_MS);
-		const fixes = due(readDay(), after, now);
-		for (let i = 0; i < fixes.length && stops === mine; i += BATCH) {
-			const location = fixes
-				.slice(i, i + BATCH)
-				.map((f) => ({ ...f.row.location, timestamp: f.at }));
-			const [, parsed] = parseJson({ device_id: uid, location });
-			if ((await ingest(uid, parsed)) !== 'ok') break;
+		if (!r.rows.length) return stopDemoTaxi();
+		for (const { key, shiftMin } of DEMO_TAXIS) {
+			const uid = demoDeviceId(key);
+			const taxi = r.rows.find((row) => row.uid === uid);
+			// while the loader writes the history, the newest fix is yet to come
+			if (!taxi || taxi.disabled || taxi.loading) continue;
+			const after = Math.max(Math.round(Number(taxi.newest ?? 0)), now - DAY_MS);
+			const fixes = due(readDay(), after, now, shiftMin);
+			for (let i = 0; i < fixes.length && stops === mine; i += BATCH) {
+				const location = fixes
+					.slice(i, i + BATCH)
+					.map((f) => ({ ...f.row.location, timestamp: f.at }));
+				const [, parsed] = parseJson({ device_id: uid, location });
+				if ((await ingest(uid, parsed)) !== 'ok') break;
+			}
 		}
 		failing = false;
 	} catch (e) {

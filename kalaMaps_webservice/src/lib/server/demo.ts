@@ -1,17 +1,18 @@
 /**
  * The demo data: here its devices and the loader's job. The loader writes their archived
  * positions from demo/archive.xz (loader/demo_import.py); nothing here writes positions.
- * What the taxi sends from then on is demoTaxi.ts.
+ * What the taxis send from then on is demoTaxi.ts.
  */
 import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { insertDevice, registerLock, serverId } from '$lib/server/osmand';
 import { coverageWindowDays, deleteDevice } from '$lib/server/devices';
 import { startDemoTaxi, stopDemoTaxi } from '$lib/server/demoTaxi';
-import { DEMO_PEOPLE, DEMO_TAXI, demoDeviceId, type DemoState } from '$lib/shared/demo';
+import { DEMO_PEOPLE, DEMO_TAXIS, demoDeviceId, type DemoState } from '$lib/shared/demo';
 
 /** Of km_devices (alias d). */
 const DEMO_SQL = `(d.source = 'import' AND d.unique_id LIKE 'demo:%'
-	OR d.source = 'osmand' AND d.unique_id = '${demoDeviceId(DEMO_TAXI.key)}')`;
+	OR d.source = 'osmand'
+	AND d.unique_id IN (${DEMO_TAXIS.map((t) => `'${demoDeviceId(t.key)}'`).join()}))`;
 
 /**
  * How far the loader is while it writes the demo data, '' otherwise: what is drawn from the
@@ -26,7 +27,7 @@ export const archiveCacheControl = (): string => (writing ? 'no-store' : 'privat
 /** For the keys of the server's own caches, so that a part is not served for the whole. */
 export const writingStamp = (): string => writing;
 
-/** Adds the four and the taxi and queues the loader's job; else the reason they cannot be. */
+/** Adds the four and the two taxis and queues the loader's job; else the reason they cannot be. */
 export async function loadDemo(userId: number): Promise<{ error: string } | null> {
 	const sid = serverId();
 	const days = await coverageWindowDays(); // before the lock, as createPhone does
@@ -44,8 +45,8 @@ export async function loadDemo(userId: number): Promise<{ error: string } | null
 		const ids: number[] = [];
 		for (const p of DEMO_PEOPLE)
 			ids.push(await insertDevice(db, sid, demoDeviceId(p.key), p.name, false, null, 'import'));
-		const taxi = demoDeviceId(DEMO_TAXI.key);
-		ids.push(await insertDevice(db, sid, taxi, DEMO_TAXI.name, false, days));
+		for (const t of DEMO_TAXIS)
+			ids.push(await insertDevice(db, sid, demoDeviceId(t.key), t.name, false, days));
 		// demo_devices, not device_ids: deleting one of them must not cancel the others' load.
 		// now: a load taken up again lays the weeks as before.
 		await db.query(

@@ -1,8 +1,8 @@
 """The demo data of an empty KalaMaps (webservice lib/server/demo.ts): what the loader does
-for its four simulated people and the taxi.
+for its four simulated people and two taxis.
 
-The webservice adds their devices (the people with source 'import', the taxi as a phone,
-for it goes on sending) and a 'loader.demo' job. The job writes
+The webservice adds their devices (the people with source 'import', the taxis as phones,
+for they go on sending) and a 'loader.demo' job. The job writes
 the ready archive (demo/demo_archive.py) into km_pruned, newest week first; nothing is
 parsed or pruned. km_positions gets each device's newest fix alone, for the live layer.
 """
@@ -20,7 +20,6 @@ log = logging.getLogger("loader.demo")
 
 KIND = "loader.demo"
 PLACE_RADIUS_M = 300  # the webservice's default (utils/places.ts)
-TAXI_ID = "demo:taxi"
 NEVER_IDLE = 1e11  # an epoch far ahead of any clock
 # In the image beside this file, in a checkout beside the loader's folder.
 _DIRS = (Path(__file__).with_name("demo"), Path(__file__).resolve().parents[1] / "demo")
@@ -83,11 +82,12 @@ def run_waiting(km, stop, beat):
 def _devices(cur, server_id, ids):
     """{key: device} of the demo devices still there, locked until the commit: a removal
     waits for the rows written beside it, so that none stay behind."""
+    taxis = [f"demo:{taxi.key}" for taxi in _demo()[0].TAXIS]
     cur.execute(
         "SELECT substr(unique_id, 6), device_id FROM km_devices WHERE server_id = %s "
         "AND device_id = ANY(%s) AND (source = 'import' AND unique_id LIKE 'demo:%%' "
-        "OR source = 'osmand' AND unique_id = %s) FOR SHARE",
-        (server_id, ids, TAXI_ID),
+        "OR source = 'osmand' AND unique_id = ANY(%s)) FOR SHARE",
+        (server_id, ids, taxis),
     )
     return dict(cur.fetchall())
 
@@ -116,18 +116,18 @@ def load(km, job_id, params, user_id, stop, beat):
                 km.commit()
                 return "cancelled", {"kept": written}
             for key, _week, columns in blocks:
-                if key not in devices:
-                    continue
-                if key == people.TAXI.key:
+                if key == people.TAXI_DAY:
                     # with the newest week: ids and claims as of fixes that were sent
-                    rows = archive.laid_daily(columns, now)
                     span = (now - (archive.TAXI_DAYS + 1) * people.DAY_MS, now + 1)
-                    sign = 1
-                else:
+                    for taxi in people.TAXIS:
+                        if taxi.key in devices:
+                            rows = archive.laid_daily(columns, now, taxi.shift_min)
+                            device = devices[taxi.key]
+                            written += _write(cur, server_id, device, columns, rows, span, notes, 1)
+                elif key in devices:
                     rows = archive.laid(columns, epoch, now)
                     span = (epoch(w * archive.WEEK_MS) for w in (week, week + 1))
-                    sign = -1
-                written += _write(cur, server_id, devices[key], columns, rows, span, notes, sign)
+                    written += _write(cur, server_id, devices[key], columns, rows, span, notes, -1)
             pct = round(100 * (archive.WEEKS - week) / archive.WEEKS)
             cur.execute(
                 "UPDATE km_jobs SET progress = %s::jsonb WHERE id = %s",
@@ -137,10 +137,12 @@ def load(km, job_id, params, user_id, stop, beat):
         beat()
     with km.cursor() as cur:
         devices = _devices(cur, server_id, ids)
-        for key, device in devices.items():
+        for device in devices.values():
             _complete(cur, server_id, device)
-            if user_id is not None:
-                _add_places(cur, people, next(p for p in people.PEOPLE if p.key == key), user_id)
+        if user_id is not None:
+            for person in people.PEOPLE:
+                if person.key in devices:
+                    _add_places(cur, people, person, user_id)
     km.commit()
     return ("done", {"kept": written}) if devices else ("cancelled", {"kept": written})
 
@@ -236,7 +238,7 @@ def _complete(cur, server_id, device):
     # of commit_ceiling is set never to run out, so the ceiling of the ticks and of a backfill
     # stays short of it until newer rows arrive.
     past = newest.replace(tzinfo=timezone.utc).timestamp() + 1
-    # Where newer rows do arrive (the taxi), the pruner goes on from the front. Seen lies
+    # Where newer rows do arrive (the taxis), the pruner goes on from the front. Seen lies
     # past the front, or it would take the front for a stream's finished tail and redo the
     # 300 s before it from raw rows that are not there, dropping their beads.
     state = {"last_fixtime": past, "despiked_seen": past + 1, "despiked_seen_at": NEVER_IDLE}

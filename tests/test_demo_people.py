@@ -267,7 +267,7 @@ def test_a_failed_request_is_asked_again_and_a_failed_job_is_an_error(monkeypatc
 def test_the_webservice_names_the_same_people():
     ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
     named = re.findall(r"\{ key: '(\w+)', name: '([^']+)' \}", ts)
-    assert named == [(p.key, p.name) for p in (*demo_people.PEOPLE, demo_people.TAXI)]
+    assert named == [(p.key, p.name) for p in demo_people.PEOPLE]
 
 
 def test_the_webservice_frames_their_homes_and_works():
@@ -279,7 +279,7 @@ def test_the_webservice_frames_their_homes_and_works():
     assert (west, south, east, north) == (min(lons), min(lats), max(lons), max(lats))
 
 
-def test_the_taxis_day_follows_itself_every_day(tmp_path):
+def test_a_taxis_day_follows_itself_every_day(tmp_path):
     # begins at 03:00 and ends at the same standing place 24 h later, a row that is the
     # next day's first
     path = write(
@@ -297,3 +297,12 @@ def test_the_taxis_day_follows_itself_every_day(tmp_path):
     # from any point in time on, without the turns before it
     after = ms_of(2026, 12, 30, 12)
     assert local(next(demo_people.fixes(path, date(2026, 6, 29), after, days=1))[0]).hour == 15
+    # a shifted taxi comes that much later, also on the round it starts in
+    got = [local(ms) for ms, _ in islice(demo_people.fixes(path, date(2026, 6, 29), 0, 1, 200), 3)]
+    assert [(at.day, at.hour, at.minute) for at in got] == [(29, 6, 20), (29, 18, 20), (30, 6, 20)]
+
+
+def test_the_webservice_names_the_same_taxis():
+    ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
+    named = re.findall(r"\{ key: '(\w+)', name: '([^']+)', shiftMin: (\d+) \}", ts)
+    assert named == [(p.key, p.name, str(p.shift_min)) for p in demo_people.TAXIS]

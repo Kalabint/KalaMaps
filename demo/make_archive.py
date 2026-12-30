@@ -4,8 +4,8 @@ backfill -> file. To be run again after a change of the thinning rules (demo/REA
     KM_DB=kmi_demo POSTGRES_HOST=... python demo/make_archive.py
 
 The database (POSTGRES_HOST, _PORT, _USER, _PASSWORD, KM_DB) must be empty: it gets the
-schema, the people's devices with their last demo_archive.WEEKS weeks and the taxi's with
-three of its days, and is left as it is.
+schema, the people's devices with their last demo_archive.WEEKS weeks and one with three of
+the taxis' days, and is left as it is.
 """
 
 import io
@@ -76,15 +76,17 @@ def midnight_ms(day):
 
 
 def taxi_days(monday, days):
-    """The taxi's day laid on each of `days` days from `monday` on."""
+    """The taxis' day, unshifted, laid on each of `days` days from `monday` on."""
     since = midnight_ms(monday)
     end = since + days * demo_people.DAY_MS + taxi_start()
-    return takewhile(lambda f: f[0] < end, demo_people.stream(demo_people.TAXI, monday, since - 1))
+    return takewhile(
+        lambda f: f[0] < end, demo_people.stream(demo_people.TAXIS[0], monday, since - 1)
+    )
 
 
 def taxi_start():
-    """When the taxi's day begins, in ms after midnight."""
-    path = demo_people.DATA / f"{demo_people.TAXI.key}.csv.gz"
+    """When the taxis' day begins, in ms after midnight."""
+    path = demo_people.DATA / f"{demo_people.TAXI_DAY}.csv.gz"
     return next(demo_people.read_times(path))[0] % demo_people.DAY_MS
 
 
@@ -111,7 +113,7 @@ def schema(km):
 
 def load(km, device, key):
     """One device's raw positions, as an import writes and checks them."""
-    taxi = key == demo_people.TAXI.key
+    taxi = key == demo_people.TAXI_DAY
     stream = io.BytesIO(gpx(taxi_days(MONDAY, 3) if taxi else recent(key, MONDAY)))
     track = track_parse.parse(stream, midnight_ms(MONDAY + timedelta(weeks=demo_archive.WEEKS)))
     with km.cursor() as cur:
@@ -196,7 +198,7 @@ def pruned(km, device, since_ms, until_ms):
 
 
 def blocks(km, devices):
-    """(key, week, columns) of the archive, the newest week first. The taxi's one day goes
+    """(key, week, columns) of the archive, the newest week first. The taxis' one day goes
     with the newest week: the middle one of the three, pruned with a day on either side, so
     that it joins itself as the pruner leaves a day joined to the next."""
     monday_ms = midnight_ms(MONDAY)
@@ -204,7 +206,7 @@ def blocks(km, devices):
     ids = {key: device for device, key in devices.items()}
     midnight = midnight_ms(MONDAY + timedelta(days=1))
     since = midnight + taxi_start()
-    taxi = demo_people.TAXI.key
+    taxi = demo_people.TAXI_DAY
     day = pruned(km, ids.pop(taxi), since, since + demo_people.DAY_MS)
     yield taxi, demo_archive.WEEKS - 1, columns(day, midnight)
     for week in reversed(range(demo_archive.WEEKS)):
@@ -223,8 +225,8 @@ def main():
             raise SystemExit("this database has devices: give an empty one")
     km.commit()
     loader.use_despike_config(loader.snapshot_settings(km)["despike"])
-    everyone = [*demo_people.PEOPLE, demo_people.TAXI]
-    devices = dict(enumerate((p.key for p in everyone), 1))
+    everyone = [*(p.key for p in demo_people.PEOPLE), demo_people.TAXI_DAY]
+    devices = dict(enumerate(everyone, 1))
     for device, key in devices.items():
         load(km, device, key)
     prune(km, list(devices), midnight_ms(MONDAY + timedelta(weeks=demo_archive.WEEKS)) / 1000)

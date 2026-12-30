@@ -1,8 +1,8 @@
-"""Four simulated people and a taxi for the demo stack: their past weeks, then live.
+"""Four simulated people and two taxis for the demo stack: their past weeks, then live.
 
 Talks to KalaMaps over HTTP only, as an administrator and as their phones would. The fixes
 come from demo_people.py, laid on the calendar so that the weeks end with the current one,
-and repeated after that; the taxi's one day is repeated every day. The Monday they start on is part
+and repeated after that; the taxis' one day is repeated every day. The Monday they start on is part
 of each device's identifier: a restart continues where it stopped, and a fix sent twice
 (same id, the epoch millisecond) adds nothing.
 """
@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from demo_people import (
     DAYS,
     PEOPLE,
-    TAXI,
+    TAXIS,
     TZ,
     first_monday,
     metres,
@@ -29,7 +29,7 @@ from demo_people import (
 )
 
 log = logging.getLogger("demo-cars")
-DEVICES = [*PEOPLE, TAXI]
+DEVICES = [*PEOPLE, *TAXIS]
 # Above the history, so the rolling window cuts nothing off its front.
 WINDOW_DAYS = DAYS + 8
 BATCH = 1000  # fixes per upload, well below the receiver's 512 KB
@@ -152,7 +152,7 @@ def iso_ms(text):
 
 
 def known_devices(km):
-    """{key: device} of the people and the taxi, where they have one."""
+    """{key: device} of the people and the taxis, where they have one."""
     out = {}
     for d in km.call("GET", "/api/devices"):
         for p in DEVICES:

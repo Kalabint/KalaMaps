@@ -5,8 +5,8 @@ It holds the km_pruned rows of the four people for WEEKS calendar weeks. Times a
 milliseconds of the local clock since the first week's Monday, as demo_people reads the
 people files, so that the weeks can be laid to end with any week.
 
-The taxi is one block of one day, its times since the midnight before that day, laid once
-on each of the last TAXI_DAYS days.
+The taxis' day is one block (demo_people.TAXI_DAY), its times since the midnight before it,
+laid once on each of the last TAXI_DAYS days, for each taxi by its shift.
 
 The file is xz of text, in blocks of one week of one person, the newest week first, so that a
 load has the newest tracks at once and holds one block at a time. A block is a line
@@ -104,9 +104,11 @@ def laid(columns, epoch, now_ms, days=DAYS_KEPT):
             yield i, ms
 
 
-def laid_daily(columns, now_ms):
-    """(row number, epoch ms) of the taxi's block, laid on each day up to `now_ms`."""
+def laid_daily(columns, now_ms, shift_min=0):
+    """(row number, epoch ms) of the taxis' block, laid on each day up to `now_ms`, every row
+    `shift_min` later than the block says."""
     today = datetime.fromtimestamp(now_ms / 1000, TZ).date()
+    columns = {"t": [t + shift_min * 60_000 for t in columns["t"]]}
     # one day more than asked: the block's day may run past midnight
     for back in reversed(range(TAXI_DAYS + 2)):
         day = today - timedelta(days=back)
