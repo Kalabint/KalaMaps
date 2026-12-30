@@ -1,4 +1,4 @@
-"""loader.import_tick's answer to the main loop: whether to re-tick soon for imports."""
+"""The main loop and waiting imports: when to re-tick soon, and what a sleep does about one."""
 
 import os
 import sys
@@ -57,3 +57,27 @@ def test_busy_while_a_file_is_started_or_running_and_idle_without_one(monkeypatc
     waiting.append(8)
     pool.result.done = False
     assert loader.import_tick(Km()) is True
+
+
+class FileKm(Km):
+    """km_file_import answering whether a file waits, one answer per look."""
+
+    def __init__(self, waits):
+        self.waits, self.sql = list(waits), ""
+
+    def execute(self, sql, params=None):
+        self.sql = sql
+
+    def fetchone(self):
+        return (True,) if "to_regclass" in self.sql else (self.waits.pop(0),)
+
+
+def test_a_sleep_starts_a_waiting_file_and_goes_on(monkeypatch):
+    now, started = [0.0], []
+    monkeypatch.setattr(loader.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(loader.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(loader, "import_tick", lambda km: started.append(now[0]))
+    km = FileKm([False, True, False])
+    loader.rest(km, 18)
+    # looked at 5, 10 and 15 s; the sleep still lasts its whole time
+    assert (started, now[0], km.waits) == ([10.0], 18.0, [])

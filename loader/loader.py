@@ -1506,6 +1506,7 @@ def _drain_in_flight(km):
 # live catch-up never waits for one and a file that ends its worker ends nothing else.
 _import_pool = None
 _import_task = None  # (AsyncResult, file id)
+FILE_LOOK_S = 5  # how often a sleeping loop looks for a waiting file
 
 
 def import_tick(km):
@@ -1539,6 +1540,16 @@ def import_tick(km):
         _import_pool = mp.get_context("spawn").Pool(1, initializer=_worker_init, maxtasksperchild=1)
     _import_task = (_import_pool.apply_async(track_import.work, (file_id,)), file_id)
     return True
+
+
+def rest(km, seconds):
+    """The loop's sleep. A file that arrives meanwhile does not wait it out: import_tick
+    alone runs then, so no data source is asked before its tick."""
+    until = time.monotonic() + seconds
+    while not _stop and (left := until - time.monotonic()) > 0:
+        time.sleep(min(FILE_LOOK_S, left))
+        if time.monotonic() < until and track_import.waiting(km):
+            import_tick(km)
 
 
 def _shutdown_pool(grace_s=8.0):
@@ -2440,7 +2451,7 @@ def main():
                     # have to go: it may have been the only one (an import, a phone).
                     purging = reconcile_deleted(km)
                     busy = purging or rechecking or importing
-                    time.sleep(BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
+                    rest(km, BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
                     continue
 
                 t0 = time.perf_counter()
@@ -2454,7 +2465,7 @@ def main():
                     + (" (catching up)" if busy else "")
                 )
                 busy = busy or purging or rechecking or importing
-                time.sleep(BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
+                rest(km, BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
 
             except psycopg2.Error as e:
                 log.error(f"DB error: {e!r} — recovering")

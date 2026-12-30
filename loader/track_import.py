@@ -117,6 +117,19 @@ def claim(km):
     return row and row[0]
 
 
+def waiting(km):
+    """Whether a file waits for claim()."""
+    if not _exists(km):
+        return False
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM km_file_import WHERE status = ANY(%s))", (list(WAITING),)
+        )
+        found = cur.fetchone()[0]
+    km.commit()
+    return found
+
+
 def fail(km, file_id, error):
     km.rollback()
     with km.cursor() as cur:
