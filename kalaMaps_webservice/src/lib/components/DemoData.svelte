@@ -204,7 +204,7 @@
 		text-align: left;
 	}
 	.line.note {
-		margin-bottom: 0.75rem;
+		margin: 0.5rem 0 0.75rem;
 		border: 1px solid var(--km-divider);
 		border-radius: 6px;
 	}
