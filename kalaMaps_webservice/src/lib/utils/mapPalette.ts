@@ -7,6 +7,7 @@
  * map it makes.
  */
 import type { LayerSpecification, Map, StyleSpecification } from 'maplibre-gl';
+import { MAP_ATTRIBUTION } from '$lib/publicConfig';
 import { mapDark } from '$lib/theme';
 
 // theme-lint: data colour (base map paint, the dark form)
@@ -196,6 +197,25 @@ export function darkStyle(style: StyleSpecification): StyleSpecification {
 	};
 }
 
+/**
+ * The style with our credit on its sources. A source's own attribution wins over
+ * its TileJSON's, an empty one included. Image and video sources show none, and the
+ * style's check rejects the property on them.
+ */
+export function ownCredit(style: StyleSpecification): StyleSpecification {
+	return {
+		...style,
+		sources: Object.fromEntries(
+			Object.entries(style.sources).map(([id, source]) => [
+				id,
+				source.type === 'image' || source.type === 'video'
+					? source
+					: { ...source, attribution: id === 'openmaptiles' ? MAP_ATTRIBUTION : '' }
+			])
+		)
+	};
+}
+
 export type PaletteMap = Pick<Map, 'getLayer' | 'setPaintProperty' | 'setLayoutProperty'>;
 
 /** Puts one of the two palettes on a living map; only the style's own layers are painted. */
@@ -248,7 +268,8 @@ export function mountMapPalette(map: Map, styleUrl: string): void {
 		transformStyle: (_previous, next) => {
 			base = next.layers;
 			painted = dark;
-			return dark ? darkStyle(next) : next;
+			const own = ownCredit(next);
+			return dark ? darkStyle(own) : own;
 		}
 	});
 }

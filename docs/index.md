@@ -33,15 +33,15 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 
 **Map**: the whole history at once, coloured by speed:
 
-![KalaMaps map: full-dataset, speed-coloured point cloud](screenshots/map.png)
+![KalaMaps map: full-dataset, speed-coloured point cloud](screenshots/map-bright.png)
 
 **Traffic map**: per-H3-cell statistics (density / speed), extruded in 3D:
 
-![KalaMaps Traffic map: H3 cell statistics](screenshots/heatmap.png)
+![KalaMaps Traffic map: H3 cell statistics](screenshots/heatmap-bright.png)
 
 **Replay**: a single drive at the playhead, with the usual speeds on the road ahead:
 
-![KalaMaps trip replay with route strip and speed gauge](screenshots/replay.png)
+![KalaMaps trip replay with route strip and speed gauge](screenshots/replay-bright.png)
 
 ## Architecture
 

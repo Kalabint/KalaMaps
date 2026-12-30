@@ -1,0 +1,19 @@
+name: Bug report
+description: Something is broken
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Issues are public. No real positions, share links or access keys, please.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Bottom of the login page
+  - type: input
+    id: browser
+    attributes:
+      label: Browser
