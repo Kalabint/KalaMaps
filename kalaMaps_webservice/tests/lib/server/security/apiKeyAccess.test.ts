@@ -95,6 +95,7 @@ async function send({
 		}),
 		cookies: {
 			get: vi.fn(() => cookie),
+			getAll: vi.fn(() => (cookie ? [{ name: 'km_session', value: cookie }] : [])),
 			delete: vi.fn()
 		},
 		locals: {} as App.Locals,
@@ -275,6 +276,7 @@ describe('a key replaces the session', () => {
 			expect(r.res.headers.get('www-authenticate')).toContain('Bearer');
 			expect(r.reached).toBe(false);
 			expect(r.event.cookies.get).not.toHaveBeenCalled();
+			expect(r.event.cookies.getAll).not.toHaveBeenCalled();
 			expect(r.event.locals.user).toBeUndefined();
 		}
 	});
@@ -283,6 +285,7 @@ describe('a key replaces the session', () => {
 		const r = await send({ ...drives, key: GOOD, cookie: 'session' });
 		expect(r.reached).toBe(true);
 		expect(r.event.cookies.get).not.toHaveBeenCalled();
+			expect(r.event.cookies.getAll).not.toHaveBeenCalled();
 		expect(r.event.locals).toMatchObject({ user: { id: 7 }, apiKey: { id: 4 } });
 	});
 

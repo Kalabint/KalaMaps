@@ -6,7 +6,7 @@ import { normalizeUserPrefs, type UserPrefs } from '$lib/userPrefs';
  * normalized set. jsonb `||` so a write of one key never clobbers the others
  * (the blob is written from several pages over time).
  *
- * Reads go through the session (validateSession selects prefs), so this module
+ * Reads go through the session (findSession selects prefs), so this module
  * is write-only — there is no getUserPrefs to drift from it.
  */
 export async function setUserPrefs(userId: number, patch: Partial<UserPrefs>): Promise<UserPrefs> {

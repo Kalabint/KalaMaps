@@ -42,6 +42,9 @@ describe('isSessionExpiredSignal', () => {
 	});
 });
 
+const socket = vi.hoisted(() => ({ suspendTRCWebSocket: vi.fn(), resumeTRCWebSocket: vi.fn() }));
+vi.mock('$lib/utils/live/traccar_ws', () => socket);
+
 describe('installNotices', () => {
 	beforeEach(() => {
 		delete (window as unknown as Record<string, unknown>).__kmNoticesInstalled;
@@ -100,6 +103,22 @@ describe('installNotices', () => {
 		status = 200;
 		await window.fetch('https://router.example.com/api/route');
 		expect(get(activeNotice)?.id).toBe('session-expired');
+	});
+
+	it('closes the live socket with the notice and opens it when the notice clears', async () => {
+		socket.suspendTRCWebSocket.mockClear();
+		socket.resumeTRCWebSocket.mockClear();
+		let status = 401;
+		window.fetch = vi.fn(
+			async () => new Response(null, { status })
+		) as unknown as typeof window.fetch;
+		installNotices();
+		await window.fetch('/api/devices');
+		expect(socket.suspendTRCWebSocket).toHaveBeenCalledOnce();
+		expect(socket.resumeTRCWebSocket).not.toHaveBeenCalled();
+		status = 200;
+		await window.fetch('/api/devices');
+		expect(socket.resumeTRCWebSocket).toHaveBeenCalledOnce();
 	});
 
 	it('is idempotent — a second install does not re-wrap fetch', () => {
