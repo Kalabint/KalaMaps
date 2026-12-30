@@ -191,19 +191,22 @@ interface ReadOptions {
 	to?: Date;
 	/** km_pruned alone. */
 	thinned?: boolean;
+	/** The raw rows marked as GPS errors too. */
+	errors?: boolean;
 	attributes?: boolean;
 }
 
 const naiveUtc = (d: Date): string => d.toISOString().replace('T', ' ').replace('Z', '');
 
 const DEVICE = 'server_id = $1 AND deviceid = $2';
-const RAW_POINT = 'is_spike IS NOT TRUE AND NOT (lat = 0 AND lon = 0)';
+const RAW_POINT = 'NOT (lat = 0 AND lon = 0)';
 const PRUNED_POINT = 'NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)';
 
 /**
  * The device's positions, oldest first, a window at a time: every km_positions row that
- * is not marked as a jump, and a km_pruned row only where its own raw row is gone, so a
- * buffer that has rolled, wholly or in patches, leaves no hole and nothing twice.
+ * is not marked as a GPS error (all of them with `errors`), and a km_pruned row only where
+ * its own raw row is gone, so a buffer that has rolled, wholly or in patches, leaves no
+ * hole and nothing twice.
  *
  * A window ends at the time of the row WINDOW_ROWS further on in whichever table gets
  * there first, found by the (server_id, deviceid, fixtime) indexes: empty stretches cost
@@ -218,6 +221,7 @@ export async function* readPositions(
 	const attributes = opts.attributes ? ', attributes' : '';
 	const columns = `speed, course, altitude, accuracy${attributes}`;
 	const tables = opts.thinned ? ['km_pruned'] : ['km_positions', 'km_pruned'];
+	const raw = opts.errors ? RAW_POINT : `${RAW_POINT} AND is_spike IS NOT TRUE`;
 	const to = opts.to ? [naiveUtc(opts.to)] : [];
 	let start: string | null = opts.from ? naiveUtc(opts.from) : '-infinity';
 
@@ -237,17 +241,17 @@ export async function* readPositions(
 
 		const params = [serverId, deviceId, start, ...to, ...(next === null ? [] : [next])];
 		const window = rest + (next === null ? '' : ` AND fixtime < $${params.length}`);
-		const pruned = `SELECT id, fixtime, ST_Y(geom)::float8 AS lat, ST_X(geom)::float8 AS lon, ${columns}
+		const pruned = `SELECT id, false AS error, fixtime, ST_Y(geom)::float8 AS lat, ST_X(geom)::float8 AS lon, ${columns}
 			FROM km_pruned p WHERE ${window} AND ${PRUNED_POINT}`;
-		const both = `SELECT id, fixtime, lat, lon, ${columns}
-			FROM km_positions WHERE ${window} AND ${RAW_POINT}
+		const both = `SELECT id, is_spike IS TRUE AS error, fixtime, lat, lon, ${columns}
+			FROM km_positions WHERE ${window} AND ${raw}
 			UNION ALL
 			${pruned} AND NOT EXISTS (SELECT 1 FROM km_positions r
 			  WHERE r.server_id = p.server_id AND r.deviceid = p.deviceid AND r.id = p.id)`;
 		const r = await kmQuery(
 			`SELECT w.fixtime::text AS fixtime, lat, lon, ${columns}
 			 FROM (${opts.thinned ? pruned : both}) w
-			 ORDER BY w.fixtime, w.id`,
+			 ORDER BY w.fixtime, w.error, w.id`,
 			params
 		);
 		if (r.rows.length) {
@@ -393,7 +397,10 @@ export async function exportFigures(ref: DeviceRef, refs: DeviceRef[]): Promise<
 	};
 }
 
-/** Every position of a device as GPX, or the thinned ones alone, with the other values. */
+/**
+ * Every position of a device as GPX, GPS errors included, or the thinned ones alone, with
+ * the other values.
+ */
 export async function streamDeviceGpx(
 	serverId: string,
 	deviceId: number,
@@ -403,20 +410,21 @@ export async function streamDeviceGpx(
 ): Promise<void> {
 	const gaps = isoStretches(await thinnedStretches(serverId, deviceId));
 	const desc = [
-		thinned ? 'Thinned positions.' : 'All stored positions.',
+		thinned ? 'Thinned positions.' : 'All stored positions, GPS errors included.',
 		...(gaps.length ? [thinnedOnlyText(gaps, (iso) => dateText(new Date(iso), 'UTC'))] : [])
 	].join(' ');
 	const parts = { ...DEFAULT_PARTS, other: true };
 	await write(gpxOpen(name, desc));
-	for await (const rows of readPositions(serverId, deviceId, { thinned, attributes: true })) {
+	const opts = { thinned, errors: true, attributes: true };
+	for await (const rows of readPositions(serverId, deviceId, opts)) {
 		await write(rows.map((r) => gpxPoint(r, parts)).join(''));
 	}
 	await write(gpxClose());
 }
 
 /**
- * One window of a device as GPX, every stored position of it. `name` is the track's,
- * null for none.
+ * One window of a device as GPX, without the GPS errors. `name` is the track's, null for
+ * none.
  */
 export async function streamDriveGpx(
 	serverId: string,
