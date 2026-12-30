@@ -36,7 +36,7 @@ export const INSIGHTS_TOOLS: InsightsTool[] = [
 		href: '/insights/places',
 		icon: 'place',
 		name: 'Places',
-		desc: 'Where you stay, and its name'
+		desc: 'Where the device stays, and its name'
 	},
 	{
 		href: '/insights/route-analysis',

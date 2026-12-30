@@ -436,7 +436,7 @@
 		if (!groove) return grooveAnchors.length < 2 ? 'from the first 200 m of travel' : 'looking…';
 		const g = groove.groove;
 		if (g && grooveNow)
-			return `groove ${minuteOfHour(g.minute)}, n ${g.n} · you started ${signedMmss(g.offsetS)} · at ${(grooveNow.m / 1000).toFixed(1)} km · its IQR ${Math.round(grooveNow.q3S - grooveNow.q1S)} s`;
+			return `groove ${minuteOfHour(g.minute)}, n ${g.n} · started ${signedMmss(g.offsetS)} · at ${(grooveNow.m / 1000).toFixed(1)} km · its IQR ${Math.round(grooveNow.q3S - grooveNow.q1S)} s`;
 		const tr = `${groove.traversals} past traversal${groove.traversals === 1 ? '' : 's'} of this path`;
 		if (groove.reason === 'outside' && grooveAnchors.length) {
 			const startS = (grooveAnchors[0].t / 1000) % 3600;
@@ -445,7 +445,7 @@
 					? b
 					: a
 			);
-			return `${tr}; you started ${minuteOfHour(startS / 60)}, ${Math.round(Math.abs(circDiff(startS, near.minute * 60)) / 60)} min off the nearest groove ${minuteOfHour(near.minute)} (n ${near.n})`;
+			return `${tr}; started ${minuteOfHour(startS / 60)}, ${Math.round(Math.abs(circDiff(startS, near.minute * 60)) / 60)} min off the nearest groove ${minuteOfHour(near.minute)} (n ${near.n})`;
 		}
 		return groove.reason === 'few-traversals'
 			? `${tr}, a groove needs ${MIN_GROOVE_N}`
@@ -480,7 +480,7 @@
 						: [{ km, v: clockAt(a.t, (grooveAnchors[0] ?? a).t, grooveCentreS!) }];
 				});
 	$: riverLabel = groove?.groove
-		? `groove ${minuteOfHour(groove.groove.minute)}, n ${groove.groove.n}${riverOn.some((p) => p.km > $fly.positionKm) ? ' · ahead: your delay now' : ''}`
+		? `groove ${minuteOfHour(groove.groove.minute)}, n ${groove.groove.n}${riverOn.some((p) => p.km > $fly.positionKm) ? ' · ahead: its delay now' : ''}`
 		: '';
 	$: riverNote = groove?.groove ? null : `no groove: ${grooveText}`;
 
@@ -603,7 +603,7 @@
 	$: speedText = speedNow
 		? [
 				`usual ${Math.round(speedNow.q50)} (${Math.round(speedNow.q10)}–${Math.round(speedNow.q90)})`,
-				speedNow.pct === null ? 'you are standing' : `you ${pct(speedNow.pct)}`,
+				speedNow.pct === null ? 'standing' : pct(speedNow.pct),
 				`stopped here ${Math.round(speedNow.stopShare * 100)} %`,
 				...(speedNow.hour ? ['this hour'] : [])
 			].join(' · ')
@@ -761,7 +761,7 @@
 						{Math.abs(Math.round(totals.deltaS))} s <small>{gainLoss(totals.deltaS)}</small>
 					</div>
 					<div class="s">
-						you {mmss(totals.mineS)} · usual {mmss(totals.usualS)} · {totals.km.toFixed(1)} km, {totals.km >
+						{mmss(totals.mineS)} · usual {mmss(totals.usualS)} · {totals.km.toFixed(1)} km, {totals.km >
 						0
 							? Math.round((100 * totals.pricedKm) / totals.km)
 							: 0} % priced
@@ -769,7 +769,7 @@
 				</div>
 				<!-- The same drive against its own clock: when you are here vs when your groove is. -->
 				<div class="num" data-k="groove">
-					<div class="k">So far vs your groove</div>
+					<div class="k">So far vs its groove</div>
 					{#if groove?.groove && grooveNow}
 						<div
 							class="v"
@@ -790,7 +790,7 @@
 					{#if ahead && arrival !== null && deltaAtArrival !== null}
 						<div class="v">{clock(arrival)}</div>
 						<div class="s">
-							{ahead.km.toFixed(1)} km ahead · usual {mmss(ahead.usualS)} · yours {mmss(
+							{ahead.km.toFixed(1)} km ahead · usual {mmss(ahead.usualS)} · expected {mmss(
 								ahead.projectedS
 							)} · {signedS(deltaAtArrival)} there · {Math.round(ahead.coverage * 100)} % priced
 						</div>

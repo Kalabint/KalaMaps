@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Live delta's "so far vs your groove" on recorded drives fed through the live
+// Live delta's "so far vs its groove" on recorded drives fed through the live
 // path (harness liveShim, as live_delta.cjs). Two drives that repeat a route at
 // a fixed minute of the hour, each started a couple of minutes late: the figure
 // falls into the groove and reads late. One drive with no groove on its path:
@@ -76,7 +76,7 @@ ui.run(async ({ page, check, base }) => {
 		console.log(`     ${tag}: fed ${fed}; so far ${g.delta}`);
 		console.log(`     ${g.k}: ${g.v}  |  ${g.s}`);
 		console.log(`     river ${JSON.stringify(g.river)}`);
-		check(g.k === 'So far vs your groove', `${tag}: the groove cell is labelled with its reference`);
+		check(g.k === 'So far vs its groove', `${tag}: the groove cell is labelled with its reference`);
 		if (drive.groove) {
 			check(
 				/^\d+ s late$/.test(g.v) && g.late,
@@ -84,7 +84,7 @@ ui.run(async ({ page, check, base }) => {
 				g.v
 			);
 			check(
-				/^groove :\d\d:\d\d, n \d+ · you started \+\d+:\d\d · at \d+\.\d km · its IQR \d+ s$/.test(g.s),
+				/^groove :\d\d:\d\d, n \d+ · started \+\d+:\d\d · at \d+\.\d km · its IQR \d+ s$/.test(g.s),
 				`${tag}: names the groove taken, its n and the start offset`,
 				g.s
 			);

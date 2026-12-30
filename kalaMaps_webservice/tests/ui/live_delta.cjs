@@ -147,7 +147,7 @@ ui.run(async ({ page, check, base }) => {
 
 		check(/cells with history/.test(s.status), `${tag}: a. the corridor is priced`, s.status);
 		check(
-			/^\d+ km\/h$/.test(s.speed?.v ?? '') && /^usual \d+ \(\d+–\d+\) · you p\d+ · stopped here \d+ %/.test(s.speed?.s ?? ''),
+			/^\d+ km\/h$/.test(s.speed?.v ?? '') && /^usual \d+ \(\d+–\d+\) · p\d+ · stopped here \d+ %/.test(s.speed?.s ?? ''),
 			`${tag}: a/b. speed now against the usual here`,
 			`${s.speed?.v} | ${s.speed?.s}`
 		);
@@ -158,7 +158,7 @@ ui.run(async ({ page, check, base }) => {
 		);
 		check(s.mapPieces > 5, `${tag}: b. the map colours the drive so far per piece`, `${s.mapPieces} pieces`);
 		check(
-			/^\d\d:\d\d:\d\d$/.test(s.arrival?.v ?? '') && /km ahead · usual \d+:\d\d · yours \d+:\d\d · [+−]\d+ s there · \d+ % priced$/.test(s.arrival?.s ?? ''),
+			/^\d\d:\d\d:\d\d$/.test(s.arrival?.v ?? '') && /km ahead · usual \d+:\d\d · expected \d+:\d\d · [+−]\d+ s there · \d+ % priced$/.test(s.arrival?.s ?? ''),
 			`${tag}: c. arrival at the end of the predicted path`,
 			`${s.arrival?.v} | ${s.arrival?.s}`
 		);
@@ -170,7 +170,7 @@ ui.run(async ({ page, check, base }) => {
 		);
 		check(
 			/^\d+ s (lost|gained|on usual)$/.test(s.delta?.v ?? '') &&
-				/^you \d+:\d\d · usual \d+:\d\d · \d+\.\d km, \d+ % priced$/.test(s.delta?.s ?? '') &&
+				/^\d+:\d\d · usual \d+:\d\d · \d+\.\d km, \d+ % priced$/.test(s.delta?.s ?? '') &&
 				s.chart.delta > 20 &&
 				s.chart.proj,
 			`${tag}: d. delta so far, its line and its projection`,
@@ -269,7 +269,7 @@ ui.run(async ({ page, check, base }) => {
 				fed = upTo;
 				await ui.sleep(3000);
 				const s = await page.evaluate(readState);
-				const m = /^you (\d+:\d\d) · usual (\d+:\d\d) · (\d+\.\d) km/.exec(s.delta?.s ?? '');
+				const m = /^(\d+:\d\d) · usual (\d+:\d\d) · (\d+\.\d) km/.exec(s.delta?.s ?? '');
 				const lastT = Date.parse(fixes[fed - 1].fixTime);
 				const elapsed = s.start !== null ? (lastT - s.start) / 1000 : null;
 				const at = mark.slice(11, 19);
@@ -278,13 +278,13 @@ ui.run(async ({ page, check, base }) => {
 				);
 				check(
 					!!m && elapsed !== null && secs(m[1]) <= elapsed + 1,
-					`${tag} at ${at}: your seconds are within the time since setting off`,
-					m ? `you ${secs(m[1])} s, elapsed ${elapsed} s` : String(s.delta?.s)
+					`${tag} at ${at}: this drive's seconds are within the time since setting off`,
+					m ? `this drive ${secs(m[1])} s, elapsed ${elapsed} s` : String(s.delta?.s)
 				);
 				check(
 					!!m && Math.abs(secs(m[1]) - secs(m[2])) <= 0.5 * secs(m[2]),
 					`${tag} at ${at}: the delta is within half the usual time`,
-					m ? `you ${m[1]}, usual ${m[2]}, ${m[3]} km` : String(s.delta?.s)
+					m ? `this drive ${m[1]}, usual ${m[2]}, ${m[3]} km` : String(s.delta?.s)
 				);
 			}
 		}
