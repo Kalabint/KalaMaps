@@ -1,4 +1,5 @@
 import { routingError, websocket_connection_lost } from '$lib/stores/shared';
+import { resumeTRCWebSocket, suspendTRCWebSocket } from '$lib/utils/live/traccar_ws';
 import { raiseNotice, clearNotice } from './store';
 
 /**
@@ -12,7 +13,7 @@ import { raiseNotice, clearNotice } from './store';
  *  - subscribes to the live-WS and routing state stores.
  *
  * Three signals by design:
- *  - same-origin /api 401  → session expired  (blocking, re-login CTA)
+ *  - same-origin /api 401  → session expired  (blocking, re-login CTA, live WS closed)
  *  - live WS closed        → connection issue (degraded, auto-clears on open)
  *  - routing request threw → planner offline  (degraded, auto-clears on a route)
  */
@@ -41,6 +42,7 @@ export function isSessionExpiredSignal(
 }
 
 function sessionExpired(): void {
+	suspendTRCWebSocket();
 	raiseNotice({
 		id: 'session-expired',
 		severity: 'blocking',
@@ -68,6 +70,7 @@ export function installNotices(): void {
 			// survives), so a successful API response is the only signal that
 			// the session is valid again.
 			clearNotice('session-expired');
+			resumeTRCWebSocket();
 		}
 		return res;
 	};
