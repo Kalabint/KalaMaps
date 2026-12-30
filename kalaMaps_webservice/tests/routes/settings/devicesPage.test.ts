@@ -580,3 +580,33 @@ describe('Devices page: History of one device', () => {
 		}
 	});
 });
+
+describe('Devices page: History of several devices', () => {
+	const traccar = dev({ serverId: 'tc', source: 'traccar', coverage: 'all', name: 'Car' });
+	const phone = dev({ coverage: 'all' });
+	const asked = async (devices: unknown[], label: string) => {
+		const r = render(DevicesPage, { data: page(true, devices) });
+		const row = r.getByRole('group', { name: 'History for several devices' });
+		const bulk = [...row.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
+		await fireEvent.click(bulk);
+		const { body } = get(openQuestion)!;
+		get(openQuestion)!.answer(false);
+		r.unmount();
+		return body;
+	};
+
+	it.each([
+		['Last 180 days', 'cannot be loaded again'],
+		['Off', 'refuses what a phone sends']
+	])('%s warns only where one is not from Traccar', async (label, warning) => {
+		const car2 = { ...traccar, id: 2 };
+		const phone2 = { ...phone, id: 2 };
+		expect(await asked([traccar, car2], label)).not.toContain(warning);
+		const mixed = await asked([traccar, phone], label);
+		expect(mixed).toContain(warning);
+		expect(mixed).toContain('from Traccar.');
+		const phones = await asked([phone, phone2], label);
+		expect(phones).toContain(warning);
+		expect(phones).not.toContain('from Traccar.');
+	});
+});
