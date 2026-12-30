@@ -1,6 +1,11 @@
 <h1 align="center">
-  <img src="docs/assets/kalamaps-logo-white.svg" alt="KalaMaps: Mapping your Adventure, one Track at a Time!" width="100%">
+  <img src="docs/assets/logo.svg" alt="" width="150"><br>
+  KalaMaps
 </h1>
+
+<p align="center">Mapping your Adventure, one Track at a Time!<br>In the works since November 2023</p>
+
+<!-- The wide logo, not shown for now: docs/assets/kalamaps-logo-white.svg -->
 
 ![KalaMaps: years of tracks at once, coloured by speed](docs/screenshots/map.png)
 
