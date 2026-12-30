@@ -84,6 +84,7 @@ describe('a tile\'s ready arrays', () => {
 		const props = config(['s1:7', 's1:8'], color);
 		const { attributes } = props.styleTile(content(speed)).points;
 		expect(attributes.getLineColor).toBe(attributes.getFillColor);
+		expect(attributes.getFillColor.value).toBeInstanceOf(Uint8ClampedArray);
 		rows.forEach(([server_id, deviceid, knots], i) => {
 			const f = { properties: { server_id, deviceid, ...(speed ? { speed: knots } : {}) } };
 			expect([...attributes.getFillColor.value.slice(4 * i, 4 * i + 4)]).toEqual(
