@@ -98,3 +98,18 @@ describe('clock times', () => {
 		expect([clockSecAt(night), clockSecAt(evening)]).toEqual(['00:05:07', '17:17:20']);
 	});
 });
+
+describe('no instant yet', () => {
+	it('is an empty text in every form, not an error and not "Invalid Date"', () => {
+		for (const f of [dateText, shortDate, weekdayDate, shortWeekdayDate, minuteStamp, stamp]) {
+			expect(f(NaN)).toBe('');
+			expect(f(new Date(''))).toBe('');
+			expect(f(undefined as unknown as number)).toBe('');
+		}
+		expect(zoneClock(NaN, 'UTC')).toBe('');
+		expect(clockAt(NaN)).toBe('');
+		expect(clockSecAt(NaN)).toBe('');
+		expect(whenLabel(NaN, null)).toBe('');
+		for (const f of [dayLabel, fullDate, shortDay, longDay, monthWord]) expect(f('')).toBe('');
+	});
+});

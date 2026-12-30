@@ -37,6 +37,7 @@ function asked() {
 	const fetchMock = vi.fn((_url: string) => new Promise<Response>(() => {}));
 	vi.stubGlobal('fetch', fetchMock);
 	vi.stubGlobal('ResizeObserver', Observer);
+	vi.stubGlobal('IntersectionObserver', Observer);
 	return () => fetchMock.mock.calls.map((c) => decodeURIComponent(String(c[0])));
 }
 const settle = () => new Promise((r) => setTimeout(r));
@@ -67,6 +68,18 @@ describe('figures beside the device list', () => {
 		await settle();
 		expect(urls()).toContain('/api/devices');
 		expect(urls().some((u) => u.startsWith('/api/pulse?') && u.includes('device=s:1'))).toBe(true);
+	});
+
+	it('Pulse: a named device before the first answer shows no date yet, and no error', async () => {
+		asked();
+		const data = { authorizedDevices: devices, user: { prefs: { mainDevice: 's:1' } } };
+		const { container, getByRole } = render(Pulse, { props: { data } });
+		await settle();
+		await fireEvent.click(getByRole('tab', { name: 'Device' }));
+		await settle();
+		expect(container.querySelector('[data-wid]')).not.toBeNull();
+		expect(container.querySelector('.hero .eyebrow')?.textContent).toContain('last fix');
+		expect(container.textContent).not.toMatch(/Invalid|NaN/);
 	});
 
 	it('Pulse: without a named device, the fleet', async () => {
@@ -100,6 +113,7 @@ describe('Pulse with every device silent', () => {
 		});
 		vi.stubGlobal('fetch', fetchMock);
 		vi.stubGlobal('ResizeObserver', Observer);
+	vi.stubGlobal('IntersectionObserver', Observer);
 		vi.stubGlobal('IntersectionObserver', Observer);
 		const { container, getByRole } = render(Pulse, {
 			props: { data: { authorizedDevices: devices } }
@@ -122,6 +136,7 @@ describe('Pulse with every device silent', () => {
 			)
 		);
 		vi.stubGlobal('ResizeObserver', Observer);
+	vi.stubGlobal('IntersectionObserver', Observer);
 		const data = { authorizedDevices: [], user: { isAdmin: true } };
 		const { container, getByRole } = render(Pulse, { props: { data } });
 		await fireEvent.click(getByRole('tab', { name: 'Device' }));
