@@ -264,6 +264,37 @@ export function endLabels(
 /** Under this many seconds the feed counts as live and nothing is shown. */
 export const LAG_SHOW_S = 5;
 
+/**
+ * The strip's state at the followed vehicle, which is drawn behind its newest fix:
+ * the trail up to `ts`, ending there, and the axis at that point.
+ */
+export function stripAt<S extends Pick<FlyByState, 'trail' | 'positionKm' | 'speedKmh'>>(
+	state: S,
+	ts: number
+): S {
+	const { trail } = state;
+	let lo = 0;
+	let hi = trail.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (trail[mid].t <= ts) lo = mid + 1;
+		else hi = mid;
+	}
+	const a = trail[lo - 1];
+	const b = trail[lo];
+	// Past the newest held fix, or before the first: as it is.
+	if (!a || !b) return state;
+	const f = (ts - a.t) / (b.t - a.t);
+	const at = {
+		km: a.km + f * (b.km - a.km),
+		kmh: a.kmh + f * (b.kmh - a.kmh),
+		t: ts,
+		lon: a.lon + f * (b.lon - a.lon),
+		lat: a.lat + f * (b.lat - a.lat)
+	};
+	return { ...state, trail: [...trail.slice(0, lo), at], positionKm: at.km, speedKmh: at.kmh };
+}
+
 /** Seconds from the newest fix to the wall clock; 0 when the clock is behind the fix; null without a fix. */
 export function lagSeconds(trail: FlyByState['trail'], nowMs: number): number | null {
 	if (!trail.length) return null;

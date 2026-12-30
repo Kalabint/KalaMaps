@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
+	leadIn,
 	cumulativeM,
 	decimate,
 	haversineM,
@@ -610,5 +611,23 @@ describe('anchorPrediction', () => {
 			expect(len).toBeLessThanOrEqual(prev);
 			prev = len;
 		}
+	});
+});
+
+describe('leadIn', () => {
+	const segments = [{ path: [[2, 0], [3, 0]], speed: 50 }];
+
+	it('leads in from the vehicle over the fixes it has yet to reach', () => {
+		const at = { lng: 0, lat: 0, ahead: [{ lng: 1, lat: 0, speed: 30 }, { lng: 2, lat: 0 }] };
+		expect(leadIn(segments, at)).toEqual([
+			{ path: [[0, 0], [1, 0]], speed: 30 },
+			{ path: [[1, 0], [2, 0]], speed: 50 },
+			segments[0]
+		]);
+	});
+
+	it('is the forecast itself without a follow, and nothing without a forecast', () => {
+		expect(leadIn(segments, null)).toBe(segments);
+		expect(leadIn([], { lng: 0, lat: 0, ahead: [{ lng: 1, lat: 0 }] })).toEqual([]);
 	});
 });
