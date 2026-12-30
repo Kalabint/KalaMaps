@@ -87,6 +87,63 @@ describe('mountHeat', () => {
 		expect(f.listeners()).toBe(0);
 	});
 
+	const tileOf = (tiles: string, x: number) =>
+		tiles.replace('{z}', '12').replace('{x}', String(x)).replace('{y}', '1436');
+	type Load = (p: { url: string }, cb: (e?: unknown, d?: unknown) => void) => unknown;
+
+	it('fetches every preview asked for at once before any other block', async () => {
+		const f = fakeMap(true);
+		const heat = mountHeat(f.map, TIERS, HEAT_TUNING);
+		heat.set(DEVICES, FROM, TO);
+		const load = protocols.get('trackheat') as Load;
+		const tiles = f.sources.get('trackheat')!.tiles[0];
+		const xs = [2140, 2141, 2142, 2143];
+		for (const x of xs) load({ url: tileOf(tiles, x) }, () => {});
+		await new Promise((r) => setTimeout(r, 0));
+		const first = fetches.slice(0, xs.length).map((r) => new URL(r.url, 'http://x').searchParams);
+		expect(first.map((q) => [Number(q.get('x0')) / 512, q.get('w')])).toEqual(
+			xs.map((x) => [x, '512'])
+		);
+		heat.destroy();
+	});
+
+	it('asks for a failed tile again, twice, then lets it fail', async () => {
+		vi.useFakeTimers();
+		// jsdom draws no canvas; its Blob has no arrayBuffer either.
+		vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done) =>
+			done({ arrayBuffer: async () => new ArrayBuffer(3) } as Blob)
+		);
+		vi.stubGlobal('fetch', async () => new Response('refused', { status: 400 }));
+		try {
+			const f = fakeMap(true);
+			const heat = mountHeat(f.map, TIERS, HEAT_TUNING);
+			heat.set(DEVICES, FROM, TO);
+			const src = f.sources.get('trackheat')!;
+			const reload = vi.spyOn(src, 'setTiles');
+			const load = protocols.get('trackheat') as Load;
+			const url = tileOf(src.tiles[0], 2140);
+			const answer = async () => {
+				const cb = vi.fn();
+				load({ url }, cb);
+				await vi.waitFor(() => expect(cb).toHaveBeenCalled());
+				return cb.mock.calls[0]?.[0];
+			};
+			for (let go = 1; go <= 2; go++) {
+				// Empty, not an error: the map's reload skips errored tiles.
+				expect(await answer()).toBeNull();
+				await vi.advanceTimersByTimeAsync(20_000);
+				expect(reload).toHaveBeenCalledTimes(go);
+			}
+			expect(await answer()).toBeInstanceOf(Error);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(reload).toHaveBeenCalledTimes(2);
+			heat.destroy();
+		} finally {
+			vi.useRealTimers();
+			vi.restoreAllMocks();
+		}
+	});
+
 	it('waits for the style, then applies the range and tuning set meanwhile', () => {
 		const f = fakeMap(false);
 		const heat = mountHeat(f.map, TIERS, HEAT_TUNING);
