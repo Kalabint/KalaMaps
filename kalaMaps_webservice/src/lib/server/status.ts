@@ -365,6 +365,7 @@ export async function backfillProgress(only: DeviceRef[] | null = null): Promise
 		            AND g.fixtime < raw.raw_min))               AS pruned_below_raw,
 		        EXTRACT(EPOCH FROM (now() - d.coverage_window)) AS window_floor,
 		        EXTRACT(EPOCH FROM ls.backfill_at)              AS loader_front,
+		        EXTRACT(EPOCH FROM ls.despiked_fixtime)         AS despiked,
 		        EXTRACT(EPOCH FROM (
 		          SELECT max(p.fixtime) FROM km_pruned p
 		          WHERE p.server_id = d.server_id AND p.deviceid = d.device_id
@@ -492,10 +493,11 @@ export function deviceProgress(row: Record<string, any>, lags: StageLags): Devic
 	// is pruned, however far that front stays short of the target.
 	const prunedOut = loaderDone && !row.unpruned;
 	const prunerFront = hasData ? Math.max(pf, prunedOut ? (seen ?? floor!) : floor!) : null;
-	// A live device's newest positions wait out the pruner's hold-back: within its limit of
-	// the loader's front, the device is pruned.
-	const prunerDone =
-		prunedOut || (loaderDone && loaderFront! - prunerFront! <= (lags.prunerS ?? 0));
+	// The pruner's input ends where the loader's spike check has got to, which for a phone
+	// pushing straight here is minutes behind its newest fix. Its newest positions wait out
+	// the hold-back: within that limit of the input, the device is pruned.
+	const input = loaderDone ? Math.min(num(row.despiked) ?? loaderFront!, loaderFront!) : null;
+	const prunerDone = prunedOut || (loaderDone && input! - prunerFront! <= (lags.prunerS ?? 0));
 	const loadedFrac = !hasData
 		? 0
 		: loaderDone

@@ -6,7 +6,9 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	// the details' one read
 	kmTransaction: (fn: (db: unknown) => unknown) =>
 		fn({
-			query: async () => ({ rows: [{ source: 'traccar', edited: [], name: 'Van', model: 'M' }] })
+			query: async () => ({
+				rows: [{ source: 'traccar', name: 'Van', attributes: { model: 'M', secret: 'kept' } }]
+			})
 		})
 }));
 vi.mock('$lib/server/storage/lastFix', () => ({ queryRecentValues: m.queryRecentValues }));

@@ -1004,17 +1004,32 @@ describe('ViewportManager and a panel over the map', () => {
 			expect(targetY()).toBeCloseTo(300, 6);
 		});
 
-		it('a strip puts the target 1/3 from the bottom of the area below it, on a flat map', () => {
+		it('under a strip a flat map has the target in the middle of the rest', () => {
 			strip = stripTo(190);
 			follow();
-			expect(targetY()).toBeCloseTo(190 + ((600 - 190) * 2) / 3, 6);
+			expect(targetY()).toBeCloseTo((190 + 600) / 2, 6);
 		});
 
-		it('with a card at the bottom too, 1/3 from the bottom of what is left between them', () => {
+		it('the tilt steers it steadily down to 2/3 of the rest, without a step', () => {
+			strip = stripTo(190);
+			follow();
+			let last = targetY();
+			// Every degree moves it a fifteenth of the way, up to 15; past that it stays.
+			for (let pitch = 1; pitch <= 30; pitch++) {
+				map.pitch = pitch;
+				frames(40);
+				const share = 0.5 + Math.min(1, pitch / 15) / 6;
+				expect(targetY()).toBeCloseTo(190 + 410 * share, 1);
+				expect(targetY() - last).toBeLessThan(410 / 90 + 0.1);
+				last = targetY();
+			}
+		});
+
+		it('with a card at the bottom too, the middle of what is left between them', () => {
 			strip = stripTo(190);
 			card = cardAt(420);
 			follow();
-			expect(targetY()).toBeCloseTo(190 + ((420 - 190) * 2) / 3, 6);
+			expect(targetY()).toBeCloseTo((190 + 420) / 2, 6);
 		});
 
 		it('a strip on a wide map does not count', () => {
@@ -1028,7 +1043,7 @@ describe('ViewportManager and a panel over the map', () => {
 			strip = stripTo(187);
 			card = { left: 15, right: 375, top: 295, bottom: 600 };
 			follow();
-			expect(targetY()).toBeCloseTo(187 + (108 * 2) / 3, 6);
+			expect(targetY()).toBeCloseTo(187 + 108 / 2, 6);
 		});
 
 		it('covers that leave under 70 px fall back to the bottom card alone', () => {
@@ -1043,7 +1058,7 @@ describe('ViewportManager and a panel over the map', () => {
 			follow();
 			strip = stripTo(190);
 			frames(1);
-			const placed = 190 + ((600 - 190) * 2) / 3;
+			const placed = (190 + 600) / 2;
 			expect(targetY()).toBeCloseTo(300 + (placed - 300) * (1 - Math.exp(-0.25)), 6);
 			frames(60);
 			expect(targetY()).toBeCloseTo(placed, 2);

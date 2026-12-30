@@ -6,9 +6,13 @@ import { isImportId } from '$lib/shared/trackImport';
 import { endSharesWithoutRight } from '$lib/server/security/shareToken';
 import { publishShareChange } from '$lib/shared/shareBus';
 import { publishListChange } from '$lib/shared/pushBus';
-import { DEVICE_FIELDS, type DeviceFieldKey } from '$lib/shared/deviceFields';
+import {
+	DEVICE_FIELDS,
+	type DeviceDetailValues,
+	type DeviceFieldKey
+} from '$lib/shared/deviceFields';
 
-export interface KmDevice {
+export interface KmDevice extends DeviceDetailValues {
 	// device_id is unique only WITHIN a server; the real identity is (serverId, id).
 	serverId: string;
 	id: number;
@@ -30,12 +34,6 @@ export interface KmDevice {
 	 * The device search reads it beside the name, and the map's list shows it.
 	 */
 	uniqueId?: string;
-	/** The details kept here (lib/shared/deviceFields.ts), each absent when there is none. */
-	category?: string;
-	model?: string;
-	phone?: string;
-	contact?: string;
-	note?: string;
 	/** Fields changed here, which the sync leaves alone; absent when there is none. */
 	edited?: DeviceFieldKey[];
 }
@@ -54,7 +52,8 @@ export interface KmDevicePolicy extends KmDevice {
 	source: string;
 }
 
-interface DeviceRow {
+/** A row of a device list; detailColumns adds the details, each under its own name. */
+interface DeviceRow extends Partial<Record<Exclude<DeviceFieldKey, 'name'>, string | null>> {
 	server_id: string;
 	device_id: string;
 	name: string;
@@ -65,17 +64,16 @@ interface DeviceRow {
 	dismissable?: boolean;
 	source?: string;
 	last_fixtime?: string | Date | null;
-	category?: string | null;
-	model?: string | null;
-	phone?: string | null;
-	contact?: string | null;
-	note?: string | null;
-	edited?: string[];
+	edited?: string[] | null;
 }
 
 const DETAILS = DEVICE_FIELDS.map((f) => f.key).filter((k) => k !== 'name');
-/** The detail columns of a device list, under a table alias. */
-const detailColumns = (alias = '') => [...DETAILS, 'edited'].map((c) => alias + c).join(', ');
+/** The listed details out of `attributes` (under a table alias), never the object itself. */
+const detailColumns = (alias = '') =>
+	[
+		...DETAILS.map((k) => `${alias}attributes->>'${k}' AS ${k}`),
+		`${alias}attributes->'edited' AS edited`
+	].join(', ');
 
 function rowToDevice(row: DeviceRow): KmDevice {
 	return {
@@ -218,7 +216,7 @@ function traccarValue(d: TraccarDevice, key: DeviceFieldKey, max: number): strin
  * Canonical km_devices upsert from a Traccar device list — the ONLY writer of the
  * registry from Traccar. A NEW device enters DISABLED (coverage off) until an operator
  * sets coverage; on CONFLICT only identifier, last_fixtime and the synced details nobody
- * changed here (km_devices.edited) refresh; a device of another source keeps its own.
+ * changed here (attributes.edited) refresh; a device of another source keeps its own.
  * km_devices.disabled is the operator's coverage decision and is NEVER written from
  * Traccar's device flag. Both the admin/scheduled sync and the per-user OIDC import
  * funnel through here so the invariant lives in one place (the divergence between the
@@ -236,15 +234,13 @@ export async function upsertDevices(
 ): Promise<{ id: number; name: string }[]> {
 	if (devices.length === 0) return [];
 	const columns = SYNCED.map((f) => f.key).join(', ');
-	const refresh = SYNCED.map(
-		({
-			key
-		}) => `${key} = CASE WHEN km_devices.source = 'traccar' AND '${key}' <> ALL(km_devices.edited)
-		                 THEN EXCLUDED.${key} ELSE km_devices.${key} END`
-	);
+	const details = SYNCED.map((f) => f.key).filter((k) => k !== 'name');
+	/** The fields changed here, as text[]. */
+	const edited = `ARRAY(SELECT jsonb_array_elements_text(km_devices.attributes->'edited'))`;
 	const r = await kmQuery<{ device_id: string; name: string; created: boolean }>(
-		`INSERT INTO km_devices (server_id, device_id, unique_id, disabled, last_fixtime, ${columns})
-		 SELECT $1, ids.id, ids.unique_id, true, ids.last_update, ${columns}
+		`INSERT INTO km_devices (server_id, device_id, unique_id, disabled, last_fixtime, name, attributes)
+		 SELECT $1, ids.id, ids.unique_id, true, ids.last_update, ids.name,
+		        jsonb_strip_nulls(jsonb_build_object(${details.map((k) => `'${k}', ids.${k}`).join(', ')}))
 		 FROM unnest($2::bigint[], $3::text[], $4::timestamptz[],
 		             ${SYNCED.map((_, i) => `$${i + 5}::text[]`).join(', ')})
 		 	AS ids(id, unique_id, last_update, ${columns})
@@ -252,7 +248,16 @@ export async function upsertDevices(
 		 	SELECT 1 FROM km_deleted_devices m
 		 	WHERE m.server_id = $1 AND m.device_id = ids.id)
 		 ON CONFLICT (server_id, device_id)
-		 DO UPDATE SET ${refresh.join(',\n\t\t               ')},
+		 DO UPDATE SET name = CASE WHEN km_devices.source = 'traccar'
+		                            AND NOT coalesce(km_devices.attributes->'edited' ? 'name', false)
+		                           THEN EXCLUDED.name ELSE km_devices.name END,
+		               -- the synced keys not changed here are replaced, so one Traccar has
+		               -- emptied goes; every other key stays
+		               attributes = CASE WHEN km_devices.source = 'traccar'
+		                 THEN (km_devices.attributes - ARRAY(SELECT k FROM unnest('{${details.join()}}'::text[]) k
+		                                                     WHERE k <> ALL(${edited})))
+		                      || (EXCLUDED.attributes - ${edited})
+		                 ELSE km_devices.attributes END,
 		               unique_id = COALESCE(EXCLUDED.unique_id, km_devices.unique_id),
 		               last_fixtime = COALESCE(EXCLUDED.last_fixtime, km_devices.last_fixtime)
 		 RETURNING device_id, name, (xmax = 0) AS created`,

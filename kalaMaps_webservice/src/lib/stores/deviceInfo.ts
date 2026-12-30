@@ -2,6 +2,7 @@ import { derived, writable } from 'svelte/store';
 import { followDevice, LiveData } from '$lib/stores/shared';
 import { deviceRefKey } from '$lib/deviceRef';
 import type { DeviceDetail } from '$lib/types';
+import { POWER_ATTRS, type StoredPower } from '$lib/shared/powerAttrs';
 
 /**
  * Per-device live detail for the map sidebar row (status, battery, identifier).
@@ -18,9 +19,11 @@ interface Snapshot {
 	serverId: string | null;
 	/** keyed by deviceRefKey */
 	byDevice: Record<string, DeviceDetail>;
+	/** The phones' stored power readouts. */
+	phones: StoredPower[];
 }
 
-const snapshot = writable<Snapshot>({ serverId: null, byDevice: {} });
+const snapshot = writable<Snapshot>({ serverId: null, byDevice: {}, phones: [] });
 
 /**
  * The server the live feed comes from, null until the snapshot has loaded. Device
@@ -40,20 +43,38 @@ async function fetchDetails(): Promise<void> {
 	try {
 		const res = await fetch('/api/devices/details');
 		if (!res.ok) return;
-		const body = (await res.json()) as { serverId: string | null; devices: DeviceDetail[] };
+		const body = (await res.json()) as {
+			serverId: string | null;
+			devices: DeviceDetail[];
+			phones?: StoredPower[];
+		};
 		const byDevice: Record<string, DeviceDetail> = {};
 		if (body.serverId) {
 			for (const d of body.devices ?? []) {
 				byDevice[deviceRefKey({ serverId: body.serverId, deviceId: d.deviceId })] = d;
 			}
 		}
-		snapshot.set({ serverId: body.serverId ?? null, byDevice });
+		snapshot.set({ serverId: body.serverId ?? null, byDevice, phones: body.phones ?? [] });
 	} catch {
 		/* keep whatever the sidebar already has */
 	}
 }
 
-const numOrNull = (v: unknown): number | null => (typeof v === 'number' && isFinite(v) ? v : null);
+type PowerField = (typeof POWER_ATTRS)[number][1];
+type Power = Partial<Record<PowerField, { value: number | boolean; at: number }>>;
+
+/** Per deviceRefKey the newest value the page has heard of, and its fix's time. */
+const power = new Map<string, Power>();
+
+/** Takes `value` unless a newer fix has spoken. */
+function hear(key: string, field: PowerField, type: string, value: unknown, at: number): void {
+	if (typeof value !== type || (type === 'number' && !isFinite(value as number))) return;
+	let held = power.get(key);
+	if (!held) power.set(key, (held = {}));
+	// a clock ahead of ours must not shut out what follows
+	const time = Math.min(at || 0, Date.now());
+	if (time >= (held[field]?.at ?? 0)) held[field] = { value: value as number | boolean, at: time };
+}
 
 function blank(deviceId: number): DeviceDetail {
 	return {
@@ -70,8 +91,8 @@ function blank(deviceId: number): DeviceDetail {
 
 /**
  * Snapshot merged with the live feed, keyed by deviceRefKey. The WS wins on
- * every field it carries: a device frame updates status/lastUpdate, a position
- * frame updates the power readout.
+ * status and lastUpdate; of the power readout the value of the newest fix wins,
+ * and a fix without one leaves the last.
  *
  * `lastUpdate` is owned by the DEVICE frame alone, deliberately: it is Traccar's
  * receive wall-clock (BaseProtocolDecoder calls updateDevice(id, ONLINE, new Date())
@@ -95,16 +116,27 @@ export const deviceInfo = derived([snapshot, LiveData], ([$snap, $live]) => {
 		};
 	}
 
+	for (const [key, d] of Object.entries($snap.byDevice)) {
+		const at = Date.parse(d.fixTime ?? '');
+		for (const [, field, type] of POWER_ATTRS) hear(key, field, type, d[field], at);
+	}
+	for (const p of $snap.phones) {
+		const key = deviceRefKey(p);
+		for (const [attr, field, type] of POWER_ATTRS)
+			hear(key, field, type, p.values[attr]?.value, p.values[attr]?.at ?? 0);
+	}
 	for (const [key, pos] of Object.entries($live.positions ?? {})) {
-		const attrs = pos.attributes ?? {};
-		const base = byDevice[key] ?? blank(pos.deviceId);
-		byDevice[key] = {
-			...base,
-			battery: numOrNull(attrs.batteryLevel) ?? base.battery,
-			charging: typeof attrs.charge === 'boolean' ? attrs.charge : base.charging,
-			supplyVolts: numOrNull(attrs.power) ?? base.supplyVolts,
-			ignition: typeof attrs.ignition === 'boolean' ? attrs.ignition : base.ignition
-		};
+		byDevice[key] ??= blank(pos.deviceId);
+		const at = Date.parse(pos.fixTime ?? '');
+		for (const [attr, field, type] of POWER_ATTRS)
+			hear(key, field, type, pos.attributes?.[attr], at);
+	}
+
+	// Onto the devices something else already speaks of: a readout alone says no state.
+	for (const [key, held] of power) {
+		if (!byDevice[key]) continue;
+		const values = Object.entries(held).map(([field, v]) => [field, v.value]);
+		byDevice[key] = { ...byDevice[key], ...Object.fromEntries(values) };
 	}
 
 	return { serverId: $snap.serverId, byDevice };

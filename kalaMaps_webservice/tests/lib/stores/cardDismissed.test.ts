@@ -64,9 +64,16 @@ describe('createCardOpen', () => {
 });
 
 describe('clickAction', () => {
-	it('follows a device that is not followed', () => {
+	it('with nothing followed, follows and shows the card', () => {
 		expect(clickAction(null, '1:7', false)).toBe('follow');
+	});
+
+	it('with a card open, follows the other device and shows its card', () => {
 		expect(clickAction('1:8', '1:7', true)).toBe('follow');
+	});
+
+	it('with the card closed, follows the other device and keeps the card hidden', () => {
+		expect(clickAction('1:8', '1:7', false)).toBe('followOnly');
 	});
 
 	it('shows the closed card of the followed device', () => {
@@ -126,5 +133,15 @@ describe('selectDevice by page', () => {
 		selectDevice('1:8', '/insights/live-delta');
 		expect(get(followDevice)).toBe('1:8');
 		expect(get(cardOpen)).toBe(false);
+	});
+
+	it('on /map a hidden card stays hidden over another device, and a second click shows it', () => {
+		selectDevice('1:7', '/map');
+		cardOpen.close();
+		selectDevice('1:8', '/map');
+		expect(get(followDevice)).toBe('1:8');
+		expect(get(cardOpen)).toBe(false);
+		selectDevice('1:8', '/map');
+		expect(get(cardOpen)).toBe(true);
 	});
 });

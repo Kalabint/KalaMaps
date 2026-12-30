@@ -277,6 +277,8 @@ function newestRow(table: FlowTable | null, lag: Stage['lag']): FlowRow {
 		if (lag.behindDevices > 0) {
 			row.value = `${ago(own)}, ${devices(lag.behindDevices)} behind`;
 			row.tone = 'warn';
+		} else if (own) {
+			row.value = `${ago(own)}, on time`;
 		}
 		return row;
 	}
@@ -371,7 +373,8 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 
 	// How far each stage may lag the one before it, from what the workers report (stageLag).
 	// The pruner is judged on the work it has processed (km_pruner_state front against the
-	// loader's), not on its newest kept point: a parked device keeps one only every keepalive.
+	// loader's checked positions), not on its newest kept point: a parked device keeps one
+	// only every keepalive.
 	// prunerDone implies loaderDone, so the gap is the loaded devices the pruner trails.
 	const pLimit = prunerLagS(pruner);
 	const prunerLag =
@@ -383,9 +386,11 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 					why:
 						`Newest kept point: a device standing still keeps one only every ` +
 						`${span(reported(pruner, 'keepalive_s') ?? 0)}, so its age is not lag. Behind is a ` +
-						`device whose processed fixes trail the loader's by more than ` +
-						`${span(pLimit)} (hold-back ${span(reported(pruner, 'holdback_s')!)}, ` +
-						`a run every ${span(reported(pruner, 'tick_s')!)}).`
+						`device whose processed fixes trail the ones the loader has checked for ` +
+						`spikes by more than ${span(pLimit)} (hold-back ` +
+						`${span(reported(pruner, 'holdback_s')!)}, a run every ` +
+						`${span(reported(pruner, 'tick_s')!)}). The check itself takes a phone that ` +
+						`sends straight here about 5 min.`
 				}
 			: null;
 	// Only while every device with data takes part: otherwise the newest pruned point can
