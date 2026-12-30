@@ -272,8 +272,8 @@
 				`Positions older than ${days} days are deleted from their input cache once they are pruned. ` +
 				'The map keeps its positions. Switching back to “Everything” loads them again from Traccar.',
 			disabled:
-				'Loading stops and their input cache is deleted. The map keeps its positions. ' +
-				'Switching History back on loads them again from Traccar.'
+				'Loading stops. What is stored stays. Switched on again, what is missing is loaded ' +
+				'from Traccar.'
 		}[mode];
 		const ok = await askConfirm({
 			title: `Set History to “${label}” for ${plural(list.length)}?`,
@@ -293,7 +293,7 @@
 
 	// ── Delete a device (admin) ──
 	// Destructive and irreversible, so the same hold-to-confirm the services page's
-	// rebuilds use. The export comes first: export, then
+	// statistics rebuild uses. The export comes first: export, then
 	// delete all. The delete itself is one short request; the loader removes the
 	// device's positions afterwards, so the note says they are going in the background.
 	const DELETE_HOLD_S = 5;

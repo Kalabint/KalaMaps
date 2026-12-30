@@ -24,6 +24,8 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import loader  # noqa: E402
@@ -445,3 +447,27 @@ def test_heartbeat_detail_carries_retention_days(monkeypatch):
     assert loader.heartbeat_detail(on, [1], [], None)["retention_days"] == 365.0
     d = loader.heartbeat_detail(off, [1], [], (7, "k", {}))
     assert d["retention_days"] is None and d["current_job"] == 7
+
+
+@pytest.mark.parametrize("window", [None, timedelta(days=30)])
+def test_a_device_switched_on_again_goes_on_where_it_stopped(monkeypatch, window):
+    # off for far longer than a chunk: the cursor stands at the last day loaded, the rows
+    # below it stayed, and Traccar has gained positions since. A window that starts past the
+    # cursor changes nothing: the days between are fetched all the same
+    now = datetime(2026, 9, 1, tzinfo=timezone.utc)
+    stopped, newest = T(2026, 6, 1), T(2026, 9, 1)
+    state = {
+        "backfill_at": stopped,
+        "despiked_fixtime": stopped,
+        "despiked_id": 7,
+        "earliest_fixtime": None,
+        "grow_floor": LOW,
+    }
+    monkeypatch.setattr(loader, "catch_up_target", lambda km, s, d: (newest, False))
+    monkeypatch.setattr(loader, "ensure_real_low", lambda km, conn, d: LOW)
+    monkeypatch.setattr(loader, "coverage_window", lambda km, s, d: window)
+    monkeypatch.setattr(loader, "load_state", lambda km, s, d: state)
+    monkeypatch.setattr(loader, "position_extent", lambda km, s, d: (LOW, stopped))
+    assert newest - stopped > loader.FETCH_WINDOW
+    cursor, target, _prio = loader.catch_up_status(FakeKm(), {"server_id": "traccar"}, 1, now)
+    assert (cursor, target) == (stopped, newest)

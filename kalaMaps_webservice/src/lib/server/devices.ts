@@ -413,8 +413,8 @@ export interface DeleteDeviceResult {
  * deleted them all would hold row locks and the WAL for the length of the request,
  * blocking the loader and the pruner on the device row. Instead the loader's
  * reconcile_deleted takes each marker whose purged_at is NULL and purges the device's
- * km_positions and km_pruned rows in capped ctid batches, one commit per tick (the
- * reconcile_disabled shape), dropping its km_loader_state / km_pruner_state rows and
+ * km_positions and km_pruned rows in capped ctid batches, one commit per tick,
+ * dropping its km_loader_state / km_pruner_state rows and
  * stamping purged_at once both tables are empty. The h3 tables are the ingestor's:
  * deleting the km_devices row takes the device out of the ingestor's desired set
  * (h3_enabled and not disabled), and its reconcile_dropped frees the cursor and
