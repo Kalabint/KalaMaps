@@ -83,10 +83,18 @@ const skHandler = handler as (
 	opts?: { origin?: string }
 ) => void;
 
+// Map addresses carry coordinates and share addresses their token: an outside host
+// (base map, address search) is told the origin at most. Set for every answer, the
+// built files included, so that it does not rest on the browser's default.
+function serve(req: IncomingMessage, res: ServerResponse): void {
+	res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+	skHandler(req, res);
+}
+
 // Create HTTP or HTTPS server, depending on availability
 const server: http.Server | https.Server = useHttps
-	? https.createServer(httpsOptions as https.ServerOptions, (req, res) => skHandler(req, res))
-	: http.createServer((req, res) => skHandler(req, res));
+	? https.createServer(httpsOptions as https.ServerOptions, serve)
+	: http.createServer(serve);
 
 // --- Create WebSocket Server (without attaching it yet) ---
 const wss = new WebSocketServer({ noServer: true });
