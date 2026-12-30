@@ -275,6 +275,10 @@
 			{#snippet detail(d)}
 				{@const t = selectedRef && { ...selectedRef, from: d.startedAt, to: d.endedAt }}
 				<div class="detail">
+					<!-- Above the chart and not waiting for it, so nothing jumps when it comes. -->
+					{#if t}
+						<TripLinks trip={t} />
+					{/if}
 					<div class="chart">
 						{#if series.has(d.startedAt)}
 							<DriveChart
@@ -289,7 +293,6 @@
 						{/if}
 					</div>
 					{#if t}
-						<TripLinks trip={t} />
 						<PlaceEnds ends={d} />
 						{#if compare.has(d.startedAt)}
 							{@const c = compare.get(d.startedAt)}
@@ -399,7 +402,7 @@
 	.detail {
 		--trip-links-bleed: var(--drive-bleed);
 		margin: 0 calc(-1 * var(--drive-bleed));
-		padding: 6px var(--drive-bleed) 12px;
+		padding: 0 var(--drive-bleed) 12px; /* no gap under the row: the links join it */
 	}
 	.cmp {
 		margin: 0;
