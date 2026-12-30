@@ -205,6 +205,26 @@ export const KNOWN_POSITION_ITEMS = Object.entries(KNOWN).map(([key, k]) => ({
 	label: k.label
 }));
 
+/**
+ * What the two editors of a choice of rows list (Preferences, the card's gear):
+ * the known keys, then any other key the choice names, by its raw name.
+ */
+export function positionItemList(
+	chosen: readonly string[]
+): { key: string; label: string; known: boolean }[] {
+	return [
+		...KNOWN_POSITION_ITEMS.map((k) => ({ ...k, known: true })),
+		...[...new Set(chosen)]
+			.filter((k) => !Object.hasOwn(KNOWN, k))
+			.map((key) => ({ key, label: key, known: false }))
+	];
+}
+
+/** Switched off, a key leaves; switched on, it goes to the end. */
+export function togglePositionItem(chosen: readonly string[], key: string): string[] {
+	return chosen.includes(key) ? chosen.filter((k) => k !== key) : [...chosen, key];
+}
+
 /** An unknown key: the raw value of the position's field or attribute, as text. */
 function rawValue(v: Value): string | null {
 	if (v === null || v === undefined || v === '') return null;

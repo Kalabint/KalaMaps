@@ -4,6 +4,8 @@ import {
 	buildCardRows,
 	compass,
 	KNOWN_POSITION_ITEMS,
+	positionItemList,
+	togglePositionItem,
 	type CardSource
 } from '$lib/utils/deviceCardRows';
 import type { DeviceDetail } from '$lib/types';
@@ -185,5 +187,18 @@ describe('parkedSince', () => {
 			['speed', '–'],
 			['address', '–']
 		]);
+	});
+});
+
+describe('the choice of rows', () => {
+	it('lists the known keys, then each chosen one without a name once', () => {
+		const list = positionItemList(['custom', 'speed', 'custom']);
+		expect(list).toHaveLength(KNOWN_POSITION_ITEMS.length + 1);
+		expect(list.at(-1)).toEqual({ key: 'custom', label: 'custom', known: false });
+	});
+
+	it('drops a key switched off and appends one switched on', () => {
+		expect(togglePositionItem(['speed', 'address'], 'speed')).toEqual(['address']);
+		expect(togglePositionItem(['address'], 'speed')).toEqual(['address', 'speed']);
 	});
 });
