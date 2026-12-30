@@ -1,4 +1,5 @@
 /** What a track file's card says: its way of three stations, and what the check found. */
+import { minuteStamp } from '$lib/utils/dateLabels';
 import type { FileContent, FileStatus } from '$lib/shared/trackImport';
 
 export const STATIONS = [
@@ -48,14 +49,7 @@ export const km = (v: number) => `${v.toLocaleString('en-GB', { maximumFractionD
 export const size = (b: number) =>
 	b < 1e6 ? `${Math.max(1, Math.round(b / 1000))} kB` : `${(b / 1e6).toFixed(1)} MB`;
 
-const dayFmt = new Intl.DateTimeFormat('en-GB', {
-	day: 'numeric',
-	month: 'short',
-	year: 'numeric',
-	hour: '2-digit',
-	minute: '2-digit'
-});
-export const when = (ms: number | null | undefined) => (ms == null ? '' : dayFmt.format(ms));
+export const when = (ms: number | null | undefined) => (ms == null ? '' : minuteStamp(ms));
 
 const REASONS: Record<string, string> = {
 	noTime: 'without a time',

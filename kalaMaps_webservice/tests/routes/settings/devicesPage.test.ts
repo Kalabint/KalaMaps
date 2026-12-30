@@ -185,7 +185,7 @@ describe('Devices page: delete (admin only)', () => {
 		const { container } = render(DevicesPage, { data: page(true, [TRACCAR]) });
 		await fireEvent.click(container.querySelector('button.dev-delete')!);
 		expect(await get(openQuestion)?.note).toBe(
-			'All positions: about 2.1 M. Thinned: at least 150 k. Before 12/03/2024 only thinned ' +
+			'All positions: about 2.1 M. Thinned: at least 150 k. Before 12.03.2024 only thinned ' +
 				'positions are stored: there the points lie further apart.'
 		);
 		get(openQuestion)?.answer(false);

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { dateText, minuteStamp } from '$lib/utils/dateLabels';
 	import { invalidateAll } from '$app/navigation';
 	import { askConfirm } from '$lib/confirm/store';
 	import { apiFetch } from '$lib/utils/settingsPage';
@@ -14,18 +15,6 @@
 		{ value: 'never', label: 'No end' }
 	];
 
-	const date = new Intl.DateTimeFormat('en-GB', {
-		day: '2-digit',
-		month: '2-digit',
-		year: 'numeric'
-	});
-	const dateTime = new Intl.DateTimeFormat('en-GB', {
-		day: '2-digit',
-		month: '2-digit',
-		year: 'numeric',
-		hour: '2-digit',
-		minute: '2-digit'
-	});
 	const expired = (k: Key) => k.expiresAt !== null && new Date(k.expiresAt) <= new Date();
 
 	let name = '';
@@ -131,13 +120,13 @@
 						<span class="desc">ends in <code>{k.hint}</code></span>
 					</div>
 					<div class="desc">
-						Created {date.format(new Date(k.createdAt))} · {k.lastUsedAt
-							? `last used ${dateTime.format(new Date(k.lastUsedAt))}`
+						Created {dateText(new Date(k.createdAt))} · {k.lastUsedAt
+							? `last used ${minuteStamp(new Date(k.lastUsedAt))}`
 							: 'never used'} ·
 						{#if expired(k)}
-							<span class="gone">expired {date.format(new Date(k.expiresAt ?? ''))}</span>
+							<span class="gone">expired {dateText(new Date(k.expiresAt ?? ''))}</span>
 						{:else}
-							{k.expiresAt ? `expires ${date.format(new Date(k.expiresAt))}` : 'no end'}
+							{k.expiresAt ? `expires ${dateText(new Date(k.expiresAt))}` : 'no end'}
 						{/if}
 					</div>
 				</div>

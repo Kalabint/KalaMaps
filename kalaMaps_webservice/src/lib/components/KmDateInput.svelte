@@ -111,8 +111,8 @@
 	<DateInput
 		bind:value={inner}
 		timePrecision={dateOnly ? null : 'minute'}
-		format={dateOnly ? 'yyyy-MM-dd' : 'yyyy-MM-dd HH:mm'}
-		placeholder={placeholder ?? (dateOnly ? 'yyyy-mm-dd' : 'yyyy-mm-dd hh:mm')}
+		format={dateOnly ? 'dd.MM.yyyy' : 'dd.MM.yyyy HH:mm'}
+		placeholder={placeholder ?? (dateOnly ? 'dd.mm.yyyy' : 'dd.mm.yyyy hh:mm')}
 		{id}
 		{disabled}
 		{required}

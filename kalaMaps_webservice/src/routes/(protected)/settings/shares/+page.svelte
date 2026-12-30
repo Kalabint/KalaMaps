@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { shareHref } from '$lib/share/labels';
+	import { minuteStamp } from '$lib/utils/dateLabels';
 	import type { ActionData, PageData } from './$types';
 	import { onMount } from 'svelte';
 	import { enhance } from '$app/forms';
@@ -14,18 +15,11 @@
 
 	type Share = PageData['shares'][number];
 
-	// Day-first date/time; the row values are ISO strings from the server load.
-	const dt = new Intl.DateTimeFormat('en-GB', {
-		day: '2-digit',
-		month: '2-digit',
-		year: 'numeric',
-		hour: '2-digit',
-		minute: '2-digit'
-	});
+	// The row values are ISO strings from the server load.
 	function fmt(iso: string | null): string {
 		if (!iso) return '–';
 		const d = new Date(iso);
-		return isNaN(d.getTime()) ? '–' : dt.format(d);
+		return isNaN(d.getTime()) ? '–' : minuteStamp(d);
 	}
 
 	// A server's display name (its id when it has none).

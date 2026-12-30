@@ -11,7 +11,7 @@ import { raiseNotice, clearNotice } from './store';
  *    call-site anywhere needs to know this module exists;
  *  - subscribes to the live-WS and routing state stores.
  *
- * Three signals by design (see docs/design/identity-and-access.md):
+ * Three signals by design:
  *  - same-origin /api 401  → session expired  (blocking, re-login CTA)
  *  - live WS closed        → connection issue (degraded, auto-clears on open)
  *  - routing request threw → planner offline  (degraded, auto-clears on a route)

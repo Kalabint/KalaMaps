@@ -49,8 +49,7 @@
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 	import { deviceCss } from '$lib/utils/deviceColor';
 	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
-	import { dayLabel } from '$lib/utils/dayLabel';
-	import { clockAt, isoLocal, whenLabel } from '$lib/utils/dateLabels';
+	import { clockAt, dateText, isoLocal, stamp, whenLabel } from '$lib/utils/dateLabels';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { frameTracks } from '$lib/stores/pointRoute';
 	import { applySweep, type DriveMarks } from '$lib/utils/driveMarks';
@@ -597,7 +596,7 @@
 	$: loadedText = loaded
 		? `${
 				loaded.range
-					? `whole range ${dayLabel(new Date(loaded.from))} – ${dayLabel(new Date(loaded.to))}`
+					? `whole range ${dateText(loaded.from)} – ${dateText(loaded.to)}`
 					: playWindows.length > 1
 						? `${playWindows.length} drives ${whenLabel(loaded.from, isoLocal(new Date()))}–${clockAt(loaded.to)}`
 						: `drive ${whenLabel(loaded.from, isoLocal(new Date()))}–${clockAt(loaded.to)}`
@@ -948,21 +947,6 @@
 		// window — the same idiom the timeline slider uses.
 		if (loader.isOutsideInner(playheadTs)) loader.requestInner(playheadTs, mapZoom());
 	}
-
-	// 24-hour local time (hourCycle h23), ISO ordering — pairs with fmtDate for a
-	// full YYYY-MM-DD HH:MM:SS stamp so the year is never ambiguous on a long trip.
-	function fmtTime(ts: number) {
-		return new Date(ts).toLocaleTimeString([], {
-			hour: '2-digit',
-			minute: '2-digit',
-			second: '2-digit',
-			hourCycle: 'h23'
-		});
-	}
-	// ISO date (en-CA → YYYY-MM-DD) in local time, so the year shows.
-	function fmtDate(ts: number) {
-		return new Date(ts).toLocaleDateString('en-CA');
-	}
 </script>
 
 <svelte:head>
@@ -981,7 +965,7 @@
 		<div class="dock" class:sk={loading}>
 			{#if currentPos}
 				<div class="pos-info">
-					<div class="pos-time">{fmtDate(currentPos.ts)} {fmtTime(currentPos.ts)}</div>
+					<div class="pos-time">{stamp(currentPos.ts)}</div>
 					<div class="pos-speed">
 						{currentPos.speed.toFixed(0)} <span class="unit">km/h</span>
 					</div>

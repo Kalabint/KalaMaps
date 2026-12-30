@@ -3,6 +3,7 @@ import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { devicePoints } from '$lib/server/devicePoints';
 import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 import { thinnedOnlyText, type ExportFigures, type ThinnedOnly } from '$lib/utils/exportFigures';
+import { dateText } from '$lib/utils/dateLabels';
 
 /**
  * A device's stored positions as GPX: one drive (streamDriveGpx) or all of them
@@ -403,7 +404,7 @@ export async function streamDeviceGpx(
 	const gaps = isoStretches(await thinnedStretches(serverId, deviceId));
 	const desc = [
 		thinned ? 'Thinned positions.' : 'All stored positions.',
-		...(gaps.length ? [thinnedOnlyText(gaps, (iso) => iso.slice(0, 10))] : [])
+		...(gaps.length ? [thinnedOnlyText(gaps, (iso) => dateText(new Date(iso), 'UTC'))] : [])
 	].join(' ');
 	const parts = { ...DEFAULT_PARTS, other: true };
 	await write(gpxOpen(name, desc));

@@ -251,7 +251,7 @@ describe('streamDeviceGpx', () => {
 			{ rows: [] }
 		);
 		expect(file).toContain(
-			'<desc>Thinned positions. Before 2024-03-12 only thinned positions are stored: ' +
+			'<desc>Thinned positions. Before 12.03.2024 only thinned positions are stored: ' +
 				'there the points lie further apart.</desc>'
 		);
 	});
