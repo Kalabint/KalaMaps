@@ -92,7 +92,7 @@
 <style>
 	.eta-overlay {
 		position: absolute;
-		bottom: 60px;
+		bottom: 30px;
 		right: 230px; /* left of speed gauge (200px) + 20px margin + 10px gap */
 		z-index: 1100;
 		background: var(--km-glass-black);

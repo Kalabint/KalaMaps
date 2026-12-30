@@ -1,7 +1,7 @@
 <!--
   The map's colour scales, one card each, from mapLegend.ts: the only place a
-  scale is drawn. Bottom left, clear of the sidebar column on desktop
-  (MapShell's rule), of the BottomMenu on a phone. Click-through.
+  scale is drawn. Bottom left on a phone, over the BottomMenu; top left beside the
+  sidebar column on desktop, where the bottom is the device card's. Click-through.
 -->
 <script lang="ts">
 	import { noticeClear } from '$lib/notices/place';
@@ -48,8 +48,15 @@
 	}
 	@media (min-width: 1024px) {
 		.legend-stack {
-			left: calc(var(--sidebar-width, 400px) + 10px);
-			bottom: 64px;
+			left: calc(var(--km-column, 0px) + 10px);
+			top: 30px;
+			bottom: auto;
+		}
+	}
+	/* Short of the route strip, top right. */
+	@media (min-width: 1024px) and (max-width: 1265px) {
+		.legend-stack {
+			width: 200px;
 		}
 	}
 	.map-legend {

@@ -123,6 +123,13 @@
 			max-width: 100%;
 		}
 	}
+	/* What stands on the map beside the column (card, scale, legends) starts at its right edge. It is
+	   there with the panel open or not: the header and the bottom menu stay. */
+	@media (min-width: 1024px) {
+		:global(.page-container:has(> .sidebar)) {
+			--km-column: 440px;
+		}
+	}
 	/* A low window: the column takes the margins too. */
 	@media (min-width: 1024px) and (max-height: 500px) {
 		.sidebar {
