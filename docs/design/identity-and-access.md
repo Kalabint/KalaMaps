@@ -6,23 +6,17 @@ nav_order: 4
 
 # Identity & access
 
-> **Status:** built. Single user-group deployment, NOT multi-tenant.
+> Single user-group deployment, NOT multi-tenant.
 
 How KalaMaps owns its users, why Traccar became optional, and where
 multi-user isolation is enforced.
 
 ## Why
 
-Authentication through Traccar alone (every request validating a Traccar
-bearer token, device authorisation calling `/api/devices` each time) makes
-Traccar a hard runtime dependency for identity, against the decoupling
-direction now codified in the [architecture plan](architecture-plan.html)
-(principle 5: only the loader talks to Traccar).
-
-Decision (2026-06-11): **full independence from Traccar, optional OIDC
-login**. KalaMaps owns identity; Traccar is one login provider among
-(potentially) others, and the daily identity source when configured,
-but never required.
+KalaMaps owns identity; Traccar is one login provider, and the daily identity source when
+configured, but never required: authentication through Traccar alone would make it a hard
+runtime dependency, against principle 5 of the
+[architecture plan](architecture-plan.html).
 
 Traccar's `/api/users` as the user store was rejected: it deepens coupling
 and cannot serve local users.
@@ -32,25 +26,24 @@ and cannot serve local users.
 All identity data lives in `kalamaps_db` (see the
 [architecture plan](architecture-plan.html) for the single-DB decision):
 
-| Table              | Holds                                                                                                                     | Traccar counterpart |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| `km_users`         | accounts: local (scrypt hash) and OIDC-provisioned (`oidc_issuer`+`oidc_sub`); `is_admin`, `disabled`, `expires_at`       | `tc_users`          |
-| `km_sessions`      | sha256-hashed 256-bit tokens, fixed 7-day lifetime                                                                      | Traccar sessions    |
-| `km_api_keys`      | access keys for programs: sha256 of 256 random bits, last 4 characters, expiry                                          | (user token)        |
-| `km_devices`       | device registry: `tc_devices` mirror (name, disabled, refreshed on OIDC login) + KalaMaps-owned processing-consent flags | `tc_devices`        |
-| `km_device_access` | user↔device grants                                                                                                        | `tc_user_device`    |
+| Table                | Holds                                                                                                                                                                                      | Traccar counterpart |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------- |
+| `km_users`           | accounts: local (scrypt hash) and OIDC-provisioned (`oidc_issuer`+`oidc_sub`); `is_admin`, `disabled`, `expires_at`                                                                        | `tc_users`          |
+| `km_sessions`        | sha256-hashed 256-bit tokens, fixed 7-day lifetime                                                                                                                                         | Traccar sessions    |
+| `km_api_keys`        | access keys for programs: sha256 of 256 random bits, last 4 characters, expiry                                                                                                             | (user token)        |
+| `km_devices`         | device registry: from Traccar name, unique id and last fix time (device poller, Sync, OIDC login); phones and import devices; KalaMaps-owned coverage and consent                          | `tc_devices`        |
+| `km_device_access`   | user↔device grants                                                                                                                                                                        | `tc_user_device`    |
 | `km_deleted_devices` | deleted-device markers: `(server_id, device_id)` the sync skips, with `unique_id`, `deleted_at`, `deleted_by`, `purged_at` (NULL while the loader's purge of the device's rows is pending) | (none)              |
-| `km_audit`         | append-only log of auth + admin actions, actor denormalised                                                               | `LogAction`         |
+| `km_audit`           | append-only log of auth + admin actions, actor denormalised                                                                                                                                | `LogAction`         |
 
 **Login paths.** Local: username/password form action on `/`. OIDC: the
 callback provisions `km_users` by `(issuer, sub)`, imports the user's own
 Traccar device list into `km_devices` + `km_device_access` and their prefs
-(see Synced from Traccar), then **discards** the Traccar access token (used
-only for those imports). No Traccar token is
-persisted anywhere. Every request without an access key validates the `km_session` cookie against
+(see Synced from Traccar), then **discards** the Traccar access token (used only for those imports). No user's
+Traccar token is persisted. Every non-public request without an access key validates the `km_session` cookie against
 the DB; Traccar can be down or absent.
 
-**Throttling (2026-12-10).** `security/rateLimiter.ts`, in memory (single process;
+**Throttling.** `security/rateLimiter.ts`, in memory (single process;
 a restart forgets, which only forgives). Failed password checks (login form and the
 own-password change) count per client address, 20 per 15 minutes, IPv6 keyed by its
 /64; the login form also counts per username with rising back-off (none for 4
@@ -74,8 +67,7 @@ address. The client address is the socket peer, or the forwarded one only from a
 also refuses a stored row asking for more), at most 2 scrypt slots process-wide,
 the timing dummy included. The parameters are stored per hash; a successful local
 login rehashes an older hash (`needsRehash`, compare-and-set on the old hash, no
-session change). While an account is still on the old N=2^14, a check against its
-hash runs the current-cost dummy alongside (not after) inside the same slot, so a
+session change). While an account is still on an older, cheaper hash, a check against it runs the current-cost dummy alongside (not after) inside the same slot, so a
 failed login takes as long as for an unknown username, holds as many slots, and does
 not show which accounts exist.
 
@@ -87,15 +79,15 @@ seed: `KM_ADMIN_USERNAME`/`KM_ADMIN_PASSWORD`.
 their source):
 
 - `webservice.registration_enabled`: self-registration of local accounts
-  (Traccar's server `registration` flag; `KM_REGISTRATION` env is the
-  fallback until removed).
+  (Traccar's server `registration` flag; the `KM_REGISTRATION` env var counts while the
+  setting is unset).
 - `webservice.oidc_auto_enable`, default **off** = approval mode: new OIDC
-  accounts arrive `disabled`, an admin enables them under Users (pending
-  count badges the sidebar). The whitelist is `km_users` itself, no parallel
+  accounts arrive `disabled`, an admin enables them under Users. The whitelist is `km_users` itself, no parallel
   list. Returning logins never modify `disabled`, so admin decisions stick.
 
 **Synced from Traccar** (every OIDC login and every connection Sync; Traccar
-wins): name, email, device grants, the home map view (`latitude`/`longitude`/
+wins): name, email, device grants (added only, see
+[grants](loader-control-plane.html#the-authorisation-invariant)), the home map view (`latitude`/`longitude`/
 `zoom` into `prefs.mapDefault`; Traccar's 0,0 clears it, pages fall back to
 the `webservice.map_*` settings) and `deviceSecondary` when KalaMaps can show
 that field. An OIDC user's KalaMaps edit of a synced pref is overwritten at
@@ -109,7 +101,8 @@ device's positions as a GPX download first (`GET /api/devices/[id]/export`), all
 stored ones or the thinned ones ([Data flow](../dataflow.html)). It needs the `km_devices` row, so it exists only before the delete. The delete is two
 phases. The webservice's one short transaction locks the registry row, cancels the
 device's queued/running jobs (queued -> cancelled, running -> cancel_requested, the job
-row stays), deletes its access grants and share tokens, deletes the `km_devices` row and
+row stays), deletes its access grants, share tokens and stored drive days, deletes the `km_devices` row
+(its imported files go with it) and
 writes the `km_deleted_devices` marker (pair, `unique_id`, `deleted_at`, `deleted_by`,
 `purged_at` NULL). The loader's `reconcile_deleted` then purges the device's
 `km_positions` and `km_pruned` rows in capped batches, one commit per tick,
@@ -137,14 +130,14 @@ no service class). The isolation unit is the **device**;
 filter built from them name the pair (server, number), never the number alone: the
 same number on two servers is two devices.
 
-| Path                                     | Enforcement                                                                                                                                |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| MVT tiles, trip replay                   | grant set intersected in SQL / explicit check                                                                                              |
-| device list, consent toggles             | grant join / `requireDeviceAccess`                                                                                                         |
-| live WebSocket                           | relay auths the browser by `km_session`, upstream via the login-provenance connection's SERVICE token, filters frames by `km_device_access` (admins unfiltered) |
-| worker data APIs                         | **the webservice is the only door**: worker ports stay docker-network-only; proxies enforce the session via `requireStatsAccess` (at least one device grant; admins always pass); consent is applied inside fuposta |
-| settings / jobs / users CRUD | admin-only, audited                                                                                                                        |
-| own password                             | session user only, refused when `readonly` (non-admin) or no local password; audited                                                      |
+| Path                         | Enforcement                                                                                                                                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MVT tiles, trip replay       | grant set intersected in SQL / explicit check                                                                                                                                                                       |
+| device list, consent toggles | grant join / `requireDeviceAccess`                                                                                                                                                                                  |
+| live WebSocket               | relay auths the browser by `km_session`, upstream via the SERVICE token of the login-provenance connection (else the sole enabled one), filters frames by `km_device_access` (admins unfiltered)                    |
+| worker data APIs             | **the webservice is the only door**: worker ports stay docker-network-only; proxies enforce the session via `requireStatsAccess` (at least one device grant; admins always pass); consent is applied inside fuposta |
+| settings / jobs / users CRUD | admin-only, audited                                                                                                                                                                                                 |
+| own password                 | session user only, refused when `readonly` (non-admin) or no local password; audited                                                                                                                                |
 
 An open live socket is checked again every `KM_WS_RECHECK_S` seconds (default
 60), so it does not outlive what authorised it. A session that ended (logout,
@@ -158,10 +151,8 @@ closes the socket with code 1012, and the browser reconnects into the new
 state. A check that fails because the database is unreachable keeps the socket
 and is repeated. Use never extends a session: its lifetime is fixed at 7 days from login (the cookie's Max-Age, and `expires_at` = `created_at` + 7 days). Disabling an account, or setting its expiry in the past, deletes the user's sessions (`updateUser`, the only disable path), so re-enabling does not revive an old cookie. An account that lapsed on its own also loses its sessions at its next edit (`updateUser` reads the previous expiry), so extending the expiry cannot revive them. `createSession` inserts only for an enabled, unexpired account that still holds the password hash the login verified (row locked `FOR SHARE`), so a login in flight cannot outlive a password change, reset or disable; the OIDC callback also refuses an expired account.
 
-Per-device **processing consent** gates which devices feed the h3 and
-analytics pipelines (opt-in; opt-out purges that device's derived rows).
-The h3 heatmap is stored per device (purgeable) but **aggregated across all
-opted-in devices at read time**; reading it needs a device grant (see Open
+Per-device **processing consent** gates which devices feed the h3 statistics (opt-in; opt-out purges that device's share).
+They are **aggregated across all opted-in devices**; reading them needs a device grant (see Open
 points).
 
 ## Access keys
@@ -209,7 +200,5 @@ password (Traccar/OIDC) has nothing to change here.
   (`requireStatsAccess`). The aggregates have no device dimension, so a grant
   is the whole entitlement, not a per-device filter.
   predict-path first reads earlier drives, and those only of the granted devices.
-  The UI hides those tools for an account without that entitlement (traffic and
-  travel-time layers, route ETA, the fuposta card, the Route analysis and Live
-  delta tools) by the same rule, `shared/statsAccess.ts`, so it does not trigger
-  403s; the server check stays the authority.
+  The UI hides the tools that need it (the Route analysis and Live delta tools among them)
+  by the same rule, `shared/statsAccess.ts`, so it does not trigger 403s; the server check stays the authority.

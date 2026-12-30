@@ -37,7 +37,7 @@ Every contract has two faces:
 | Control plane (trigger runs, job status)                          | `km_jobs` (+ `km_workers`)   | create/cancel/observe       |
 
 `km_settings` may ONLY hold keys that take effect without a process restart.
-Restart-bound knobs (pool sizes, `INGESTOR_CHUNK_SIZE`, gunicorn workers) stay
+Restart-bound knobs (worker pool sizes, `INGESTOR_CHUNK_SIZE`) stay
 in `.env`; listing them here read-only is allowed, editing is not.
 
 ---
@@ -62,17 +62,17 @@ Why the REST API instead of reading `tc_positions`: it is Traccar's intended
 addon surface, schema independence, no Traccar DB credentials in KM services,
 and portability to any Traccar instance. Costs accepted: positions exist twice
 (bounded by the rolling buffer), and backfill is per-device (`deviceId + from +
-to` per request; the API serves 200k+ positions per request, so throughput is
-not the constraint). **The buffer must cover the slowest consumer**; a lagging
-consumer means extending retention, never losing unconsumed rows.
+to` per request; Traccar cuts an answer at its `report.maxPositions`, 50 000 unless set, and the loader
+continues from the last fix time). **The buffer must cover the pruner**: rows are reaped
+only once its archive check confirmed them.
 
 **Despike runs in the loader** (`loader/despike.py`), once at ingest: it flags
 `is_spike` on `km_positions`, so every consumer reads clean data without its own
 spike rejection, and the pruner does not copy flagged rows into `km_pruned`.
-Reject counts go to the loader log; there is no `km_spikes` table. The rules are
+Reject counts go to the loader log. The rules are
 pinned by `loader/tests/test_despike_rules.py` (invented tracks), the invariants
-by `loader/tests/test_despike.py` (recorded ones): S1 >150 m 263→0, S6 fooled
-spike 0 kept, S3 circuit untouched.
+by `loader/tests/test_despike.py` on recorded ones (skipped without its corpus, which is
+not in the repository).
 
 ## DB contract: what goes where
 
@@ -103,13 +103,11 @@ CREATE TABLE IF NOT EXISTS km_settings (
 );
 ```
 
-- Namespaces: `webservice.*`, `loader.*`, `pruner.*`, `fuposta.*`. New
+- Namespaces: `webservice.*`, `loader.*`, `pruner.*`, `fuposta.*`, `osmand.*`. New
   services add a namespace; no schema change.
 - **Defaults live in consumer code.** A missing key means "use your default";
   `DELETE` of a key = revert to default. The DB stores only overrides.
-- **Snapshot rule (determinism):** workers read their namespace ONCE at run
-  start (`SELECT key, value FROM km_settings WHERE key LIKE 'pruner.%'`) and
-  never re-read mid-run. Required to keep batch ≡ incremental.
+- **Snapshot rule (determinism):** workers read their namespace once per tick (`SELECT key, value FROM km_settings WHERE key LIKE 'pruner.%'`) and never re-read mid-run. Required to keep batch ≡ incremental.
 - Unknown keys are ignored by workers (forward compatibility).
 - **Semantics-changing keys leave derived data mixed-era.** A key/config that
   changes what gets computed applies only forward under the snapshot rule;
@@ -230,17 +228,17 @@ the ingestor's devscan reconcile remakes the cells.
 
 ### No recurring jobs
 
-There is no `km_schedules` table and no pg_cron: the loader/pruner loops are
-continuous and backfill/rebuild stay manual, until a real recurring need appears.
+The loader and pruner loops are continuous; backfill and rebuild are manual. There is no
+scheduler.
 
 ### Per-device processing consent (user-level axis)
 
 The per-device data-processing legs and their defaults:
 
-| Leg                   | Table it fills | Default | User-toggleable                                         |
-| --------------------- | -------------- | ------- | ------------------------------------------------------- |
-| pruner                | `km_pruned`    | **on**  | no; it IS the map (decided: no opt-out, see decision 0) |
-| h3 ingestor (fuposta) | `km_h3_stats`  | **off** | opt-in, if `fuposta.opt_in_allowed`                     |
+| Leg                   | Table it fills                               | Default | User-toggleable                                         |
+| --------------------- | -------------------------------------------- | ------- | ------------------------------------------------------- |
+| pruner                | `km_pruned`                                  | **on**  | no; it IS the map (decided: no opt-out, see decision 0) |
+| h3 ingestor (fuposta) | `km_h3_agg` (heavy mode: also `km_h3_stats`) | **off** | opt-in, if `fuposta.opt_in_allowed`                     |
 
 Consent is **h3-only**. The flag lives on `km_devices`:
 
@@ -249,19 +247,16 @@ Consent is **h3-only**. The flag lives on `km_devices`:
 h3_enabled  boolean NOT NULL DEFAULT false,
 ```
 
-**Effective-processing rule** (worker-side filter, evaluated per run):
+**Effective-processing rule** (worker-side filter):
 
 ```
-processed(device, svc) =
-    settings[svc.enabled]
-    AND (svc == pruner
-         OR (settings[svc.opt_in_allowed] AND device.<svc>_enabled))
+h3:     device.h3_enabled AND NOT device.disabled
+pruner: settings[pruner.enabled], every device
 ```
 
-The ingestor restricts its device scope to opted-in devices; the
-pruner processes all devices (its universe = every deviceid in
-`km_positions`; `km_devices` is identity/consent metadata and does not gate
-it in v1).
+`fuposta.opt_in_allowed` only decides who may move `h3_enabled`; turning it off stops
+no processing. The pruner's universe is every deviceid in `km_positions`; `km_devices`
+is identity and consent metadata and does not gate it.
 
 **Opt-out = purge.** Flipping a device's flag off must delete its derived rows,
 not just stop extending them. As built for h3 this is NOT a per-device purge
@@ -271,17 +266,13 @@ leaving the h3 set ([h3-light-heavy-mode](h3-light-heavy-mode.html)).
 
 **Permission matrix:**
 
-| Action                                       | User (device access via km_device_access)                       | Admin       |
-| -------------------------------------------- | --------------------------------------------------------------- | ----------- |
-| Opt own device in                            | yes, IF the service is enabled AND its `opt_in_allowed` is true | yes, always |
-| Opt own device out (purges)                  | yes, IF the service's `opt_in_allowed` is true                  | yes, always |
-| Enable/disable a service (`<svc>.enabled`)   | no                                                              | yes         |
-| Allow/forbid opt-in (`<svc>.opt_in_allowed`) | no                                                              | yes         |
-| Queue bulk jobs / settings                   | no                                                              | yes         |
+| Action                                     | User (device access via km_device_access) | Admin       |
+| ------------------------------------------ | ----------------------------------------- | ----------- |
+| Opt own device in or out (out purges)      | yes, IF `fuposta.opt_in_allowed`          | yes, always |
+| `pruner.enabled`, `fuposta.opt_in_allowed` | no                                        | yes         |
+| Queue bulk jobs / settings                 | no                                        | yes         |
 
-Admin disabling a service or its opt-in gate does NOT auto-purge existing
-opted-in data; processing merely stops (purge stays an explicit per-device
-act). Toggles are audited (`device-processing-update`).
+Toggles are audited (`device-processing-update`).
 
 ### km_workers: liveness (fixes silent-death visibility)
 
@@ -294,9 +285,7 @@ CREATE TABLE IF NOT EXISTS km_workers (
 );
 ```
 
-Workers upsert every loop tick. UI marks a worker dead when
-`now() - last_seen > 3 × its tick interval`. This is the contract-level fix
-for the `start.sh &` silent-ingestor-death class of failure.
+Workers upsert every loop tick. UI marks a worker dead when `now() - last_seen > 3 × its tick interval`.
 
 ---
 
@@ -315,11 +304,9 @@ dropped), from the data alone. Beads written before `skipped_idsum` existed keep
 and are checked by count. It also serves an in-process `/health`
 (port `PRUNER_API_PORT`, default 5002; docker-network-only) alongside the `km_workers` heartbeat.
 
-**`km_pruned` is a 1:1 VERBATIM copy of the kept source rows**, the pruner
-only DECIDES which rows survive at which level, it never transforms a value.
-The column set + types mirror the source (knots speed with **no** unit
+**`km_pruned` is a 1:1 VERBATIM copy of the kept source rows**, the pruner only DECIDES which rows survive at which level, it never transforms a value. The values mirror the source (`lon`/`lat` become `geom`; knots speed with **no** unit
 conversion, source `fixtime` type, and **no** movement/kind flag; Traccar's
-motion state is already in `attributes`), plus the two LOD tags. The algorithm
+motion state is already in `attributes`), plus the two LOD tags, the claim columns and the value note. The algorithm
 uses km/h internally for its speed gate only; the stored value is the raw
 source value.
 
@@ -333,8 +320,7 @@ For a tracker with ignition the first fix after each change that holds
 flickering line) stays too, so the archive says where a car was switched off and on.
 It is added beside the two-state machine, which keeps the same rows as without it. A
 row only this rule keeps has the finest `d_log2` and no `t_log2`, and stays out of
-the distance chain: a map zoomed out gains no dot at a parking place. Rows pruned
-before the rule keep what they have.
+the distance chain: a map zoomed out gains no dot at a parking place.
 
 ### Despike rules
 
@@ -423,25 +409,17 @@ Zoom in → the tier key **falls** → the qualifying set grows → points fade 
 never swap. **The `t_log2` axis is NOT OR-ed into the map query.** The
 keepalive beads are a rounding-error fraction (~0.02% of rows) and at their
 zoom levels are already covered by nearby movement points; OR-ing a second
-column in defeats partial-index matching and forced a full-table scan (z7 over
-full history: ~7 s → ~0.55 s once dropped). `t_log2`
+column in defeats partial-index matching and forced a full-table scan. `t_log2`
 is not used by the map; trip and Pulse queries read `t_log2 IS NULL` to tell
 movement points from dwell beads.
 
 `work_mem` is raised to **128 MB as a role default**
 (`ALTER ROLE kalamaps_user SET work_mem='128MB'`), every `kalamaps_user`
 connection inherits it, so ALL read paths benefit, not just the MVT query
-(`kmQueryLong` sets `statement_timeout=30s` and no `work_mem` of its own, which
-would cap the read path _below_ the role default). Dense mid-zoom tiles run a snap-to-grid dedup sort that
-overflows the stock 4 MB and spills to disk; the worst case is the densest z14
-tile over all history (~248k rows → ~42 MB sort), which now stays in RAM (the
-1-year frontend default is ~8 MB). Sizing: ceiling ~42 MB, so 128 MB is ~3× /
-roughly a decade of headroom; the RAM bound is the pool cap below, not
-`max_connections`. GUC precedence: `ALTER ROLE` outranks
-`ALTER SYSTEM`/postgresql.conf, so only `SET LOCAL` or
-`ALTER ROLE … IN DATABASE` could override it. (It removes the spill, not the
-per-row geometry cost; dense tiles stay geometry-bound.) The tile query thins by hash aggregate
-without that sort. Persisted for fresh
+(`kmQueryLong` sets `statement_timeout=30s` and no `work_mem` of its own, which would cap the read path _below_ the role default). GUC precedence: `ALTER ROLE` outranks
+`ALTER SYSTEM`/postgresql.conf, so only `SET LOCAL` or `ALTER ROLE … IN DATABASE` could
+override it. The tile query thins by hash aggregate, without a sort; dense tiles stay
+geometry-bound. Persisted for fresh
 volumes in `postgis/build/docker-entrypoint-initdb.d/05-role-config.sh` (runs
 once on init: `ALTER ROLE "$POSTGRES_USER" SET work_mem='128MB'`); an existing
 volume needs a manual `ALTER ROLE`. Rebuilding the postgis
@@ -450,17 +428,13 @@ image bakes the script in, but it only fires on an empty data dir.
 The `kalamaps_db` pool is sized `max: 30`. This single shared pool is the
 **multi-client concurrency cap** for the whole webservice, excess tile
 requests queue rather than overwhelming Postgres, so it is also the multi-user
-backstop. Sized for the load (~5 browsers each painting a ~15-tile
-viewport ≈ 75 simultaneous requests): 30 slots ≈ 6 per browser; with
-5 slots a single viewport queued into a 5 s staircase, with 30 the 75 requests
-finish in ~1.8 s. The cap is bounded by
+backstop. Sized for ~5 browsers each painting a ~15-tile viewport (≈ 75 simultaneous requests, 30
+slots ≈ 6 per browser). The cap is bounded by
 the cluster's connection budget (`max_connections=100`, ~3 reserved), NOT by RAM (30 × 128 MB work_mem ≈ 3.8 GB) and NOT directly
 by core count; geometry-bound heavy tiles are CPU-bound past ~12 concurrent,
 so the extra slots exist to keep light/empty tiles from queuing behind the
 heavy ones, not to speed the heavy ones. Going higher only oversubscribes the
 cores and erodes the budget other clients need.
-
-The time-axis chain is the one piece without an experiment behind it.
 
 ### Value notes
 
@@ -541,14 +515,11 @@ Every tick (`pruner.tick_seconds`, default 60):
    included (one microsecond past its fixtime, the band being half-open); new
    data re-opens the last 300 s below the front.
    After the band the device's archive check runs (`verify_archive`).
-4. **Write per device-band**: reprocess a band with backward
-   `LOOKBACK` context and forward context up to now, but **commit only points
+4. **Write per device-band**: reprocess a band with backward `LOOKBACK` context and 300 s of forward context, but **commit only points
    older than the 300 s horizon** (the loader has already resolved spikes up to
    `despiked_id`), the committed band **delete-and-replaced** (DELETE the band,
    INSERT the kept source rows **verbatim** + d/t_log2) in one transaction, so
-   a re-run never orphans rows. This is stable and deterministic-given-the-
-   window, but **not yet strictly O(new) / batch ≡ incremental** for the LOD
-   chain; persisting the machine state would close that.
+   a re-run never orphans rows. This is stable and deterministic-given-the-window, but **not yet strictly O(new) / batch ≡ incremental** for the LOD chain: the machine state is not persisted.
 
 Late arrivals (rows landing with fixtimes behind the archive's front, a
 backlog or a tracker's log uploaded afterwards): nothing is skipped or counted.
@@ -573,28 +544,18 @@ loader what is archived (`verified_to`, `verified_since`), which gates its
 deletion. A `pruner.backfill` prunes a span again deterministically.
 
 Algorithm constants (`confirm_k`, `persist_sec = 300`, `exit_budget_m`,
-`settle_sec`, frozen-ref/sustained-speed/confident-calm flags, and the loader's
-`DespikeConfig` thresholds except those below) are **code, not settings**, validated
+`settle_sec`, frozen-ref/sustained-speed/confident-calm flags, and the loader's `DespikeConfig` thresholds except five) are **code, not settings**, validated
 on recorded data; changing them silently would desynchronize archive eras. Five despike thresholds are
 `loader.*` settings. Changing one has the same effect in the open: positions checked
 under different values stand side by side until the job `loader.recheck` has checked the
-stored ones again, and positions whose raw rows are gone keep their verdict for good. Era
-marker, 2026-12-12: the settle test's window now starts at the newest fix at
-or before `settle_sec` back (it used to drop every fix older, so only a fix
-exactly 60 s back could settle); rows pruned before that date and not rebuilt
-come from the old test. Era marker, 2026-12-28: the despike judges by the device's own
-speed (P0's exception, P1 aside and back, travelled excursions kept); `is_spike` set
-earlier comes from the rules before it, which dropped short drives followed by parking
-and rides with a poor accuracy. The runtime-tunable surface is `km_tiers` plus the
+stored ones again, and positions whose raw rows are gone keep their verdict for good. The runtime-tunable surface is `km_tiers` plus the
 `loader.*`/`pruner.*` keys; a tier change is semantics-changing under the
 mixed-era rule and needs `pruner.backfill` for uniform output.
 
 Neither loader nor pruner has a data API (each serves only `/health`: loader `LOADER_API_PORT` 5003, pruner 5002): the loader's product is
 `km_positions`, the pruner's is `km_pruned`, both read directly. Continuous
 ticks do NOT create `km_jobs` rows (a row per tick is noise); tick stats land
-in the heartbeat `detail`. Data freshness = loader tick + decision horizon
-(300 s) + pruner tick, a faster tick cannot beat the horizon, which is why
-there is no "realtime" knob.
+in the heartbeat `detail`. Data freshness: [latency floor](loader-control-plane.html#latency-floor).
 
 ---
 
@@ -623,16 +584,12 @@ requirement in code (the control-plane endpoints below require
 JSON bodies; errors `{ "error": "<message>" }` with 4xx/5xx; every mutation
 goes through the existing `audit()` (`setting-update`, `setting-revert`,
 `tiers-update`, `job-create`, `job-cancel`,
-`device-processing-update`). No version prefix: this is an internal API
-deployed atomically with its only client (unlike `/api/v1/mvt`).
+`device-processing-update`). No version prefix (unlike `/api/v1/mvt`): the control plane is deployed atomically with
+the UI.
 
-**No OpenAPI spec**: not enough API surface; one
-consumer (our own frontend), shipped and tested in the same commit, so there
-is no independently-moving party for a contract to protect against. Drift
-shows up in the app, not in a spec. Revisit trigger: a second consumer
-(mobile client, third party); the path then is pydantic models on the fuposta
-endpoints (validation first, spec generated as a byproduct via spectree), not
-hand-written YAML.
+`/api/openapi.json` is generated from `lib/server/api/catalog.ts` and describes what an
+access key may call ([access keys](identity-and-access.html#access-keys)): reads only, so
+none of the writes below.
 
 ### Settings
 
@@ -666,10 +623,10 @@ the extension path for "settings which might arise".
 
 ### Tiers
 
-| Method/Path      | Req                                                             | Resp                                                |
-| ---------------- | --------------------------------------------------------------- | --------------------------------------------------- |
-| `GET /api/tiers` | n/a (admin only)                                                | `{ tiers: [{log2M, distanceM, timeMin, minZoom}] }` |
-| `PUT /api/tiers` | full array (replace-all, validated: unique lod/zoom, monotonic) | `200` same shape                                    |
+| Method/Path      | Req                                                                                                    | Resp                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| `GET /api/tiers` | n/a (admin only)                                                                                       | `{ tiers: [{log2M, distanceM, timeMin, minZoom}] }` |
+| `PUT /api/tiers` | full array (replace-all, validated: unique tier and min zoom; distance and time do not rise with zoom) | `200` same shape                                    |
 
 Replace-all keeps the pyramid consistent, no per-row PATCH.
 
@@ -718,7 +675,7 @@ interface Job {
 | `GET /api/devices/{id}/processing` | `?server=<serverId>`              | `{ h3: bool, optInAllowed: {h3: bool} }` | device access required                                                                                                                            |
 | `PUT /api/devices/{id}/processing` | `{ "serverId": str, "h3": bool }` | `200` same shape                         | device access; any change needs `fuposta.opt_in_allowed` (admins bypass), in either direction; the ingestor's devscan reconcile handles the purge |
 
-UI home: the user-side device view (not the admin /settings area). Any user
+UI: Settings > Devices. Any user
 with access to a device may toggle it (multi-user grants: last write wins,
 audited).
 
@@ -736,26 +693,14 @@ audited).
 
 ## Decisions
 
-0. **Pruner opt-out, DECIDED: none** (D-PO;
-   likely permanent). The pruner is default-on and has no per-device opt-out,
-   admin or otherwise: the pruner IS the map, and an opt-out would delete from
-   the precious `km_pruned` archive with no foreseen legitimate case.
-   Reinforced by the coverage-shrink decision (`loader-control-plane.md`
-   retention): `km_pruned` is never auto-purged; dropping the archive is always
-   an explicit reprune, never a side effect of opt-out or coverage change.
-   **One exception** (admin device deletion, decided: "export, then
-   delete all"): `DELETE /api/devices/[id]` deletes ONE named device's rows,
-   `km_pruned` included. Still an explicit per-device admin action, never
-   automatic. The delete is two-phase: the webservice's short transaction writes a
-   `km_deleted_devices` marker (`purged_at` NULL) and removes the registry row,
-   grants and tokens; the loader's `reconcile_deleted` then purges the device's
-   `km_positions` / `km_pruned` rows in capped batches, one commit per tick, and
-   stamps `purged_at` when
-   both are empty. Undo waits for the stamp. Semantics and why:
-   [identity-and-access.md](identity-and-access.html).
+0. **No pruner opt-out** (D-PO). The pruner is default-on and has no per-device opt-out,
+   admin or otherwise: the pruner IS the map, and an opt-out would delete from the precious
+   `km_pruned` archive with no foreseen legitimate case. A coverage change never purges it
+   ([retention](loader-control-plane.html#retention-archive-gated-safe-by-construction)).
+   **One exception:** an admin deleting a device removes its rows, `km_pruned` included
+   ([identity & access](identity-and-access.html)).
 1. **Verbatim chain.** The loader keeps source units, **speed in knots**,
-   **fixtime naive UTC**; `geom` from lon/lat is the only thing computed at the
-   door. `km_pruned` is a 1:1 copy of the `is_spike = false` rows, so the chain
+   **fixtime naive UTC**; `geom` from lon/lat is the only thing computed on the way, at the pruner's insert. `km_pruned` is a 1:1 copy of the `is_spike = false` rows, so the chain
    `km_positions → km_pruned → consumers` holds and the map colour scale stays
    calibrated. (The despike uses km/h internally; the stored value stays knots.)
 2. **`km_positions` column set is frozen** to the consumers' union
@@ -763,11 +708,12 @@ audited).
    pruner copy), `speed`, `course`, `altitude`, `accuracy` (despike P0),
    `attributes`, `is_spike`, `ingested_at`. Indexes: pkey + fix_idx + pending_idx.
 3. **KalaMaps is NOT a full Traccar copy (by design).** The durability
-   model, in order of record: (1) **Traccar upstream is the raw archive of record**; it
+   model, in order of record: (1) **Traccar upstream is the raw archive of record** for its devices; it
    holds full-fidelity raw history (a Traccar without cleanup config keeps
-   it forever; KalaMaps assumes upstream retains raw);
+   it forever; KalaMaps assumes upstream retains raw; phones and imported files have no
+   upstream);
    (2) **`km_pruned` is KalaMaps's durable derived archive** (never auto-dropped; only
-   the admin per-device delete of decision 0 removes it),
+   the admin per-device delete of decision 0 or taking out an import removes rows),
    but its historical DEPTH = the deepest coverage the
    device was EVER set to. It is a full-history backup ONLY where **coverage=full** ran
    at least once; under windowed-only coverage it holds just the accumulated window
@@ -782,8 +728,7 @@ audited).
    dump `km_positions` + `km_pruned` + all state/config tables; exclude ONLY `km_h3_*`
    (`EXCLUDE_PATTERN="km_h3%"`, rebuildable from km_pruned). `km_positions` is kept
    because Traccar is not part of the backup topology; history beyond the upstream's
-   own retention has no re-pull source. End-to-end model: `pipeline-lifecycle.md`.
-4. **Loader's Traccar credential**: an admin-scope service token, stored in
-   `km_connections.service_token`.
-5. Job retention: `km_jobs` grows append-only, with no cleanup; a `done/failed
-older than N days` cleanup job is the fallback once volumes warrant it.
+   own retention has no re-pull source. End-to-end model: [pipeline lifecycle](pipeline-lifecycle.html).
+4. **Loader's Traccar credential**: an administrator's token, stored in
+   `km_connections.service_token` ([why](auth-loader-multiserver.html)).
+5. Job retention: [`km_jobs` is append-only](loader-control-plane.html#km_jobs-vs-km_devices-log-vs-standing-state).

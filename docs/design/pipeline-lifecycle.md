@@ -23,9 +23,9 @@ runs ahead of its input.
 ## Bootstrap (batch)
 
 **Bootstrap depth is the coverage range**, `[coverage start, now]`, loaded as a
-single forward sweep and despiked at ingest. Now-window (default, footprint
-bounded): coverage start = `now − loader.coverage_window_days` (default 180).
-Now-all: the earliest fix in Traccar, the explicit "build the deep archive".
+single forward sweep and despiked at ingest. "Last N days": coverage start = `now − loader.coverage_window_days` (default 180),
+footprint bounded. "Everything": the earliest fix in Traccar, the explicit "build the
+deep archive".
 
 Backlog is **demand-steered**: new Traccar devices arrive disabled, and a device's
 bootstrap starts when an admin sets its coverage.
@@ -45,7 +45,8 @@ Raw positions older than the buffer exist only in Traccar, if at all.
 `pruner.backfill` prunes again only what `km_positions` holds: beads whose input rows
 are gone stay as they are, with the old tiers, unless the positions are fetched from
 Traccar again first, the expensive paged path. A device's history goes on purpose only
-with the device's deletion. New despike constants apply only to rows not yet judged. The statistics are different: they rebuild from `km_pruned`
+with the device's deletion. Changed despike settings apply to rows not yet judged; the job `loader.recheck` checks
+the stored ones again. The statistics are different: they rebuild from `km_pruned`
 (`fuposta.rebuild`).
 
 So pin the parameters (tiers, despike) before bootstrap, and treat a change as a

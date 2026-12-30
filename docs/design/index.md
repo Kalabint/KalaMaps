@@ -13,7 +13,7 @@ says what comes next; these say how and why.
 - [Architecture & Pruner Plan](architecture-plan.html): the decided principles (service split, one DB, regenerable vs precious), pruner algorithm overview
 - [Service Contracts](contracts.html): control-plane semantics (settings/jobs/workers, claim protocol), pruner contract, d_log2/t_log2, HTTP face (job kinds, consent, no-OpenAPI decision)
 - [Pipeline Lifecycle](pipeline-lifecycle.html): bootstrap → rolling buffer, processing hierarchy, reprocessing friction (authoritative end-to-end model)
-- [Loader & Control Plane (current)](loader-control-plane.html): loader I/O, three-plane split + authz invariant, the control-plane table roster, cursor design, decision appendix (fixtime-master ordering, reports/summary probe, latency floor)
+- [Loader & Control Plane](loader-control-plane.html): loader I/O, three-plane split + authz invariant, the control-plane table roster, cursor design, decision appendix (fixtime-master ordering, reports/summary probe, latency floor)
 - [Auth / Loader-Credential / Multi-Server](auth-loader-multiserver.html): decision record: OIDC + per-server creds in DB, the loader's service token, composite multi-server keying
 - [Identity & Access](identity-and-access.html): as-built identity model, login gates, where device access is enforced
 - [H3 light / heavy mode](h3-light-heavy-mode.html): mode semantics and switch algorithm, count-vs-dwell (n/t) weighting
@@ -21,10 +21,11 @@ says what comes next; these say how and why.
 - [Reachability flood benchmark](reachability-flood-bench.html): why `/api/reachability` pops one cell at a time and names all twelve direction bins, with the figures
 - [OsmAnd ingest](osmand-ingest.html): phones/trackers into `km_positions` without Traccar; Traccar-parity protocol, id = epoch ms, 200 only after commit, auto-registration as disabled and capped; receiver in the webservice, housekeeping in the loader
 - [Track import](track-import.html): the webservice stores the files, the loader checks and loads them into any device that keeps everything, one file can be taken out again
-- [Pulse widgets](pulse-widgets.html): the Pulse Device tab as per-user widgets: one file and definition per widget, the registry, the column layout (list order kept, a computed split that stays put), drag and drop and widths, the `pulseWidgets` layout pref and its resolution, `needs` and query gating
+- [Pulse widgets](pulse-widgets.html): the Insights Device tab as per-user widgets: one file and definition per widget, the registry, the column layout (list order kept, a computed split that stays put), drag and drop and widths, the `pulseWidgets` layout pref and its resolution, `needs` and query gating
 - [LOD tier ladder](lod-tier-ladder.html): `km_tiers` keyed by `log2(distance_m)`, one tier per zoom, what inserting a tier costs, why a tier row must hold rows
 - [Route ETA](route-eta.html): which cells price a route, and the measured error on drives already driven
-- [Path prediction](path-prediction.html): `/predict-path` reads the way ahead off earlier drives through the spot, with a share for each way, and walks the `km_h3_agg` flow field only where nobody drove: the measured comparison, matching, shares, limits of the read; the walk's fixed-distance steps, mode scoring, dwell-speed gate, tile cache- [Drives](drives.html): where one drive ends and the next begins, and the measured error against ignition
+- [Path prediction](path-prediction.html): `/predict-path` reads the way ahead off earlier drives through the spot, with a share for each way, and walks the `km_h3_agg` flow field only where nobody drove: the measured comparison, matching, shares, limits of the read; the walk's fixed-distance steps, mode scoring, dwell-speed gate, tile cache
+- [Drives](drives.html): where one drive ends and the next begins, and the measured error against ignition
 - [Places](places.html): the user's named places: whose they are, the one rule for which place a point is in, what sharing shows
 - [Sharing a position](sharing.html): who may make a share link, who is answered what, what the switches leave out
 - [Drive picture](drive-picture.html): the shareable picture of one drive: drawn in the browser, what it carries, where the line breaks
