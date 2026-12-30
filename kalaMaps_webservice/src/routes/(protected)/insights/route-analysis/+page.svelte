@@ -80,7 +80,7 @@
 	import { clockAt, clockSecAt, dateText, minuteStamp, shortDate } from '$lib/utils/dateLabels';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
-	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
+	import { goneDevices, selectedDevices, selectStartDevice } from '$lib/stores/devices';
 	import {
 		bakeStrip,
 		buildCorridor,
@@ -312,6 +312,8 @@
 		source === 'live' && !$fly.corridor && ($fly.error === NO_TRACK || $fly.error === NOT_MOVING);
 	$: if (mounted && noTrack && $followDevice !== null && watch?.key !== $followDevice)
 		watchStanding($followDevice);
+	// Nothing is asked for a gone device; a drive of it that is up stays.
+	$: if (watch && $goneDevices.has(watch.key)) stopStanding();
 	$: watch?.parked.see($LiveData.positions?.[watch.key], clockMs);
 	$: standingShown =
 		src === 'device' && standing && $pointRouteStats?.from === standing.from ? standing : null;

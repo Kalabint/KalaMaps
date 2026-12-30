@@ -61,6 +61,21 @@ describe('traccar_ws frames to LiveData keys', () => {
 		expect(live.devices['osm:1'].positionId).toBe(2);
 	});
 
+	it('counts the relay hint and touches no live data', () => {
+		deliver({ devicesChanged: true });
+		expect(get(stores.deviceListHint)).toBe(1);
+		expect(get(stores.LiveData).positions).toEqual({});
+	});
+
+	it('takes nothing of a gone device from the upstream', async () => {
+		const { goneDevices } = await import('$lib/stores/devices');
+		goneDevices.set(new Set(['trc:1']));
+		deliver({ serverId: 'trc', devices: [{ id: 1, name: 'A' }], positions: [pos(1, 1), pos(2, 2)] });
+		const live = get(stores.LiveData);
+		expect(Object.keys(live.positions)).toEqual(['trc:2']);
+		expect(live.devices).toEqual({});
+	});
+
 	it('drops a frame without serverId: its ids cannot be keyed', () => {
 		deliver({ positions: [pos(1, 1)] });
 		expect(get(stores.LiveData).positions).toEqual({});

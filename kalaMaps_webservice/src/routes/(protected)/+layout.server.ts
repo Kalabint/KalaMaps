@@ -8,7 +8,7 @@ import { driveRules } from '$lib/shared/trips';
 
 export const load: LayoutServerLoad = async (event) => {
 	const { fetch, locals, depends } = event;
-	// The map re-runs this load when a live position names a device it does not list.
+	// Re-run when the device list has changed (live/deviceList.ts).
 	depends('app:devices');
 	const reqId = genReqId();
 	const user = locals.user!;
@@ -40,7 +40,8 @@ export const load: LayoutServerLoad = async (event) => {
 
 	return {
 		user,
-		authorizedDevices,
+		authorizedDevices: authorizedDevices ?? [],
+		devicesRead: authorizedDevices !== null,
 		serverNames: servers,
 		mapDefaults,
 		speedMarks,

@@ -31,13 +31,21 @@ const sameRef = (a: DeviceRef, b: DeviceRef) =>
 	a.serverId === b.serverId && a.deviceId === b.deviceId;
 
 /**
+ * deviceRefKeys a later device list has dropped while this tab is up: deleted or
+ * withdrawn (live/deviceList.ts keeps it). Nothing is asked for them.
+ */
+export const goneDevices = writable<ReadonlySet<string>>(new Set());
+const stillThere = (r: DeviceRef) => !get(goneDevices).has(deviceRefKey(r));
+
+/**
  * The map selection, as (serverId, deviceId) refs. This store is the single owner
  * of selection mutation — callers pass refs to setAll/clear/toggle and never
  * hand-roll array math or key strings. Hot paths (the deck.gl per-feature filter)
  * read the derived `selectedDeviceKeys` set instead of scanning the array.
  */
 function createSelection() {
-	const { subscribe, set, update } = writable<DeviceRef[]>([]);
+	const store = writable<DeviceRef[]>([]);
+	const { subscribe, set, update } = store;
 	// Nothing persists this store, so every page load starts empty and the track
 	// tiles get no device_ids. The first map surface to mount fills it; a later
 	// one leaves a selection the user cleared alone.
@@ -47,15 +55,23 @@ function createSelection() {
 		seedOnce: (refs: DeviceRef[]) => {
 			if (seeded || refs.length === 0) return;
 			seeded = true;
-			set(refs);
+			set(refs.filter(stillThere));
 		},
-		setAll: (refs: DeviceRef[]) => set(refs),
+		setAll: (refs: DeviceRef[]) => set(refs.filter(stillThere)),
+		/** Takes the gone devices out; a selection emptied by this stays empty. */
+		dropGone: () => {
+			const sel = get(store);
+			const kept = sel.filter(stillThere);
+			if (kept.length === sel.length) return;
+			seeded = true;
+			set(kept);
+		},
 		clear: () => set([]),
 		toggle: (ref: DeviceRef, on?: boolean) =>
 			update((sel) => {
 				const present = sel.some((r) => sameRef(r, ref));
 				const want = on ?? !present;
-				if (want === present) return sel;
+				if (want === present || (want && !stillThere(ref))) return sel;
 				return want ? [...sel, ref] : sel.filter((r) => !sameRef(r, ref));
 			})
 	};
