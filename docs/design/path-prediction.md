@@ -8,8 +8,9 @@ nav_order: 11
 
 What the on-map "future path" line is. Two ways to answer, asked in this order:
 
-1. **The driven way**: which earlier drives came past here in this direction, and where did they go
-   on? The answer is one of those tracks, with the share of the drives still on it at each point.
+1. **The driven way**: which earlier drives of the caller's devices came past here in this
+   direction, and where did they go on? The answer is one of those tracks, with the share of the
+   drives still on it at each point.
 2. **The statistics**: a walk forward along the flow field in `km_h3_agg`, where nobody drove here
    before, or reading the drives takes over a second.
 
@@ -30,17 +31,17 @@ of 36, 120 s ahead, from what was known before that drive began. The constants w
 days between. "Leaves" is more than 30 m beside the road that was then driven, before the place the
 car had reached; "right" is neither leaving it nor giving up before.
 
-| | driven, else statistics | statistics alone |
-| --- | --- | --- |
-| moments with an answer | 91.6 % driven | 96.4 % |
-| leaves the road by 30 / 60 / 120 s | 9.0 / 13.6 / 20.9 % | 14.9 / 23.8 / 36.3 % |
-| right to 60 / 120 s | 82.2 / 74.4 % | 71.2 / 57.7 % |
-| across the road at 60 s, median / p90 | 4 / 84 m | 7 / 207 m |
-| across the road at 120 s, median / p90 | 5 / 341 m | 10 / 607 m |
-| right to 120 s, first 500 m after a main road (n = 119) | 62.2 % | 43.7 % |
-| right to 120 s, over 120 deg of turn within 150 m (n = 689) | 55.3 % | 12.8 % |
-| right to 120 s, a parallel road within 100 m (n = 704) | 76.7 % | 45.5 % |
-| right to 120 s, none of the three (n = 2,150) | 78.5 % | 71.4 % |
+|                                                             | driven, else statistics | statistics alone     |
+| ----------------------------------------------------------- | ----------------------- | -------------------- |
+| moments with an answer                                      | 91.6 % driven           | 96.4 %               |
+| leaves the road by 30 / 60 / 120 s                          | 9.0 / 13.6 / 20.9 %     | 14.9 / 23.8 / 36.3 % |
+| right to 60 / 120 s                                         | 82.2 / 74.4 %           | 71.2 / 57.7 %        |
+| across the road at 60 s, median / p90                       | 4 / 84 m                | 7 / 207 m            |
+| across the road at 120 s, median / p90                      | 5 / 341 m               | 10 / 607 m           |
+| right to 120 s, first 500 m after a main road (n = 119)     | 62.2 %                  | 43.7 %               |
+| right to 120 s, over 120 deg of turn within 150 m (n = 689) | 55.3 %                  | 12.8 %               |
+| right to 120 s, a parallel road within 100 m (n = 704)      | 76.7 %                  | 45.5 %               |
+| right to 120 s, none of the three (n = 2,150)               | 78.5 %                  | 71.4 %               |
 
 The statistics hold the test drives themselves, which flatters them where few drove. The walk
 rebuilt from `km_pruned` without the test drive (1,800 of the moments; bins of 30 deg, the cell's
@@ -95,8 +96,8 @@ with the first alone, 1.0 with the second and 1.5 with both; 80 drives instead o
 **No mix.** The driven way gives up before the horizon in under 1 % of the moments, so there is
 nothing for the statistics to add beyond its end.
 
-**Pace** is the middle of the drives' own paces, step by step, times how the car compares with them
-now; that ratio fades over 20 s.
+**Pace** is the drives' own paces, step by step, averaged without the fastest and slowest three
+tenths, times how the car compares with them now; that ratio fades over 20 s.
 
 **What bounds the read.** Candidates come from the 64 m tier (`km_pruned_geom_d6_i`: place, device
 and time in one index), the newest 400 visits and 80 drives, 720 fixes each. The last 400 days are
@@ -106,10 +107,10 @@ busiest spots would otherwise sort years of fixes. The read stops when the clien
 Milliseconds to the answer, median / p95, both ways asked in turn on a busy machine (load 50);
 "again" is the same question repeated, with the tiles of the statistics cached:
 
-| | driven | statistics |
-| --- | --- | --- |
-| 300 moments, first | 82 / 248 | 225 / 911 |
-| 300 moments, again | 72 / 253 | 109 / 948 |
+|                         | driven    | statistics  |
+| ----------------------- | --------- | ----------- |
+| 300 moments, first      | 82 / 248  | 225 / 911   |
+| 300 moments, again      | 72 / 253  | 109 / 948   |
 | 12 busiest spots, first | 220 / 359 | 160 / 1,058 |
 | 12 busiest spots, again | 202 / 309 | 134 / 1,110 |
 
@@ -119,7 +120,7 @@ Of the driven answer 6 / 65 ms are the walk through the tracks, in the webservic
 35 m beside the way, half of its time is used up, or a fork is three steps behind; never sooner
 than 50 m after the last question. Over 40 whole drives of the report half (682 km, archive fixes)
 that is 1.8 questions per km against 15.3 for one every 50 m, and the car was more than 35 m off the line
-shown at 0.5 % of the fixes. Drives of the last 15 minutes are left out: the running one, and
+shown at 0.5 % of the fixes. Drives of the last trip gap (15 min) are left out: the running one, and
 any car beside it, have no "after" yet.
 
 A standing car gets no forecast. Under 3 km/h with the ignition off it goes at once, and a new
@@ -172,7 +173,7 @@ prediction onto the arterial beside it. Volume still breaks ties but is log-comp
 **Alignment normalised by weight.** `km_h3_agg` weights `sum_cos`/`sum_sin` by `t` = dwell
 seconds. A parking cell reaches `t` of order 1e6 s, so an un-normalised alignment sum there dwarfs
 any road and the fan steers into the car park. Dividing by the weight turns the term into
-direction *agreement* in [-1,1], which cannot be inflated by standing time.
+direction _agreement_ in [-1,1], which cannot be inflated by standing time.
 
 **argmax, never a weighted mean of the fan.** At a fork the fan is bimodal; its mean points into
 the gore between the branches.
@@ -188,9 +189,9 @@ worse -- it arrives at the junction still at speed and gives up rather than brak
 13% -> 50%). Mode separation improved both regions instead: total p50 189->184 and 177->168,
 cross-track 13.8->12.6 and 54.4->48.2.
 
-**`km_h3_agg`, not `km_h3_stats`, even in heavy mode.** Steering wants the flow of *all* traffic
+**`km_h3_agg`, not `km_h3_stats`, even in heavy mode.** Steering wants the flow of _all_ traffic
 through a cell, which is what the device-blind aggregate holds. `km_h3_stats` is split per
-(server, device), so steering off it would ask "where has *this* device been" and the prediction
+(server, device), so steering off it would ask "where has _this_ device been" and the prediction
 would refuse to follow a road the device has not personally driven.
 
 **Steering is hour-blind, pace is not.** Road geometry does not change by hour; congestion does.
@@ -207,9 +208,9 @@ side street onto its neighbour, the highway-snap that alignment exists to preven
 where the cell is not dominated by dwell. Measured against true moving speed from `km_positions`,
 binned by `t/n` (dwell seconds per fix, n=3425 cells):
 
-| `t/n` | <1 s | 1–2 s | 2–4 s | 4–8 s | 8–20 s | ≥20 s |
-| --- | --- | --- | --- | --- | --- | --- |
-| agg ÷ true | 0.99 | 0.86 | 0.62 | 0.55 | 0.44 | 0.35 |
+| `t/n`      | <1 s | 1–2 s | 2–4 s | 4–8 s | 8–20 s | ≥20 s |
+| ---------- | ---- | ----- | ----- | ----- | ------ | ----- |
+| agg ÷ true | 0.99 | 0.86  | 0.62  | 0.55  | 0.44   | 0.35  |
 
 Above `MAX_S_PER_FIX = 2.0` the field reports no mean pace (a mode's speed match is then neutral,
 and pace `"cell"` holds the current speed; the deciles of `"pct"` have no such gate), rather
@@ -218,12 +219,11 @@ weighted the same way, so a higher percentile is not a fix for it.
 
 ## Read cost
 
-`km_h3_agg` is not clustered by cell, so an all-hours res-8 tile load scatters its heap reads:
-~190 ms warm for a 7-tile disk, against ~32 ms for a 3-hour window. Tiles are therefore cached
-process-wide with a generous TTL; a steering field minutes stale is indistinguishable from fresh.
-The client asks the statistics every 50 m of movement along the same road, so one device driving
-costs one load, not one per question. Measured end-to-end: ~640 ms on the first request into a new area,
-6–10 ms once its tiles are cached.
+A tile is one range of the primary key of `km_h3_agg`, all hours read and the hour window summed
+apart in the statement: on 40 tiles with their ring 872 ms, against 1,095 ms through the hour
+index. Tiles are cached process-wide for 15 min; a steering field minutes stale is
+indistinguishable from fresh. The client asks the statistics every 50 m of movement along the same
+road, so one device driving costs one load, not one per question.
 
 Empty tiles are cached too; without that, a probe off the road network re-queries on every step.
 
@@ -231,9 +231,3 @@ Every gunicorn worker holds its own tile and decile caches, and a tile holds fro
 of rows. Both are therefore bounded by rows, not entries (`TILE_ROWS`, `CELL_ROWS` in
 `flow_field.py`, above one 20 min drive's need), and a load drops expired entries and then the oldest.
 Recycling workers after N requests is not used: it hides an unbounded cache and empties a useful one.
-
-## Not chosen
-
-**OSRM forward-projection.** Snapping tracks to the road graph was already tested and rejected,
-and a road graph carries no time-of-day or behaviour signal, which is the
-only thing this data has that a router does not.
