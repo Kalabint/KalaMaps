@@ -119,9 +119,15 @@ export function waysByDay(
 }
 
 /**
+ * Places are counted on a grid no finer than this: the points of the same road
+ * differ by the tier's error, and a finer grid would call it two roads.
+ */
+const COUNT_MIN_M = 120;
+
+/**
  * The ways cut into pieces by how many of them pass each place: a grid of
  * `cellM`, each way counted once per cell, the classes on a log scale up to the
- * busiest. Pieces of one class are drawn once per cell pair, so a commute is one
+ * busiest. A stretch from one cell to the next is drawn once, so a commute is one
  * line and not fifty.
  */
 export function countWays(ways: readonly Way[], cellM: number): Way[][] {
@@ -134,9 +140,13 @@ export function countWays(ways: readonly Way[], cellM: number): Way[][] {
  */
 export function countWaysBy(groups: readonly (readonly Way[])[], cellM: number): Way[][][] {
 	const lat0 = groups.find((g) => g.length)?.[0][0]?.[1] ?? 0;
-	const sx = cellM / mLon(lat0);
-	const sy = cellM / M_LAT;
-	const key = (lon: number, lat: number) => `${Math.floor(lon / sx)},${Math.floor(lat / sy)}`;
+	const grid = (m: number) => {
+		const sx = m / mLon(lat0);
+		const sy = m / M_LAT;
+		return { sx, sy, key: (p: Way[number]) => `${Math.floor(p[0] / sx)},${Math.floor(p[1] / sy)}` };
+	};
+	const drawnOn = grid(cellM);
+	const tally = grid(Math.max(COUNT_MIN_M, cellM));
 	type Cells = Map<string, { n: number; last: number }>;
 	/** Adds `ways` to `seen`; `first` numbers them apart from those before. */
 	const count = (seen: Cells, ways: readonly Way[], first: number) =>
@@ -144,13 +154,13 @@ export function countWaysBy(groups: readonly (readonly Way[])[], cellM: number):
 			const id = first + k;
 			for (let i = 1; i < way.length; i++) {
 				const [a, b] = [way[i - 1], way[i]];
-				const steps = Math.max(
-					1,
-					Math.ceil(Math.max(Math.abs(b[0] - a[0]) / sx, Math.abs(b[1] - a[1]) / sy) * 2)
-				);
+				// Half a cell apart or closer, and even: the midpoint, which gives the
+				// stretch its class, is among them.
+				const across = Math.max(Math.abs(b[0] - a[0]) / tally.sx, Math.abs(b[1] - a[1]) / tally.sy);
+				const steps = 2 * Math.max(1, Math.ceil(across));
 				for (let j = 0; j <= steps; j++) {
 					const f = j / steps;
-					const c = key(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f);
+					const c = tally.key([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
 					const cell = seen.get(c);
 					if (!cell) seen.set(c, { n: 1, last: id });
 					else if (cell.last !== id) {
@@ -170,36 +180,67 @@ export function countWaysBy(groups: readonly (readonly Way[])[], cellM: number):
 	for (const c of whole.values()) top = Math.max(top, c.n);
 	// One group has reached everything: no second count.
 	const reached: Cells = groups.length > 1 ? new Map() : whole;
+	const levelAt = (p: Way[number]) => {
+		const n = reached.get(tally.key(p))?.n ?? 1;
+		return Math.min(LEVELS - 1, Math.floor((Math.log(n) / Math.log(top)) * LEVELS));
+	};
+
+	// Each way as the cells it goes through, with one spot per cell for all ways:
+	// whatever is left out as drawn already, what stays ends where that one passes,
+	// so a way is a line at any cell size.
+	const spots = new Map<string, Way[number]>();
+	/** Cells a line leaves or reaches. */
+	const linked = new Set<string>();
+	const chains = groups.map((ways) =>
+		ways.map((way) => {
+			const keys: string[] = [];
+			/** Where the way crossed into each cell. */
+			const entries: Way = [];
+			way.forEach((p, i) => {
+				const k = drawnOn.key(p);
+				if (k === keys[keys.length - 1]) return;
+				if (!spots.has(k)) spots.set(k, p);
+				const from = way[Math.max(0, i - 1)];
+				keys.push(k);
+				entries.push([(from[0] + p[0]) / 2, (from[1] + p[1]) / 2]);
+			});
+			if (keys.length > 1) for (const k of keys) linked.add(k);
+			return { keys, entries };
+		})
+	);
+
 	id = 0;
-	return groups.map((ways) => {
+	return groups.map((ways, g) => {
 		if (reached !== whole) count(reached, ways, id);
 		id += ways.length;
 		const out: Way[][] = Array.from({ length: LEVELS }, () => []);
 		const drawn = new Set<string>();
-		for (const way of ways) {
+		for (const { keys, entries } of chains[g]) {
+			// All within one cell and nothing passes: a spot says it was there.
+			if (keys.length === 1 && !linked.has(keys[0]) && !drawn.has(keys[0])) {
+				const at = spots.get(keys[0])!;
+				drawn.add(keys[0]);
+				out[levelAt(at)].push([at, [at[0] + 1e-6, at[1]]]);
+			}
 			let piece: Way = [];
 			let level = -1;
 			const flush = () => {
 				if (piece.length > 1) out[level].push(piece);
 				piece = [];
 			};
-			for (let i = 1; i < way.length; i++) {
-				const [a, b] = [way[i - 1], way[i]];
-				const n = reached.get(key((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))?.n ?? 1;
-				const l = Math.min(LEVELS - 1, Math.floor((Math.log(n) / Math.log(top)) * LEVELS));
-				const ka = key(...a);
-				const kb = key(...b);
-				const pair = ka < kb ? `${ka};${kb}` : `${kb};${ka}`;
-				// Within one cell this leaves at most a cell's length out, under a line's width.
+			for (let i = 1; i < keys.length; i++) {
+				const [a, b] = [keys[i - 1], keys[i]];
+				const pair = a < b ? `${a};${b}` : `${b};${a}`;
 				if (drawn.has(pair)) {
 					flush();
 					continue;
 				}
 				drawn.add(pair);
+				const l = levelAt(entries[i]);
 				if (l !== level) flush();
 				level = l;
-				if (!piece.length) piece.push(a);
-				piece.push(b);
+				if (!piece.length) piece.push(spots.get(a)!);
+				piece.push(spots.get(b)!);
 			}
 			flush();
 		}
@@ -207,10 +248,22 @@ export function countWaysBy(groups: readonly (readonly Way[])[], cellM: number):
 	});
 }
 
-/** The grid for a view that shows `bounds`: about a line width, and never finer than the points. */
+/** The grid for a frame that shows `bounds`: about a line width of the picture. */
 export function cellFor(bounds: Bounds): number {
 	const [[w, s], [e, n]] = bounds;
-	return Math.max(120, Math.max((e - w) * mLon(s), (n - s) * M_LAT) / 300);
+	return Math.max(20, Math.max((e - w) * mLon(s), (n - s) * M_LAT) / 300);
+}
+
+/** A line on the map is about this wide, px. */
+const MAP_LINE_PX = 3;
+
+/**
+ * The grid for a map at `zoom`: about a line width on screen. In steps of half a
+ * zoom level, so that a small move does not count anew.
+ */
+export function cellAtZoom(zoom: number, lat: number): number {
+	const metresPerPx = (40_075_017 * Math.cos((lat * Math.PI) / 180)) / (512 * 2 ** zoom);
+	return 2 ** (Math.round(2 * Math.log2(MAP_LINE_PX * metresPerPx)) / 2);
 }
 
 const apart = (a: [number, number], b: [number, number]) =>

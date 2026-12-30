@@ -1,10 +1,11 @@
 <!--
   The ways of a period over a quiet map: brighter and wider the more often they
-  were driven (countWays). One finger scrolls the page, two move the map; new
-  bounds and a new size refit the camera, a theme change redraws.
+  were driven (countWays), counted anew in a worker for the zoom the map is at.
+  One finger scrolls the page, two move the map; new bounds and a new size refit
+  the camera, a theme change redraws.
 -->
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { get } from 'svelte/store';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	// Static on purpose: preloaded beside the page's code. An import() on mount lands
@@ -14,7 +15,8 @@
 	import { FULL_CREDIT, quietMapStyle } from '$lib/picture/basemap';
 	import { DATA_CREDIT } from '$lib/publicConfig';
 	import { WEB_TOKENS } from '$lib/picture/draw';
-	import { LEVELS, cellFor, countWays, type Bounds, type Way } from '$lib/picture/reviewTrack';
+	import { LEVELS, cellAtZoom, countWays, type Bounds, type Way } from '$lib/picture/reviewTrack';
+	import type { CountRequest, CountResult } from '$lib/picture/countWays.worker';
 	import { cssColour, mapDark } from '$lib/theme';
 
 	let {
@@ -42,6 +44,12 @@
 	/** Counts up when a style has its line layers: the data is set again. */
 	let drawn = $state(0);
 	let failed = $state(false);
+	/** The grid of the zoom the map has settled at. */
+	let cell = $state<number | null>(null);
+	/** The lines on the map: the former ones stay until the new count is there. */
+	let levels = $state.raw<Way[][]>([]);
+
+	const settle = (m: maplibregl.Map) => (cell = cellAtZoom(m.getZoom(), m.getCenter().lat));
 
 	const ground = () => (get(mapDark) ? 'night' : 'day');
 
@@ -91,6 +99,7 @@
 				const m = made;
 				m.once('load', () => {
 					addLines(m);
+					m.on('moveend', () => settle(m));
 					map = m;
 					let first = true;
 					unsubscribe = mapDark.subscribe(() => {
@@ -110,7 +119,34 @@
 		};
 	});
 
-	const levels = $derived(bounds ? countWays(ways, cellFor(bounds)) : []);
+	/** Without workers (tests) the count runs here. */
+	const counter =
+		typeof Worker === 'undefined'
+			? null
+			: new Worker(new URL('../../picture/countWays.worker.ts', import.meta.url), {
+					type: 'module'
+				});
+	/** The ways the counter holds, and the number of the count asked last. */
+	let held: readonly Way[] | null = null;
+	let asked = 0;
+	if (counter)
+		counter.onmessage = ({ data }: MessageEvent<CountResult>) => {
+			if (data.id === asked) levels = data.levels;
+		};
+	onDestroy(() => counter?.terminate());
+
+	$effect(() => {
+		const [of_, grid] = [ways, cell];
+		const id = ++asked;
+		if (!of_.length) levels = [];
+		else if (grid === null) return;
+		else if (!counter) levels = countWays(of_, grid);
+		else {
+			const request: CountRequest = { id, cell: grid, ways: held === of_ ? undefined : of_ };
+			held = of_;
+			counter.postMessage(request);
+		}
+	});
 
 	$effect(() => {
 		void drawn;
@@ -153,6 +189,8 @@
 			const still = fittedFor !== of || matchMedia('(prefers-reduced-motion: reduce)').matches;
 			fittedFor = of;
 			fit(m, b, still ? 0 : GLIDE_MS);
+			// A glide counts when it ends.
+			if (still) settle(m);
 		});
 	});
 	$effect(() => {
