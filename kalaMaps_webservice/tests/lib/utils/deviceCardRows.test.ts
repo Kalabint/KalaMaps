@@ -1,11 +1,11 @@
-import { parsePositionItems } from '$lib/userPrefs';
 import { describe, it, expect } from 'vitest';
+import { parsePositionItems } from '$lib/userPrefs';
 import {
 	buildCardRows,
-	compass,
-	KNOWN_POSITION_ITEMS,
-	positionItemList,
+	mergeKnown,
 	togglePositionItem,
+	valueOrder,
+	type CardRow,
 	type CardSource
 } from '$lib/utils/deviceCardRows';
 import type { DeviceDetail } from '$lib/types';
@@ -14,187 +14,126 @@ const NOW = Date.parse('2026-12-11T12:05:00Z');
 const base = { now: NOW, timeZone: 'UTC' };
 const pos = {
 	fixTime: '2026-12-11T12:03:00Z',
-	speed: 4,
-	course: 92,
-	altitude: 548.4,
-	accuracy: 12.2,
+	speed: 0,
 	address: 'Bern',
-	attributes: {
-		totalDistance: 12345,
-		odometer: 99000,
-		batteryLevel: 87,
-		power: 12.64,
-		battery: 4.02,
-		ignition: false,
-		motion: true,
-		sat: 9,
-		custom: 'x'
-	}
+	valid: true,
+	attributes: { totalDistance: 12345, sat: 9, io36: 7 }
 };
-const shown = (rows: ReturnType<typeof buildCardRows>) =>
-	Object.fromEntries(rows.map((r) => [r.key, r.age ? `${r.value} | ${r.age}` : r.value]));
-const map = (keys: string[], p: CardSource['position'] = pos, info: DeviceDetail | null = null) =>
-	shown(buildCardRows(keys, { ...base, position: p, info }));
+const driving = { ...pos, speed: 20, fixTime: new Date(NOW - 5000).toISOString() };
+const shown = (rows: CardRow[]) => rows.map((r) => [r.key, r.value]);
+const build = (keys: string[], s: Partial<CardSource> = {}, held?: Map<string, CardRow>) =>
+	buildCardRows(keys, { ...base, position: pos, ...s }, held);
 
-describe('buildCardRows', () => {
-	it('formats the known keys in metric', () => {
-		const r = map(KNOWN_POSITION_ITEMS.map((k) => k.key));
-		expect(r.fixTime).toBe('11.12.2026 12:03:00 | 2m ago');
-		expect(r.address).toBe('Bern');
-		expect(r.speed).toBe('7.4 km/h');
-		expect(r.totalDistance).toBe('12.3 km');
-		expect(r.odometer).toBe('99.0 km');
-		expect(r.course).toBe('92° E');
-		expect(r.altitude).toBe('548 m');
-		expect(r.accuracy).toBe('12 m');
-		expect(r.batteryLevel).toBe('87 %');
-		expect(r.power).toBe('12.6 V');
-		expect(r.battery).toBe('4.0 V');
-		expect(KNOWN_POSITION_ITEMS.find((k) => k.key === 'battery')?.label).toBe('Tracker battery');
-		expect(r.ignition).toBe('Off');
-		expect(r.motion).toBe('Yes');
-		expect(r.sat).toBe('9');
-		expect(r.status).toBe('–');
-	});
-
-	it('keeps the order of the keys and rounds a fast speed to whole km/h', () => {
-		const rows = buildCardRows(['speed', 'address'], {
-			...base,
-			position: { ...pos, speed: 30 }
-		});
-		expect(rows.map((r) => r.key)).toEqual(['speed', 'address']);
-		expect(rows[0].value).toBe('56 km/h');
-	});
-
-	it('leaves out a key the position does not carry, and never shows 0 for it', () => {
-		const rows = buildCardRows(['speed', 'altitude', 'totalDistance', 'sat'], {
-			...base,
-			position: { attributes: {} }
-		});
-		expect(rows).toEqual([]);
-		expect(map(['speed'], { ...pos, speed: 0 }).speed).toBe('0.0 km/h');
-	});
-
-	it('takes status, last update, charge and supply from the device detail', () => {
-		const info = {
-			deviceId: 1,
-			status: 'offline',
-			lastUpdate: '2026-12-11T11:05:00Z',
-			battery: 40,
-			supplyVolts: 13.8,
-			ignition: true
-		} as DeviceDetail;
-		const r = map(['status', 'lastUpdate', 'batteryLevel', 'power', 'ignition'], { attributes: {} }, info);
-		expect(r.status).toBe('1 hour ago');
-		expect(r.lastUpdate).toBe('11.12.2026 11:05:00 | 1h ago');
-		expect(r.batteryLevel).toBe('40 %');
-		expect(r.power).toBe('13.8 V');
-		expect(r.ignition).toBe('On');
-	});
-
-	it('shows an unknown key by its raw name and value, from field or attribute', () => {
-		const rows = buildCardRows(['custom', 'valid', 'nope'], {
-			...base,
-			position: { ...pos, valid: true }
-		});
-		expect(rows).toEqual([
-			{ key: 'custom', label: 'custom', value: 'x' },
-			{ key: 'valid', label: 'valid', value: 'true' }
+describe('a row exactly when the position has the key', () => {
+	it('takes fields and attributes, in the order of the keys', () => {
+		expect(shown(build(['io36', 'address', 'valid']))).toEqual([
+			['io36', '7'],
+			['address', 'Bern'],
+			['valid', 'Yes']
 		]);
 	});
 
-	it('does not read inherited object keys as known items', () => {
-		expect(buildCardRows(['constructor', 'toString'], { ...base, position: pos })).toEqual([]);
+	it('leaves out what is missing or empty, with no 0 and no dash', () => {
+		const p = { address: null, altitude: undefined, attributes: {} } as never;
+		const keys = ['address', 'altitude', 'batteryLevel', 'ignition', 'status', 'constructor'];
+		const info = { battery: 40, ignition: true, status: 'online' } as DeviceDetail;
+		expect(build(keys, { position: p })).toEqual([]);
+		// The position decides, not what the device detail remembers.
+		expect(shown(build(keys, { position: p, info }))).toEqual([['status', 'Online']]);
+	});
+
+	it('keeps a shown row with its last value, its age counting on', () => {
+		const held = new Map(build(['address', 'fixTime']).map((r) => [r.slot, r]));
+		const rows = build(['address', 'fixTime'], { position: { attributes: {} }, now: NOW + 60_000 }, held);
+		expect(shown(rows)).toEqual([
+			['address', 'Bern'],
+			['fixTime', '11.12.2026 12:03:00']
+		]);
+		expect(rows[1].age).toBe('3m ago');
+	});
+
+	it('says that there are no satellites, or shows the newest fix with them', () => {
+		const at = (satAt?: number) =>
+			build(['fixTime'], { position: { ...pos, attributes: { sat: 0 } }, satAt })[0];
+		expect(at().value).toBe('No satellites');
+		expect(at(NOW - 900_000).age).toBe('15m ago');
 	});
 });
 
-describe('fixTime without satellites', () => {
-	const at = (sat: number | undefined, satAt?: number) =>
-		shown(
-			buildCardRows(['fixTime'], {
-				...base,
-				position: { ...pos, attributes: sat === undefined ? {} : { sat } },
-				satAt
-			})
-		).fixTime;
+describe('"Speed" and "Parked since" share one place', () => {
+	const keys = parsePositionItems(null);
+	const slot = (s: Partial<CardSource>) =>
+		build(keys, s).filter((r) => r.key === 'speed' || r.key === 'parkedSince');
+	const since = NOW - 7200_000;
 
-	it('shows the newest fix with satellites, or says that there are none', () => {
-		expect(at(0, NOW - 900_000)).toBe('11.12.2026 11:50:00 | 15m ago');
-		expect(at(0)).toBe('No satellites');
+	it('driving says the speed, even against an answered place', () => {
+		expect(shown(slot({ position: driving, parked: since }))).toEqual([['speed', '37 km/h']]);
 	});
 
-	it('keeps the fix time of a tracker with satellites or without the count', () => {
-		expect(at(9, NOW - 900_000)).toBe('11.12.2026 12:03:00 | 2m ago');
-		expect(at(undefined, NOW - 900_000)).toBe('11.12.2026 12:03:00 | 2m ago');
-	});
-});
-
-describe('compass', () => {
-	it.each([
-		[0, '0° N'],
-		[44, '44° NE'],
-		[180, '180° S'],
-		[359, '359° N'],
-		[-90, '270° W']
-	])('%d', (d, out) => expect(compass(d)).toBe(out));
-});
-
-describe('parkedSince', () => {
-	it('shows the arrival as the other times, after the speed by default', () => {
-		const keys = parsePositionItems(null);
-		expect(keys.indexOf('parkedSince')).toBe(keys.indexOf('speed') + 1);
-		const [row] = buildCardRows(['parkedSince'], { ...base, parked: NOW - 7200_000 });
-		expect(row.label).toBe('Parked since');
-		expect(row.age).toBe('2h ago');
-	});
-
-	const value = (parked: CardSource['parked'], p: CardSource['position'] = { attributes: {} }) =>
-		buildCardRows(['parkedSince'], { ...base, position: p, parked })[0].value;
-	const driving = { attributes: {}, speed: 20, fixTime: new Date(NOW - 5000).toISOString() };
-
-	it('is empty while the answer is out, then driving or unknown', () => {
-		expect(value(undefined)).toBe('');
-		expect(value('driving')).toBe('driving');
-		expect(value(null)).toBe('–');
-	});
-
-	it('says driving from a fresh fix at speed, not from one that fell silent', () => {
-		expect(value(undefined, driving)).toBe('driving');
-		expect(value(null, driving)).toBe('driving');
+	it('standing says since when; until then and for nothing known the speed', () => {
+		expect(slot({ parked: since })[0]).toMatchObject({ key: 'parkedSince', age: '2h ago' });
+		expect(shown(slot({}))).toEqual([['speed', '0 km/h']]);
+		expect(shown(slot({ parked: null }))).toEqual([['speed', '0 km/h']]);
+		// A tracker silent since it drove is not under way.
 		const silent = { ...driving, fixTime: new Date(NOW - 3600_000).toISOString() };
-		expect(value(null, silent)).toBe('–');
-		// The answered place wins: a phone lying still drifts and reports speeds.
-		expect(value(NOW - 7200_000, driving)).toContain('2026');
+		expect(slot({ position: silent, parked: since })[0].key).toBe('parkedSince');
 	});
 
-	it('has the same rows in the same order before, with and without the answer', () => {
-		const keys = parsePositionItems(null);
-		const rows = (parked: CardSource['parked']) =>
-			buildCardRows(keys, { ...base, position: pos, parked }).map((r) => r.key);
-		expect(rows(NOW - 7200_000)).toEqual(keys);
-		expect(rows(undefined)).toEqual(keys);
-		expect(rows(null)).toEqual(keys);
-		expect(rows('driving')).toEqual(keys);
-	});
-
-	it('keeps a row already shown when a fix comes without the reading', () => {
-		const rows = buildCardRows(
-			['speed', 'altitude', 'address'],
-			{ ...base, position: { attributes: {} } },
-			new Set(['speed'])
-		);
-		expect(rows.map((r) => [r.key, r.value])).toEqual([
-			['speed', '–'],
-			['address', '–']
+	it('is one line at the place of the first of the two, the same count in every state', () => {
+		const all = (s: Partial<CardSource>) => build(keys, s).map((r) => r.slot);
+		expect(all({ parked: since })).toEqual(['fixTime', 'address', 'speed', 'totalDistance']);
+		expect(all({ position: driving })).toEqual(all({ parked: since }));
+		expect(all({})).toEqual(all({ parked: since }));
+		expect(build(['parkedSince', 'address', 'speed']).map((r) => r.slot)).toEqual([
+			'speed',
+			'address'
 		]);
+	});
+
+	it('one of the two alone is itself, with no line when it has nothing to say', () => {
+		expect(shown(build(['speed'], { parked: since }))).toEqual([['speed', '0 km/h']]);
+		expect(build(['parkedSince'])).toEqual([]);
+		expect(build(['parkedSince'], { position: driving, parked: since })).toEqual([]);
+		expect(build(['parkedSince'], { parked: since })[0].key).toBe('parkedSince');
+	});
+
+	it('without a live position: "Parked since" alone, empty while the answer is out', () => {
+		const off = (parked: number | null | undefined) =>
+			shown(build(keys, { position: undefined, parked }));
+		expect(off(undefined)).toEqual([['parkedSince', '']]);
+		expect(off(since)).toHaveLength(1);
+		expect(off(null)).toEqual([]);
 	});
 });
 
-describe('the choice of rows', () => {
-	it('lists the known keys, then each chosen one without a name once', () => {
-		const list = positionItemList(['custom', 'speed', 'custom']);
-		expect(list).toHaveLength(KNOWN_POSITION_ITEMS.length + 1);
-		expect(list.at(-1)).toEqual({ key: 'custom', label: 'custom', known: false });
+describe('what a device has sent', () => {
+	it('keeps per key the newest value and the time of its fix', () => {
+		const known = mergeKnown({ door: { value: true, at: NOW } }, [
+			{ fixTime: new Date(NOW - 1000).toISOString(), attributes: { door: false, io9: 1 } },
+			{ fixTime: new Date(NOW + 1000).toISOString(), speed: 3, attributes: { io9: 2 } }
+		]);
+		expect(known).toEqual({
+			door: { value: true, at: NOW },
+			io9: { value: 2, at: NOW + 1000 },
+			speed: { value: 3, at: NOW + 1000 },
+			fixTime: { value: new Date(NOW + 1000).toISOString(), at: NOW + 1000 }
+		});
+	});
+
+	it('lists chosen first, then known names, raw keys by number, and what is not sent', () => {
+		const sent = new Set(['io36', 'io9', 'speed', 'battery', 'address']);
+		expect(valueOrder(['address', 'ignition'], sent, ['door', 'speed'])).toEqual([
+			'address',
+			'parkedSince',
+			'status',
+			'lastUpdate',
+			'speed',
+			'battery',
+			'io9',
+			'io36',
+			'ignition',
+			'door'
+		]);
 	});
 
 	it('drops a key switched off and appends one switched on', () => {

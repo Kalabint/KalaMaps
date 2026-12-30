@@ -76,3 +76,44 @@ export async function queryLastFix(serverId: string, deviceId: number): Promise<
 		accuracyM: row.accuracy
 	};
 }
+
+/** Rows looked back for attributes a device does not send in every fix. */
+const RECENT_ROWS = 2000;
+
+const recentSql = (table: string) => `SELECT DISTINCT ON (a.key) a.key, a.value,
+	  (extract(epoch FROM s.fixtime) * 1000)::float8 AS at
+	FROM (SELECT fixtime, attributes FROM ${table}
+	  WHERE server_id = $1 AND deviceid = $2 ORDER BY fixtime DESC LIMIT ${RECENT_ROWS}) s
+	CROSS JOIN LATERAL json_each(s.attributes::json) a
+	WHERE json_typeof(a.value) <> 'null'
+	ORDER BY a.key, s.fixtime DESC`;
+
+/**
+ * What the device's stored fixes of late hold, per key the newest value and its time:
+ * the newest fix's own fields under Traccar's names, and every attribute of the newest
+ * RECENT_ROWS rows, from the archive once the buffer has none.
+ */
+export async function queryRecentValues(
+	serverId: string,
+	deviceId: number
+): Promise<Record<string, { value: unknown; at: number }>> {
+	const params = [serverId, deviceId];
+	type Attr = { key: string; value: unknown; at: number };
+	let attrs = (await kmQuery<Attr>(recentSql('km_positions'), params)).rows;
+	if (!attrs.length) attrs = (await kmQuery<Attr>(recentSql('km_pruned'), params)).rows;
+	const out = Object.fromEntries(attrs.map((a) => [a.key, { value: a.value, at: a.at }]));
+	const fix = await queryLastFix(serverId, deviceId);
+	if (!fix) return out;
+	const fields = {
+		fixTime: new Date(fix.ts).toISOString(),
+		latitude: fix.lat,
+		longitude: fix.lon,
+		speed: fix.speedKmh === null ? null : fix.speedKmh / 1.852,
+		course: fix.courseDeg,
+		altitude: fix.altitudeM,
+		accuracy: fix.accuracyM
+	};
+	for (const [key, value] of Object.entries(fields))
+		if (value !== null) out[key] = { value, at: fix.ts };
+	return out;
+}
