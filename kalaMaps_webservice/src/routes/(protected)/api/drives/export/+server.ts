@@ -1,6 +1,6 @@
 import { error, type RequestEvent } from '@sveltejs/kit';
 import { gpxFileName } from '$lib/picture/share';
-import { streamDriveGpx } from '$lib/server/deviceExport';
+import { fileStream, streamDriveGpx } from '$lib/server/deviceExport';
 import { requireDeviceParam } from '$lib/server/security/permissions';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 
@@ -40,18 +40,9 @@ export async function GET(event: RequestEvent) {
 		name = r.rows[0]?.name ?? null;
 	}
 
-	const encoder = new TextEncoder();
-	const stream = new ReadableStream<Uint8Array>({
-		start(controller) {
-			streamDriveGpx(serverId, deviceId, from, to, name, parts, (chunk) => {
-				controller.enqueue(encoder.encode(chunk));
-			})
-				.then(() => controller.close())
-				.catch((err: unknown) =>
-					controller.error(err instanceof Error ? err : new Error(String(err)))
-				);
-		}
-	});
+	const stream = fileStream((write) =>
+		streamDriveGpx(serverId, deviceId, from, to, name, parts, write)
+	);
 	return new Response(stream, {
 		headers: {
 			'content-type': 'application/gpx+xml; charset=utf-8',

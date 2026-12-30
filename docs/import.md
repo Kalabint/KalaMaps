@@ -21,7 +21,7 @@ A device that is off or keeps only a limited history takes no file, and one stil
 | File | Where it comes from |
 | --- | --- |
 | GPX 1.0 and 1.1 | Watches, sports apps (the "export GPX" of an activity), loggers |
-| KalaMaps GPX | Settings > Devices > Delete offers it as **Export**; `GET /api/devices/[id]/export` |
+| KalaMaps GPX | Settings > Devices > Delete offers it under **Export**, as **All positions** or **Thinned**; `GET /api/devices/[id]/export` |
 | GeoJSON | A `LineString` with `coordTimes`, or points with a `time` or `timestamp` property |
 | Google Timeline | Android: Settings app > Location > Location services > Timeline > Export Timeline data. iPhone: Google Maps > your picture > Settings > Location & Privacy > Export Timeline data |
 | Google `Records.json` | An older [Google Takeout](https://takeout.google.com) of the Location History |
@@ -34,7 +34,7 @@ A file that is cut off or damaged is left out as a whole. An XML file with a DOC
 
 The other values of a point are stored with its position, and Route analysis draws them in its Drive view: heart rate, cadence, power, temperature.
 
-- **GPX:** every number (and true or false) in the point's `<extensions>`, Garmin's and KalaMaps' own among them.
+- **GPX:** every number (and true or false) in the point's `<extensions>`, Garmin's and KalaMaps' own among them; KalaMaps' own files also bring texts back.
 - **GeoJSON:** the per-point lists of a line, `coordinateProperties.*`, or `heartrates`, `cads`, `watts`, `temps`. Other properties are not read.
 - Google's files: place, time, speed, course, height and accuracy only.
 

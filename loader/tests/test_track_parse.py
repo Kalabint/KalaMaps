@@ -180,6 +180,8 @@ def test_a_drive_saved_as_gpx_comes_back():
             assert fix[7] is True
         else:
             assert fix[3] == pytest.approx(speed, abs=2e-4) and fix[7] is False
+    # the other values of the last point, a text with its digits as written
+    assert got[-1][8]["driverUniqueId"] == "0042" and got[-1][8]["rpm"] == 1800
 
 
 def test_gpx_extensions_are_kept_under_one_name_each():

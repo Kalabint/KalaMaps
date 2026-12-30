@@ -10,8 +10,10 @@ vi.mock('$lib/server/devices', () => ({
 	getAllDeviceRefs: vi.fn(),
 	getUserDeviceRefs: vi.fn()
 }));
-vi.mock('$lib/server/deviceExport', () => ({
-	streamPrunedExport: vi.fn()
+vi.mock('$lib/server/deviceExport', async (original) => ({
+	fileStream: (await original<typeof import('$lib/server/deviceExport')>()).fileStream,
+	streamDeviceGpx: vi.fn(),
+	exportFigures: vi.fn()
 }));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	kmQuery: vi.fn()
@@ -20,17 +22,18 @@ vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn().mockResolvedValue(
 
 import { DELETE as del } from '../../../src/routes/(protected)/api/devices/[id]/+server';
 import { GET as exportGet } from '../../../src/routes/(protected)/api/devices/[id]/export/+server';
+import { GET as figuresGet } from '../../../src/routes/(protected)/api/devices/[id]/export/figures/+server';
 import { GET as listDeleted } from '../../../src/routes/(protected)/api/devices/deleted/+server';
 import { DELETE as undoMarker } from '../../../src/routes/(protected)/api/devices/deleted/[serverId]/[deviceId]/+server';
 import { deleteDevice, listDeletedMarkers, removeDeletedMarker } from '$lib/server/devices';
-import { streamPrunedExport } from '$lib/server/deviceExport';
+import { exportFigures, streamDeviceGpx } from '$lib/server/deviceExport';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { audit } from '$lib/server/security/audit';
 
 const deleteMock = vi.mocked(deleteDevice);
 const markersMock = vi.mocked(listDeletedMarkers);
 const undoMock = vi.mocked(removeDeletedMarker);
-const streamMock = vi.mocked(streamPrunedExport);
+const streamMock = vi.mocked(streamDeviceGpx);
 const queryMock = vi.mocked(kmQuery);
 
 const deleted = {
@@ -90,12 +93,14 @@ describe('DELETE /api/devices/[id]', () => {
 
 describe('GET /api/devices/[id]/export', () => {
 	const URL_ = 'http://localhost/api/devices/7/export?serverId=srv';
-	const exportAs = async (name: string) => {
-		queryMock.mockResolvedValue({ rows: [{ name }], rowCount: 1 } as never);
-		streamMock.mockImplementation(async (_s, _d, _n, write) => {
+	const found = (name: string) =>
+		queryMock.mockResolvedValue({ rows: [{ server_id: 'srv', name }], rowCount: 1 } as never);
+	const exportAs = async (name: string, url = URL_) => {
+		found(name);
+		streamMock.mockImplementation(async (_s, _d, _n, _t, write) => {
 			await write('<gpx>part</gpx>');
 		});
-		return exportGet(ev(true, { url: URL_ }));
+		return exportGet(ev(true, { url }));
 	};
 
 	it('403 for a non-admin, nothing streamed', async () => {
@@ -109,22 +114,59 @@ describe('GET /api/devices/[id]/export', () => {
 		expect(streamMock).not.toHaveBeenCalled();
 	});
 
-	it('admin: streams a GPX named after the device', async () => {
+	it('admin: streams all positions, in a GPX named after the device', async () => {
 		const res = await exportAs('Grün/1: "van"');
 		expect(res.status).toBe(200);
 		expect(res.headers.get('content-type')).toContain('application/gpx+xml');
 		expect(res.headers.get('content-disposition')).toBe(
-			`attachment; filename*=UTF-8''${encodeURIComponent('Grün-1- -van-.gpx')}`
+			`attachment; filename*=UTF-8''${encodeURIComponent('Grün-1- -van- - all positions.gpx')}`
 		);
-		expect(streamMock).toHaveBeenCalledWith('srv', 7, 'Grün/1: "van"', expect.any(Function));
 		// the body is the stream the export wrote, in order
 		expect(await new Response(res.body).text()).toBe('<gpx>part</gpx>');
+		expect(streamMock).toHaveBeenCalledWith(
+			'srv',
+			7,
+			'Grün/1: "van"',
+			false,
+			expect.any(Function)
+		);
+	});
+
+	it('points=thinned: the thinned ones, under a name of their own', async () => {
+		const res = await exportAs('Van', `${URL_}&points=thinned`);
+		expect(res.headers.get('content-disposition')).toContain(
+			encodeURIComponent('Van - thinned.gpx')
+		);
+		expect(streamMock).toHaveBeenCalledWith('srv', 7, 'Van', true, expect.any(Function));
+	});
+
+	it('400 for any other points', async () => {
+		found('Van');
+		expect(await status(exportGet(ev(true, { url: `${URL_}&points=some` })))).toBe(400);
+		expect(streamMock).not.toHaveBeenCalled();
 	});
 
 	it('a device without a name goes by its ids', async () => {
 		const res = await exportAs('  ');
-		expect(res.headers.get('content-disposition')).toContain('device-srv-7.gpx');
-		expect(streamMock).toHaveBeenCalledWith('srv', 7, 'srv:7', expect.any(Function));
+		expect(res.headers.get('content-disposition')).toContain('device-srv-7');
+		expect(streamMock).toHaveBeenCalledWith('srv', 7, 'srv:7', false, expect.any(Function));
+	});
+
+	it('figures: admins only, told which devices share the id', async () => {
+		queryMock.mockResolvedValue({
+			rows: [
+				{ server_id: 'srv', name: 'Van' },
+				{ server_id: 'other', name: 'Car' }
+			]
+		} as never);
+		vi.mocked(exportFigures).mockResolvedValue({ gaps: [] } as never);
+		expect(await status(figuresGet(ev(false, { url: URL_ })))).toBe(403);
+		const res = await figuresGet(ev(true, { url: URL_ }));
+		expect(await res.json()).toEqual({ gaps: [] });
+		expect(exportFigures).toHaveBeenCalledWith({ serverId: 'srv', deviceId: 7 }, [
+			{ serverId: 'srv', deviceId: 7 },
+			{ serverId: 'other', deviceId: 7 }
+		]);
 	});
 });
 

@@ -5,7 +5,10 @@ const { streamDriveGpx, requireDeviceParam, kmQuery } = vi.hoisted(() => ({
 	requireDeviceParam: vi.fn(),
 	kmQuery: vi.fn()
 }));
-vi.mock('$lib/server/deviceExport', () => ({ streamDriveGpx }));
+vi.mock('$lib/server/deviceExport', async (original) => ({
+	fileStream: (await original<typeof import('$lib/server/deviceExport')>()).fileStream,
+	streamDriveGpx
+}));
 vi.mock('$lib/server/security/permissions', () => ({ requireDeviceParam }));
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery }));
 

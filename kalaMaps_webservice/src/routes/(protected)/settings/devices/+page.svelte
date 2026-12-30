@@ -4,6 +4,7 @@
 	import { ago, apiFetch } from '$lib/utils/settingsPage';
 	import BackfillBar from '$lib/components/BackfillBar.svelte';
 	import { pointsLabel, type DevicePoints } from '$lib/utils/pointCount';
+	import { exportText } from '$lib/utils/exportFigures';
 	import PhoneCard, { type CardState } from '../PhoneCard.svelte';
 	import CardRow from '../CardRow.svelte';
 	import TrackImport from './TrackImport.svelte';
@@ -304,8 +305,21 @@
 	let undoError: Record<string, string> = {};
 	const mkey = (m: DeletedMarkerLike) => `${m.serverId}:${m.deviceId}`;
 
-	const exportUrl = (d: Dev) =>
-		`/api/devices/${d.id}/export?serverId=${encodeURIComponent(d.serverId)}`;
+	const exportUrl = (d: Dev, what: string, query: string) =>
+		`/api/devices/${d.id}/export${what}?serverId=${encodeURIComponent(d.serverId)}${query}`;
+	const exportLinks = (d: Dev) => [
+		{ label: 'All positions', href: exportUrl(d, '', '&points=all') },
+		{ label: 'Thinned', href: exportUrl(d, '', '&points=thinned') }
+	];
+	// How much each holds; nothing when that cannot be told, the links work all the same.
+	async function exportNote(d: Dev): Promise<string> {
+		try {
+			const res = await fetch(exportUrl(d, '/figures', ''));
+			return res.ok ? exportText(await res.json(), fmtDay) : '';
+		} catch {
+			return '';
+		}
+	}
 
 	const purging = (name: string) =>
 		`“${name}” is deleted. Its positions are being removed in the background.`;
@@ -321,7 +335,9 @@
 			confirm: 'Delete',
 			danger: true,
 			holdSeconds: DELETE_HOLD_S,
-			links: [{ label: 'Export', href: exportUrl(d) }]
+			linksTitle: 'Export',
+			links: exportLinks(d),
+			note: exportNote(d)
 		});
 		if (!ok) return;
 		const r = await api('DELETE', `/api/devices/${d.id}`, { serverId: d.serverId });
@@ -333,7 +349,8 @@
 		const many = list.length > 1;
 		const ok = await askConfirm({
 			title: `Delete ${plural(list.length)}?`,
-			items: list.map((d) => ({ label: d.name, link: { label: 'Export', href: exportUrl(d) } })),
+			linksTitle: 'Export before deleting',
+			items: list.map((d) => ({ label: d.name, links: exportLinks(d), note: exportNote(d) })),
 			body:
 				`All ${many ? 'their' : 'its'} positions are removed, including the thinned positions. This cannot be undone.` +
 				(list.some((d) => d.source === 'traccar')
@@ -388,6 +405,7 @@
 		minute: '2-digit'
 	});
 	const fmtWhen = (iso: string) => whenFmt.format(new Date(iso));
+	const fmtDay = (iso: string) => new Date(iso).toLocaleDateString('en-GB');
 
 	// No 5 s undo after the run, as a single device has: the blocked dialog before it
 	// is the regret window.

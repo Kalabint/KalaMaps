@@ -163,8 +163,33 @@ describe('Devices page: delete (admin only)', () => {
 		expect(q?.body).toContain('thinned positions');
 		expect(q?.body).toContain('cannot be undone');
 		// the owner's order: export first, then the destructive delete
-		expect(q?.links).toEqual([{ label: 'Export', href: '/api/devices/1/export?serverId=tc' }]);
+		expect(q?.linksTitle).toBe('Export');
+		expect(q?.links).toEqual([
+			{ label: 'All positions', href: '/api/devices/1/export?serverId=tc&points=all' },
+			{ label: 'Thinned', href: '/api/devices/1/export?serverId=tc&points=thinned' }
+		]);
 		q?.answer(false);
+	});
+
+	it('the export line: how many positions each holds, and from when they are missing', async () => {
+		answers(
+			() =>
+				new Response(
+					JSON.stringify({
+						all: { n: 2_100_000, kind: 'estimate' },
+						thinned: { n: 150_000, kind: 'atLeast' },
+						gaps: [{ from: null, to: '2024-03-12T12:00:00Z' }]
+					})
+				)
+		);
+		const { container } = render(DevicesPage, { data: page(true, [TRACCAR]) });
+		await fireEvent.click(container.querySelector('button.dev-delete')!);
+		expect(await get(openQuestion)?.note).toBe(
+			'All positions: about 2.1 M. Thinned: at least 150 k. Before 12/03/2024 only thinned ' +
+				'positions are stored: there the points lie further apart.'
+		);
+		get(openQuestion)?.answer(false);
+		answers(() => new Response(JSON.stringify({ devices: [] })));
 	});
 
 	it('a Traccar delete question says the device stays out of the sync; a phone says nothing about it', async () => {
@@ -462,6 +487,7 @@ describe('Devices page: ticked devices', () => {
 		vi.mocked(fetch).mockImplementation(async (url) => {
 			if (String(url) === '/api/devices/import/files') return new Response('{"files":[]}');
 			if (String(url) === '/api/status/progress') return new Response('{"devices":[]}');
+			if (String(url).includes('/export/figures')) return new Response('', { status: 500 });
 			sent.push(String(url));
 			return String(url) === '/api/devices/2'
 				? new Response('{"message":"The database is busy"}', { status: 409 })
@@ -473,7 +499,10 @@ describe('Devices page: ticked devices', () => {
 		const q = get(openQuestion);
 		expect(q).toMatchObject({ title: 'Delete 3 devices?', danger: true, holdSeconds: 5 });
 		expect(q?.items?.map((i) => i.label)).toEqual(['Alpha', 'Bravo', 'Delta']);
-		expect(q?.items?.[0].link?.href).toBe('/api/devices/1/export?serverId=tc');
+		expect(q?.items?.[0].links?.map((l) => l.href)).toEqual([
+			'/api/devices/1/export?serverId=tc&points=all',
+			'/api/devices/1/export?serverId=tc&points=thinned'
+		]);
 		expect(q?.body).toContain('cannot be undone');
 		expect(q?.body).toContain('stays out of the sync');
 		q?.answer(true);
