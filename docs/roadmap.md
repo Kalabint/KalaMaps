@@ -27,9 +27,9 @@ nav_order: 9
 - Fog of war, an overlay on `/map` over the picked devices and range, drawn
   from the track tiles
 - Track heatmap as a `/map` tool, rasterised from `/api/heat`
-- Layers panel on `/map`: the track cloud as a toggle, the tools (Fog of war,
-  Heatmap, Traffic map, Travel-time, Passes) as a list; a link to the Traffic
-  map in Flow has `traffic=flow`
+- Layers panel on `/map`: one of Tracks, Heatmap, Traffic map and Travel-time,
+  with Fog of war and Place names added to it; a link to the Traffic map in Flow
+  has `traffic=flow`
 - Trip replay, with speed and RPM gauges
 - Trip share links, token-based public replay with minimal data on the socket;
   managed under Settings, and made by any user from a device's card or a drive

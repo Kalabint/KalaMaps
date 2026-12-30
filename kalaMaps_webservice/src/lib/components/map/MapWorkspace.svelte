@@ -22,6 +22,13 @@
 		label: string;
 		/** A Material icon name. */
 		icon: string;
+		/**
+		 * It colours the roads with a meaning of its own, so it goes with no other
+		 * that has a rank (layerRules.ts). Without one it goes with any.
+		 */
+		rank?: number;
+		/** It draws the page's date range: the Layers panel and the closed bar offer the dates. */
+		ranged?: boolean;
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		layerConfigs?: any[];
 		onmapready?: (
@@ -85,8 +92,8 @@
 	 * a replacement, not a second column. The device panel holds the date range.
 	 *
 	 * Tools: the overlays a page offers over this map (MapTool). The Layers panel
-	 * lists the track cloud and the page's tools, a toggle each, and the `layers`
-	 * URL key holds which are on (layerSet). An enabled tool is mounted as a page
+	 * lists the track cloud and the page's tools, the `layers` URL key holds which
+	 * are on (layerSet), and layerRules.ts which of them go together. An enabled tool is mounted as a page
 	 * is: its onmapready runs once the map is up, its cleanup when the map goes,
 	 * or once its layers have faded out after it is switched off (fade.ts: its
 	 * MapLibre layers through the map it was given, its deck layers in
@@ -122,6 +129,7 @@
 	} from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { layerSet, type ToolUrl } from '$lib/utils/urlState';
+	import { switchLayer, tidyLayers } from '$lib/utils/layerRules';
 	import {
 		clearPointRoute,
 		pointRouteLoading,
@@ -160,6 +168,7 @@
 	import { pointRoutePath, type TrackPoint } from '$lib/stores/pointRoute';
 	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { browser } from '$app/environment';
+	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
 		followDevice,
@@ -412,28 +421,53 @@
 	// ── What is switched on (the Layers panel, the `layers` URL key) ─────────────
 	/** The track cloud's row; on unless the URL says otherwise. */
 	const TRACKS = 'tracks';
+	const TRACKS_RULE = { name: TRACKS, rank: 3 };
+	const rules = () => [TRACKS_RULE, ...tools];
 	const layerUrl = () =>
 		layerSet(
 			[TRACKS, ...tools.map((t) => t.name)],
 			[TRACKS, ...tools.filter((t) => t.on).map((t) => t.name)]
 		);
+	/** What an address switches on; `tidied` when it names layers that do not go together. */
+	function readLayers(url?: URL): { on: Set<string>; tidied: boolean } {
+		const named = layerUrl().read(url);
+		const on = tidyLayers(named, rules());
+		return { on, tidied: on.size !== named.size };
+	}
 	// The server reads the page's URL, so that it renders the layers the browser
 	// hydrates; in the browser the address bar is ahead of page.url.
-	let layersOn = $state(layerUrl().read(browser ? undefined : page.url));
+	const arrival = readLayers(browser ? undefined : page.url);
+	let layersOn = $state(arrival.on);
 	// Once, at arrival: the page's stores are set before its tools mount.
 	untrack(() => {
 		for (const t of tools) if (layersOn.has(t.name)) t.url?.arrive();
 	});
 	onDestroy(() => tools.forEach((t) => t.url?.leave()));
+	// Written back over the same history entry, with the keys of what was dropped.
+	onMount(() => {
+		if (arrival.tidied) setLayers(layersOn);
+	});
+	// Back, forward and a link to this page keep it mounted: the address is read
+	// again. A link that names no layers leaves them as they are.
+	afterNavigate((nav) => {
+		const named = nav.type === 'link' && nav.to?.url.searchParams.has('layers');
+		if (nav.type !== 'popstate' && !named) return;
+		const { on, tidied } = readLayers();
+		for (const t of tools) {
+			if (on.has(t.name)) t.url?.arrive();
+			else t.url?.hold(false);
+		}
+		layersOn = on;
+		if (tidied) layerUrl().write(on);
+		if (tools.some((t) => t.tab && on.has(t.name))) devicePanelOpen = layersPanelOpen = false;
+	});
 	function setLayers(next: Set<string>): void {
 		layersOn = next;
 		layerUrl().write(next);
 		for (const t of tools) t.url?.hold(next.has(t.name));
 	}
 	function toggleLayer(name: string): void {
-		const next = new Set(layersOn);
-		if (!next.delete(name)) next.add(name);
-		setLayers(next);
+		setLayers(switchLayer(layersOn, name, rules()));
 	}
 	let enabledTools = $derived(tools.filter((t) => layersOn.has(t.name)));
 	/** The tab tool that is on: its panel is the open one. */
@@ -494,10 +528,10 @@
 	/** Opens the tab of `name` (the others close), or closes it when it is open. */
 	function toggleTab(name: string): void {
 		const opening = !layersOn.has(name);
-		const next = new Set(layersOn);
+		let next = new Set(layersOn);
 		for (const t of tools) if (t.tab) next.delete(t.name);
 		if (opening) {
-			next.add(name);
+			next = switchLayer(next, name, rules());
 			devicePanelOpen = false;
 			layersPanelOpen = false;
 		}
@@ -639,6 +673,8 @@
 		prediction: layers.prediction ?? true,
 		live: layers.live ?? true
 	});
+	// Something on the map draws the date range.
+	let rangeUsed = $derived(g.tracks !== 'off' || enabledTools.some((t) => t.ranged));
 	let tracksVisible = $derived(
 		g.tracks === 'always' || (g.tracks === 'auto' && ($pointRouteMode || $followDevice !== null))
 	);
@@ -1092,6 +1128,7 @@
 			dock={tripCard}
 			band={tabBand ? tabBandSnippet : undefined}
 			insetBottom={dock && !isMobileView ? dockH : 0}
+			line={isInitialized && !isMobileView && rangeUsed ? dateLine : undefined}
 		>
 			{#snippet header()}
 				<TopBar
@@ -1140,7 +1177,7 @@
 
 			{#snippet panel()}
 				<!-- The date range tops every panel this workspace owns, outside their scroll. -->
-				{#if devicePanelOpen || layersPanelOpen || tabTool}
+				{#if devicePanelOpen || (layersPanelOpen && rangeUsed) || tabTool}
 					<TrackRange bind:t_start bind:t_end />
 				{/if}
 				{#if devicePanelOpen}
@@ -1155,14 +1192,19 @@
 					/>
 				{:else if layersPanelOpen}
 					<div class="layers-panel km-scroll pb-14">
-						<div class="lp-head">Overlays</div>
-						{@render layerRow(TRACKS, 'Tracks', 'scatter_plot')}
-						{#each tools.filter((t) => !t.tab) as t (t.name)}
-							{@render layerRow(t.name, t.label, t.icon)}
-							{#if t.controls && layersOn.has(t.name)}
-								<div class="lp-ctl">{@render t.controls()}</div>
-							{/if}
-						{/each}
+						<div class="lp-head" id="lp-one">Show one</div>
+						<div role="radiogroup" aria-labelledby="lp-one">
+							{@render layerRow(TRACKS, 'Tracks', 'scatter_plot', true)}
+							{#each tools.filter((t) => !t.tab && t.rank !== undefined) as t (t.name)}
+								{@render toolRow(t)}
+							{/each}
+						</div>
+						{#if tools.some((t) => !t.tab && t.rank === undefined)}
+							<div class="lp-head">Add to it</div>
+							{#each tools.filter((t) => !t.tab && t.rank === undefined) as t (t.name)}
+								{@render toolRow(t)}
+							{/each}
+						{/if}
 					</div>
 				{:else if tabTool}
 					<div class="tab-panel km-scroll pb-14">{@render tabTool.controls?.()}</div>
@@ -1233,13 +1275,34 @@
 	{#if g.pointRoute}<PointRoutePanel {devices} foldable={foldDriveCard} />{/if}
 {/snippet}
 
-{#snippet layerRow(name: string, label: string, icon: string)}
+<!-- Under the bar while the panel is closed, on the computer. -->
+{#snippet dateLine()}
+	<TrackRange bind:t_start bind:t_end presets={false} />
+{/snippet}
+
+{#snippet toolRow(t: MapTool)}
+	{@render layerRow(t.name, t.label, t.icon, t.rank !== undefined)}
+	{#if t.controls && layersOn.has(t.name)}
+		<div class="lp-ctl">{@render t.controls()}</div>
+	{/if}
+{/snippet}
+
+<!-- A radio does not report a click on itself as a change, and Space on the chosen one
+     does nothing: both clear it, so the click and the key are read. -->
+{#snippet layerRow(name: string, label: string, icon: string, one: boolean)}
 	<label class="lp-row" class:on={layersOn.has(name)} data-layer={name}>
 		<input
-			type="checkbox"
-			class="form-checkbox h-5 w-5 shrink-0 rounded"
+			type={one ? 'radio' : 'checkbox'}
+			name={one ? 'km-layer-one' : undefined}
+			class="{one ? 'form-radio' : 'form-checkbox rounded'} h-5 w-5 shrink-0"
 			checked={layersOn.has(name)}
-			onchange={() => toggleLayer(name)}
+			onclick={() => toggleLayer(name)}
+			onkeyup={(e) => {
+				if (one && e.key === ' ' && layersOn.has(name)) {
+					e.preventDefault();
+					toggleLayer(name);
+				}
+			}}
 		/>
 		<span class="material-icons">{icon}</span>
 		<span class="lp-name">{label}</span>
@@ -1307,7 +1370,7 @@
 		border-top: 1px solid var(--km-divider-soft);
 		color: var(--km-text);
 	}
-	/* The Layers panel, as the mockup: a head, then a row per overlay with its
+	/* The Layers panel: two heads, a row per overlay with its
 	   controls under it while it is on. Scrolls itself, as DevicePanel does, and
 	   clears the 56px bottom menu the same way (pb-14): the menu is fixed, so the
 	   panel runs under it and its end would sit behind it. */
