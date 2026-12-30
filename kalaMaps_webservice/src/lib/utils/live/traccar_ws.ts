@@ -3,7 +3,6 @@ import { LiveData, followDevice, websocket_connection_lost } from '$lib/stores/s
 import type { TraccarDevice, TraccarPosition } from '$lib/stores/shared';
 import { deviceRefKey } from '$lib/deviceRef';
 import { get } from 'svelte/store';
-import { liveServerId } from '$lib/stores/deviceInfo';
 
 interface TraccarWSData {
 	/** The relay tags every frame with its upstream's server id. */
@@ -112,9 +111,8 @@ function onWebSocketMessage(event: MessageEvent): void {
 
 // Helper function to process the parsed data
 function processParsedData(data: TraccarWSData): void {
-	// A frame from a relay that predates the tag (rolling restart) belongs to the
-	// live Traccar upstream when that is known; without either it cannot be keyed.
-	const serverId = data.serverId ?? get(liveServerId);
+	// Without the server a device id cannot be keyed.
+	const { serverId } = data;
 	if (!serverId) return;
 	try {
 		LiveData.update((currentData) => {

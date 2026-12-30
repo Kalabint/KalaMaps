@@ -39,7 +39,7 @@ nav_order: 9
 - Import of track files into a device's history, the files kept in the database
 - Access keys, the API description and the MCP server
 - Demo stack with simulated people, no Traccar needed
-- Pulse, Drives and Passes, the drive-level statistics tools; Passes is a
+- Pulse, Drives and Passes, the drive-level Insights tools; Passes is a
   `/map` tool
 - Live delta and live groove, a live drive against all history on its road
 - Forecast of a live drive along the roads of earlier ones

@@ -1,5 +1,5 @@
 /**
- * Vehicle: the OBD figures behind /statistics/vehicle. A Teltonika FMC unit on
+ * Vehicle: the OBD figures behind Pulse's vehicle widgets. A Teltonika FMC unit on
  * the car's CAN bus sends the car's own readings as raw attributes of the fix
  * (power, ignition, io<N>); one read turns a window of km_pruned into per-day
  * figures, the refuels in it, and the car's latest known state.
@@ -161,7 +161,7 @@ const lastAt = (col: string) =>
 	`(array_agg(${ms('fixtime')} ORDER BY fixtime DESC) FILTER (WHERE ${col} IS NOT NULL))[1]`;
 
 /** $1 server, $2 device, $3 zone, [$4, $5) window. Every figure that is absent stays NULL. */
-const VEHICLE_SQL = `
+const vehicleSql = () => `
 	WITH p AS MATERIALIZED (
 		SELECT ${ROW},
 		       ((k.fixtime AT TIME ZONE 'UTC') AT TIME ZONE $3)::date AS day,
@@ -280,7 +280,7 @@ export async function queryVehicle(
 		days: VehicleDay[] | null;
 		refuels: Refuel[] | null;
 		latest: VehicleLatest | null;
-	}>(VEHICLE_SQL, [serverId, deviceId, timeZone, from.toISOString(), to.toISOString()]);
+	}>(vehicleSql(), [serverId, deviceId, timeZone, from.toISOString(), to.toISOString()]);
 	const row = r.rows[0];
 	return {
 		obd: true,

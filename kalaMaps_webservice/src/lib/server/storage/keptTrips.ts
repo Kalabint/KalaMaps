@@ -13,7 +13,7 @@
  * deletion or a late backlog shows at the next call.
  */
 import { FINAL_AFTER_MS } from '../cache/historyChanges';
-import { readKept, writeKept, type KeptPart, type Kind } from './keptDays';
+import { readKept, versionOf, writeKept, type KeptPart, type Kind } from './keptDays';
 import { kmQueryLong } from './kalamapsDb';
 import {
 	FLEET_PARTS,
@@ -25,14 +25,13 @@ import {
 	PULSE_TRIPS_SQL,
 	SERIES_BUCKET_S,
 	SPEED_ACC_M,
-	TRIP_GAP_S,
 	pulseTripOf,
 	type PulseDay,
 	type PulseFleetDay,
 	type PulseTrip,
 	type PulseTripRow
 } from './pulse';
-import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
+import { driveRules, type DriveRules } from '$lib/shared/trips';
 import { SPEED_BANDS } from '$lib/utils/speedBands';
 
 /** A drive without its day, which depends on the viewer's zone. */
@@ -144,6 +143,7 @@ interface Part {
 	/** The window's first: its start is no cut. */
 	head: boolean;
 	closed: boolean;
+	rules: DriveRules;
 }
 
 /** The parts of the window, per device, from one statement. */
@@ -151,7 +151,8 @@ async function partsOf(
 	serverId: string,
 	deviceIds: number[],
 	from: Date,
-	to: Date
+	to: Date,
+	rules: DriveRules = driveRules()
 ): Promise<Part[][]> {
 	const start: Edge = { at: from.toISOString(), ms: from.getTime(), prev: null, prevMs: null };
 	const end: Edge = { at: to.toISOString(), ms: to.getTime(), prev: null, prevMs: null };
@@ -171,7 +172,7 @@ async function partsOf(
 			h: string | null;
 			empty: boolean;
 			seen: string;
-		}>(PARTS_SQL, [serverId, deviceIds, days, TRIP_GAP_S, start.at, to.toISOString()]);
+		}>(PARTS_SQL, [serverId, deviceIds, days, rules.tripGapS, start.at, to.toISOString()]);
 		for (const c of r.rows) {
 			const edges = found.get(Number(c.id));
 			// A row before the window is none of its own: read from there, the first
@@ -202,7 +203,8 @@ async function partsOf(
 			b: edges[i + 1],
 			deviceId,
 			head: i === 0,
-			closed: i < starts.length - 1
+			closed: i < starts.length - 1,
+			rules
 		}));
 	});
 }
@@ -238,7 +240,8 @@ function atMost(n: number) {
 	};
 }
 
-const keptPart = ({ a, b, deviceId, head }: Part): KeptPart => ({
+const keptPart = ({ a, b, deviceId, head, rules }: Part): KeptPart => ({
+	rules,
 	deviceId,
 	head,
 	prev: a.prev,
@@ -285,7 +288,7 @@ function held<T>(
 	none: () => T
 ): Promise<T>[] {
 	const key = (p: Part) =>
-		`${kind}|${serverId}|${p.deviceId}|${p.a.prev}|${p.a.at}|${p.b.at}|${p.a.stamp}`;
+		`${kind}|${serverId}|${p.deviceId}|${p.a.prev}|${p.a.at}|${p.b.at}|${p.a.stamp}|${versionOf(p.rules)}`;
 	const out: Promise<T>[] = [];
 	const slot = atMost(PIECES_AT_ONCE);
 	let run: number[] = [];
@@ -345,9 +348,10 @@ function tripsOf(serverId: string, parts: Part[], stored: Stored): Promise<TripR
 					serverId,
 					[run[0].deviceId],
 					...bounds(run),
-					TRIP_GAP_S,
-					MIN_TRIP_EXTENT_M,
-					SPEED_ACC_M
+					run[0].rules.tripGapS,
+					run[0].rules.minTripM,
+					SPEED_ACC_M,
+					run[0].rules.stopS
 				],
 				{ jitAboveCost: PULSE_JIT_ABOVE_COST }
 			);
@@ -383,7 +387,7 @@ function slotsOf(serverId: string, parts: Part[], stored: Stored): Promise<Slots
 					serverId,
 					[run[0].deviceId],
 					...bounds(run),
-					TRIP_GAP_S,
+					run[0].rules.tripGapS,
 					run.map((p) => p.a.at)
 				],
 				{ jitAboveCost: PULSE_JIT_ABOVE_COST }
@@ -422,10 +426,11 @@ function seriesOf(serverId: string, parts: Part[], stored: Stored): Promise<numb
 					serverId,
 					[run[0].deviceId],
 					...bounds(run),
-					TRIP_GAP_S,
+					run[0].rules.tripGapS,
 					SERIES_BUCKET_S,
-					MIN_TRIP_EXTENT_M,
-					run.map((p) => p.a.at)
+					run[0].rules.minTripM,
+					run.map((p) => p.a.at),
+					run[0].rules.stopS
 				],
 				{ jitAboveCost: PULSE_JIT_ABOVE_COST }
 			);
@@ -447,10 +452,11 @@ export function queryTripRows(
 	from: Date,
 	to: Date
 ): Promise<TripRow[]> {
-	const key = `${serverId}|${deviceId}|${from.getTime()}|${to.getTime()}`;
+	const rules = driveRules();
+	const key = `${serverId}|${deviceId}|${from.getTime()}|${to.getTime()}|${versionOf(rules)}`;
 	let rows = reading.get(key);
 	if (!rows) {
-		rows = partsOf(serverId, [deviceId], from, to)
+		rows = partsOf(serverId, [deviceId], from, to, rules)
 			.then(async ([parts]) =>
 				Promise.all(tripsOf(serverId, parts, await storedOf(serverId, ['d'], parts)))
 			)
@@ -628,8 +634,9 @@ function fleetPartsOf(serverId: string, parts: Part[], stored: Stored): Promise<
 					serverId,
 					[run[0].deviceId],
 					...bounds(run),
-					TRIP_GAP_S,
-					MIN_TRIP_EXTENT_M
+					run[0].rules.tripGapS,
+					run[0].rules.minTripM,
+					run[0].rules.stopS
 				],
 				{ jitAboveCost: PULSE_JIT_ABOVE_COST }
 			);

@@ -3,8 +3,9 @@
  * a queued job stands, and how a finished job's `km_jobs.result` reads.
  *
  * Result shapes written by the workers: loader.fetch `{inserted}` (also on cancel);
- * pruner.run / backfill / rebuild `{kept, devices?, devices_done?}`; fuposta.rebuild
- * `{note}` with status `succeeded` (the others use `done`); a failed job `{error}`.
+ * loader.recheck `{checked, dropped, restored}` (also on cancel);
+ * pruner.run / backfill `{kept, devices?, devices_done?, left?}`; fuposta.rebuild `{note}`
+ * with status `succeeded` (the others use `done`); a failed job `{error}`.
  */
 
 export interface JobLike {
@@ -123,9 +124,16 @@ export function jobOutcome(job: JobLike): { tone: OutcomeTone; text: string } | 
 	let what = '';
 	if (job.kind === 'loader.fetch' && isNum(r.inserted))
 		what = `${count(r.inserted, 'position', 'positions')} added`;
-	else if (job.kind.startsWith('pruner.') && isNum(r.kept))
+	else if (job.kind === 'loader.recheck' && isNum(r.checked))
+		what =
+			`${count(r.checked, 'position', 'positions')} checked, ` +
+			`${num(isNum(r.dropped) ? r.dropped : 0)} newly dropped, ` +
+			`${num(isNum(r.restored) ? r.restored : 0)} brought back`;
+	else if (job.kind.startsWith('pruner.') && isNum(r.kept)) {
 		what = `${count(r.kept, 'thinned position', 'thinned positions')} kept`;
-	else if (job.kind === 'fuposta.rebuild')
+		if (isNum(r.left) && r.left > 0)
+			what += `, ${count(r.left, 'part', 'parts')} left as before: their positions are gone from the cache`;
+	} else if (job.kind === 'fuposta.rebuild')
 		what = 'statistics deleted, built again from the thinned positions';
 	if (job.status === 'cancelled')
 		return { tone: 'cancelled', text: what ? `Cancelled: ${what}` : 'Cancelled' };

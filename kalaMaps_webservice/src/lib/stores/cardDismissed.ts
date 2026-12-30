@@ -8,7 +8,7 @@ import { followDevice } from './shared';
  * two user selections (a live marker, a device row) right after they set the
  * follow; a click on the followed device whose card is closed shows it again
  * (see clickAction). Any change of the follow, whoever makes it (a click, a page's own
- * pick like /statistics/live), closes it first, so a follow set by code never
+ * pick like /insights/live-delta), closes it first, so a follow set by code never
  * shows the card. The subscription to the follow lives here (module level),
  * not in the card, so a component subscribing again compares nothing.
  * In memory only: a reload forgets.

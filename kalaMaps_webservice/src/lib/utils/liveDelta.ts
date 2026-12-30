@@ -20,7 +20,7 @@
  * so a live 1 Hz sample, itself a time sample, lands on its own percentile; the
  * time below MOVING_KMH is reported apart as the cell's stop share.
  */
-import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
+import type { SpeedPositionRow } from '$lib/components/insights/routeChart';
 import { M_PER_CELL } from '$lib/utils/routeStatsChunked';
 import { haversineM, mergeByTime } from '$lib/utils/flybyCorridor';
 import { MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';

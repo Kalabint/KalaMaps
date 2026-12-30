@@ -108,12 +108,12 @@ def check_up_to(km, device, upto):
     )
 
 
-def job(km, kind="pruner.backfill"):
+def job(km, params=None):
     [(job_id,)] = run(
-        km, "INSERT INTO km_jobs (kind, status) VALUES (%s, 'running') RETURNING id", kind
+        km,
+        "INSERT INTO km_jobs (kind, status) VALUES ('pruner.backfill', 'running') RETURNING id",
     )
-    runner = pruner.run_rebuild if kind == "pruner.rebuild" else pruner.run_backfill
-    status, _result = runner(km, job_id, {}, pruner.load_tiers(km), NOW)
+    status, _result = pruner.run_backfill(km, job_id, params or {}, pruner.load_tiers(km), NOW)
     assert status == "done"
     [(progress,)] = run(km, "SELECT progress FROM km_jobs WHERE id = %s", job_id)
     return progress
@@ -144,13 +144,12 @@ def epoch(t):
     return t.replace(tzinfo=timezone.utc).timestamp()
 
 
-@pytest.mark.parametrize("kind", ["pruner.backfill", "pruner.rebuild"])
-def test_the_front_stops_at_the_checked_rows(km, kind):
+def test_the_front_stops_at_the_checked_rows(km):
     drive(km, 1)
     drive(km, 2)  # nothing checked yet
     check_up_to(km, 1, MID)
 
-    progress = job(km, kind)
+    progress = job(km)
 
     assert state(km, 1)["last_fixtime"] == epoch(MID) - pruner.HORIZON_S
     assert "despiked_seen" not in state(km, 1)  # the idle clock is the incremental path's
@@ -207,3 +206,139 @@ def test_a_second_backfill_fills_the_hole_behind_a_front_set_too_far(km):
     assert newest_bead(km, 1) > END - timedelta(hours=1)
     assert holes(km, 1) == []
     assert state(km, 1)["last_fixtime"] == NOW - pruner.HORIZON_S  # never lowered
+
+
+def beads(km, upto=END):
+    return run(
+        km,
+        "SELECT fixtime, id, skipped_points, skipped_idsum FROM km_pruned "
+        "WHERE deviceid = 1 AND fixtime <= %s ORDER BY fixtime, id",
+        upto,
+    )
+
+
+@pytest.mark.parametrize("params", [None, {"from_fixtime": epoch(FIRST)}])
+def test_beads_older_than_the_first_raw_row_stay(km, params):
+    drive(km, 1)
+    check_up_to(km, 1, END)
+    job(km)
+    run(km, "DELETE FROM km_positions WHERE fixtime < %s", MID)
+    old = beads(km, MID - timedelta(seconds=1))
+    assert old
+
+    job(km, params=params)
+
+    assert beads(km, MID - timedelta(seconds=1)) == old
+    assert newest_bead(km, 1) > END - timedelta(hours=1)
+
+
+def walk(km, params=None):
+    """A backfill's one device, in this process (a pool's workers cannot be patched)."""
+    [(job_id,)] = run(
+        km,
+        "INSERT INTO km_jobs (kind, status) VALUES ('pruner.backfill', 'running') RETURNING id",
+    )
+    from_ts = (params or {}).get("from_fixtime")
+    chunk = pruner.BACKFILL_DAYS * 86400
+    args = (SID, 1, from_ts, NOW - pruner.HORIZON_S, chunk, pruner.load_tiers(km), job_id, NOW)
+    return job_id, pruner._device_backfill(args)
+
+
+def archived(km):
+    """A pruned drive in which nine fixes of ten stand on the first one's spot, so that the
+    beads have rows to count."""
+    drive(km, 1)
+    run(
+        km,
+        "UPDATE km_positions p SET lon = q.lon, lat = q.lat FROM km_positions q "
+        "WHERE q.deviceid = p.deviceid AND q.id = p.id - p.id %% 10 AND q.id <> p.id",
+    )
+    check_up_to(km, 1, END)
+    job(km)
+    assert holes(km, 1) == []
+
+
+def test_a_piece_with_beads_without_rows_is_left_and_counted(km):
+    archived(km)
+    # in the older of the two pieces, well past the first raw row
+    gone = (FIRST + timedelta(days=3), FIRST + timedelta(days=4))
+    run(km, "DELETE FROM km_positions WHERE fixtime >= %s AND fixtime < %s", *gone)
+    newer = END - timedelta(days=pruner.BACKFILL_DAYS)
+    old = beads(km, newer - timedelta(hours=1))
+    run(km, "UPDATE km_pruned SET d_log2 = 0")
+
+    _job_id, (_unit, _kept, frac, left) = walk(km)
+
+    assert (frac, left) == (1.0, 1)
+    assert beads(km, newer - timedelta(hours=1)) == old
+    assert run(km, "SELECT count(*) FROM km_pruned WHERE d_log2 = 0")[0][0] > 0
+    assert run(km, "SELECT count(*) FROM km_pruned WHERE d_log2 > 0")[0][0] > 0
+    [(status, result)] = [
+        pruner.run_backfill(km, _job_id, {}, pruner.load_tiers(km), NOW),
+    ]
+    assert (status, result["left"]) == ("done", 1)
+
+
+def test_the_first_bead_on_the_rows_keeps_what_it_counts_of_rows_gone(km):
+    archived(km)
+    # cut between two beads: the later one counts a row that is gone and one that is left
+    [bead] = run(
+        km,
+        "SELECT fixtime, id, skipped_points, skipped_idsum FROM km_pruned "
+        "WHERE skipped_points >= 2 AND fixtime > %s ORDER BY fixtime LIMIT 1",
+        MID,
+    )
+    run(km, "DELETE FROM km_positions WHERE fixtime < %s", bead[0] - timedelta(seconds=STEP_S))
+
+    job(km)
+
+    assert bead in beads(km)
+
+
+def test_claims_that_do_not_add_up_fail_the_job_and_change_nothing(km, monkeypatch):
+    archived(km)
+    old = beads(km)
+    forward = pruner.forward_credit
+    monkeypatch.setattr(
+        pruner,
+        "forward_credit",
+        lambda keys, bead_keys: ({k: (99, 0) for k in forward(keys, bead_keys)[0]}, 0),
+    )
+
+    with pytest.raises(RuntimeError, match="do not add up"):
+        walk(km)
+
+    assert beads(km) == old
+
+
+@pytest.mark.parametrize("stop", ["cancel", "crash"])
+def test_a_stopped_backfill_leaves_a_complete_archive(km, monkeypatch, stop):
+    archived(km)
+    run(km, "UPDATE km_pruned SET d_log2 = 0")
+    swap = pruner._swap_piece
+
+    def once(conn, *args):
+        monkeypatch.setattr(pruner, "_swap_piece", dies)
+        done = swap(conn, *args)
+        if stop == "cancel":
+            monkeypatch.setattr(pruner, "_swap_piece", swap)
+            run(km, "UPDATE km_jobs SET status = 'cancel_requested' WHERE status = 'running'")
+        return done
+
+    def dies(conn, *args):
+        # written and not committed, then gone
+        monkeypatch.setattr(pruner, "_claims_hold", lambda *a: 1 / 0)
+        return swap(conn, *args)
+
+    monkeypatch.setattr(pruner, "_swap_piece", once)
+    if stop == "crash":
+        with pytest.raises(ZeroDivisionError):
+            walk(km)
+    else:
+        assert walk(km)[1][2] is None
+
+    assert holes(km, 1) == []
+    newer = END - timedelta(days=pruner.BACKFILL_DAYS)
+    levels = "SELECT min(d_log2), max(d_log2) FROM km_pruned WHERE fixtime "
+    assert run(km, levels + "< %s", newer - timedelta(days=1)) == [(0, 0)]
+    assert run(km, levels + "> %s", newer + timedelta(days=1))[0][0] > 0

@@ -17,6 +17,7 @@ import { audit } from '$lib/server/security/audit';
 import { getLayerConfig, kmQuery } from '$lib/server/storage/kalamapsDb';
 import { sharedPlaces } from '$lib/server/storage/places';
 import { resolveShareRelay } from '$lib/shared/relayDb';
+import { driveRules } from '$lib/shared/trips';
 import type { ShareTokenScope } from '$lib/server/security/shareToken';
 import type { NamedPlace } from '$lib/utils/places';
 import { logger } from '$lib/logger';
@@ -91,6 +92,7 @@ export const load: PageServerLoad = async (event) => {
 
 	return {
 		locked: false as const,
+		driveRules: driveRules(),
 		viewFrom: scope.viewFrom.toISOString(),
 		viewTo: scope.viewTo ? scope.viewTo.toISOString() : null,
 		live: isLiveWindow(scope.viewTo),

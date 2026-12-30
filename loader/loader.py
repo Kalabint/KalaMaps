@@ -138,10 +138,8 @@ REAP_CAP = int(os.environ.get("LOADER_REAP_CAP", 500000))
 # Late, out-of-fixtime-order arrivals BELOW the cursor. Traccar >=6.8 buffers each
 # incoming location (~2.5 s default) and processes the flush in fixtime order, and a
 # fully-offline device freezes lastUpdate so the catch-up target waits below its
-# buffered data — which is why the old trailing-overlap re-fetch was ruled YAGNI.
-# The ruling missed one mode (1969 rows): a
-# tracker running TWO channels — live keepalives with current fixtimes that keep the
-# cursor advancing, plus a full-rate log uploaded minutes-to-hours later whose older
+# buffered data. One mode remains: a tracker running TWO channels, live keepalives
+# with current fixtimes that keep the cursor advancing, plus a full-rate log uploaded minutes-to-hours later whose older
 # rows land below it, invisible to the pump forever. The pump now detects that upload
 # AS IT HAPPENS (a fetched row whose serverTime is fresh yet far ahead of its fixTime
 # is the visible top of the burst) and queues a bounded recovery loader.fetch over the
@@ -360,68 +358,15 @@ def _apply_sql(conn, texts):
         try:
             with conn.cursor() as cur:
                 cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
-                for t in texts:
-                    cur.execute(t)
+                # One query: a migrations file without a step is only comments, which
+                # alone is an empty query and an error.
+                cur.execute("\n;\n".join(texts))
             conn.commit()
             return
         except (psycopg2.errors.LockNotAvailable, psycopg2.errors.DeadlockDetected) as e:
             conn.rollback()
             log.warning(f"schema: {type(e).__name__}, try {attempt} — again in 5 s")
             time.sleep(5)
-
-
-# Window devices whose raw rows were trimmed before trim_windows kept grow_floor honest: a
-# km_pruned row exists in [grow_floor, heal_to), so grow_floor claims a sweep that raw no
-# longer holds. heal_to = LEAST(MIN(km_positions.fixtime), now - window - TRIM_TRAIL): what
-# trim_windows itself would have stamped, so it stays below the current window floor (a data
-# gap above the trim bound cannot fire a grow). Window devices only: an All device's raw is
-# reaped by retention() by design, and raising its floor would re-fire a full-history grow
-# at every start. One ORDER BY fixtime LIMIT 1 probe on km_positions and one range LIMIT 1
-# probe on km_pruned per device, both on the (server_id, deviceid, fixtime) indexes.
-# Idempotent: afterwards grow_floor = heal_to, so no km_pruned row is left in the range.
-HEAL_GROW_FLOOR_SQL = """
-    UPDATE km_loader_state s SET grow_floor = GREATEST(s.grow_floor, r.heal_to), updated_at = now()
-    FROM (SELECT ls.server_id, ls.deviceid, ls.grow_floor AS old_floor, h.heal_to
-            FROM km_loader_state ls
-            JOIN km_devices d ON d.server_id = ls.server_id AND d.device_id = ls.deviceid
-                             AND d.coverage_window IS NOT NULL
-            CROSS JOIN LATERAL (SELECT fixtime AS raw_min FROM km_positions p
-                                 WHERE p.server_id = ls.server_id AND p.deviceid = ls.deviceid
-                                 ORDER BY fixtime LIMIT 1) m
-            CROSS JOIN LATERAL (SELECT LEAST(m.raw_min, (now() AT TIME ZONE 'UTC')
-                                                         - d.coverage_window - %s) AS heal_to) h
-           WHERE (ls.grow_floor IS NULL OR h.heal_to > ls.grow_floor)
-             AND EXISTS (SELECT 1 FROM km_pruned q
-                          WHERE q.server_id = ls.server_id AND q.deviceid = ls.deviceid
-                            AND q.fixtime < h.heal_to
-                            AND (ls.grow_floor IS NULL OR q.fixtime >= ls.grow_floor)
-                          LIMIT 1)) r
-    WHERE s.server_id = r.server_id AND s.deviceid = r.deviceid
-    RETURNING s.server_id, s.deviceid, r.old_floor, s.grow_floor
-"""
-
-
-def heal_grow_floor(km):
-    """One-off at startup: raise grow_floor for window devices trimmed before trim_windows
-    kept it honest, so widening their coverage fires a grow. Logs the devices it raised (a
-    no-op on later runs). km_pruned is the pruner's table: without it (fresh volume, pruner
-    never started) nothing can have been trimmed, so return before querying it."""
-    with km.cursor() as cur:
-        cur.execute(
-            "SELECT to_regclass('km_pruned'), to_regclass('km_loader_state'), "
-            "to_regclass('km_devices')"
-        )
-        present = all(cur.fetchone())
-    km.commit()
-    if not present:
-        return []
-    with km.cursor() as cur:
-        cur.execute(HEAL_GROW_FLOOR_SQL, (TRIM_TRAIL,))
-        rows = cur.fetchall()
-    km.commit()
-    for sid, dev, old, new in rows:
-        log.info(f"grow_floor healed {sid}/{dev}: {old} -> {new} (raw trimmed below it)")
-    return rows
 
 
 def bootstrap(km):
@@ -432,7 +377,6 @@ def bootstrap(km):
         with open(path) as f:
             texts.append(f.read())
     _apply_sql(km, texts)
-    heal_grow_floor(km)
     log.info("Bootstrap complete")
 
 
@@ -450,6 +394,29 @@ def reclaim_orphans(km):
         log.info(f"reclaimed {n} orphaned running job(s)")
 
 
+def despike_config(s):
+    """The filter as the settings have it (s: km_settings key -> value); unset keys keep
+    DespikeConfig's defaults."""
+    d = DespikeConfig()
+    return DespikeConfig(
+        jump_kmh=float(s.get("loader.jump_kmh", d.jump_kmh)),
+        jitter_gate_kmh=float(s.get("loader.slow_excursion_kmh", d.jitter_gate_kmh)),
+        drift_reach_m=float(s.get("loader.drift_reach_m", d.drift_reach_m)),
+        edge_kmh=float(s.get("loader.departure_edge_kmh", d.edge_kmh)),
+        carried_share=float(s.get("loader.speed_share_pct", d.carried_share * 100)) / 100,
+    )
+
+
+# The config every despike() of this process runs with: set from the settings once per
+# run of the main loop, and handed to each pool worker with its chunk.
+_despike_cfg = DespikeConfig()
+
+
+def use_despike_config(cfg):
+    global _despike_cfg
+    _despike_cfg = cfg
+
+
 def snapshot_settings(km):
     with km.cursor() as cur:
         cur.execute("SELECT key, value FROM km_settings WHERE key LIKE 'loader.%%'")
@@ -458,6 +425,7 @@ def snapshot_settings(km):
     # No loader.enabled: the gate is whether an enabled km_connections data-source
     # row exists. tick + retention remain runtime knobs.
     return {
+        "despike": despike_config(s),
         "tick_s": float(s.get("loader.tick_seconds", DEFAULT_TICK_S)),
         "retention_enabled": s.get("loader.retention_enabled", False),
         "retention_days": float(s.get("loader.retention_days", RETENTION_DAYS)),
@@ -754,6 +722,18 @@ def load_state(km, server_id, device):
 # ── despike pass (verdict applied in place; frontier derived; windowed) ─────────
 
 
+def _dpoint(r):
+    """(id, fixtime epoch, lon, lat, speed in knots, accuracy, ...) as a DPoint."""
+    return DPoint(
+        r[0],
+        float(r[1]),
+        float(r[2]),
+        float(r[3]),
+        (r[4] or 0.0) * KNOTS_TO_KMH,
+        float(r[5] or 0.0),
+    )
+
+
 def _despike_window(km, server_id, device, horizon):
     """Despike ONE bounded row window at the current frontier. Returns
     (n_clean, n_spike, reason_counts, advanced); advanced=False (no interior
@@ -805,18 +785,8 @@ def _despike_window(km, server_id, device, horizon):
     if len(src) < 2:
         return 0, 0, Counter(), False
 
-    pts = [
-        DPoint(
-            r[0],
-            float(r[1]),
-            float(r[2]),
-            float(r[3]),
-            (r[4] or 0.0) * KNOTS_TO_KMH,
-            float(r[5] or 0.0),
-        )
-        for r in src
-    ]
-    res = despike(pts)
+    pts = [_dpoint(r) for r in src]
+    res = despike(pts, _despike_cfg)
     reason_by_id = {p.id: reason for p, reason in res.rejects}
 
     cutoff = horizon
@@ -1180,19 +1150,9 @@ def _despike_block(km, server_id, device, lo_naive, hi_naive, advance_cursor=Tru
         )
         src = cur.fetchall()
         if len(src) >= 2:
-            pts = [
-                DPoint(
-                    r[0],
-                    float(r[1]),
-                    float(r[2]),
-                    float(r[3]),
-                    (r[4] or 0.0) * KNOTS_TO_KMH,
-                    float(r[5] or 0.0),
-                )
-                for r in src
-            ]
+            pts = [_dpoint(r) for r in src]
             pending = {r[0] for r in src if r[6] is None}  # is_spike IS NULL = not yet resolved
-            res = despike(pts)
+            res = despike(pts, _despike_cfg)
             reason_by_id = {p.id: reason for p, reason in res.rejects}
             cutoff = hi_t
             open_t0 = res.unresolved_t0
@@ -1248,8 +1208,7 @@ def _despike_block(km, server_id, device, lo_naive, hi_naive, advance_cursor=Tru
 # a time via _backfill_chunk (inline despike, steps past empty gaps — a derived MAX/MIN edge
 # cannot). behind = cursor < target. The BACKWARD edge is derived (MIN(fixtime)): a grow
 # (effective_floor < MIN) resets the cursor to re-sweep the new lower range; a shrink is the
-# loader's trim_windows drop-on-shrink — together they replace the old swept_floor/clamp
-# machinery. Live positions come from the Traccar WS relay, not here.
+# loader's trim_windows drop-on-shrink. Live positions come from the Traccar WS relay, not here.
 
 
 def catch_up_target(km, server_id, device):
@@ -1283,10 +1242,9 @@ def _resolve_cursor(km, server_id, device, window_start, real_low):
     (advanced in _despike_block) — a purely derived MAX/MIN edge cannot, so a dormant
     >FETCH_WINDOW gap would stall it. effective_floor = max(window_start, real_low): never
     below the device's real earliest, so a now-window floor predating the device's data does
-    not re-trigger a grow on the empty range below it (the old swept_floor stall guard, now
-    explicit).
-      - unarmed (NULL backfill_at): start at the despiked frontier (a device already loaded
-        under the old model is caught up there — no needless re-sweep) else effective_floor.
+    not re-trigger a grow on the empty range below it.
+      - unarmed (NULL backfill_at): start at the despiked frontier (what is loaded up to
+        there needs no re-sweep) else effective_floor.
       - grow (effective_floor < MIN(fixtime) AND effective_floor < grow_floor): coverage
         reaches below the loaded block AND below every floor already swept from — reset to
         effective_floor and re-sweep the newly-included lower range (idempotent over the
@@ -1605,7 +1563,8 @@ def _device_catch_up(args):
     """Pool worker: load + inline-despike ONE chunk for one device, with its OWN DB
     connection. spawn (see run_tick) = a fresh interpreter per worker, so no shared libpq
     handle. Returns (unit, rows, new_cursor, cursor, target, err) for the parent to fold in."""
-    conn, device, now_ts, cursor, target = args
+    conn, device, now_ts, cursor, target, cfg = args
+    use_despike_config(cfg)
     server_id = conn["server_id"]
     km = None  # connect() inside the try: a transient worker DB failure must surface as
     try:  # this unit's "err", not escape through ar.get() into main's 60 s DB-recovery path
@@ -1714,7 +1673,9 @@ def run_tick(km, now_ts):
             q = prio_q if prio_q else norm_q
             conn, device, cursor, target = q.popleft()
             _last_served[(conn["server_id"], device)] = time.monotonic()
-            ar = pool.apply_async(_device_catch_up, ((conn, device, now_ts, cursor, target),))
+            ar = pool.apply_async(
+                _device_catch_up, ((conn, device, now_ts, cursor, target, _despike_cfg),)
+            )
             _in_flight[(conn["server_id"], device)] = (
                 ar,
                 conn,
@@ -1852,56 +1813,6 @@ def retention(km, retention_days):
         )
 
 
-def reconcile_disabled(km):
-    """OFF = kill the raw buffer (km_positions) + its cursor (km_loader_state) for every
-    disabled device, so a disabled device leaves no raw data behind. KEEP km_pruned +
-    km_pruner_state — the precious archive persists; re-enabling re-fetches raw and prune_gaps
-    reconciles it. h3 is purged separately by the ingestor (its desired set is
-    `h3_enabled AND NOT disabled`). Bounded per tick so a huge device's purge spreads over
-    ticks instead of stalling one; the cursor is dropped only once the device's raw is fully
-    gone (a re-enable mid-purge would otherwise resume on a half-empty buffer). Returns True
-    while more raw remains to purge (busy)."""
-    cap = 500000
-    with km.cursor() as cur:
-        # Per-device, not one table-wide join. The join form has no index to stand on
-        # (km_devices.disabled isn't indexed, and the planner can't push the predicate into
-        # km_positions), so it seq-scans all of km_positions EVERY tick — including the
-        # steady state where the disabled devices' raw is long gone and it deletes nothing.
-        # Measured (the full km_positions, one disabled device with 0 rows left):
-        # the join form still cost 6.1 s per tick; keyed per device it rides the
-        # (server_id, deviceid, id) index and costs 0.12 ms. The cap still bounds a tick's
-        # total deletes (each device's LIMIT is what's left of it), so one huge device's
-        # purge spreads over ticks as before.
-        # fetchall() first: it drains the result set, so re-executing on the same cursor
-        # inside the loop is safe.
-        cur.execute("SELECT server_id, device_id FROM km_devices WHERE disabled")
-        pos = 0
-        for server_id, device_id in cur.fetchall():
-            if pos >= cap:
-                break
-            cur.execute(
-                """DELETE FROM km_positions WHERE ctid IN (
-                     SELECT ctid FROM km_positions
-                     WHERE server_id = %s AND deviceid = %s
-                     LIMIT %s)""",
-                (server_id, device_id, cap - pos),
-            )
-            pos += cur.rowcount
-        cur.execute(
-            """DELETE FROM km_loader_state ls USING km_devices d
-               WHERE d.disabled AND d.server_id = ls.server_id AND d.device_id = ls.deviceid
-                 AND NOT EXISTS (SELECT 1 FROM km_positions p
-                                 WHERE p.server_id = ls.server_id AND p.deviceid = ls.deviceid)"""
-        )
-        st = cur.rowcount
-    km.commit()
-    if pos or st:
-        log.info(
-            f"reconcile_disabled: purged {pos} km_positions + {st} km_loader_state rows (disabled devices)"
-        )
-    return pos >= cap
-
-
 # Markers whose purge this run has started (logged once per device, not per tick).
 # A loader restart re-logs "started" for a purge already under way; the rows purged
 # so far are unaffected (the purge itself is driven by purged_at, never by this set).
@@ -1912,11 +1823,10 @@ def reconcile_deleted(km):
     """DELETED = purge the rows of the devices the admin deleted. The webservice's
     deleteDevice writes a km_deleted_devices marker (purged_at NULL) in one short
     transaction; this walks each such marker and deletes the device's km_positions and
-    km_pruned rows in capped ctid batches — the reconcile_disabled shape and cap, per
-    device keyed on the (server_id, deviceid, ...) indexes, one commit per tick, so a
-    tens-of-millions-of-rows device spreads over ticks instead of stalling one. Once
-    both tables are empty for a device (the emptiness predicate guards the statements),
-    its km_loader_state and km_pruner_state rows go and purged_at is stamped: undo
+    km_pruned rows in capped ctid batches, per device keyed on the (server_id, deviceid, ...)
+    indexes, one commit per tick, so a tens-of-millions-of-rows device spreads over ticks
+    instead of stalling one. Once both tables are empty for a device (the emptiness predicate
+    guards the statements), its km_loader_state and km_pruner_state rows go and purged_at is stamped: undo
     waits for that stamp, the list endpoint shows it. h3 is NOT touched here: deleting
     the km_devices row took the device out of the ingestor's desired set
     (h3_enabled AND NOT disabled), so the ingestor's reconcile_dropped frees its cursor
@@ -2229,6 +2139,247 @@ def _despike_pending_blocks(km, server_id, device, frm_aware, to_aware, budget_s
             lo = advance
 
 
+# ── jobs (loader.recheck: the filter applied again to the stored positions) ────
+#
+# Changed settings reach positions checked from then on; this job takes the stored ones.
+# It runs a slice per pass of the main loop, newest PROCESS_BLOCK first, so that loading
+# goes on beside it; its place is km_jobs.progress, so a restart goes on from there.
+
+# Rows read past a piece's lead-out: what closes a way out still open at its end.
+RECHECK_TAIL_ROWS = 200
+
+RECHECK_ROWS_SQL = (
+    "SELECT id, EXTRACT(EPOCH FROM fixtime), lon, lat, speed, accuracy, is_spike "
+    "FROM km_positions WHERE server_id=%s AND deviceid=%s AND fixtime >= %s "
+)
+
+
+def recheck_edge(despiked, now):
+    """Fixtimes before this may be rewritten (both naive UTC). Nearer the live edge a
+    verdict still waits for fixes to come, and is the normal run's; a device silent for
+    DEFER_MAX_S gets no more, so all its checked rows are final."""
+    if (now - despiked).total_seconds() > DEFER_MAX_S:
+        return despiked + timedelta(seconds=1)
+    return despiked - timedelta(seconds=BACKFILL_LEADOUT_S)
+
+
+def _recheck_bounds(km, server_id, device, from_naive, now):
+    """[floor, top) of a device's rows to check, naive UTC; None without any."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT despiked_fixtime FROM km_loader_state WHERE server_id=%s AND deviceid=%s",
+            (server_id, device),
+        )
+        row = cur.fetchone()
+        cur.execute(
+            "SELECT min(fixtime) FROM km_positions WHERE server_id=%s AND deviceid=%s",
+            (server_id, device),
+        )
+        first = cur.fetchone()[0]
+        if not row or row[0] is None or first is None:
+            return None
+        # Where the archive holds older rows than the cache, the first hour has lost
+        # the context its verdicts were made with: it stays as it is.
+        cur.execute(
+            "SELECT 1 FROM km_pruned WHERE server_id=%s AND deviceid=%s AND fixtime < %s LIMIT 1",
+            (server_id, device, first),
+        )
+        floor = first + timedelta(seconds=DESPIKE_LOOKBACK_S) if cur.fetchone() else first
+    if from_naive is not None:
+        floor = max(floor, from_naive)
+    top = recheck_edge(row[0], now)
+    return (floor, top) if floor < top else None
+
+
+def _recheck_piece(cur, server_id, device, lo, hi):
+    """Despike [lo, hi) with its context and write is_spike where the answer differs.
+    Pending rows stay the normal run's. Returns (checked, dropped, restored, the earliest
+    fixtime epoch that changed or None)."""
+    lead_out = hi + timedelta(seconds=BACKFILL_LEADOUT_S)
+    cur.execute(
+        RECHECK_ROWS_SQL + "AND fixtime < %s ORDER BY fixtime, id",
+        (server_id, device, lo - timedelta(seconds=DESPIKE_LOOKBACK_S), lead_out),
+    )
+    src = cur.fetchall()
+    cur.execute(
+        RECHECK_ROWS_SQL + "ORDER BY fixtime, id LIMIT %s",
+        (server_id, device, lead_out, RECHECK_TAIL_ROWS),
+    )
+    src += cur.fetchall()
+    res = despike([_dpoint(r) for r in src], _despike_cfg)
+    spikes = {p.id for p, _reason in res.rejects}
+    lo_t = lo.replace(tzinfo=timezone.utc).timestamp()
+    cutoff = hi.replace(tzinfo=timezone.utc).timestamp()
+    # no verdict on a way out whose end was not read
+    if res.unresolved_t0 is not None:
+        cutoff = min(cutoff, res.unresolved_t0)
+    done = [r for r in src if r[6] is not None and lo_t <= float(r[1]) < cutoff]
+    drop = [r for r in done if not r[6] and r[0] in spikes]
+    restore = [r for r in done if r[6] and r[0] not in spikes]
+    for rows, verdict in ((drop, True), (restore, False)):
+        if rows:
+            cur.execute(
+                "UPDATE km_positions SET is_spike=%s WHERE server_id=%s AND deviceid=%s "
+                "AND id = ANY(%s) AND is_spike = %s",
+                (verdict, server_id, device, [r[0] for r in rows], not verdict),
+            )
+    first = min((float(r[1]) for r in drop + restore), default=None)
+    return len(done), len(drop), len(restore), first
+
+
+def _recheck_start(km, params):
+    want = set(params.get("device_ids") or [])
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT server_id, deviceid FROM km_loader_state "
+            "WHERE despiked_fixtime IS NOT NULL ORDER BY server_id, deviceid"
+        )
+        todo = [list(r) for r in cur.fetchall() if not want or r[1] in want]
+    return {
+        "todo": todo,
+        "of": len(todo),
+        "at": None,  # [floor, top, hi] of todo[0], epochs
+        "checked": 0,
+        "dropped": 0,
+        "restored": 0,
+        "changed": [],  # [server_id, device, earliest changed epoch]
+    }
+
+
+def _utc_naive(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).replace(tzinfo=None)
+
+
+def _utc_epoch(naive):
+    return naive.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _recheck_step(km, state, params):
+    """One piece of the first device still to do, or that device's end. Not committed."""
+    server_id, device = state["todo"][0]
+    if state["at"] is None:
+        since = params.get("from_fixtime")
+        bounds = _recheck_bounds(
+            km,
+            server_id,
+            device,
+            None if since is None else _utc_naive(float(since)),
+            _utc_naive(time.time()),
+        )
+        if bounds is None:
+            state["todo"].pop(0)
+            return
+        floor, top = (_utc_epoch(b) for b in bounds)
+        state["at"] = [floor, top, top]
+    floor, top, hi = state["at"]
+    with km.cursor() as cur:
+        # the newest row left, so that a gap of any length is one step
+        cur.execute(
+            "SELECT max(fixtime) FROM km_positions WHERE server_id=%s AND deviceid=%s "
+            "AND fixtime >= %s AND fixtime < %s",
+            (server_id, device, _utc_naive(floor), _utc_naive(hi)),
+        )
+        newest = cur.fetchone()[0]
+        if newest is None:
+            state["todo"].pop(0)
+            state["at"] = None
+            return
+        block = PROCESS_BLOCK.total_seconds()
+        lo = max(floor, _utc_epoch(newest) // block * block)
+        checked, dropped, restored, first = _recheck_piece(
+            cur, server_id, device, _utc_naive(lo), _utc_naive(hi)
+        )
+    state["checked"] += checked
+    state["dropped"] += dropped
+    state["restored"] += restored
+    if first is not None:
+        entry = next((c for c in state["changed"] if c[:2] == [server_id, device]), None)
+        if entry is None:
+            state["changed"].append([server_id, device, first])
+        else:
+            entry[2] = min(entry[2], first)
+    state["at"] = [floor, top, lo]
+
+
+def _recheck_pct(state):
+    if not state["of"]:
+        return 100
+    share = 0.0
+    if state["at"]:
+        floor, top, hi = state["at"]
+        share = (top - hi) / (top - floor)
+    return int(100 * (state["of"] - len(state["todo"]) + share) / state["of"])
+
+
+def _recheck_finish(km, job_id, status, state, extra=None):
+    """The job's end, and the prune of what it changed, in one commit."""
+    changed = state.get("changed") or []
+    if changed:
+        params = {
+            "device_ids": sorted({c[1] for c in changed}),
+            "from_fixtime": int(min(c[2] for c in changed)),
+        }
+        with km.cursor() as cur:
+            cur.execute(
+                "INSERT INTO km_jobs (kind, params) VALUES ('pruner.backfill', %s)",
+                (json.dumps(params),),
+            )
+    result = {k: state.get(k, 0) for k in ("checked", "dropped", "restored")}
+    finish_job(km, job_id, status, {**result, **(extra or {})})
+    log.info(f"Job #{job_id} {status}: {result}")
+
+
+def recheck_tick(km, budget_s):
+    """Work on the oldest loader.recheck job for up to budget_s. True while it has more."""
+    with km.cursor() as cur:
+        cur.execute(
+            "SELECT id, status, params, progress FROM km_jobs WHERE kind = 'loader.recheck' "
+            "AND status IN ('queued', 'running', 'cancel_requested') "
+            "ORDER BY status = 'queued', id LIMIT 1"
+        )
+        job = cur.fetchone()
+        if job and job[1] == "queued":
+            cur.execute(
+                "UPDATE km_jobs SET status='running', worker=%s, started_at=now() "
+                "WHERE id=%s AND status='queued'",
+                (f"{WORKER_NAME}@{os.uname().nodename}", job[0]),
+            )
+    km.commit()
+    if not job:
+        return False
+    job_id, status, params, progress = job
+    state = (progress or {}).get("recheck")
+    deadline = time.monotonic() + budget_s
+    try:
+        if state is None:
+            state = _recheck_start(km, params)
+        while not _stop:
+            if job_cancelled(km, job_id):
+                _recheck_finish(km, job_id, "cancelled", state)
+                return False
+            if not state["todo"]:
+                _recheck_finish(km, job_id, "done", state)
+                return False
+            _recheck_step(km, state, params)
+            # the verdicts and the place reached in one commit: nothing is counted twice
+            job_progress(km, job_id, {"pct": _recheck_pct(state), "recheck": state})
+            _tick()
+            beat(km)
+            if time.monotonic() >= deadline:
+                break
+        return True
+    except (psycopg2.OperationalError, psycopg2.InterfaceError):
+        raise  # the connection: the main loop's to recover, the job stays running
+    except Exception as e:  # noqa: BLE001 — a bad job must not kill the worker
+        km.rollback()
+        log.error(f"Job #{job_id} failed: {e!r}")
+        with km.cursor() as cur:
+            cur.execute("SELECT progress FROM km_jobs WHERE id=%s", (job_id,))
+            saved = (cur.fetchone()[0] or {}).get("recheck") or {}
+        _recheck_finish(km, job_id, "failed", saved, {"error": repr(e)})
+        return False
+
+
 # ── main loop ──────────────────────────────────────────────────────────────────
 
 
@@ -2252,6 +2403,7 @@ def main():
                     reclaimed = True
                 now_ts = _tick()
                 settings = snapshot_settings(km)
+                use_despike_config(settings["despike"])
 
                 job = claim_job(km)
                 srcs = data_sources(km)
@@ -2276,25 +2428,28 @@ def main():
                     # re-scans it. One run_tick between claims keeps the inline detector live.
 
                 import_tick(km)
+                # a slice per run, so that loading goes on beside a long check
+                rechecking = recheck_tick(km, BACKFILL_DRAIN_S)
                 if not (srcs or pushed):
                     # idle: no data source, no push unit. The rows of a deleted device still
                     # have to go: it may have been the only one (an import, a phone).
                     purging = reconcile_deleted(km)
-                    time.sleep(BACKFILL_BUSY_SLEEP_S if purging else settings["tick_s"])
+                    busy = purging or rechecking
+                    time.sleep(BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
                     continue
 
                 t0 = time.perf_counter()
                 inserted, busy = run_tick(km, now_ts)
                 trim_windows(km)  # drop-on-shrink: rolling now-window trim (always on)
-                purging = reconcile_disabled(km)  # OFF = kill raw + cursor for disabled devices
-                purging = reconcile_deleted(km) or purging  # DELETED = purge marked devices' rows
+                purging = reconcile_deleted(km)  # DELETED = purge marked devices' rows
                 if settings["retention_enabled"]:
                     retention(km, settings["retention_days"])  # now-all raw-buffer cap (opt-in)
                 log.info(
                     f"tick: +{inserted} positions in {(time.perf_counter() - t0) * 1000:.0f}ms"
                     + (" (catching up)" if busy else "")
                 )
-                time.sleep(BACKFILL_BUSY_SLEEP_S if (busy or purging) else settings["tick_s"])
+                busy = busy or purging or rechecking
+                time.sleep(BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
 
             except psycopg2.Error as e:
                 log.error(f"DB error: {e!r} — recovering")

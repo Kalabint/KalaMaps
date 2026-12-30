@@ -9,7 +9,7 @@
 	import { afterNavigate, goto } from '$app/navigation';
 	import { createEventDispatcher } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { statsMenuRequest } from '$lib/components/stats/tools';
+	import { insightsMenuRequest } from '$lib/components/insights/tools';
 	import { settingsMenuRequest } from '$lib/stores/ui';
 	import { ownPages } from '$lib/settingsNav';
 	import ThemeSwitch from '$lib/components/ThemeSwitch.svelte';
@@ -104,7 +104,7 @@
 	const menuItems = [
 		{ id: 'map', label: 'Map', icon: 'map', path: '/map' },
 		{ id: 'replay', label: 'Replay', icon: 'play_circle', path: '/trip-replay' },
-		{ id: 'statistics', label: 'Statistics', icon: 'bar_chart', path: '/statistics' },
+		{ id: 'insights', label: 'Insights', icon: 'bar_chart', path: '/insights' },
 		{ id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
 		{ id: 'account', label: 'Account', icon: 'person', action: 'toggleAccount' }
 	];
@@ -120,10 +120,10 @@
 			else accountMenuOpen = true;
 			return;
 		}
-		// Already inside a statistics tool: navigating to /statistics would just
+		// Already inside an insights tool: navigating to /insights would just
 		// redirect back here — open the tool selection instead.
-		if (item.id === 'statistics' && currentPath.startsWith('/statistics')) {
-			statsMenuRequest.update((n) => n + 1);
+		if (item.id === 'insights' && currentPath.startsWith('/insights')) {
+			insightsMenuRequest.update((n) => n + 1);
 			return;
 		}
 		// Same for settings: the page list instead of a redirect to the first page.

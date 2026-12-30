@@ -5,7 +5,7 @@
  */
 import { ageParts } from '$lib/utils/settingsPage';
 import type { FlyByState } from '$lib/utils/flybyCorridor';
-import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
+import type { SpeedPositionRow } from '$lib/components/insights/routeChart';
 import {
 	cellIndexAt,
 	MIN_PIECE_COVER,
@@ -137,8 +137,8 @@ const lastHourUtc = (trail: FlyByState['trail']): number | null =>
 	trail.length ? new Date(trail[trail.length - 1].t).getUTCHours() : null;
 
 /**
- * The counterpart of the old box's "Points" and resolution label: the sample
- * count of the cell under the device and the tier that cell was read at.
+ * The sample count of the cell under the device and the tier that cell was read
+ * at.
  * `positions` and `cells` come in the same order (cellsFrom sorts by pos).
  * Null where nothing has history under the device.
  */
@@ -173,7 +173,7 @@ export function qualityLabel(q: Quality | null): string | null {
 	return `${n} pts · ${where}`;
 }
 
-/** Spatial interpolation (neighbouring cells) is what the old label flagged in amber. */
+/** Read from neighbouring cells (spatial interpolation): the label says so in amber. */
 export const qualityIsFallback = (q: Quality | null): boolean => q?.tier === 'neighbours';
 
 export function routeStrip(

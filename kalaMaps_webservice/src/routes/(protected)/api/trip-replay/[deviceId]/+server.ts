@@ -35,7 +35,7 @@ export async function GET(event: RequestEvent) {
 	if (isNaN(deviceId)) throw error(400, 'Invalid device ID');
 	// Optional ?server= qualifies the device. Without it we resolve to the first
 	// authorized server carrying this id — deterministic, and it never merges two
-	// servers' trajectories into one trip the way the old bare-deviceid query did.
+	// servers' trajectories into one trip.
 	const serverId = url.searchParams.get('server');
 
 	const authResult = await authorizeDevices(event);

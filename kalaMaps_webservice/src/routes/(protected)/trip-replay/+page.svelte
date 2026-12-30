@@ -41,11 +41,11 @@
 	import { speedColorKmh } from '$lib/utils/colormap';
 	import LegendBar from '$lib/components/map/LegendBar.svelte';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
-	import FoldLine from '$lib/components/stats/FoldLine.svelte';
+	import FoldLine from '$lib/components/insights/FoldLine.svelte';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import { drivesInWindow, routeAnalysisLinked } from '$lib/utils/driveWindow';
-	import DriveList, { type Drive, type DriveFeed } from '$lib/components/stats/DriveList.svelte';
-	import MergedDrives from '$lib/components/stats/MergedDrives.svelte';
+	import DriveList, { type Drive, type DriveFeed } from '$lib/components/insights/DriveList.svelte';
+	import MergedDrives from '$lib/components/insights/MergedDrives.svelte';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 	import { deviceCss } from '$lib/utils/deviceColor';
 	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
@@ -57,11 +57,11 @@
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../layout-helpers';
 	import TripLinks from '$lib/components/TripLinks.svelte';
-	import { driveSeries, nearestIndex } from '$lib/components/stats/DriveChart.svelte';
+	import { driveSeries, nearestIndex } from '$lib/components/insights/DriveChart.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import { RPM_HOLD_MS } from '$lib/utils/rpmDial';
 	import ReplayRouteStrip from '$lib/components/map/ReplayRouteStrip.svelte';
-	import { STATS_TOOLS } from '$lib/components/stats/tools';
+	import { INSIGHTS_TOOLS } from '$lib/components/insights/tools';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { tripHref } from '$lib/utils/urlState';
 	import type { SessionUser } from '$lib/types';
@@ -116,7 +116,7 @@
 	//
 	// The page opens on the link's device, else the main device, else the first;
 	// leaving puts back the selection it replaced, as Route analysis does. A
-	// link may name a device with no trip window (what the statistics hub writes):
+	// link may name a device with no trip window (what the insights hub writes):
 	// that device is still the one the page opens on.
 	$: prefs = data.user?.prefs ?? USER_PREFS_DEFAULTS;
 	$: ({ devices: visibleDevices, disabledCount } = listDevices(
@@ -584,7 +584,7 @@
 				)
 			: basePositions;
 	// Live delta is live only, so Replay leads to Route analysis alone.
-	const routeTool = STATS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
+	const routeTool = INSIGHTS_TOOLS.find((t) => t.href === '/insights/route-analysis')!;
 	$: stripLinks =
 		loaded && oneDrive && $statsAccess
 			? [{ name: routeTool.name, icon: routeTool.icon, href: tripHref(routeTool.href, loaded) }]

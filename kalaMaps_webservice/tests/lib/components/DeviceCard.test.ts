@@ -283,9 +283,9 @@ describe('DeviceCard', () => {
 		]);
 		expect(actions.map((a) => a.getAttribute('href'))).toEqual([
 			'/trip-replay?device=a1b2%3A7',
-			'/statistics/drives?device=a1b2%3A7',
-			'/statistics?device=a1b2%3A7',
-			'/statistics/route-analysis?device=a1b2%3A7',
+			'/insights/drives?device=a1b2%3A7',
+			'/insights?device=a1b2%3A7',
+			'/insights/route-analysis?device=a1b2%3A7',
 			'/settings/devices?device=a1b2%3A7'
 		]);
 		expect(actions[2].querySelector('.material-icons')?.textContent).toBe('timeline');

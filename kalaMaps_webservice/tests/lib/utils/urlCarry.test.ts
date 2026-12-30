@@ -3,9 +3,9 @@ import { viewStateStore } from '$lib/stores/viewState';
 import { carryQuery, keepsFollow } from '$lib/utils/urlCarry';
 import { formatPeriod, parsePeriod } from '$lib/utils/urlState';
 
-const from = new URL('http://h/statistics/route-analysis?device=s1%3A7&src=route');
+const from = new URL('http://h/insights/route-analysis?device=s1%3A7&src=route');
 const tripFrom = new URL(
-	'http://h/statistics/route-analysis?device=s1%3A7&from=2026-03-01T10%3A00%3A00.000Z&to=2026-03-01T11%3A00%3A00.000Z&src=route'
+	'http://h/insights/route-analysis?device=s1%3A7&from=2026-03-01T10%3A00%3A00.000Z&to=2026-03-01T11%3A00%3A00.000Z&src=route'
 );
 
 describe('carryQuery', () => {
@@ -14,7 +14,7 @@ describe('carryQuery', () => {
 	);
 
 	it('takes device and the camera to pages that read them, nothing else', () => {
-		for (const path of ['/map', '/trip-replay', '/statistics', '/statistics/fog']) {
+		for (const path of ['/map', '/trip-replay', '/insights', '/insights/fog']) {
 			expect(Object.fromEntries(carryQuery(path, from))).toEqual({
 				device: 's1:7',
 				longitude: '7.5',
@@ -34,16 +34,16 @@ describe('carryQuery', () => {
 	});
 
 	it('takes the trip window along only with a device and both ends', () => {
-		for (const path of ['/map', '/trip-replay', '/statistics/drives']) {
+		for (const path of ['/map', '/trip-replay', '/insights/drives']) {
 			const q = carryQuery(path, tripFrom);
 			expect(q.get('device')).toBe('s1:7');
 			expect(q.get('from')).toBe('2026-03-01T10:00:00.000Z');
 			expect(q.get('to')).toBe('2026-03-01T11:00:00.000Z');
 		}
 		for (const url of [
-			'http://h/statistics?from=2026-03-01T10%3A00%3A00.000Z&to=2026-03-01T11%3A00%3A00.000Z',
-			'http://h/statistics?device=s1%3A7&from=2026-03-01T10%3A00%3A00.000Z',
-			'http://h/statistics?device=s1%3A7&to=2026-03-01T11%3A00%3A00.000Z'
+			'http://h/insights?from=2026-03-01T10%3A00%3A00.000Z&to=2026-03-01T11%3A00%3A00.000Z',
+			'http://h/insights?device=s1%3A7&from=2026-03-01T10%3A00%3A00.000Z',
+			'http://h/insights?device=s1%3A7&to=2026-03-01T11%3A00%3A00.000Z'
 		]) {
 			const q = carryQuery('/map', new URL(url));
 			expect(q.has('from') || q.has('to')).toBe(false);
@@ -53,9 +53,9 @@ describe('carryQuery', () => {
 	it('takes layers along as it stands, an empty value included', () => {
 		for (const [layers, path] of [
 			['fog,tracks', '/map'],
-			['', '/statistics/drives']
+			['', '/insights/drives']
 		]) {
-			const q = carryQuery(path, new URL(`http://h/statistics?layers=${layers}`));
+			const q = carryQuery(path, new URL(`http://h/insights?layers=${layers}`));
 			expect(q.get('layers')).toBe(layers);
 		}
 		expect(carryQuery('/settings', new URL('http://h/map?layers=fog')).size).toBe(0);
@@ -63,7 +63,7 @@ describe('carryQuery', () => {
 
 	it('takes traffic where it takes layers', () => {
 		const url = new URL('http://h/map?layers=traffic&traffic=flow');
-		for (const path of ['/map', '/statistics/drives']) {
+		for (const path of ['/map', '/insights/drives']) {
 			const q = carryQuery(path, url);
 			expect([q.get('layers'), q.get('traffic')]).toEqual(['traffic', 'flow']);
 		}
@@ -73,7 +73,7 @@ describe('carryQuery', () => {
 
 	it('leaves out a camera that was never written and a device that is not there', () => {
 		viewStateStore.set({ longitude: 0, latitude: 0, zoom: 10, pitch: 0, bearing: 0 });
-		expect(carryQuery('/map', new URL('http://h/statistics')).size).toBe(0);
+		expect(carryQuery('/map', new URL('http://h/insights')).size).toBe(0);
 	});
 });
 
@@ -87,8 +87,8 @@ describe('period', () => {
 });
 
 describe('keepsFollow', () => {
-	it('keeps the follow on the map and the statistics tools', () => {
-		for (const path of ['/map', '/statistics', '/statistics/live-delta', '/statistics/drives'])
+	it('keeps the follow on the map and the insights tools', () => {
+		for (const path of ['/map', '/insights', '/insights/live-delta', '/insights/drives'])
 			expect(keepsFollow(path)).toBe(true);
 	});
 

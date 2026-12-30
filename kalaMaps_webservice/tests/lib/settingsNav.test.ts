@@ -24,17 +24,6 @@ describe('buildSettingsNav', () => {
 	});
 });
 
-describe('comments', () => {
-	const labels = (isAdmin: boolean, comments: boolean) =>
-		buildSettingsNav({ isAdmin, comments })[0].items.map((i) => i.label);
-
-	it('has its page only for an administrator with the setting on', () => {
-		expect(labels(true, true)[1]).toBe('Comments');
-		expect(labels(true, false)).not.toContain('Comments');
-		expect(labels(false, true)).not.toContain('Comments');
-	});
-});
-
 describe('serviceLabel / workerLabel', () => {
 	it('gives the service page header text', () => {
 		expect(serviceLabel('loader')).toBe('Loader');

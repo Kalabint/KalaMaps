@@ -173,7 +173,7 @@ ui.run(async ({ page, check, base }) => {
 		const devName = (await ui.api(page, '/api/devices')).find((x) => x.id === id)?.name;
 		try {
 			// The list opened on the drive.
-			await page.goto(`${base}/statistics/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
+			await page.goto(`${base}/insights/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
 			await page.waitForSelector('.row.open', { timeout: 30000 });
 			check((await openRow(page)) === label, `${tag}: Drives with device, from, to shows the row open`);
 
@@ -221,7 +221,7 @@ ui.run(async ({ page, check, base }) => {
 				)
 			);
 			check(
-				strip.join(',') === '/map*,/statistics/drives,/trip-replay,/statistics/route-analysis',
+				strip.join(',') === '/map*,/insights/drives,/trip-replay,/insights/route-analysis',
 				`${tag}: the card's strip lists all four views, /map active`,
 				strip.join(', ')
 			);
@@ -229,7 +229,7 @@ ui.run(async ({ page, check, base }) => {
 			// A drag while the linked trip loads: the framing yields, the camera stays
 			// where the drag left it. The trip's track request is held until the drag
 			// is done, so the drag lands between the link opening and the fit.
-			await page.goto(`${base}/statistics/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
+			await page.goto(`${base}/insights/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
 			await page.waitForSelector('.row.open', { timeout: 30000 });
 			const held = [];
 			const hold = (req) => {
@@ -301,7 +301,7 @@ ui.run(async ({ page, check, base }) => {
 			}
 
 			// Back to the list from the card.
-			await follow(page, '.pr-panel', '/statistics/drives', '/statistics/drives');
+			await follow(page, '.pr-panel', '/insights/drives', '/insights/drives');
 			await page.waitForSelector('.row.open', { timeout: 30000 });
 			check((await openRow(page)) === label, `${tag}: the card's Drives link opens the same row`);
 
@@ -319,7 +319,7 @@ ui.run(async ({ page, check, base }) => {
 			);
 
 			// Replay: exactly the row's window, loaded.
-			await page.goto(`${base}/statistics/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
+			await page.goto(`${base}/insights/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
 			await page.waitForSelector('.row.open', { timeout: 30000 });
 			await follow(page, '.detail', '/trip-replay', '/trip-replay');
 			await page.waitForSelector('.stats-row', { timeout: 30000 });
@@ -732,9 +732,9 @@ ui.run(async ({ page, check, base }) => {
 			}
 
 			// Route analysis: the trip around the drive's midpoint.
-			await page.goto(`${base}/statistics/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
+			await page.goto(`${base}/insights/drives?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
 			await page.waitForSelector('.row.open', { timeout: 30000 });
-			await follow(page, '.detail', '/statistics/route-analysis', '/statistics/route-analysis');
+			await follow(page, '.detail', '/insights/route-analysis', '/insights/route-analysis');
 			await page.waitForSelector('.pr-panel .trip-links', { timeout: 30000 });
 			// The page writes the trip into the URL once it has loaded it.
 			await page

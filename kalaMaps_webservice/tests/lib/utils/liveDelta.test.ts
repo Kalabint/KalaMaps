@@ -30,8 +30,8 @@ import {
 	type Piece,
 	type TrailFix
 } from '$lib/utils/liveDelta';
-import { SPEED_EDGES } from '$lib/components/stats/flyby';
-import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
+import { SPEED_EDGES } from '$lib/components/insights/flyby';
+import type { SpeedPositionRow } from '$lib/components/insights/routeChart';
 
 const ACCEL_EDGES = Array.from({ length: 33 }, (_, i) => (i - 16) / 2);
 

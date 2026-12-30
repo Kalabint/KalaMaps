@@ -69,7 +69,7 @@ All read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalama
 | `density_factor` | 1.0            | Multiplies snap-to-grid tolerance; increase to thin dense tiles         |
 | `device_ids`     | all authorised | CSV of `serverId:deviceId` tokens, intersected with the authorised list |
 
-**Device selection** is server-side: the requested `device_ids` are filtered against the caller's authorised (server, device) pairs, and the query unnests them as a pair set, device N on server A never matches device N on server B. A bare `deviceId` token (no server prefix) is accepted for backward compatibility but expands to _every_ authorised server carrying that id.
+**Device selection** is server-side: the requested `device_ids` are filtered against the caller's authorised (server, device) pairs, and the query unnests them as a pair set, device N on server A never matches device N on server B. A token without a server names no device; a value with no other token → 401.
 
 **Layer structure:** a single layer `base_features`:
 
@@ -83,7 +83,7 @@ All read `kalamaps_db` through the shared pool in `src/lib/server/storage/kalama
 | `direction` | float                                                                                      | `course`                           |
 | `altitude`  | float, verbatim; absent on a feature whose fix has none                                    | `altitude`                         |
 
-**Zoom → LOD mapping:** `resolvePrunedTier()` (`src/lib/server/storage/kalamapsDb.ts`) picks the finest LOD whose `min_zoom <= z` from `km_tiers` (cached for the process lifetime; a tier edit needs a webservice restart and mandates a pruner rebuild anyway). With the default ladder (owner: [LOD tier ladder](design/lod-tier-ladder.html)):
+**Zoom → LOD mapping:** `resolvePrunedTier()` (`src/lib/server/storage/kalamapsDb.ts`) picks the finest LOD whose `min_zoom <= z` from `km_tiers` (cached for the process lifetime; a tier edit needs a webservice restart and mandates a `pruner.backfill` anyway). With the default ladder (owner: [LOD tier ladder](design/lod-tier-ladder.html)):
 
 | Zoom  | Tier (`log2_m`) | Prune distance / snap grid |
 | ----- | --------------- | -------------------------- |
@@ -204,22 +204,22 @@ Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta
 
 ### Predict Path
 
-**Path:** `GET /api/predict-path?lat=&lon=&course=&speed=&horizon=&steps=&trail=&device=`, in the webservice. Algorithm and numbers: [Path prediction](design/path-prediction.html). Two sources, asked in this order:
+**Path:** `GET /api/predict-path?lat=&lon=&course=&speed=&horizon=&trail=&device=`, in the webservice. Algorithm and numbers: [Path prediction](design/path-prediction.html). Two sources, asked in this order:
 
 1. `source: "driven"`: earlier drives through this spot in this direction, from `km_pruned`, of the devices the caller is granted (`authorizeDevices`); see `queryPassTracks` in `storage/passes.ts` and `drivenWay.ts`.
 2. `source: "statistics"`: the walk through `km_h3_agg` (`bp_predict_path.py`, proxied), when no such drive exists or reading them takes over a second. It always reads `km_h3_agg`, also in heavy mode: `km_h3_stats` is per device and would only follow roads that device has driven.
 
 Where the walk through the statistics finds no cell ahead and earlier passes jumped from there ([Jumps](#jumps-through-tunnels)), it goes straight to their exit at their median speed.
 
-`speed` (km/h) sets the pace at the start; without it the pace of the past is used. `horizon` is seconds (default 120, clamped 10–300); `steps` is the legacy form (× 10 s) and applies only when `horizon` is absent. `trail` is the car's own way so far, `lon,lat` joined by `;`, newest first, at most 40 points: it gives the direction before `course` does, and keeps drives from the road beside out. `device` (`serverId:deviceId`) names the car, whose own drives count more; it grants nothing.
+`speed` (km/h) sets the pace at the start; without it the pace of the past is used. `horizon` is seconds (default 120, clamped 10–300). `trail` is the car's own way so far, `lon,lat` joined by `;`, newest first, at most 40 points: it gives the direction before `course` does, and keeps drives from the road beside out. `device` (`serverId:deviceId`) names the car, whose own drives count more; it grants nothing.
 
-Response: `{source, segments: [{lon, lat, speed_kmh, heading, t_s, eta_s}], horizon_s, requested_horizon_s, complete}`; `t_s` is the cumulative offset, `eta_s` the segment's own duration, `complete` is false when the way stops short of the requested horizon. A driven answer adds `share` per segment (of the earlier drives, how many went on to there), `passes` (drives it rests on), `branches: [{at, share, segments}]` (at most 2 other ways, `at` the index in `segments` where they part) and `ends: [{lon, lat, share}]` (where drives stopped for good). The statistics add `n` and `flow_heading` per segment and `tiles_loaded`.
+Response: `{source, segments: [{lon, lat, speed_kmh, heading, t_s}], horizon_s, requested_horizon_s, complete}`; `t_s` is the cumulative offset, `complete` is false when the way stops short of the requested horizon. A driven answer adds `share` per segment (of the earlier drives, how many went on to there), `passes` (drives it rests on), `branches: [{at, share, segments}]` (at most 2 other ways, `at` the index in `segments` where they part) and `ends: [{lon, lat, share}]` (where drives stopped for good). The statistics add `n` and `flow_heading` per segment and `tiles_loaded`.
 
 The page holds an answer rather than polling: `future_path.js` cuts off what is behind the car and asks again when the car leaves a driven way, half of its time is used up, or a fork is decided; the statistics are asked every 50 m. A car that stands gets no forecast.
 
 ### Route Stats
 
-**Path:** `POST /api/route-stats` with `{coords: [[lon,lat],…], mode: "speed"|"fold", hour?, fold?, tz?, accel?, hour_fallback?}` → `bp_route_stats.py`. Backs the "Route analysis" tool (`/statistics/route-analysis`) and "Live delta" (`/statistics/live-delta`). The route geometry is unrolled to one entry per **distinct res-12 cell** at its first entry point; consecutive vertices are bridged with `h3.grid_path_cells` so the cell sequence has no gaps (unlike route-eta, which samples vertices only), and each segment's distance is split equally over its path cells. A cell's `cum_km` is the middle of its stretch, from where the route enters it to where it enters the next cell, so a chart drawing the cell centred on it lines up with a trace drawn by distance.
+**Path:** `POST /api/route-stats` with `{coords: [[lon,lat],…], mode: "speed"|"fold", hour?, fold?, tz?, accel?, hour_fallback?}` → `bp_route_stats.py`. Backs the "Route analysis" tool (`/insights/route-analysis`) and "Live delta" (`/insights/live-delta`). The route geometry is unrolled to one entry per **distinct res-12 cell** at its first entry point; consecutive vertices are bridged with `h3.grid_path_cells` so the cell sequence has no gaps (unlike route-eta, which samples vertices only), and each segment's distance is split equally over its path cells. A cell's `cum_km` is the middle of its stretch, from where the route enters it to where it enters the next cell, so a chart drawing the cell centred on it lines up with a trace drawn by distance.
 
 - **`mode=speed`**: speed distribution × distance: per route position, merge the `km_h3_agg` t-digests of that exact cell (direction filtered to the route-bearing pair; optional `hour` 0–23 slices `hour_of_day`) and evaluate the merged CDF at 2 km/h edges 0–190. Merging digests is distribution-safe where folding stored bins is not; `t_digest_state IS NULL` rows are excluded, gate `Σn ≥ 10` per position. A position below the gate in its own cell is read from its ring-1 neighbours and marked `pooled: true`, as in [Cell Stats](#cell-stats). Response: `{edges, n_floor, cells_total, cells_matched, positions: [{pos, cum_km, n, t, cdf}]}`. Speed-mode flags, off by default (the response is then unchanged):
   - Positions below the gate inside a stretch earlier passes jumped ([Jumps](#jumps-through-tunnels)) come with `jump: true`: `cdf` over the passes' speeds through the whole stretch, `n` = `t` = passes, `sum_speed / t` their median.
@@ -349,7 +349,7 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 
 **Path:** `GET /api/heat?device_ids=&t_start=&t_end=&zr=&x0=&y0=&w=&h=&tier=[&<setting>=…]`, backs the Heatmap overlay on `/map` (`src/lib/utils/heatLayer.ts`). Per-pixel line counts for one window of a global Web Mercator pixel grid (`512 · 2^zr` px across). Normalising and colouring are client-side (`src/lib/utils/heatColor.ts`). The overlay asks for 512 px blocks; a map tile is drawn from its own block, read with a margin, and the colour scales of the blocks around it.
 
-**Auth:** Session + `authorizeDevices()`. Differs from MVT in how `device_ids` resolves: only `serverId:deviceId` tokens count, bare ids are dropped, tokens outside the grant are silently dropped, and an absent or empty `device_ids` returns an all-zero grid (200), not "all authorised". A non-empty value with no parseable token → 401 (not 400).
+**Auth:** Session + `authorizeDevices()`. Differs from MVT without a selection: an absent or empty `device_ids` returns an all-zero grid (200), not "all authorised". Only `serverId:deviceId` tokens count, those outside the grant are silently dropped; a non-empty value with no parseable token → 401 (not 400).
 
 | Param                                                                  | Default         | Description                                                                                                                |
 | ---------------------------------------------------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------- |
@@ -378,7 +378,7 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 
 ### Pulse
 
-**Path:** `GET /api/pulse?tz=&server=&device=&days=&parts=`, the activity summary behind `/statistics`. Figures come from `km_pruned`; finished days are kept in `km_kept_days` ([Drives](design/drives.html), "Kept").
+**Path:** `GET /api/pulse?tz=&server=&device=&days=&parts=`, the activity summary behind `/insights`. Figures come from `km_pruned`; finished days are kept in `km_kept_days` ([Drives](design/drives.html), "Kept").
 
 **Auth:** Session; does **not** use `authorizeDevices()` and takes no `device_ids`. Scope = the caller's grants (`getUserDeviceRefs`, admins `getAllDeviceRefs`), narrowed by `server` / `device`, never widened. `device` outside the scope → 403. No grants, or an empty scope after `server` → 200 with empty `days`/`devices` and null `from`/`to`/`today`; `tz` is the sanitised zone as on any other answer.
 
@@ -424,7 +424,7 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 ### Pulse routine
 
-**Path:** `GET /api/pulse/routine?device=&tz=&server=&days=`, the four "about you" cards on `/statistics` (routine, by time of day, trips vs usual, usual places). Its own request, sent only while a shown widget needs `routine`: the multi-week trip query must not hold up `/api/pulse`. `days` is the page's chosen range, parsed and clamped exactly as `/api/pulse`'s (default 7, capped at 31).
+**Path:** `GET /api/pulse/routine?device=&tz=&server=&days=`, the four "about you" cards on `/insights` (routine, by time of day, trips vs usual, usual places). Its own request, sent only while a shown widget needs `routine`: the multi-week trip query must not hold up `/api/pulse`. `days` is the page's chosen range, parsed and clamped exactly as `/api/pulse`'s (default 7, capped at 31).
 
 **Auth:** same scope rule as `/api/pulse`. `device` is required (400); outside the scope, or an empty scope, → 403 (not the empty 200 of `/api/pulse`). A query error → 500.
 
@@ -483,7 +483,7 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `all`      | `disabled = false`, `coverage_window = NULL` (full history; triggers a full-history backfill)                                                                                 |
 | `window`   | `disabled = false`, `coverage_window` = `loader.coverage_window_days` days (default 180), baked in at set time; changing the setting later does not touch devices already set |
-| `disabled` | `disabled = true`; `coverage_window` is left as it was                                                                                                                        |
+| `disabled` | `disabled = true`: not loaded any more, stored rows stay; `coverage_window` is left as it was                                                                                 |
 
 **Response:** `{ok: true, coverage: <mode>}`; an invalid `mode` → 400. The write is a declarative demand: no job is queued, the loader and pruner reconcile to it on their next tick. Each call writes a `device-coverage-update` row to `km_audit` (target `device:<serverId>:<id>`, detail `{mode}`). An unknown `(serverId, id)` updates no row and still answers `ok` (`setCoverage` does not check the row count).
 
@@ -539,7 +539,7 @@ Gotchas: one cookie per link, so several links coexist in a browser. The cookie 
 | `hideDisabledDevices` | boolean                                                                                                    | `true`                                            | Hide Traccar-disabled devices from the sidebar and live layer                                                                                                                                                                                   |
 | `showInternalNames`   | boolean                                                                                                    | `false`                                           | Settings pages: show internal names (setting keys, tables, job kinds) beside the plain labels                                                                                                                                                   |
 | `positionItems`       | comma-separated keys of word characters, `.`, `-`, spaces, up to 300 characters                            | `fixTime,address,speed,parkedSince,totalDistance` | Rows of the `/map` device card, in order; empty or blank reads as the default                                                                                                                                                                   |
-| `mainDevice`          | `serverId:deviceId` string, or `null`                                                                      | `null`                                            | Device the statistics pages open on; `null` = automatic. Only the format is validated, not that the device exists or is granted                                                                                                                 |
+| `mainDevice`          | `serverId:deviceId` string, or `null`                                                                      | `null`                                            | Device the Insights pages open on; `null` = automatic. Only the format is validated, not that the device exists or is granted                                                                                                                   |
 | `pulseWidgets`        | `null`, or up to 50 entries `id`, `id:full` or `id:col` (id matching `^[a-z][a-z0-9-]{0,39}$`, ids unique) | `null`                                            | Ordered widgets of the Pulse Device tab with an optional width; `null` = the default layout. Ids no widget file defines are accepted (a layout outlives a removed widget) and dropped on render; see [Pulse widgets](design/pulse-widgets.html) |
 | `speedMarks`          | `null`, or up to five whole numbers 5..300, ascending, no doubles                                          | `null`                                            | Speeds (km/h) marked in Route analysis and the Drive view; `null` = the server's `webservice.speed_marks_kmh`, `[]` = none                                                                                                                      |
 | `mapDefault`          | `null`, or `{latitude ±90, longitude ±180, zoom}` with `zoom` `null` or > 0                                | `null`                                            | Home map view; `null` = the KalaMaps-wide default                                                                                                                                                                                               |
@@ -579,18 +579,6 @@ Owner of use and limits: [API and MCP](api.md). The list of what a key may call,
 
 With a key: 401 `invalid_key` (unknown, deleted, expired, account disabled), 403 `key_not_allowed` (not listed, or outside `/api/`), 429 with `Retry-After`. Key creation and deletion are audited (`api-key-create`, `api-key-delete`).
 
-### Comments
-
-Comments administrators write on a page of the app. Only with `webservice.comments_enabled` on; off, all of these answer 404. Administrators only, no access keys.
-
-| Endpoint                      | Auth  | Body and answer                                                                                                                                         |
-| ----------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/comments`           | admin | every comment without its picture, open ones first, newest first                                                                                        |
-| `POST /api/comments`          | admin | multipart: `meta` (JSON, `CommentMeta` in `lib/shared/comments.ts`) and `shot` (WebP or JPEG, at most 440 000 B, absent with `shot: null`) → 201 `{id}` |
-| `GET /api/comments/[id]/shot` | admin | the picture                                                                                                                                             |
-| `PATCH /api/comments/[id]`    | admin | `{state?: "open"\|"done", answer?}`                                                                                                                     |
-| `DELETE /api/comments/[id]`   | admin | 204                                                                                                                                                     |
-
 ## Database Tables
 
 All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-position; `server_id` is the `km_connections` slug, because Traccar ids are unique only within one server.
@@ -613,10 +601,9 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 | `km_devices`          | Device registry (server-manager synced); `h3_enabled` opts a device into H3 ingestion. `coverage_window` is the per-device coverage **demand** (NULL = full history, interval = rolling window): the loader reconciles actual raw depth toward it, it is not a passive cap |
 | `km_user_places`      | Places a user has named, deleted with the user ([Places](#places))                                                                                                                                                                                                         |
 | `km_dismissed_places` | Found spots a user has dismissed, deleted with the user ([Places](#places))                                                                                                                                                                                                |
-| `km_comments`         | Comments with their screenshot, paint, page, console errors, state and answer, deleted with the user ([Comments](#comments))                                                                                                                                               |
 | `km_tiers`            | The LOD ladder (log2_m, distance_m, time_min, min_zoom): read by pruner and MVT/trip-replay zoom resolution                                                                                                                                                                |
 | `km_settings`         | Runtime overrides (`fuposta.h3_mode`, `loader.*`, `pruner.*`); defaults live in consumer code                                                                                                                                                                              |
-| `km_jobs`             | Job queue (`pruner.rebuild`, `fuposta.rebuild`, `loader.fetch`, …), claimed with `FOR UPDATE SKIP LOCKED`                                                                                                                                                                  |
+| `km_jobs`             | Job queue (`pruner.backfill`, `fuposta.rebuild`, `loader.fetch`, `loader.recheck`, …), claimed with `FOR UPDATE SKIP LOCKED`                                                                                                                                               |
 | `km_file_import`      | Import files: the file (gzipped `bytea`, in the database backup), metadata, content summary, device, status. `km_file_import_pieces` holds an upload in progress                                                                                                           |
 | `km_workers`          | Worker liveness heartbeats (the System page reads these)                                                                                                                                                                                                                   |
 | `km_share_tokens`     | Share links: one device `(server_id, device_id)`, viewable window, validity, soft revoke, visit count, maker (`created_by`) and switches (`shows`); only the sha256 is the lookup key. `server_id` NULL = a link from before the column (see [Share links](#share-links))  |

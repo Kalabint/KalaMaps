@@ -4,11 +4,9 @@
 // no $app. State is (bearing, angular velocity); callers seed it from the
 // current camera bearing, then step it toward a target heading each update.
 //
-// Heading is smoothed with a critically-damped spring (no overshoot), restored
-// from the original follow camera and stiffened a touch. ω = √K = 3 rad/s →
-// ~0.33 s time constant. This is the per-frame equivalent of the old 800 ms cubic
-// ease-per-fix: a strong low-pass that absorbs GPS-course noise and the per-fix
-// angular-velocity kinks. Raise K to chase the heading harder, lower to soften.
+// Heading is smoothed with a critically-damped spring (no overshoot).
+// ω = √K = 3 rad/s → ~0.33 s time constant: a strong low-pass that absorbs
+// GPS-course noise and the per-fix angular-velocity kinks. Raise K to chase the heading harder, lower to soften.
 const BEARING_SPRING_K = 9;
 const BEARING_SPRING_D = 2 * Math.sqrt(BEARING_SPRING_K); // critical damping
 

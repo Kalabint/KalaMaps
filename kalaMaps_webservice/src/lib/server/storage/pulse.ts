@@ -1,5 +1,5 @@
 /**
- * Pulse — the per-device activity summary behind /statistics (the statistics
+ * Pulse — the per-device activity summary behind /insights (the insights
  * hub). Reads km_pruned directly, one bounded window per request.
  *
  * WHY km_pruned AND NOT A DAY ROLLUP. A day rollup would have to be a
@@ -31,8 +31,8 @@
  *   2. CADENCE GAPS. Decimation can stretch a real inter-fix gap past the trip
  *      threshold, splitting one trip in two. Measured over 4 days: 15 min
  *      yields 14 runs on a phone and 42 on a car, against 12 and 35 at
- *      30 min. The gap rule is therefore TRIP_GAP_S = 15 min, the value
- *      pointRoute.ts and the /extent walk already use, and the residual
+ *      30 min. The gap rule is therefore TRIP_GAP_S, 15 min unless set, the value
+ *      pointRoute.ts and the /extent walk also use, and the residual
  *      split-one-trip effect is accepted rather than tuned away — a longer rule
  *      would merge genuine short stops into one trip, which is the worse error
  *      for a page whose job is to say how many times you went somewhere.
@@ -57,7 +57,7 @@ import {
 } from '$lib/utils/pulseWindow';
 import type { PulseNewGround } from '$lib/utils/pulsePlaces';
 import { SPEED_BANDS } from '$lib/utils/speedBands';
-import { STOP_S, TRIP_GAP_S } from '$lib/shared/trips';
+import { TRIP_GAP_S } from '$lib/shared/trips';
 
 /**
  * Postgres JIT costs these queries a fixed 0.5-0.85 s of compile time and only
@@ -95,8 +95,8 @@ export const SERIES_BUCKET_S = 5 * 60;
  * Without ignition a device that goes on reporting where it lies has no silence
  * to end its drive. It stays where the minutes of the next TRIP_GAP_S scatter
  * less than STAY_M (root mean square) about their middle, seen for STOP_S before
- * a silence, and this minute lies among them: a quarter of an hour at one place
- * ends a drive whether the device falls silent there or not.
+ * a silence, and this minute lies among them: a trip's gap at one place ends a
+ * drive whether the device falls silent there or not.
  */
 const STAY_M = 40;
 
@@ -230,7 +230,7 @@ const TRIP_CTE = `
  * `parts` are the runs, cut further by `keys` (a day, a series bucket), so that
  * one pass over the rows serves a statement's figures and its drives: rows read
  * twice are written out in between. `minExtent` is the statement's parameter for
- * MIN_TRIP_EXTENT_M; `ends` adds columns to `anchored`, `sums` to `parts` and
+ * MIN_TRIP_EXTENT_M, `stop` the one for STOP_S; `ends` adds columns to `anchored`, `sums` to `parts` and
  * `figures` to `drives`.
  *
  * Without ignition a run is cut by the minute too, and `pieces` ends its drives
@@ -239,6 +239,7 @@ const TRIP_CTE = `
  */
 const driveCte = (
 	minExtent: string,
+	stop: string,
 	{ keys = [] as string[], ends = '', sums = '', figures = '' } = {}
 ) => `
 	${TRIP_CTE}
@@ -279,7 +280,7 @@ const driveCte = (
 		WINDOW a AS (PARTITION BY deviceid, trip_no ORDER BY minute
 		             RANGE BETWEEN CURRENT ROW AND make_interval(secs => $6) FOLLOWING)
 	), stood AS (
-		SELECT a.*, COALESCE(bool_or(NOT switched AND seen >= make_interval(secs => ${STOP_S})
+		SELECT a.*, COALESCE(bool_or(NOT switched AND seen >= make_interval(secs => ${stop})
 		                AND lat_v + lon_v * k <= (${STAY_M} / 111195.0) ^ 2
 		                AND (lat - lat_m) ^ 2 + (lon - lon_m) ^ 2 * k
 		                    <= 2.25 * GREATEST(lat_v + lon_v * k, (5 / 111195.0) ^ 2))
@@ -331,7 +332,7 @@ const DRIVE_DAY = "((started_at AT TIME ZONE 'UTC') AT TIME ZONE $1)::date";
  */
 export const PULSE_TRIPS_SQL = `
 	${SEQ_CTE}
-	${driveCte('$7', {
+	${driveCte('$7', '$9', {
 		ends: `,
 		       -- g1: the last fix of a stand and the last of none, in g0's order. The drive
 		       -- ends at the latter.
@@ -365,7 +366,7 @@ export const PULSE_TRIPS_SQL = `
  */
 export const PULSE_SERIES_SQL = `
 	${SEQ_CTE}
-	${driveCte('$8', {
+	${driveCte('$8', '$10', {
 		keys: [
 			"date_bin(make_interval(secs => $7), prev_ft, '1970-01-01') AS bucket",
 			'width_bucket(fixtime, $9::timestamp[]) AS part'
@@ -414,7 +415,7 @@ export const PULSE_SLOTS_SQL = `
  */
 export const PULSE_FLEET_SQL = `
 	${seqCte()}
-	${driveCte('$7', {
+	${driveCte('$7', '$8', {
 		keys: [
 			"date_bin('15 min', COALESCE(prev_ft, fixtime), '1970-01-01') AS quarter",
 			'width_bucket(fixtime, $1::timestamp[]) AS part'

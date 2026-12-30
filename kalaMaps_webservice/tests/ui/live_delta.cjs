@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Live delta (/statistics/live-delta) on a recorded drive fed through the live
+// Live delta (/insights/live-delta) on a recorded drive fed through the live
 // path: the relay socket is replaced in the page (harness liveShim) and the
 // drive's raw km_positions fixes are sent to it as relay frames, so traccar_ws,
 // LiveData, the fly-by engine, route-stats and predict-path all run as live.
@@ -118,7 +118,7 @@ ui.run(async ({ page, check, base }) => {
 		if (!check(fixes.length > 100, `${tag}: recorded drive has fixes`, `${fixes.length}`)) continue;
 
 		const key = `${dev.serverId}:${dev.id}`;
-		await page.goto(`${base}/statistics/live-delta?device=${encodeURIComponent(key)}`, {
+		await page.goto(`${base}/insights/live-delta?device=${encodeURIComponent(key)}`, {
 			waitUntil: 'networkidle2',
 			timeout: 60000
 		});
@@ -202,7 +202,7 @@ ui.run(async ({ page, check, base }) => {
 		const fixes = ui.recordedDrive(dev.serverId, stop.deviceId, stop.from, stop.to);
 		if (!check(fixes.length > 100, `${tag}: recorded fixes`, `${fixes.length}`)) continue;
 		await page.goto(
-			`${base}/statistics/live-delta?device=${encodeURIComponent(`${dev.serverId}:${dev.id}`)}`,
+			`${base}/insights/live-delta?device=${encodeURIComponent(`${dev.serverId}:${dev.id}`)}`,
 			{ waitUntil: 'networkidle2', timeout: 60000 }
 		);
 		await page.waitForSelector('[data-testid="live-delta"]', { timeout: 30000 });
@@ -258,7 +258,7 @@ ui.run(async ({ page, check, base }) => {
 			const fixes = ui.recordedDrive(dev.serverId, BACKTRACK.deviceId, BACKTRACK.from, BACKTRACK.marks.at(-1));
 			check(fixes.length > 500, `${tag}: recorded fixes`, `${fixes.length}`);
 			await page.goto(
-				`${base}/statistics/live-delta?device=${encodeURIComponent(`${dev.serverId}:${dev.id}`)}`,
+				`${base}/insights/live-delta?device=${encodeURIComponent(`${dev.serverId}:${dev.id}`)}`,
 				{ waitUntil: 'networkidle2', timeout: 60000 }
 			);
 			await page.waitForSelector('[data-testid="live-delta"]', { timeout: 30000 });

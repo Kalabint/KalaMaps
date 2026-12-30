@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render } from '@testing-library/svelte';
-import TrackProgress from '$lib/components/stats/TrackProgress.svelte';
+import TrackProgress from '$lib/components/insights/TrackProgress.svelte';
 import { NO_TRACK } from '$lib/utils/flybyCorridor';
 
 const show = (...km: number[]) => {

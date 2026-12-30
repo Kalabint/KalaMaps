@@ -31,13 +31,13 @@ describe('device card across a navigation', () => {
 		vi.clearAllMocks();
 		followDevice.set('1:7');
 		cardOpen.show();
-		render(Layout);
+		render(Layout, { data: {} as never });
 	});
 
 	it.each([
-		['a link with its own query', '/statistics/route-analysis?device=1:7', 'link'],
-		['a bare menu link', '/statistics/live-delta', 'link'],
-		['the back button', '/statistics/route-analysis', 'popstate']
+		['a link with its own query', '/insights/route-analysis?device=1:7', 'link'],
+		['a bare menu link', '/insights/live-delta', 'link'],
+		['the back button', '/insights/route-analysis', 'popstate']
 	] as const)('%s to another page closes it and keeps the follow', (_, to, type) => {
 		navigate('/map?device=1:7', to, type);
 		expect(get(cardOpen)).toBe(false);
@@ -45,7 +45,7 @@ describe('device card across a navigation', () => {
 	});
 
 	it('closes it when the handler cancels to add the query', () => {
-		const cancel = navigate('/map?device=1:7', '/statistics/route-analysis');
+		const cancel = navigate('/map?device=1:7', '/insights/route-analysis');
 		expect(cancel).toHaveBeenCalled();
 		expect(goto).toHaveBeenCalled();
 		expect(get(cardOpen)).toBe(false);
@@ -57,8 +57,8 @@ describe('device card across a navigation', () => {
 	});
 
 	it('a click on the followed device opens it again on the new page', () => {
-		navigate('/map', '/statistics/route-analysis?device=1:7');
-		selectDevice('1:7', '/statistics/route-analysis');
+		navigate('/map', '/insights/route-analysis?device=1:7');
+		selectDevice('1:7', '/insights/route-analysis');
 		expect(get(cardOpen)).toBe(true);
 		expect(get(followDevice)).toBe('1:7');
 	});

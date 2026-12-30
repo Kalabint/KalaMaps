@@ -69,7 +69,7 @@ NODE_PATH=<dir holding puppeteer-core> KM_CHROME=<chrome binary> \
   node kalaMaps_webservice/tests/ui/smoke.cjs [base-url]
 ```
 
-It opens the map, Replay, Statistics and the device settings with a session minted in the database, selects every device, switches each overlay on and off, and fails on a console error, a failed request, or a host contacted besides the app and its base map. The unit tests, the type check and the build do not load the map; this does. The other scripts in `tests/ui/` check single behaviours the same way.
+It opens the map, Replay, Insights and the device settings with a session minted in the database, selects every device, switches each overlay on and off, and fails on a console error, a failed request, or a host contacted besides the app and its base map. The unit tests, the type check and the build do not load the map; this does. The other scripts in `tests/ui/` check single behaviours the same way.
 
 ### Shell integration tests (from repo root)
 
@@ -87,7 +87,7 @@ Under `kalaMaps_webservice/src/`:
 | Path                                           | Holds                                                                                                                                    |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `routes/`                                      | the public pages: login, `auth/` (OIDC), `tripshare/`, `api/` (health, OsmAnd receiver, share tokens)                                    |
-| `routes/(protected)/`                          | what needs a session: `map/`, `statistics/`, `trip-replay/`, `settings/` and `api/`                                                      |
+| `routes/(protected)/`                          | what needs a session: `map/`, `insights/`, `trip-replay/`, `settings/` and `api/`                                                      |
 | `lib/server/`                                  | server only: `security/`, `storage/` (the shared pool, queries), `config/` (settings keys), `api/` (access keys and MCP), domain modules |
 | `lib/shared/`                                  | used by both client and server                                                                                                           |
 | `lib/components/`, `lib/stores/`, `lib/utils/` | interface; the camera's state machine is `utils/viewport/ViewportManager.ts`, follow is `utils/follow/`                                  |
@@ -115,23 +115,6 @@ Map pages use `MapShell.svelte` for lifecycle management. Pass an `onmapready` c
 ### Environment
 
 `NODE_ENV` does not affect cookies, see the [environment rule](deployment.md#environment).
-
-## Comments on the running app
-
-With the setting **Comments** on (Settings → System), an administrator has a bubble at the right edge of every page (also Alt+C): it takes the screen, one paints and writes on it, and Settings → Comments lists them.
-
-The developer reads and answers them with `kalaMaps_webservice/scripts/comments.py`:
-
-```bash
-export KM_PSQL="docker exec -i <postgis container> psql -U kalamaps_user -d kalamaps_db -tAc"
-cd kalaMaps_webservice
-scripts/comments.py list                      # open ones
-scripts/comments.py show 3 /tmp/comment-3     # all fields, the picture and the painted picture
-scripts/comments.py answer 3 "fixed" --done
-scripts/comments.py watch                     # a line for each new one
-```
-
-The picture is drawn from the document (the app also runs on plain http, which has no screen capture), so it can differ from the screen in small things: no focus ring, hover or selection.
 
 ## Database Access
 

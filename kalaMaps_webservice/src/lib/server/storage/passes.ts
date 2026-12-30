@@ -147,7 +147,7 @@ passes AS (
 )`;
 
 // $8 limit, $9 offset.
-const SQL = `${passesCtes({ reachM: REACH_M })}
+const passesSql = () => `${passesCtes({ reachM: REACH_M })}
 SELECT server_id AS "serverId", deviceid::int AS "deviceId",
        to_char(t_first, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS first,
        to_char(t_last, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS last,
@@ -165,7 +165,7 @@ export async function queryPasses(
 ): Promise<PassesResult> {
 	if (devices.length === 0) return { total: 0, passes: [] };
 	const r = await kmQueryLong<Pass & { total: number }>(
-		SQL,
+		passesSql(),
 		[
 			devices.map((d) => d.serverId),
 			devices.map((d) => d.deviceId),
@@ -216,7 +216,7 @@ const HEADING_COS = 0.7;
 // the 64 m tier (the index with device and time in it): a drive keeps one every
 // 64 to 130 m, so one is always within the pad, and there are a sixth as many.
 // The fix after the window tells a car that stood from a track that was cut.
-const TRACKS_SQL = `${passesCtes({
+const tracksSql = () => `${passesCtes({
 	reachM: TRACK_REACH_M,
 	fixes: '\n\t  AND p.d_log2 >= 6',
 	segments: `
@@ -274,7 +274,7 @@ export async function queryPassTracks(
 	const since = async (from: number) =>
 		(
 			await kmQueryLong<DeviceRef & { first: number; last: number; track: Buffer }>(
-				TRACKS_SQL,
+				tracksSql(),
 				[
 					devices.map((d) => d.serverId),
 					devices.map((d) => d.deviceId),

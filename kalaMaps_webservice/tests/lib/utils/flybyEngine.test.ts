@@ -3,7 +3,7 @@ import { get } from 'svelte/store';
 import { futurePathData } from '$lib/stores/shared';
 import { cumulativeM, emptyState, NO_TRACK, type FlyByState } from '$lib/utils/flybyCorridor';
 import { placeFixes } from '$lib/utils/flybyEngine';
-import type { Corridor } from '$lib/components/stats/flyby';
+import type { Corridor } from '$lib/components/insights/flyby';
 
 // The network build is the only thing stubbed: trimTrail, offAheadM and
 // rebuildReason stay real, because what is under test is the decision between

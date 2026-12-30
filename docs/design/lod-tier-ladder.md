@@ -86,12 +86,7 @@ The time ladder repeats 64 min across five tiers, so `log2(time_min)` is not
 unique and cannot identify one. `t_log2` therefore holds the tier's `log2_m`,
 which tier's cadence a dwell bead satisfies, not a time value.
 
-## Migration
-
-A backup from before this key is converted by hand: the commented last section
-of `pruner/migrations.sql` renames, remaps and rebuilds the indexes. It does
-**not** insert the four coarse tiers and does not reprune;
-`pruner/reprune_coarse_tiers.py` does both, in one pass.
+## Tier rows
 
 **A `km_tiers` row is a promise that the tier holds rows.** Two readers break on
 an empty one, in opposite directions:
@@ -105,4 +100,4 @@ an empty one, in opposite directions:
   early-returns, **silently disabling viewport refinement**: the track stays at
   its coarse skeleton and no error is raised anywhere.
 
-So the tiers are inserted **with** the reprune that fills them, never before.
+So a tier row is inserted **with** the reprune that fills it, never before.

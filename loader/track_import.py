@@ -489,6 +489,7 @@ def work(file_id):
 
     km = loader.connect()
     try:
+        loader.use_despike_config(loader.snapshot_settings(km)["despike"])
         process(km, file_id)
     except Exception as e:  # noqa: BLE001
         log.error(f"file {file_id}: {e!r}")

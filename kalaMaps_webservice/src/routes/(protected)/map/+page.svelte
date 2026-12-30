@@ -14,11 +14,11 @@
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
 	import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
-	import FogTuner from '$lib/components/stats/FogTuner.svelte';
-	import HeatControls from '$lib/components/stats/HeatControls.svelte';
-	import TrafficControls from '$lib/components/stats/TrafficControls.svelte';
-	import TrafficOverlay from '$lib/components/stats/TrafficOverlay.svelte';
-	import TravelTimeControls from '$lib/components/stats/TravelTimeControls.svelte';
+	import FogTuner from '$lib/components/insights/FogTuner.svelte';
+	import HeatControls from '$lib/components/insights/HeatControls.svelte';
+	import TrafficControls from '$lib/components/insights/TrafficControls.svelte';
+	import TrafficOverlay from '$lib/components/insights/TrafficOverlay.svelte';
+	import TravelTimeControls from '$lib/components/insights/TravelTimeControls.svelte';
 	import PassesPanel from '$lib/components/passes/PassesPanel.svelte';
 	import { PassesController } from '$lib/components/passes/passes.svelte';
 	import { afterSpotClick, watchPassesEntry } from '$lib/components/passes/passesFold';
@@ -169,7 +169,7 @@
 
 	// Define SAFE fallback defaults (Restore this section)
 
-	// Prefer the shared store (populated by statistics or a previous map visit) when
+	// Prefer the shared store (populated by Insights or a previous map visit) when
 	// the URL carries no explicit position params — avoids snapping back to defaults.
 	// Reject stored 0,0 — that means the store was never set to a real position.
 	const storedView = browser ? get(viewStateStore) : null;
