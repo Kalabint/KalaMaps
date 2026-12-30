@@ -36,7 +36,8 @@ the time; the taxis are what moves whenever you look.
 
 The first start fills in stages (measured on 12 cores with a load above 25 from other work):
 the positions are in after about 3 minutes, tracks and drives are complete after about 13, the
-H3 speed statistics after about 20.
+H3 speed statistics after about 20. Those times are of the four people alone: the taxis'
+182 days are 21.6 million fixes more, not timed.
 
 Places are added where the four rest and work, when their devices are first added, each named
 after its device ("Home · Apprentice"). A later start gives a place there that is called just
