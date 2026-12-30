@@ -99,6 +99,11 @@
 				: 'loading'
 	);
 
+	/** The map has no room for the new ground's label: the head carries the figure. */
+	let noRoom = $state(false);
+	/** What the map shows, for the names to be placed again after a move. */
+	let onMap: import('$lib/utils/placesMap').PlacesMapData | null = null;
+
 	/** The pressed day's index. */
 	let day = $state<number | null>(null);
 	/** The pressed place, by key and position: naming a spot changes its key. */
@@ -359,6 +364,9 @@
 				mod.addPlacesLayers(m);
 				const under = (point: maplibregl.Point) =>
 					m.queryRenderedFeatures(point, { layers: mod.DOT_LAYERS })[0]?.properties;
+				m.on('moveend', () => {
+					if (onMap) noRoom = !mod.arrangeNames(m, onMap);
+				});
 				m.on('click', (e) => {
 					const key = under(e.point)?.key;
 					const r = ranged.places.find((q) => q.p.key === key);
@@ -379,6 +387,8 @@
 		return () => {
 			dead = true;
 			layers = null;
+			onMap = null;
+			noRoom = false;
 			fitted = '';
 			made?.remove();
 			map = null;
@@ -403,12 +413,14 @@
 
 	$effect(() => {
 		if (!layers || !map) return;
-		layers.setPlacesData(map, {
+		onMap = {
 			roads: mapRoads,
 			places: mapPlaces,
 			ground: day === null ? fresh : null,
 			picked: sel?.key ?? null
-		});
+		};
+		layers.setPlacesData(map, onMap);
+		noRoom = !layers.arrangeNames(map, onMap);
 	});
 
 	/** A number per loaded answer, to tell one load from the next. */
@@ -521,6 +533,9 @@
 	<div class="card-head">
 		<h3>places</h3>
 		<span class="head-r">
+			{#if fresh && day === null && (noRoom || (!!held && !hasDrives))}
+				<span class="muted" title={fresh.title}>{fresh.label}</span>
+			{/if}
 			<span class="muted">{rangeLabel(ctx.range)}</span>
 			<button type="button" class="txt" onclick={() => (full = !full)}>
 				{full ? 'Close' : 'Full screen'}

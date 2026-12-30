@@ -92,6 +92,12 @@ function fakeMap() {
 		getStyle: () => ({ layers: [] }),
 		getContainer: () => document.body,
 		setPaintProperty: vi.fn(),
+		setLayoutProperty: vi.fn(),
+		project: ([lon, lat]: [number, number]) => ({
+			x: (lon - 8) * 100 + 500,
+			y: (47 - lat) * 100 + 200
+		}),
+		unproject: () => ({ lng: 8, lat: 47 }),
 		resize: vi.fn(),
 		remove: vi.fn(),
 		scrollZoom: gesture,
