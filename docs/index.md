@@ -45,13 +45,13 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 
 ## Architecture
 
-Historical data is read from PostgreSQL; live positions are relayed from Traccar's WebSocket by the web service. The two stored-data pipelines (track tiles and H3 statistics) are detailed in [Data Flow](dataflow.md). Authentication is a separate concern, covered [below](#authentication).
+Historical data is read from PostgreSQL; the web service relays live positions from Traccar's WebSocket and from phones sending over OsmAnd. The two stored-data pipelines (track tiles and H3 statistics) are detailed in [Data Flow](dataflow.md). Authentication is a separate concern, covered [below](#authentication).
 
 ## Services
 
 | Service               | Port                     | Role                                                                                              |
 | --------------------- | ------------------------ | ------------------------------------------------------------------------------------------------- |
-| `kalamaps_webservice` | 27155                    | SvelteKit UI + API; serves MVT tiles and the H3 endpoints; proxies Traccar's WebSocket            |
+| `kalamaps_webservice` | 27155                    | SvelteKit UI + API; MVT tiles, H3 endpoints, OsmAnd receiver; relays Traccar's WebSocket          |
 | `kalamaps_postgis`    | 5446 (loopback only)     | PostgreSQL 17 + PostGIS + H3, `kalamaps_db`: `km_positions`, `km_pruned`, H3 stats, control plane |
 | `kalamaps_loader`     | n/a                      | Python: loads Traccar's REST API and imported files into `km_positions`, despikes                 |
 | `kalamaps_pruner`     | n/a                      | Python: LOD-tags kept points from `km_positions` into `km_pruned`                                 |
@@ -86,4 +86,4 @@ required for identity. Details and reasoning:
 ## Security
 
 - Every route requires a session (`hooks.server.ts`), except the login pages, `/api/health`, `/api/osmand` (the device's unique id is the credential) and share-link paths. Programs use a read-only [access key](api.md) instead
-- Device authorisation: users can only query data for devices granted to them (`km_device_access`, seeded from their own Traccar permissions on OIDC login)
+- Device authorisation: users can only query data for devices granted to them (`km_device_access`, filled from Traccar's permissions by connection sync and OIDC login). The H3 statistics are the exception: they are made from all devices and shown to every account that has a device

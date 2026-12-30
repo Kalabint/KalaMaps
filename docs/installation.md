@@ -29,7 +29,7 @@ cp .env.template .env
 
 Edit the copy:
 
-- `KM_ADMIN_USERNAME` / `KM_ADMIN_PASSWORD`: **required.** Seeds the initial admin account, once, when `km_users` is empty. Without it there is no account to log in with.
+- `KM_ADMIN_USERNAME` / `KM_ADMIN_PASSWORD`: seed the initial admin account, once, when `km_users` is empty. The template's password is used as it stands, so change it before the first start. With the two removed, the login page asks whoever opens it first to create the admin account.
 - `KM_REGISTRATION`: allow self-registration of non-admin accounts on the login page (default `false`). The Self-registration setting overrides it once saved.
 - `POSTGRES_PASSWORD` (and the other `POSTGRES_*` vars): change from the template default.
 - `TRACCAR_URL`: the Traccar REST base, used only for the device import at a login through environment-configured `OIDC_*`; a connection registered in step 5 carries its own address. The template default `http://traccar_server:8082` resolves only when a Traccar container of that name shares the `kalamaps_backend` network; otherwise set your own Traccar's host and port.
@@ -53,7 +53,7 @@ Under **Settings → Connections**, press **Connect Traccar**. The guide takes T
 
 ## Database initialisation
 
-PostGIS initialises automatically on first start from scripts in `postgis/build/docker-entrypoint-initdb.d/` (PostGIS, H3, and tdigest extensions). The KalaMaps schema itself (`km_positions`, `km_pruned`, the `km_h3_*` statistics, plus the registry/auth tables) is created idempotently by the services on startup: the webservice, loader, and h3 ingestor each bootstrap the tables they own.
+PostGIS initialises automatically on first start from scripts in `postgis/build/docker-entrypoint-initdb.d/` (PostGIS, H3, and tdigest extensions). The KalaMaps schema itself (`km_positions`, `km_pruned`, the `km_h3_*` statistics, plus the registry/auth tables) is created idempotently by the services on startup: the webservice, loader, pruner and h3 ingestor each bootstrap the tables they own.
 
 ## Loading data
 

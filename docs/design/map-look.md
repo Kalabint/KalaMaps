@@ -8,7 +8,8 @@ nav_order: 16
 
 The base map follows the app's mode, or the `mapLook` preference where that is not `app`
 (`mapDark` in `src/lib/theme.ts`). `src/lib/utils/mapPalette.ts` owns what dark looks like;
-`createKalaMap` mounts it on every map.
+`createKalaMap` mounts it on every map it makes. The Review's map draws a quiet style of its
+own, day or night by the same `mapDark`.
 
 - **One style, two palettes.** The dark form is the tile host's style with other paint values,
   not a second style: loading another one drops every source and layer the tools have added, and
@@ -75,10 +76,10 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
     last view to this one: MapLibre shows a parent tile until it can swap in all of its children at
     once, and squares jumped. Without half float, or with reduced motion, the density is drawn as it
     is.
-  - Measured on real data while zooming: between two pictures of a standing camera, the largest mean
-    change of a 64 px block fell from 41 to 43 grey levels to 10 to 18 (out from a street view, flat
-    and tilted).
-  - The Pulse places card lays it under the base map's closing labels: the card is small and its
+  - Measured on real data while zooming out from a street view, flat and tilted: between two
+    pictures of a standing camera, the largest mean change of a 64 px block is 10 to 18 grey levels
+    with the easing and 41 to 43 without.
+  - The Places map card in Insights lays it under the base map's closing labels: the card is small and its
     place names orient.
 - **A tool that draws light holds the map dark** while it is on, whatever the preference: Heatmap
   and Flow ([Traffic flow](traffic-flow.html)). A washed bright map keeps black place names on dark

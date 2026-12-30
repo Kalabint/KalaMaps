@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { render, fireEvent, waitFor } from '@testing-library/svelte';
 import DriveChart, {
 	nearestIndex,
-	hasDriveRows
+	hasDriveRows,
+	rowShare
 } from '$lib/components/insights/DriveChart.svelte';
 import { clockSecAt } from '$lib/utils/dateLabels';
 
@@ -156,6 +157,67 @@ describe('DriveChart rows', () => {
 		expect(render(DriveChart, { series }).container.querySelector('button.more')).toBeNull();
 		const none = { ...series, others: [] };
 		expect(render(DriveChart, { series: none, trip }).container.querySelector('button.more')).toBeNull();
+	});
+});
+
+describe('DriveChart rows in a box', () => {
+	beforeAll(() =>
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			}
+		)
+	);
+	afterAll(() => vi.unstubAllGlobals());
+
+	const series = { t: [T0, T0 + 1000], kmh: [10, 11], height: [410, 412], rpm: [900, 950] };
+	const trip = { serverId: 's', deviceId: 1, from: T0, to: T0 + 1000 };
+	const chartH = (c: HTMLElement) => Number(c.querySelector('svg.chart')!.getAttribute('height'));
+
+	it('shares the room between 38 and 96 px a row, the marked speed row a third more', () => {
+		expect(rowShare(300, 6, false)).toBe(50);
+		expect(rowShare(300, 6, true)).toBe(47);
+		expect(rowShare(100, 6, true)).toBe(38);
+		expect(rowShare(2000, 6, true)).toBe(96);
+	});
+
+	it('fills the box above the time axis, and follows it', async () => {
+		const { container, rerender } = render(DriveChart, { series, fit: 18 + 150 });
+		expect(chartH(container)).toBe(150);
+		await rerender({ series, fit: 18 + 180 });
+		expect(chartH(container)).toBe(180);
+		await rerender({ series, fit: 18 + 180, speedMarks: [10] });
+		// 54 px a share, the speed row 72.
+		expect(chartH(container)).toBe(72 + 54 + 54);
+	});
+
+	it('leaves room for the button that follows the rows', () => {
+		const { container } = render(DriveChart, {
+			series: { ...series, others: ['respiration'] },
+			trip,
+			fit: 18 + 36 + 150
+		});
+		expect(chartH(container)).toBe(150);
+	});
+
+	it('hands the button to whoever takes it, and draws none itself', async () => {
+		const offerMore = vi.fn();
+		const { container, unmount } = render(DriveChart, {
+			series: { ...series, others: ['respiration'] },
+			trip,
+			offerMore
+		});
+		await waitFor(() =>
+			expect(offerMore).toHaveBeenLastCalledWith(
+				expect.objectContaining({ label: 'More values (1)' })
+			)
+		);
+		expect(container.querySelector('button.more')).toBeNull();
+		unmount();
+		expect(offerMore).toHaveBeenLastCalledWith(null);
 	});
 });
 

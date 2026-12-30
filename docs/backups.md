@@ -18,7 +18,7 @@ Check `CONTAINER_NAME` before the first run: it is the name `docker compose ps` 
 `pg_dump -Fc` (custom format, `-Z0` piped through pigz/gzip) on `kalamaps_db`. Table **data** matching `EXCLUDE_PATTERN` (`km_h3%`, resolved case-insensitively against `pg_tables` at backup time) is excluded; the schemas stay in the dump so a restore boots clean.
 
 - **Excluded data (derived)**: the `km_h3*` statistics and the ingestor's queue tables: rebuilt from `km_pruned` by the fuposta ingestor.
-- **Kept (core)**: `km_positions` (the raw archive; Traccar is NOT part of this stack, so there is no re-pull source) and `km_pruned` (the keep-everything LOD archive), the loader/pruner cursor state, and every config/auth table.
+- **Kept (core)**: `km_positions` (the raw positions; for phones, imported files and what Traccar no longer holds there is no other source) and `km_pruned` (the keep-everything LOD archive), the loader/pruner cursor state, and every config/auth table.
 
 Import files (`km_file_import.file`) are in the dump. They are stored gzipped and do not shrink again: each adds about 1.15 times its stored size to a backup (hex text, then gzip, measured on a GPX and a CSV export).
 
@@ -31,6 +31,8 @@ backup_tool/backup_handler.sh
 ```
 
 Writes `backup/kalamaps_db_<timestamp>.sql.gz` (`.sql.gz.gpg` with `ENCRYPT=true`; the host `./backup` dir is mounted into the container at `/backup`). If the exclude-pattern resolution fails, the backup aborts rather than silently dumping everything.
+
+An encrypted file is decrypted inside the container: a restore needs the private key in that container's gpg keyring, and the handler copies only the public one.
 
 ## Restore
 
@@ -68,7 +70,7 @@ All in `backup_tool/backup.env`:
 | `DB_USER` / `DB_NAME` | `kalamaps_user` / `kalamaps_db` | database to dump/restore |
 | `HOST_BACKUP_DIR` | `../backup` | host side of the `/backup` mount |
 | `EXCLUDE_PATTERN` | `km_h3%` | ILIKE pattern for excluded table data; empty = dump everything |
-| `RESTORE_STOP_SERVICES` | loader pruner fuposta webservice | compose services stopped around `--switch` / `--switch-back` |
+| `RESTORE_STOP_SERVICES` | `kalamaps_loader kalamaps_pruner kalamaps_fuposta kalamaps_webservice` | compose services stopped around `--switch` / `--switch-back` |
 | `RESTORE_SPARE_MB` | `1024` | free space a restore wants on top of the live database's size |
 | `ENCRYPT` + `GPG_*` | `false` | stream the dump through gpg to a public key |
 | `REMOTE_ENABLED` + `REMOTE_*`, `SSH_KEY` | `false` | rsync the finished file off-box |

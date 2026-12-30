@@ -18,14 +18,14 @@ parent: Design
 
 Drives already driven, their kept fixes thinned to 5 m as the route, priced at the hour they started; error = predicted time against driven time, no OSRM fallback. Up to 40 drives per device of the last 90 days. Time: the endpoint's function with its database reads, best of 5.
 
-| | real, before | real, after | simulated, before | simulated, after |
-|---|---|---|---|---|
-| drives priced | 214 | 212 | 158 | 157 |
-| median error | +4.7 % | -0.7 % | +5.7 % | -3.5 % |
-| 5 to 95 % | -40 to +94 % | -47 to +48 % | -35 to +62 % | -37 to +14 % |
-| median size of the error | 16.0 % | 11.6 % | 15.6 % | 8.0 % |
-| time, all routes | 16.0 s | 6.3 s | 2.1 s | 2.1 s |
-| time, median route | 25 ms | 10 ms | 8 ms | 7 ms |
+|                          | real, before | real, after  | simulated, before | simulated, after |
+| ------------------------ | ------------ | ------------ | ----------------- | ---------------- |
+| drives priced            | 214          | 212          | 158               | 157              |
+| median error             | +4.7 %       | -0.7 %       | +5.7 %            | -3.5 %           |
+| 5 to 95 %                | -40 to +94 % | -47 to +48 % | -35 to +62 %      | -37 to +14 %     |
+| median size of the error | 16.0 %       | 11.6 %       | 15.6 %            | 8.0 %            |
+| time, all routes         | 16.0 s       | 6.3 s        | 2.1 s             | 2.1 s            |
+| time, median route       | 25 ms        | 10 ms        | 8 ms              | 7 ms             |
 
 - **Short routes can take up to 12 ms longer** than before, where they are cut into more cells than they have vertices.
 - **The statistics hold the drive itself.** On every third drive with its own share taken out, the median size of the error is 16.6 % before and 10.3 % after (real), 13.4 % and 7.3 % (simulated).

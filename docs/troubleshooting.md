@@ -11,17 +11,15 @@ nav_order: 7
 
 **Fix:** start the login from the host named in `OIDC_REDIRECT_URI`. Cookie flags are decided per request, see the [environment rule](deployment.md#environment).
 
-## Login redirects but nothing happens / blank page after callback
+## Traccar login button missing / "No login method is available"
 
-**Cause:** the webservice container cannot reach the OIDC issuer under its public URL. The browser is sent to the issuer URL; the container runs discovery, token exchange and userinfo against the internal base, which defaults to the issuer URL.
+The webservice hides the button when it cannot read the provider's discovery document, or refuses it. Its log says which.
 
-**Fix:** set the internal base to an address the container can reach. For a connection registered under **Settings → Connections**, that is its internal base field. When OIDC is configured through the environment, it is `OIDC_INTERNAL_BASE`:
+**Cannot reach the provider:** the container fetches discovery, token and userinfo from the internal base, which defaults to the issuer URL. Set it to an address the container can reach: the internal base field of the connection under **Settings → Connections**, or with OIDC configured through the environment:
 
 ```env
 OIDC_INTERNAL_BASE=http://traccar_server:8082
 ```
-
-## Traccar login button missing / "No login method is available"
 
 **Cause:** the saved issuer differs from the `issuer` in the provider's discovery document. KalaMaps refuses the document then and hides the button. The webservice log names both values:
 
@@ -29,7 +27,7 @@ OIDC_INTERNAL_BASE=http://traccar_server:8082
 OIDC discovery rejected: issuer "https://traccar.example/api/oidc" differs from configured "https://traccar.example"
 ```
 
-**Fix:** save the issuer exactly as the provider reports it (a trailing slash does not matter). Traccar's document is at `<traccar address>/.well-known/openid-configuration`. Traccar serves it only there, so the internal base must be set as well (see above).
+**Fix for a differing issuer:** save it exactly as the provider reports it (a trailing slash does not matter). Traccar's document is at `<traccar address>/.well-known/openid-configuration`. Traccar serves it only there, so the internal base must be set as well (see above).
 
 Accounts are keyed by issuer. Changing only the connection gives everyone a new account at the next login, without admin rights, so move the accounts in the same transaction:
 
@@ -70,20 +68,20 @@ This destroys `kalamaps_db`, including `km_positions` and `km_pruned`, whose his
 
 ## Connection refused from webservice to PostGIS or Traccar
 
-Check that service names in `.env` match the container names in `docker-compose.yml`:
+Check that the host names in `.env` can be resolved on the compose networks:
 
 - PostGIS: `POSTGRES_HOST=kalamaps_postgis`
-- Traccar internal: `traccar_server` (for OIDC token/userinfo URLs)
+- Traccar: `traccar_server` resolves only when a Traccar container of that name shares the `kalamaps_backend` network; otherwise give its own host and port
 
 ## H3 stats not showing / reachability returns empty
 
-The fuposta service's ingestor may not have processed data yet. Check its logs:
+Only devices with **Statistics** on (**Settings → Devices**) are counted. Otherwise the ingestor may not have processed the data yet. Check its logs:
 
 ```bash
 docker compose logs kalamaps_fuposta
 ```
 
-H3 stats are built from `km_pruned`: if the loader/pruner haven't filled it yet, or the ingestor hasn't run, stats will be empty. The ingestor runs continuously; on first run it processes the full backlog before stats appear; check its logs for progress.
+H3 stats are built from `km_pruned`: if the loader/pruner haven't filled it yet, or the ingestor hasn't run, stats will be empty. The ingestor runs continuously; on first run cells appear as it works through the backlog.
 
 ## A changed `.env` has no effect
 

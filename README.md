@@ -1,6 +1,11 @@
 <h1 align="center">
-  <img src="docs/assets/kalamaps-logo-white.svg" alt="KalaMaps: Mapping your Adventure, one Track at a Time!" width="100%">
+  <img src="docs/assets/logo.svg" alt="" width="150"><br>
+  KalaMaps
 </h1>
+
+<p align="center">Mapping your Adventure, one Track at a Time!<br>In the works since November 2023</p>
+
+<!-- The wide logo, not shown for now: docs/assets/kalamaps-logo-white.svg -->
 
 ![KalaMaps: years of tracks at once, coloured by speed](docs/screenshots/map.png)
 
@@ -62,7 +67,7 @@ See the [documentation site](https://kalabint.github.io/KalaMaps/) (source in [`
 - Never bound a Traccar `/api/positions` read by `limit`: older Traccar ignores it and runs out of memory. [`loader/loader.py`](loader/loader.py) (`probe_earliest`, `fetch_window`)
 - Pin the compose project on a host with other compose projects: an unpinned `exec` can reach a same-named service elsewhere. [`AGENTS.md`](AGENTS.md)
 - A `km_tiers` edit reaches the tiles only after a webservice restart, and needs a `pruner.backfill`. [`kalamapsDb.ts`](kalaMaps_webservice/src/lib/server/storage/kalamapsDb.ts), [`docs/design/lod-tier-ladder.md`](docs/design/lod-tier-ladder.md)
-- Opting a device out of H3 statistics takes effect at the ingestor's next device scan, not at the toggle: its cells are then remade without it, one by one. [`ingestor.sql`](future_position_stats/ingestor.sql) (`km_h3_drop`), [`docs/design/h3-light-heavy-mode.md`](docs/design/h3-light-heavy-mode.md)
+- Switching a device's statistics off takes effect at the ingestor's next device scan, not at the switch: its cells are then remade without it, one by one. [`ingestor.sql`](future_position_stats/ingestor.sql) (`km_h3_drop`), [`docs/design/h3-light-heavy-mode.md`](docs/design/h3-light-heavy-mode.md)
 - Backups leave out the derived H3 tables; a restore rebuilds them. [`backup_tool/backup_script.sh`](backup_tool/backup_script.sh), [`docs/backups.md`](docs/backups.md)
 
 ## Development

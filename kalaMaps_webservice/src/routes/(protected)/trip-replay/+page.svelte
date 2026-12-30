@@ -949,14 +949,14 @@
 		if (loader.isOutsideInner(playheadTs)) loader.requestInner(playheadTs, mapZoom());
 	}
 
-	// 24-hour local time (hour12:false), ISO ordering — pairs with fmtDate for a
+	// 24-hour local time (hourCycle h23), ISO ordering — pairs with fmtDate for a
 	// full YYYY-MM-DD HH:MM:SS stamp so the year is never ambiguous on a long trip.
 	function fmtTime(ts: number) {
 		return new Date(ts).toLocaleTimeString([], {
 			hour: '2-digit',
 			minute: '2-digit',
 			second: '2-digit',
-			hour12: false
+			hourCycle: 'h23'
 		});
 	}
 	// ISO date (en-CA → YYYY-MM-DD) in local time, so the year shows.
