@@ -195,6 +195,98 @@ describe('LiveDeltaChart', () => {
 	});
 });
 
+describe('LiveDeltaChart under a finger', () => {
+	beforeAll(() => {
+		SVGElement.prototype.setPointerCapture = () => {};
+	});
+
+	type Chart = ReturnType<typeof chart>;
+	const touch = (c: Chart, type: string, x: number, y = 30, id = 1) => {
+		const e = new MouseEvent(type, { clientX: x, clientY: y, bubbles: true });
+		Object.defineProperties(e, { pointerType: { value: 'touch' }, pointerId: { value: id } });
+		return fireEvent(c.svg, e);
+	};
+	const tap = async (c: Chart, x: number) => {
+		await touch(c, 'pointerdown', x);
+		await touch(c, 'pointerup', x);
+	};
+	const lineX = (c: Chart) => Number(c.q('line.hover').getAttribute('x1'));
+	async function shown() {
+		const c = chart(5);
+		await frame();
+		await tap(c, MID - PX_KM);
+		expect(c.tip()).toContain('4.00 km');
+		return c;
+	}
+
+	it('shows nothing before the finger lifts, and nothing for a scroll', async () => {
+		const c = chart(5);
+		await frame();
+		await touch(c, 'pointerdown', MID - PX_KM);
+		expect(c.tip()).toBeNull();
+		await touch(c, 'pointermove', MID - PX_KM, 70);
+		await touch(c, 'pointercancel', MID - PX_KM, 70);
+		expect(c.tip()).toBeNull();
+	});
+
+	it('follows a sideways drag and leaves the place there', async () => {
+		const c = chart(5);
+		await frame();
+		await touch(c, 'pointerdown', MID);
+		await touch(c, 'pointermove', MID - PX_KM);
+		await touch(c, 'pointerup', MID - PX_KM);
+		expect(c.tip()).toContain('4.00 km');
+	});
+
+	it('goes when the column or the page scrolls, not with a scroll elsewhere', async () => {
+		for (const scrolled of [() => document.body, () => document]) {
+			cleanup();
+			await shown();
+			const aside = document.body.appendChild(document.createElement('div'));
+			await fireEvent(aside, new Event('scroll'));
+			expect(document.querySelector('.tip')).not.toBeNull();
+			await fireEvent(scrolled(), new Event('scroll'));
+			expect(document.querySelector('.tip')).toBeNull();
+			aside.remove();
+		}
+	});
+
+	it('goes at a press elsewhere and at a second tap on it, and moves at a tap beside it', async () => {
+		const c = await shown();
+		await fireEvent(document.body, new MouseEvent('pointerdown', { bubbles: true }));
+		expect(c.tip()).toBeNull();
+		await tap(c, MID - PX_KM);
+		await tap(c, MID - PX_KM + 6);
+		expect(c.tip()).toBeNull();
+		await tap(c, MID - PX_KM);
+		await tap(c, MID + PX_KM);
+		expect(c.tip()).toContain('6.00 km');
+	});
+
+	it('stays with its place on the road, and goes when that leaves the plot', async () => {
+		const c = await shown();
+		c.car.x = 5.5;
+		now += 100;
+		await frame();
+		expect(c.tip()).toContain('4.00 km');
+		expect(lineX(c)).toBeCloseTo(MID - 1.5 * PX_KM, 1);
+		c.car.x = 6.5;
+		await frame();
+		await frame();
+		expect(c.tip()).toBeNull();
+		expect(c.svg.querySelector('line.hover')).toBeNull();
+	});
+
+	it('is gone after a second finger', async () => {
+		const c = await shown();
+		await touch(c, 'pointerdown', MID, 30, 1);
+		await touch(c, 'pointerdown', MID + 50, 30, 2);
+		await touch(c, 'pointerup', MID + 50, 30, 2);
+		await touch(c, 'pointerup', MID, 30, 1);
+		expect(c.tip()).toBeNull();
+	});
+});
+
 describe('LiveDeltaChart in a slot', () => {
 	const river = [1, 2].map((km) => ({ km, q1: -5, mid: 0, q3: 5, vals: [-5, 0, 5] }));
 	async function sized(height: number, groove: boolean) {
