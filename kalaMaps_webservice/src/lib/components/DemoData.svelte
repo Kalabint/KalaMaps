@@ -88,7 +88,7 @@
 	async function remove() {
 		const ok = await askConfirm({
 			title: 'Remove demo data?',
-			body: 'The made-up people, their drives, places and speed statistics are deleted.',
+			body: 'The simulated people, their drives, places and speed statistics are deleted.',
 			confirm: 'Remove',
 			danger: true
 		});
@@ -153,7 +153,7 @@
 			<button type="button" class="demo-btn" disabled={busy} onclick={load}>
 				Try it with demo data
 			</button>
-			<p class="what">Four made-up people, ten weeks of drives</p>
+			<p class="what">Four simulated people, ten weeks of drives</p>
 		</div>
 	{/if}
 {:else if present}
@@ -161,7 +161,7 @@
 		<span class="text">
 			{kind === 'add'
 				? 'Demo data is loaded. Speed statistics count all devices together.'
-				: 'Demo data: made-up people'}
+				: 'Demo data: simulated people'}
 			{#if status?.loading}
 				<span class="state">Loading {status.pct} %</span>
 			{:else if status?.failed}

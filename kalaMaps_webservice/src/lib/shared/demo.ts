@@ -1,5 +1,5 @@
 /**
- * The demo data of an empty KalaMaps: four made-up people as devices for imported tracks
+ * The demo data of an empty KalaMaps: four simulated people as devices for imported tracks
  * (source 'import'), known by their identifier. Their keys name the files in demo/people;
  * keys and names are those of demo/demo_people.py (tests/test_demo_people.py).
  */

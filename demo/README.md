@@ -1,6 +1,6 @@
 # Demo stack
 
-A complete KalaMaps with four made-up people and their cars, no Traccar needed. From the
+A complete KalaMaps with four simulated people and their cars, no Traccar needed. From the
 repository root:
 
 ```bash
@@ -21,13 +21,14 @@ A KalaMaps without any device offers the same four people without this stack: **
 | Apprentice | short ways, school days | ignition, volts, rpm, load, coolant |
 | Retired | shopping, visits, leisure | ignition and volts |
 
-They are simulated: nobody in them exists. `people/` holds 26 weeks of each, in local time (`demo_people.py` reads them).
-The first start lays them on the calendar so that they end with the current week: what
-lies behind now arrives first, the rest goes on live, each fix at its time. After the last
-week the files start over. The Monday they are laid on is part of each device's
-identifier, so a restart continues where it stopped. The data has tunnels, parking
-garages, jumps and scatter. A parked car reports only now and then, so the device list can
-show it as last seen a while ago.
+They are simulated: nobody in them exists. When and why they drive follows the Swiss travel
+survey (Mikrozensus Mobilität und Verkehr 2021, BFS/ARE). `people/` holds 26 weeks of each,
+in local time (`demo_people.py` reads them). The first start lays them on the calendar so
+that they end with the current week: what lies behind now arrives first, the rest goes on
+live, each fix at its time. After the last week the files start over. The Monday they are
+laid on is part of each device's identifier, so a restart continues where it stopped. The
+data has tunnels, parking garages, jumps and scatter. A parked car reports only now and
+then, so the device list can show it as last seen a while ago.
 
 The first start fills in stages (measured on 12 cores with a load above 25 from other work):
 the positions are in after about 3 minutes, tracks and drives are complete after about 13, the

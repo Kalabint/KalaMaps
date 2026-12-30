@@ -549,7 +549,7 @@ Status: `uploading` → `stored` → `checking` → `checked` → `go` → `load
 
 ### Demo data
 
-Admin only, session only. Four made-up people from `demo/` as import devices with the identifiers `demo:<key>`; the loader's job `loader.demo` writes their last 70 days of archive ([design](design/pipeline-lifecycle.md#demo-data-arrives-archived)).
+Admin only, session only. Four simulated people from `demo/` as import devices with the identifiers `demo:<key>`; the loader's job `loader.demo` writes their last 70 days of archive ([design](design/pipeline-lifecycle.md#demo-data-arrives-archived)).
 
 - `GET /api/demo`: `{devices, loading, pct, failed}`.
 - `POST /api/demo`: loads them (201). 409 while any device exists, or while removed demo data is still being purged.

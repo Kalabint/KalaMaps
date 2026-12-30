@@ -1,5 +1,5 @@
 """The demo data of an empty KalaMaps (webservice lib/server/demo.ts): what the loader does
-for its four made-up people.
+for its four simulated people.
 
 The webservice adds their devices (source 'import') and a 'loader.demo' job. The job writes
 the ready archive (demo/demo_archive.py) into km_pruned, newest week first; nothing is
