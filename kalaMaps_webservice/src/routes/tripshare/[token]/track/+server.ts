@@ -1,6 +1,7 @@
 import { error, json, type RequestEvent } from '@sveltejs/kit';
 import { shareGateOpen, validateShareToken } from '$lib/server/security/shareToken';
 import { shareSource, shareWindow } from '$lib/server/shareView';
+import type { KnownPosition } from '$lib/shared/shareRules';
 import { aheadTo, type Ahead } from '$lib/server/shareAhead';
 import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
 import { queryLastFix } from '$lib/server/storage/lastFix';
@@ -203,9 +204,13 @@ export async function GET(event: RequestEvent) {
 				}
 		}
 
-		// A parked car's one fix can be too old for the live tail's raw leg.
+		// A parked car's one fix can be too old for the live tail's raw leg. And while
+		// the window has no fix at all, the link's last known position stands in: a
+		// point of its own, never part of the track.
+		let last: KnownPosition | undefined;
 		if (!bbox && seen.live && !positions.length) {
 			const fix = await queryLastFix(serverId, scope.deviceId);
+			if (!fix || fix.ts < windowFrom) last = scope.shows.last;
 			if (fix && fix.ts >= from.getTime() && fix.ts <= to.getTime())
 				positions.push({
 					ts: fix.ts,
@@ -276,7 +281,8 @@ export async function GET(event: RequestEvent) {
 			{
 				metadata: { detail, pointCount: positions.length, distanceKm, maxKmh },
 				positions: speed ? positions : positions.map(({ speed: _, ...rest }) => rest),
-				...(ahead ? { ahead } : {})
+				...(ahead ? { ahead } : {}),
+				...(last ? { last } : {})
 			},
 			{ headers: { 'Cache-Control': 'no-store' } }
 		);

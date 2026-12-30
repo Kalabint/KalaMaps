@@ -114,4 +114,23 @@ describe('ShareSheet', () => {
 		// The GPX file's "Speed" is another switch.
 		expect(kept).toMatchObject({ placeNames: false, linkSpeed: false, speed: true });
 	});
+
+	it('offers the last known position with its age, from "Now" only, on at first', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string) => ({
+				ok: true,
+				json: async () =>
+					url.startsWith('/api/shares?')
+						? { driveStart: Date.now() - 60_000, lastFix: Date.now() - 3 * 86_400_000 }
+						: {}
+			}))
+		);
+		const view = await open(REF);
+		const last = await view.findByRole('switch', { name: 'Last known position, 3 d ago' });
+		expect(last).toBeChecked();
+		await fireEvent.click(view.getByRole('button', { name: /This drive/ }));
+		expect(view.queryByRole('switch', { name: /Last known position/ })).toBeNull();
+		vi.unstubAllGlobals();
+	});
 });

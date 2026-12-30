@@ -25,21 +25,43 @@ export const SHARE_RIGHT_SQL = `(t.created_by IS NULL OR EXISTS (
 export const SHARE_ALIVE_SQL = `t.revoked_at IS NULL
 	AND (t.expires_at IS NULL OR t.expires_at > now()) AND ${SHARE_RIGHT_SQL}`;
 
+/** A position of the device, as a link from "now" keeps the last one it had. */
+export interface KnownPosition {
+	/** Epoch ms. */
+	ts: number;
+	lat: number;
+	lng: number;
+}
+
 export interface ShareShows {
 	/** The device's name, on the page. */
 	name: boolean;
 	speed: boolean;
 	/** The maker's place the live car is expected at; null = no way ahead. */
 	to: number | null;
+	/**
+	 * The last known position when the link was made, shown until its window has a
+	 * fix of its own; absent = not shown.
+	 */
+	last?: KnownPosition;
+}
+
+function knownPosition(v: unknown): KnownPosition | null {
+	const { ts, lat, lng } = (v ?? {}) as Record<string, unknown>;
+	return typeof ts === 'number' && typeof lat === 'number' && typeof lng === 'number'
+		? { ts, lat, lng }
+		: null;
 }
 
 /** km_share_tokens.shows; NULL (a link made without switches) is what such a link shows. */
 export function parseShows(stored: unknown): ShareShows {
 	const s = (stored ?? {}) as Partial<Record<keyof ShareShows, unknown>>;
+	const last = knownPosition(s.last);
 	return {
 		name: s.name === true,
 		speed: s.speed !== false,
-		to: typeof s.to === 'number' ? s.to : null
+		to: typeof s.to === 'number' ? s.to : null,
+		...(last ? { last } : {})
 	};
 }
 

@@ -11,7 +11,7 @@
 	import { renderSVG } from 'uqr';
 	import Sheet from './Sheet.svelte';
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
-	import { dottedTime, laterToday, shareTime, shareHref } from '$lib/share/labels';
+	import { ageText, dottedTime, laterToday, shareTime, shareHref } from '$lib/share/labels';
 	import {
 		TABS,
 		loadChoices,
@@ -34,6 +34,8 @@
 	let keep = $state<'week' | 'month' | 'ever'>('week');
 	let password = $state('');
 	let driveStart = $state<number | null>(null);
+	/** When the device's last known position is from. */
+	let lastFix = $state<number | null>(null);
 	let made = $state<{ url: string; expiresAt: number | null } | null>(null);
 	let copied = $state(false);
 	let busy = $state(false);
@@ -96,6 +98,7 @@
 			copied = false;
 			err = '';
 			driveStart = null;
+			lastFix = null;
 			const later = new Date(Date.now() + 2 * HOUR_MS);
 			time = dottedTime(`${later.getHours()}:00`);
 			if (!t.drive && !t.period && !t.share) void readDrive(t.serverId, t.deviceId);
@@ -106,7 +109,10 @@
 		const res = await fetch(`/api/shares?device=${encodeURIComponent(`${serverId}:${deviceId}`)}`, {
 			cache: 'no-store'
 		}).catch(() => null);
-		if (res?.ok) driveStart = (await res.json()).driveStart ?? null;
+		if (!res?.ok) return;
+		const body = await res.json();
+		driveStart = body.driveStart ?? null;
+		lastFix = body.lastFix ?? null;
 	}
 
 	function choose(patch: Partial<ShareChoices>): void {
@@ -148,7 +154,8 @@
 				name: choices.deviceName,
 				speed: choices.linkSpeed,
 				places: choices.placeNames,
-				to: destination
+				to: destination,
+				last: live && start === 'now' && choices.lastPosition
 			},
 			password: password || null
 		};
@@ -343,6 +350,13 @@
 								choose({ placeNames: v })
 							)}
 							{@render toggle('Speed', choices.linkSpeed, (v) => choose({ linkSpeed: v }))}
+							{#if live && start === 'now'}
+								{@render toggle(
+									`Last known position${lastFix === null ? '' : `, ${ageText(Date.now() - lastFix)}`}`,
+									choices.lastPosition,
+									(v) => choose({ lastPosition: v })
+								)}
+							{/if}
 							{#if live}
 								{@render toggle(
 									'Way ahead and arrival',
