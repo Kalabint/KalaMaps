@@ -1,0 +1,26 @@
+/**
+ * The demo data of an empty KalaMaps: four made-up people as devices for imported tracks
+ * (source 'import'), known by their identifier. Their keys name the files in demo/people;
+ * keys and names are those of demo/demo_people.py (tests/test_demo_people.py).
+ */
+export const DEMO_PEOPLE = [
+	{ key: 'early', name: 'Early shift' },
+	{ key: 'office40', name: 'Office' },
+	{ key: 'apprentice', name: 'Apprentice' },
+	{ key: 'retired', name: 'Retired' }
+] as const;
+
+export const demoDeviceId = (key: string): string => `demo:${key}`;
+
+export const isDemoId = (uniqueId: string | null | undefined): boolean =>
+	DEMO_PEOPLE.some((p) => demoDeviceId(p.key) === uniqueId);
+
+export interface DemoState {
+	/** Demo devices there are. */
+	devices: number;
+	/** Those whose history is all in, speed statistics on. */
+	ready: number;
+	/** A file or the archive is still being worked on. */
+	loading: boolean;
+	failed: boolean;
+}

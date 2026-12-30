@@ -52,6 +52,11 @@ export function openTRCWebSocket(): void {
 	}
 }
 
+/** Opens the socket anew, so that the relay sends every device's newest fix again. */
+export function resyncTRCWebSocket(): void {
+	socket?.close();
+}
+
 /**
  * The page showing again or coming online: a socket that closed meanwhile opens
  * now with a fresh 30-min reconnect window, instead of waiting out the backoff

@@ -1,6 +1,7 @@
 """The demo's people (demo/): their files laid on the calendar and handed out in time."""
 
 import gzip
+import re
 import sys
 from datetime import UTC, date, datetime, timedelta
 from itertools import islice
@@ -261,3 +262,9 @@ def test_a_failed_request_is_asked_again_and_a_failed_job_is_an_error(monkeypatc
             cars.finish_setup(km, {"early": device}, {"early": feed}, True)
     assert len(km.asked) == 4
     assert km.switched == (job == "done")
+
+
+def test_the_webservice_names_the_same_people():
+    ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
+    named = re.findall(r"\{ key: '(\w+)', name: '([^']+)' \}", ts)
+    assert named == [(p.key, p.name) for p in demo_people.PEOPLE]
