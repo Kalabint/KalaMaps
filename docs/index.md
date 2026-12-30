@@ -7,7 +7,7 @@ nav_order: 1
 
 # KalaMaps
 
-KalaMaps puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with statistics tools and trip replay on top. It takes different data sources: preferably Traccar and phones over the OsmAnd protocol, but also GPX and GeoJSON files.
+KalaMaps puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with statistics tools and trip replay on top. It takes different data sources: preferably Traccar and phones over the OsmAnd protocol, but also GPX and GeoJSON files. It works best with trackers that send often, once a second or faster while driving; ten positions a second are no problem (tested with 189 simulated cars and 4 million positions).
 
 ## Motivation
 
