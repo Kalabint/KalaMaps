@@ -506,9 +506,9 @@
 					</p>
 				{:else}
 					<div class="big">
-						{fmtKm(f.distanceM / 1000)}<span
-							>km{review.running && shown.kind !== 'all' ? ' so far' : ''}</span
-						>
+						{fmtKm(f.distanceM / 1000)}<span>
+							km{#if review.running && shown.kind !== 'all'}<small>so far</small>{/if}
+						</span>
 					</div>
 					<p class="sum">
 						{f.drives}
@@ -788,7 +788,11 @@
 	.stale {
 		opacity: 0.4;
 	}
+	/* One line at any length: a second one would lie over what is below. */
 	.big {
+		display: flex;
+		align-items: center;
+		white-space: nowrap;
 		font-size: 54px;
 		font-weight: 700;
 		line-height: 1.05;
@@ -796,10 +800,17 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.big span {
+		display: flex;
+		flex-direction: column;
 		margin-left: 6px;
+		line-height: 1.1;
+		text-align: left;
 		font-size: 18px;
 		font-weight: 600;
 		color: var(--km-text-muted);
+	}
+	.big small {
+		font-size: 13px;
 	}
 	.sum {
 		max-width: 100%;
