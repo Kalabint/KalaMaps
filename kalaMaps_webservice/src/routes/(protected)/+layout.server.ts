@@ -3,8 +3,6 @@ import { logger, genReqId } from '$lib/logger';
 import { fetchAuthorizedDevices } from './layout-helpers';
 import { serverNames } from '$lib/server/devices';
 import { getEffectiveSetting } from '$lib/server/settings';
-import { commentsEnabled } from '$lib/server/commentsAccess';
-import { env } from '$env/dynamic/private';
 import { DEFAULT_SPEED_MARKS, parseSpeedMarks } from '$lib/shared/speedMarks';
 
 export const load: LayoutServerLoad = async (event) => {
@@ -39,9 +37,5 @@ export const load: LayoutServerLoad = async (event) => {
 		parseSpeedMarks(await getEffectiveSetting('webservice.speed_marks_kmh')) ??
 		DEFAULT_SPEED_MARKS;
 
-	// Comments (lib/comments): the version the page was loaded with goes with each one.
-	const comments =
-		user.isAdmin && (await commentsEnabled()) ? { version: env.KALAMAPS_VERSION || 'dev' } : null;
-
-	return { user, authorizedDevices, serverNames: servers, mapDefaults, speedMarks, comments };
+	return { user, authorizedDevices, serverNames: servers, mapDefaults, speedMarks };
 };

@@ -1,7 +1,6 @@
 import maplibregl from 'maplibre-gl';
 import { MAP_STYLE_URL, DATA_CREDIT } from '$lib/publicConfig';
 import { mountMapPalette } from '$lib/utils/mapPalette';
-import { registerMap } from '$lib/utils/mapRegistry';
 
 interface ViewInit {
 	longitude: number;
@@ -53,7 +52,6 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 		console.error('[map] not made', e);
 		return null;
 	}
-	registerMap(map);
 	mountMapPalette(map, MAP_STYLE_URL);
 
 	// MUST match the layout chrome's breakpoint (SidebarLayout/TopBar/BottomMenu

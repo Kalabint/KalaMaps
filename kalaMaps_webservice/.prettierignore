@@ -7,6 +7,3 @@ pnpm-lock.yaml
 yarn.lock
 bun.lock
 bun.lockb
-
-# Third-party code, copied in as published
-src/lib/vendor/

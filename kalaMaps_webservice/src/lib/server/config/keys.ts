@@ -112,16 +112,6 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		consumer: 'webservice'
 	},
 	{
-		key: 'webservice.comments_enabled',
-		label: 'Comments',
-		help: 'Administrators get a button on every page to write a comment on a picture of it. The list is under Comments.',
-		type: 'boolean',
-		default: false,
-		description:
-			'Shows the comment button (also Alt+C) to administrators and opens /api/comments; comments are kept in km_comments. Off: nothing of it is loaded and the endpoints answer 404.',
-		consumer: 'webservice'
-	},
-	{
 		key: 'loader.coverage_window_days',
 		label: 'N of “Last N days”',
 		help: 'Days a device with History “Last N days” is loaded and kept in the input cache. Applies when a device is next set to it.',

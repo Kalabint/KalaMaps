@@ -4,7 +4,6 @@
   bounds and a new size refit the camera, a theme change redraws.
 -->
 <script lang="ts">
-	import { registerMap } from '$lib/utils/mapRegistry';
 	import { onMount, untrack } from 'svelte';
 	import { get } from 'svelte/store';
 	import 'maplibre-gl/dist/maplibre-gl.css';
@@ -89,7 +88,6 @@
 					pitchWithRotate: false
 				});
 				const m = made;
-				registerMap(m);
 				m.once('load', () => {
 					addLines(m);
 					map = m;

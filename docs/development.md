@@ -116,23 +116,6 @@ Map pages use `MapShell.svelte` for lifecycle management. Pass an `onmapready` c
 
 `NODE_ENV` does not affect cookies, see the [environment rule](deployment.md#environment).
 
-## Comments on the running app
-
-With the setting **Comments** on (Settings → System), an administrator has a bubble at the right edge of every page (also Alt+C): it takes the screen, one paints and writes on it, and Settings → Comments lists them.
-
-The developer reads and answers them with `kalaMaps_webservice/scripts/comments.py`:
-
-```bash
-export KM_PSQL="docker exec -i <postgis container> psql -U kalamaps_user -d kalamaps_db -tAc"
-cd kalaMaps_webservice
-scripts/comments.py list                      # open ones
-scripts/comments.py show 3 /tmp/comment-3     # all fields, the picture and the painted picture
-scripts/comments.py answer 3 "fixed" --done
-scripts/comments.py watch                     # a line for each new one
-```
-
-The picture is drawn from the document (the app also runs on plain http, which has no screen capture), so it can differ from the screen in small things: no focus ring, hover or selection.
-
 ## Database Access
 
 ```bash
