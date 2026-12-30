@@ -69,7 +69,12 @@
 			timeZone: period.tz
 		});
 	const time = (ms: number, timeZone = period.tz) =>
-		new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', timeZone });
+		new Date(ms).toLocaleTimeString(undefined, {
+			hour: '2-digit',
+			minute: '2-digit',
+			hourCycle: 'h23',
+			timeZone
+		});
 	const clock = (minutes: number | null) =>
 		minutes === null ? '–' : time(minutes * 60_000, 'UTC');
 	const calendarDay = (ms: number) =>

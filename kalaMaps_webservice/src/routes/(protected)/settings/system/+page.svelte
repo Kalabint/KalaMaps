@@ -375,7 +375,9 @@
 										{t && t.rows !== null ? t.rows.toLocaleString('en-CH') : '—'}
 									</td>
 									<td class="mono nowrap" style="font-size:12px">
-										{t?.latestFixtime ? new Date(t.latestFixtime).toLocaleString() : '—'}
+										{t?.latestFixtime
+											? new Date(t.latestFixtime).toLocaleString(undefined, { hourCycle: 'h23' })
+											: '—'}
 									</td>
 								{/if}
 							</tr>

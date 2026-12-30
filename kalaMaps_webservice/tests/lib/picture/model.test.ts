@@ -235,13 +235,17 @@ describe('what the switches add', () => {
 describe('when the drive ran', () => {
 	const at = (...d: [number, number, number, number]) => new Date(2026, ...d).getTime();
 	const clock = (t: number) =>
-		new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+		new Date(t).toLocaleTimeString(undefined, {
+			hour: '2-digit',
+			minute: '2-digit',
+			hourCycle: 'h23'
+		});
 	const line = (from: number, to: number) =>
 		buildPicture(north(20, 100), STATS, from, to, choices()).captions[1].parts[0];
 
-	it('names start and end, AM or PM once', () => {
-		expect(line(FROM, TO)).toMatch(/0?7:12\s*–\s*0?7:31/);
-		expect(line(FROM, TO).match(/[AP]M/g)?.length ?? 0).toBeLessThan(2);
+	it('names start and end in 24 h, whatever the language', () => {
+		expect(line(FROM, TO)).toMatch(/07:12\s*–\s*07:31/);
+		expect(line(FROM, TO)).not.toMatch(/[AP]M/);
 	});
 
 	it('names the day of an end past midnight', () => {
