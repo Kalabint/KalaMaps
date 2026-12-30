@@ -19,7 +19,7 @@ export const DEMO_TAXIS = [
 	{ key: 'taxi2', name: 'Taxi 2', shiftS: 11315 }
 ] as const;
 
-export const DEMO_LOOP_MS = 39_752_520;
+export const DEMO_LOOP_MS = 39_890_570;
 
 /** [[west, south], [east, north]] of their homes and works (tests/test_demo_people.py). */
 export const DEMO_BOUNDS: [[number, number], [number, number]] = [

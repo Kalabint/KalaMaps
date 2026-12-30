@@ -354,3 +354,59 @@ def test_a_taxi_has_three_days_of_history_and_the_people_their_days():
     assert cars.history_from(early, monday, today, 182) == monday
     assert cars.history_from(taxi, monday, today, 182) == date(2026, 12, 27)
     assert cars.history_from(taxi, monday, today, 1) == date(2026, 12, 29)
+
+
+def fix(s, north, speed, course=0):
+    """A row of make_loop's input: time in s, latitude in m from a point."""
+    return (
+        *row(s, north, speed)[:3],
+        {"speed_kmh": str(speed), "course": str(course), "ignition": "1"},
+    )
+
+
+def places(rows):
+    return [(t // 1000, round((lat - 47) * 111_195), r["speed_kmh"]) for t, lat, _, r in rows]
+
+
+def test_a_first_fix_gone_astray_is_put_back():
+    day = [
+        fix(0, 0, 0),
+        fix(1, 400, 4),  # the first fix after the start, and its way back, against its course
+        fix(2, 200, 0),
+        fix(3, 80, 6),
+        fix(4, 10, 20),
+        fix(5, 15, 20),  # at the spot again and off the way the course points
+        fix(6, 21, 20),
+    ]
+    got = places(make_loop.astray(day))
+    assert got[:5] == [(0, 0, "0"), (1, 0, "0"), (2, 0, "0"), (3, 0, "0"), (4, 10, "20")]
+    # a car that leaves at once and does not come back has driven
+    gone = [fix(0, 0, 0), fix(1, 400, 4), fix(2, 405, 20), fix(3, 411, 20)]
+    assert make_loop.astray(gone) == gone
+
+
+def test_a_place_held_on_the_way_becomes_a_way_without_reception():
+    day = [
+        fix(0, 0, 72),
+        fix(1, 20, 72),
+        *(fix(s, 20, 0) for s in range(2, 12)),  # held, the car 20 m/s under way
+        fix(12, 200, 72),
+    ]
+    got = places(make_loop.held(day))
+    # 180 m at 20 m/s: the rows of the last 9 s are of the way, the first at the place stays
+    assert [t for t, _, _ in got] == [0, 1, 2, 3, 12]
+    assert not any(make_loop.jump(make_loop.held(day), i) for i in range(1, len(got)))
+
+
+def test_a_jump_on_the_way_is_evened_out():
+    day = [fix(s, 20 * s + (40 if s >= 6 else 0), 72) for s in range(12)]
+    got = make_loop.even(day)
+    assert [r[1:3] for r in (got[0], got[-1])] == [r[1:3] for r in (day[0], day[-1])]
+    assert not any(make_loop.jump(got, i) for i in range(1, len(got)))
+
+
+def test_the_loop_in_the_repository_has_no_jump():
+    rows = list(demo_people.read_rows(demo_people.DATA / f"{demo_people.TAXI_LOOP}.csv.gz"))
+    # the seam included
+    ring = rows + [(t + demo_people.LOOP_MS, *rest) for t, *rest in rows[:20]]
+    assert not [i for i in range(1, len(ring)) if make_loop.jump(ring, i)]
