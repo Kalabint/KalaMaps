@@ -175,3 +175,16 @@ describe('resyncTRCWebSocket', () => {
 		stop();
 	});
 });
+
+describe('traccar_ws and a batch', () => {
+	const at = (id: number, s: number) => ({ ...pos(1, id), fixTime: `2030-01-01T00:00:0${s}Z` });
+
+	it('keeps every fix of an update, oldest first, the newest as the position', () => {
+		deliver({ serverId: 'osm', positions: [at(2, 2), at(3, 3), at(1, 1)] });
+		const p = get(stores.LiveData).positions['osm:1'];
+		expect(p.id).toBe(3);
+		expect(p.fixes!.map((f) => f.id)).toEqual([1, 2, 3]);
+		deliver({ serverId: 'osm', positions: [at(4, 4)] });
+		expect(get(stores.LiveData).positions['osm:1'].fixes).toBeUndefined();
+	});
+});
