@@ -1,7 +1,7 @@
 // Pulse and the review ask for their figures from the device list the page's own
 // load brought, without waiting for the fresh list.
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, cleanup } from '@testing-library/svelte';
+import { render, cleanup, fireEvent } from '@testing-library/svelte';
 import Review from '../../src/routes/(protected)/insights/review/+page.svelte';
 import Pulse from '../../src/routes/(protected)/insights/+page.svelte';
 
@@ -75,5 +75,57 @@ describe('figures beside the device list', () => {
 		await settle();
 		expect(urls()).toContain('/api/devices');
 		expect(urls().some((u) => u.startsWith('/api/pulse?') && !u.includes('device='))).toBe(true);
+	});
+});
+
+describe('Pulse with every device silent', () => {
+	const cell = (day: string, lastFix: string) => ({
+		day,
+		distanceM: 5000,
+		movingS: 600,
+		rows: 10,
+		lastFixMs: Date.parse(lastFix)
+	});
+	const days = ['2026-01-01', '2026-01-02', '2026-01-03'];
+	const byDay = [cell('2026-01-02', '2026-01-02T00:00:00Z')];
+	const pulse = (row: object) => ({ days, today: '2026-01-03', devices: [row] });
+
+	it('opens the one that reported last, on its last day with data', async () => {
+		const fetchMock = vi.fn((url: string) => {
+			const u = decodeURIComponent(url);
+			if (u === '/api/devices') return Promise.resolve(Response.json(devices));
+			if (!u.startsWith('/api/pulse?')) return new Promise<Response>(() => {});
+			const key = u.includes('device=s:2') ? 's:2' : 's:1';
+			return Promise.resolve(Response.json(pulse({ key, byDay })));
+		});
+		vi.stubGlobal('fetch', fetchMock);
+		vi.stubGlobal('ResizeObserver', Observer);
+		vi.stubGlobal('IntersectionObserver', Observer);
+		const { container, getByRole } = render(Pulse, {
+			props: { data: { authorizedDevices: devices } }
+		});
+		// The page opens on All devices; the default is what the Device tab shows.
+		await fireEvent.click(getByRole('tab', { name: 'Device' }));
+		await vi.waitFor(() => {
+			const picker = container.querySelector<HTMLSelectElement>('select[aria-label="Device"]')!;
+			expect(picker.value).toBe('s:2');
+			expect(container.querySelector('.hero .eyebrow')?.textContent).not.toContain('today ·');
+			expect(container.querySelector('.hero .big')?.textContent).toContain('5');
+		});
+	});
+
+	it('says there is no device only for a list without one', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn((url: string) =>
+				Promise.resolve(Response.json(url === '/api/devices' ? [] : { devices: [] }))
+			)
+		);
+		vi.stubGlobal('ResizeObserver', Observer);
+		const data = { authorizedDevices: [], user: { isAdmin: true } };
+		const { container, getByRole } = render(Pulse, { props: { data } });
+		await fireEvent.click(getByRole('tab', { name: 'Device' }));
+		await vi.waitFor(() => expect(container.textContent).toContain('No devices yet.'));
+		expect(container.querySelector('a[href="/settings/connections"]')).not.toBeNull();
 	});
 });
