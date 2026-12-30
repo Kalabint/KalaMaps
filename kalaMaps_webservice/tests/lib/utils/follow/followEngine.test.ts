@@ -90,9 +90,23 @@ describe('FollowEngine pairs', () => {
 		expect(metres(e, 9000)).toBeCloseTo(52, 3);
 	});
 
+	it('are not jumped through where the next fix is late', () => {
+		const e = fed(...steady);
+		const lats: number[] = [];
+		for (let now = 3000; now <= 9000; now += 20) {
+			if (now === 3300) e.push([at(3000, 39), at(3020, 52)], now);
+			// Late by 2 s, and somewhere else than the pair said.
+			if (now === 6000) e.push(at(4000, 60), now);
+			lats.push(e.step(now)!.sample.latitude);
+		}
+		const steps = lats.slice(1).map((lat, i) => Math.abs(lat - lats[i]) / M);
+		expect(Math.max(...steps)).toBeLessThan(1);
+		expect((lats.at(-1)! - 47) / M).toBeCloseTo(60, 3);
+	});
+
 	it('keep the second place where the vehicle then stands', () => {
 		const e = fed(...steady, at(3020, 52), at(60_000, 52));
-		expect(metres(e, 3020)).toBeCloseTo(52, 3);
+		expect(metres(e, 4000)).toBeCloseTo(52, 3);
 		expect(metres(e, 30_000)).toBeCloseTo(52, 3);
 	});
 

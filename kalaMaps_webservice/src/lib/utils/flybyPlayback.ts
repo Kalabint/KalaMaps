@@ -20,7 +20,8 @@
  *    toward it at 1 + deficit / SERVO_TAU_MS of the nominal rate, kept within
  *    [MIN_RATE, CATCHUP_RATE]. It never moves backwards, never passes the
  *    newest fix (the cursor holds there, no extrapolation) and after a gap
- *    catches up at a bounded rate instead of sprinting.
+ *    catches up at a bounded rate instead of sprinting. With catchUpMs it
+ *    never leaves a stretch out: far behind, it runs through it in CATCH_MS.
  *
  * Pure: arrival and now are arguments, so it runs under vitest.
  */
@@ -68,6 +69,12 @@ const B_MAX = 4;
 const MAX_OBS = 256;
 const MAX_FIXES = 2000;
 const SPACING_N = 16;
+/** The time a cursor far behind takes to reach its sample time, local ms (catchUpMs). */
+export const CATCH_MS = 2000;
+/** The most one frame moves such a cursor on, local ms. */
+const CATCH_STEP_MS = 100;
+/** A frame this long after the one before is the first of a hidden page's return: it moves nothing. */
+const PAUSE_MS = 1000;
 /** A gap under this share of the usual spacing, and under PAIR_MAX_MS, makes a pair: a
  *  second record a tracker writes right after its regular one. */
 const PAIR_SHARE = 0.25;
@@ -97,13 +104,15 @@ export interface PlaybackOptions {
 	maxRate?: number;
 	/** A cursor still on the first fix rests there until that fix is due, not creeping ahead. */
 	waitAtStart?: boolean;
-	/** A cursor further behind its sample time than this is put there at once. */
-	jumpMs?: number;
+	/** A cursor further behind its sample time than this runs there in CATCH_MS. */
+	catchUpMs?: number;
 }
 
 export interface Playback {
 	/** A live fix, with the local time (ms, any monotonic clock) it arrived at. */
 	push(fix: PlaybackFix, arrivalMs: number): void;
+	/** The cursor may go on to `t` without a fix there. */
+	runOn(t: number): void;
 	/** History: joins the buffer for interpolation, does not touch the clock fit. */
 	seed(fixes: readonly PlaybackFix[]): void;
 	/** The cursor at local time `nowMs` (same clock as the arrivals); null before any fix. */
@@ -156,7 +165,7 @@ export function createPlayback({
 	minRate = MIN_RATE,
 	maxRate = CATCHUP_RATE,
 	waitAtStart = false,
-	jumpMs = Infinity
+	catchUpMs = Infinity
 }: PlaybackOptions = {}): Playback {
 	let fixes: PlaybackFix[] = [];
 	let obs: { u: number; w: number }[] = [];
@@ -169,6 +178,8 @@ export function createPlayback({
 	let ph: number | null = null;
 	let lastNow: number | null = null;
 	let gap = 0; // usual spacing, device ms
+	let until = -Infinity; // runOn
+	let catching = 0; // the rate of a catch-up under way; 0 without one
 
 	function insert(f: PlaybackFix): boolean {
 		let i = fixes.length;
@@ -215,6 +226,9 @@ export function createPlayback({
 			refit();
 			if (desiredLag > lag) lag = desiredLag;
 		},
+		runOn(t) {
+			until = t;
+		},
 		seed(history) {
 			for (const f of history) insert(f);
 		},
@@ -226,24 +240,38 @@ export function createPlayback({
 			const dt = lastNow === null ? 0 : Math.max(0, nowMs - lastNow);
 			lastNow = nowMs;
 			if (lag > desiredLag) lag = Math.max(desiredLag, lag - LAG_DOWN_RATE * dt);
-			const newestU = newest.t - t0;
+			const end = Math.max(newest.t, until);
+			const newestU = end - t0;
 			const firstU = fixes[0].t - t0;
 			const target = (nowMs - a0 - lag - a) / b;
 			if (ph === null) ph = Math.min(newestU, Math.max(firstU, target));
 			else {
 				const deficit = target - ph;
-				if (deficit * b > jumpMs) ph = Math.min(newestU, target);
-				else if (deficit > MAX_DEFICIT_MS) ph = target - MAX_DEFICIT_MS;
+				const onWay = Number.isFinite(catchUpMs);
+				if (!onWay && deficit > MAX_DEFICIT_MS) ph = target - MAX_DEFICIT_MS;
+				if (deficit <= 100) catching = 0;
+				else if (!catching && deficit * b > catchUpMs) catching = 1 + (deficit * b) / CATCH_MS;
 				const due = waitAtStart && ph === firstU && deficit < 0;
 				const rate = due
 					? 0
-					: Math.min(maxRate, Math.max(minRate, 1 + (target - ph) / SERVO_TAU_MS));
-				ph = Math.min(newestU, ph + (rate * dt) / b);
+					: Math.max(
+							catching,
+							Math.min(maxRate, Math.max(minRate, 1 + (target - ph) / SERVO_TAU_MS))
+						);
+				const step = !onWay ? dt : dt > PAUSE_MS ? 0 : Math.min(dt, CATCH_STEP_MS);
+				ph = Math.min(newestU, ph + (rate * step) / b);
+				if (ph === newestU) catching = 0;
 			}
 			const t = t0 + ph;
 			let hi = fixes.length - 1;
 			if (t >= newest.t)
-				return { t: newest.t, x: newest.x, kmh: newest.kmh, settled: true, lagMs: lag };
+				return {
+					t: Math.min(t, end),
+					x: newest.x,
+					kmh: newest.kmh,
+					settled: t >= end,
+					lagMs: lag
+				};
 			let lo = 0;
 			while (hi - lo > 1) {
 				const mid = (lo + hi) >> 1;
@@ -274,6 +302,8 @@ export function createPlayback({
 			ph = null;
 			lastNow = null;
 			gap = 0;
+			until = -Infinity;
+			catching = 0;
 		},
 		get lagMs() {
 			return lag;

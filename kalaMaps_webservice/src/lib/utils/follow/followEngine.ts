@@ -11,14 +11,21 @@
 //   - degrades gracefully: when the stream stops, the sample reaches the last fix
 //     and the camera comes to rest on it,
 //   - runs evenly over pairs: a fix that follows the one before it much sooner
-//     than the feed's usual spacing (pairBelow) is a place to rest on while it is
-//     the newest, and no point of the way once the next regular fix is there. Run
-//     through, its stretch would be driven in milliseconds and the rest stood out.
+//     than the feed's usual spacing (pairBelow) is where the way from that one
+//     goes, over one usual spacing, until the next regular fix says otherwise. Run
+//     through in its own time, the stretch would be a jump and the rest a stand,
+//   - never jumps: after a gap it runs the way in a moment (catchUpMs), and where
+//     the clock has to start over it moves across from where it was.
 //
 // This module owns NO map and NO stores.
 // Consumers (live /map, /tripshare) push fixes and ask once a frame.
 
-import { createPlayback, pairBelow, type PlaybackOptions } from '$lib/utils/flybyPlayback';
+import {
+	CATCH_MS,
+	createPlayback,
+	pairBelow,
+	type PlaybackOptions
+} from '$lib/utils/flybyPlayback';
 
 export interface FollowFix {
 	ts: number; // epoch ms (live) or path-time ms (replay) — caller's clock
@@ -27,6 +34,9 @@ export interface FollowFix {
 	course?: number; // GPS heading 0–360; 0/undefined → derived from motion
 	speed?: number; // km/h
 }
+
+/** A buffered fix; `paired`: the second of a pair, on the way only until the next regular one. */
+type Buffered = FollowFix & { paired?: boolean };
 
 export interface FollowSample {
 	latitude: number;
@@ -55,8 +65,8 @@ const CLOCK: PlaybackOptions = {
 	minRate: 0.8,
 	maxRate: 1.2,
 	waitAtStart: true,
-	// The feed fell silent and is back: to where the vehicle is, not after it at 1.2.
-	jumpMs: 10_000
+	// The feed fell silent and is back: after the vehicle at once, not at 1.2.
+	catchUpMs: 10_000
 };
 /** Fix time and arrival time moving apart by more than this: the device's clock was set. */
 const CLOCK_SET_MS = 60_000;
@@ -167,15 +177,21 @@ function floorIndex(samples: FollowFix[], ts: number): number {
 export class FollowEngine {
 	private static readonly MAX_BUFFER_MS = 30_000;
 	private static readonly MOVED_M = 25; // beyond the scatter of a device lying still
+	private static readonly MAX_FIXES = 2000;
 
-	private buf: FollowFix[] = [];
+	private buf: Buffered[] = [];
 	/** The newest fix where it repeats the last buffered place. */
-	private still: FollowFix | null = null;
+	private still: Buffered | null = null;
 	private clock = createPlayback(CLOCK);
 	private arrivedAt = 0;
 	private sampledTs = Infinity;
 	/** The time of the newest fix that is not the second of a pair. */
 	private regularTs = 0;
+	/** The time of the newest fix heard; the buffer may hold a pair's place later than that. */
+	private heardTs = 0;
+	/** The last sample handed out, and the move across from it after a restart. */
+	private drawn: FollowSample | null = null;
+	private across: { from: FollowSample; start: number | null } | null = null;
 
 	/**
 	 * Take the fixes of one update, at their own times. Repeats and late ones are
@@ -184,27 +200,29 @@ export class FollowEngine {
 	 */
 	push(input: FollowFix | FollowFix[], arrivedAt = Date.now()): void {
 		const fixes = (Array.isArray(input) ? [...input] : [input]).sort((a, b) => a.ts - b.ts);
-		let newest = this.still ?? this.latest;
+		let newest = this.hasData ? this.heardTs : null;
 		const last = fixes[fixes.length - 1];
 		if (!last) return;
 		if (
-			newest &&
-			last.ts !== newest.ts &&
-			Math.abs(last.ts - newest.ts - (arrivedAt - this.arrivedAt)) > CLOCK_SET_MS
+			newest !== null &&
+			last.ts !== newest &&
+			Math.abs(last.ts - newest - (arrivedAt - this.arrivedAt)) > CLOCK_SET_MS
 		) {
+			const from = this.drawn;
 			this.reset();
+			if (from) this.across = { from, start: null };
 			newest = null;
 		}
-		if (!newest) {
+		if (newest === null) {
 			this.buf = [last];
-			this.regularTs = last.ts;
+			this.regularTs = this.heardTs = last.ts;
 			this.clock.seed([{ t: last.ts, x: 0, kmh: 0 }]);
 			this.arrivedAt = arrivedAt;
 			return;
 		}
 		for (const fix of fixes) {
-			if (fix.ts <= newest.ts) continue;
-			newest = fix;
+			if (fix.ts <= newest) continue;
+			newest = this.heardTs = fix.ts;
 			this.arrivedAt = arrivedAt;
 			this.clock.push({ t: fix.ts, x: 0, kmh: 0 }, arrivedAt);
 			this.take(fix);
@@ -213,28 +231,40 @@ export class FollowEngine {
 
 	private take(fix: FollowFix): void {
 		const spacing = this.clock.spacingMs;
-		if (fix.ts - this.regularTs >= pairBelow(spacing)) {
-			this.dropPairs(fix, spacing);
-			this.regularTs = fix.ts;
-		}
-		this.append(fix);
+		const pair = fix.ts - this.regularTs < pairBelow(spacing);
+		// After a stand the pair's place is where the driving ended, and stays.
+		const stood = !pair && fix.ts - this.regularTs > 2 * spacing && samePlace(fix, this.latest!);
+		const turned = !stood && this.clearPair();
+		// Turned off on the way, the sample gets a whole spacing for what is left.
+		const soonest = turned ? this.sampledTs + spacing : -Infinity;
+		let ts = Math.max(fix.ts, soonest);
+		if (!pair) this.regularTs = fix.ts;
+		// A pair's place is reached over one spacing, like any other.
+		else if (!samePlace(fix, this.latest!)) ts = Math.max(this.regularTs + spacing, soonest);
+		ts = Math.max(ts, this.latest!.ts + 1);
+		this.append({ ...fix, ts, paired: pair });
+		if (ts !== fix.ts) this.clock.runOn(ts);
 	}
 
-	/** Take the pair's later fixes off the way, now that `next` says where it goes on. */
-	private dropPairs(next: FollowFix, spacing: number): void {
-		const newest = this.still ?? this.latest!;
-		if (newest.ts <= this.regularTs) return;
-		// The sample is past the regular one: it would be put back.
-		if (this.sampledTs !== Infinity && this.sampledTs > this.regularTs) return;
-		// A stand follows: the pair's place is where the driving ended.
-		if (next.ts - this.regularTs > 2 * spacing && samePlace(next, newest)) return;
-		if (this.still && this.still.ts > this.regularTs) this.still = null;
-		while (this.latest!.ts > this.regularTs) this.buf.pop();
+	/** Take a pair's place off the way. True where the sample was going there and turns off. */
+	private clearPair(): boolean {
+		if (this.still?.paired) this.still = null;
+		let i = this.buf.length - 1;
+		while (i > 0 && this.buf[i].paired) i--;
+		if (i === this.buf.length - 1) return false;
+		const on = this.sampledTs !== Infinity && this.sampledTs > this.buf[i].ts;
+		const at = on ? interpolateFix(this.buf, this.sampledTs) : null;
+		this.buf.length = i + 1;
+		if (at) {
+			const { latitude: lat, longitude: lng, course, speed } = at;
+			this.buf.push({ ts: this.sampledTs, lat, lng, course, speed });
+		}
+		return on;
 	}
 
 	// A standing device adds nothing to the buffer: it would push the driving out of
 	// it. Its last repeat joins when it moves on, so the way starts at that time.
-	private append(fix: FollowFix): void {
+	private append(fix: Buffered): void {
 		if (samePlace(fix, this.latest!)) {
 			this.still = fix;
 			return;
@@ -243,7 +273,13 @@ export class FollowEngine {
 		this.still = null;
 		this.buf.push(fix);
 		const cutoff = fix.ts - FollowEngine.MAX_BUFFER_MS;
-		while (this.buf.length > 2 && this.buf[0].ts < cutoff) this.buf.shift();
+		// Not the stretch the sample is still on: without it, it would jump ahead.
+		while (
+			this.buf.length > 2 &&
+			this.buf[0].ts < cutoff &&
+			(this.buf[1].ts <= this.sampledTs || this.buf.length > FollowEngine.MAX_FIXES)
+		)
+			this.buf.shift();
 	}
 
 	/** How far the clock trails the feed beyond its quickest delivery (ms). */
@@ -272,7 +308,21 @@ export class FollowEngine {
 			this.still && ts >= this.still.ts ? this.still : this.buf[this.buf.length - ahead.length - 1];
 		const crossed = this.buf.filter((f) => f.ts > this.sampledTs && f.ts <= ts).length;
 		this.sampledTs = ts;
+		this.moveAcross(sample, now);
+		this.drawn = sample;
 		return { sample, ts, passedTs: passed?.ts ?? ts, ahead, crossed };
+	}
+
+	private moveAcross(sample: FollowSample, now: number): void {
+		if (!this.across) return;
+		const { from } = this.across;
+		this.across.start ??= now;
+		const f = (now - this.across.start) / CATCH_MS;
+		if (f >= 1) this.across = null;
+		else {
+			sample.latitude = from.latitude + (sample.latitude - from.latitude) * f;
+			sample.longitude = from.longitude + (sample.longitude - from.longitude) * f;
+		}
 	}
 
 	/**
@@ -300,6 +350,8 @@ export class FollowEngine {
 		this.still = null;
 		this.clock.reset();
 		this.sampledTs = Infinity;
+		this.drawn = null;
+		this.across = null;
 	}
 
 	get hasData(): boolean {
