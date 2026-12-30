@@ -10,6 +10,14 @@ export const DEMO_PEOPLE = [
 	{ key: 'retired', name: 'Retired' }
 ] as const;
 
+/** The loader takes one file at a time, the shortest first: something is on the map sooner. */
+export const DEMO_LOAD_ORDER: (typeof DEMO_PEOPLE)[number]['key'][] = [
+	'retired',
+	'apprentice',
+	'office40',
+	'early'
+];
+
 export const demoDeviceId = (key: string): string => `demo:${key}`;
 
 export const isDemoId = (uniqueId: string | null | undefined): boolean =>

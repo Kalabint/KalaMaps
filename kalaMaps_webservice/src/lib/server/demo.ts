@@ -5,7 +5,7 @@
 import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { insertDevice, registerLock, serverId } from '$lib/server/osmand';
 import { deleteDevice } from '$lib/server/devices';
-import { DEMO_PEOPLE, demoDeviceId, type DemoState } from '$lib/shared/demo';
+import { DEMO_LOAD_ORDER, DEMO_PEOPLE, demoDeviceId, type DemoState } from '$lib/shared/demo';
 import { WORKING } from '$lib/shared/trackImport';
 
 /** Of km_devices (alias d). */
@@ -25,23 +25,20 @@ export async function loadDemo(userId: number): Promise<{ error: string } | null
 		// the loader takes the places along when the positions are gone
 		if (taken.rows[0].removing)
 			return { error: 'The demo data is still being removed. Try again in a moment.' };
-		for (const p of DEMO_PEOPLE) {
-			const deviceId = await insertDevice(
-				db,
-				sid,
-				demoDeviceId(p.key),
-				p.name,
-				false,
-				null,
-				'import'
+		const ids = new Map<string, number>();
+		for (const p of DEMO_PEOPLE)
+			ids.set(
+				p.key,
+				await insertDevice(db, sid, demoDeviceId(p.key), p.name, false, null, 'import')
 			);
-			// 'go': a new device has nothing a check could compare the file with
+		// the loader claims the files by their row id
+		// 'go': a new device has nothing a check could compare the file with
+		for (const key of DEMO_LOAD_ORDER)
 			await db.query(
 				`INSERT INTO km_file_import (server_id, deviceid, name, kind, status, uploaded_by)
 				 VALUES ($1, $2, $3, 'demo', 'go', $4)`,
-				[sid, deviceId, `${p.key}.gpx`, userId]
+				[sid, ids.get(key), `${key}.gpx`, userId]
 			);
-		}
 		return null;
 	});
 }

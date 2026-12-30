@@ -60,14 +60,13 @@ describe('/api/demo', () => {
 		expect(added.map((c) => c[6])).toEqual(['import', 'import', 'import', 'import']);
 		expect(added.every((c) => isDemoId(c[2]) && c[5] === null)).toBe(true);
 		const files = query.mock.calls.slice(1);
-		expect(files.map((c) => c[1])).toEqual(
-			['early', 'office40', 'apprentice', 'retired'].map((key, i) => [
-				'osmand',
-				i + 1,
-				`${key}.gpx`,
-				4
-			])
-		);
+		// the shortest file first, each for its own device
+		expect(files.map((c) => c[1])).toEqual([
+			['osmand', 4, 'retired.gpx', 4],
+			['osmand', 3, 'apprentice.gpx', 4],
+			['osmand', 2, 'office40.gpx', 4],
+			['osmand', 1, 'early.gpx', 4]
+		]);
 		expect(files[0][0]).toContain("'demo', 'go'");
 	});
 
