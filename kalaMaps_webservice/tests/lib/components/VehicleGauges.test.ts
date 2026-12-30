@@ -170,6 +170,13 @@ describe('VehicleGauges visibility', () => {
 		await tick();
 		expect(el(container, '.gauges').classList.contains('hidden')).toBe(false);
 		expect(dial(container, 'speed-gauge')!.text).toBe('19 km/h'); // 10 knots
+		// What the card and the scale make room by: the live gauges, not a replay's.
+		expect(el(container, '.gauges').classList.contains('live')).toBe(true);
+		LiveData.update((d) => ({ ...d, devices: { 7: { status: 'offline' } } }) as never);
+		await tick();
+		expect(el(container, '.gauges').classList.contains('live')).toBe(false);
+		LiveData.update((d) => ({ ...d, devices: {} }));
+		await tick();
 		expect(dial(container, 'rpm-gauge')!.text).toBe('3500');
 		expect(shown(container, 'rpm-gauge')).toBe(true);
 
@@ -202,6 +209,7 @@ describe('VehicleGauges visibility', () => {
 	it('shows no rpm with a speed alone', async () => {
 		const { container } = render(VehicleGauges, { speed: 50 });
 		await tick();
+		expect(el(container, '.gauges').classList.contains('live')).toBe(false);
 		expect(dial(container, 'speed-gauge')!.text).toBe('50 km/h');
 		expect(shown(container, 'rpm-gauge')).toBe(false);
 	});

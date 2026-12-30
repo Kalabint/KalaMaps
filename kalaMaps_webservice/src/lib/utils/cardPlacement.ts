@@ -49,7 +49,7 @@ export function coveredBottom(container: Box, slot: Box | null | undefined): num
 }
 
 /**
- * How far up from the map's bottom edge a phone's device card covers it: to the
+ * How far up from the map's bottom edge the device card covers it: to the
  * card's top, while the card lies over the middle of the map, where the followed
  * device stands, and in its lower half. Zero otherwise: beside a card dragged
  * aside or raised the map is in view. `map` is the part no side panel covers.

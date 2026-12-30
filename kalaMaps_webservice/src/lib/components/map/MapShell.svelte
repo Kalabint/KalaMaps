@@ -213,6 +213,7 @@
 
 <div
 	class="page-container"
+	style:--map-glide="{FADE.ms}ms"
 	class:docked={insetBottom > 0}
 	class:framed={insetTop > 0 || insetLeft > 0}
 >
@@ -280,15 +281,43 @@
 		bottom: 0;
 	}
 
-	/* ≥1024px the scale lives bottom-left (mapInit), beside the sidebar column and low enough to
-	   pass under the device card's foot (30px): one place with a card or without. */
+	/* ≥1024px the scale lives bottom-left (mapInit), beside the sidebar column, its foot level with
+	   the panel's: the strip below is the credit line's. With a live vehicle's gauges up the card
+	   stands there, and the scale goes right of it on the same line. */
 	@media (min-width: 1024px) {
 		.map-container :global(.maplibregl-ctrl-bottom-left) {
-			left: var(--km-column, 0px);
-			bottom: 0;
+			left: calc(var(--km-column, 0px) + 10px);
+			bottom: 20px;
+			transition:
+				left var(--map-glide) ease,
+				bottom var(--map-glide) ease;
 		}
-		.map-container :global(.maplibregl-ctrl-scale) {
+		/* Under the card's foot: the insights layout's scale is in the map's corner. */
+		.framed .map-container :global(.maplibregl-ctrl-scale) {
 			margin-bottom: 6px;
+		}
+	}
+	@media (min-width: 1110px) {
+		.map-container:has(> :global(.gauges.live)) :global(.maplibregl-ctrl-bottom-left) {
+			left: calc(var(--km-column, 0px) + 370px);
+		}
+	}
+	/* No room on that line for card, scale and gauges: the top beside the panel, its top edge
+	   level with the panel's (30px, 8px in a low window), its left with the card's. */
+	@media (min-width: 1024px) and (max-width: 1109px) {
+		.map-container:has(> :global(.gauges.live)) :global(.maplibregl-ctrl-bottom-left) {
+			left: var(--km-column, 0px);
+			bottom: calc(100% - 62px);
+		}
+	}
+	@media (min-width: 1024px) and (max-width: 1109px) and (max-height: 500px) {
+		.map-container:has(> :global(.gauges.live)) :global(.maplibregl-ctrl-bottom-left) {
+			bottom: calc(100% - 40px);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.map-container :global(.maplibregl-ctrl-bottom-left) {
+			transition: none;
 		}
 	}
 </style>
