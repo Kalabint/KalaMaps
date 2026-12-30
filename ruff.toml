@@ -1,7 +1,8 @@
 # Shared Ruff config for the Python services (loader/, pruner/, future_position_stats/).
 # Tool version is pinned in requirements-dev.txt and enforced by the pre-commit gate (lint.sh).
 # Drop-in for black (format) + flake8/isort (lint). Run: `ruff check <dirs>` + `ruff format <dirs>`.
-target-version = "py313"
+# The Python of the images and of CI: newer syntax is an error here, not first on GitHub.
+target-version = "py311"
 line-length = 100
 
 [lint]

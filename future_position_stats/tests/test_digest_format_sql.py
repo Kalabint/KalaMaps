@@ -280,7 +280,7 @@ def test_a_damaged_value_is_an_error_and_not_a_guess(cur, value):
     for read in ("tdigest_percentile({}, 0.5)", "tdigest({})"):
         cur.execute("SAVEPOINT damaged")
         with pytest.raises(psycopg2.errors.DataCorrupted, match="invalid packed t-digest"):
-            cur.execute(f"SELECT {read.format("decode(%s, 'hex')::tdigest")}", (value,))
+            cur.execute("SELECT " + read.format("decode(%s, 'hex')::tdigest"), (value,))
         cur.execute("ROLLBACK TO damaged")
 
 
