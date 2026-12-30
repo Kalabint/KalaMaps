@@ -11,7 +11,7 @@ One statement cuts for Drives, Pulse, Review and the routine tiles (`TRIP_CTE`, 
 - **Within a drive every fix is joined to the next** (`droveOn`, `shared/trips.ts`), a tunnel as a
   straight line: the drive picture, drive chart, Review map, passes and the way ahead. Wild fixes
   are the despiker's to remove. Against the odometer on simulated cars, a bound on the speed over
-  the chord cut 4 of 14 Gubrist drives (a held position jumps at the far end) and no wild fix.
+  the chord cut 4 of 14 drives through one motorway tunnel (a held position jumps at the far end) and no wild fix.
 - **A tracker with ignition** also ends it where the ignition was off 60 s or more before it is on again. Shorter off stretches are restarts, stalls or a flickering line: at 45 s, 13 more drives of 1,205 came out in two.
 - **Its silent stand counts as off:** 420 s or more between two kept rows at most 20 m apart. The pruner often keeps no row with the ignition off, so the pair is all there is.
 - **Without ignition a stay ends it too** (`STAY_M`): a phone goes on reporting where it lies, so no silence says that it has arrived. It stays from the minute on whose next quarter of an hour scatters less than 40 m (root mean square, minute by minute) about its middle, with that minute among them. Before a silence 5 min of it are enough. A quarter of an hour at one place thus parts two drives whether the phone falls silent there or not; a shorter stop does not.
@@ -27,7 +27,7 @@ Of finished days, the drives (drive list, routine tiles, places map, Pulse) and 
   - the same rows: per part the row before it, the number of rows and the sum of their times' hashes, so an import, a deletion, a late backlog or a jump check that drops rows shows at the next load;
   - the same code and rules: a hash of the four statements, their constants and the three drive settings (and `FORMAT`, raised by hand when `keptTrips.ts` shapes a value differently);
   - no `pruner.reprune` or `backfill` job of its device and range that finished after its stamp was taken, or runs: that is what sees a rewrite keeping every time (an import taken out and another put in), also one run while no web service was up. Read in the same statement, so `km_jobs` rows must not be pruned.
-- **The stamp** comes with the cuts, in one statement, from `km_pruned_fix_idx`; the stored values of all parts and kinds come in a second. No writer rewrites what a figure reads without a job: raw rows are never updated, the pruner copies them, and what it rewrites in place (tiers, skip credit, notes) no drive or Pulse figure reads.
+- **The stamp** comes with the cuts, in one statement, from `km_pruned_fix_idx`; the stored values of all parts and kinds come in a second. No writer rewrites what a figure reads without a job: the figures read `km_pruned` only, a change to the spike flags of stored positions (`loader.recheck`) queues a `pruner.backfill`, and what the pruner rewrites in place (tiers, skip credit, notes) no drive or Pulse figure reads.
 - **Its price,** on real data over 63 days: median 44 ms, worst device 259 ms (without the stamp 18 and 35 ms for the cuts alone). One statement per server and request, for all its devices.
 - **Not from `km_device_hour_cells`:** it trails `km_pruned`, covers opted-in devices only, and a fix more in an hour and cell already logged leaves it as it was.
 - **A deleted device** loses its rows with the deletion, and a read still running writes none.
@@ -71,7 +71,7 @@ Measured over 180 days, all devices, real data, 909 device-days, a day "differin
 
 ## Opening a drive
 
-- **The same drive everywhere.** A tap on a track, a drive link and a spot's passes give the list's drive around the instant (`queryDriveAt`): the run between two silences is found first, and its drives are read as the list reads them. The run is opened only where the list has no drive (between two of them, or a drive of a single fix), or where `/extent` is asked for another `gap_s`. Before, over 180 days, all devices, real data, a tap at the middle of 2,595 listed drives gave another window (by over 1 min) for 1,483, and one that held three drives or more for 448.
+- **The same drive everywhere.** A tap on a track, a drive link and a spot's passes give the list's drive around the instant (`queryDriveAt`): the run between two silences is found first, and its drives are read as the list reads them. The run is opened only where the list has no drive (between two of them, or a drive of a single fix), or where `/extent` is asked for another `gap_s`. Opening the whole run instead, over 180 days, all devices, real data, a tap at the middle of 2,595 listed drives gave another window (by over 1 min) for 1,483, and one that held three drives or more for 448.
 - **Distance, time and top speed are the list's,** not a sum over `[from, to]`: the list counts the chords of its stands' rows and leaves out speeds of poor accuracy. The drive card, replay, share page and picture take them for any window that is exactly a drive (`queryWindowDrive`). Of 646 drives, a plain sum was off by over 1 % and 100 m for 32, and its top speed by over 1 km/h for 45. Moving time and points are those of the window.
 - **The quality is an extra** (`/quality`): the card and track do not wait for it. When it comes after them, the card counts the warnings in its header, so nothing moves.
 - **Its corridor is read from 150 points at most** around each sampled fix. Against all points, 320 real drives, 19 devices: the same gap and jitter warnings, 28 corridor warnings for 27; the median offset moves by 2 cm in the median and 36 cm at p90.
@@ -91,7 +91,7 @@ Truth: ignition on in the raw fixes (off stretches under 60 s joined), 90 days p
 | start off                | 76 of 735    | 35 of 1051  | 24 of 612         | 6 of 752         |
 | end off                  | 117 of 735   | 27 of 1051  | 14 of 612         | 6 of 752         |
 
-- **The pruner keeps the ignition changes** (first fix after a change that holds 60 s). Pruned again from the raw positions with that rule, 1,228 drives are listed for 1,205 true ones, none is swallowed, 10 are cut in two, the start is off in 16 of 1,203 and the end in 20. It reaches only what is pruned from then on; in what is stored, 153 stay swallowed.
+- **The pruner keeps the ignition changes** (first fix after a change that holds 60 s). Pruned again from the raw positions with that rule, 1,228 drives are listed for 1,205 true ones, none is swallowed, 10 are cut in two, the start is off in 16 of 1,203 and the end in 20.
 - **The new cuts** are mostly long waits with the engine running, which the kept rows cannot tell from a stop.
 - **Without ignition** (phones) these rules change nothing. What does is the stay, below.
 - **Cost.** Reading the ignition and looking back for the last switch make the statements slower. Server time, one busy device over 31 days, median, real / simulated: trips 602 to 788 / 469 to 615 ms, days 706 to 895 / 543 to 747 ms. A device without ignition pays about 100 ms of it on the trips. The days of all devices over 7 days: 764 to 914 / 378 to 499 ms (the all-devices list reads another statement).
