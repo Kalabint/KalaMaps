@@ -138,10 +138,8 @@ REAP_CAP = int(os.environ.get("LOADER_REAP_CAP", 500000))
 # Late, out-of-fixtime-order arrivals BELOW the cursor. Traccar >=6.8 buffers each
 # incoming location (~2.5 s default) and processes the flush in fixtime order, and a
 # fully-offline device freezes lastUpdate so the catch-up target waits below its
-# buffered data — which is why the old trailing-overlap re-fetch was ruled YAGNI.
-# The ruling missed one mode (1969 rows): a
-# tracker running TWO channels — live keepalives with current fixtimes that keep the
-# cursor advancing, plus a full-rate log uploaded minutes-to-hours later whose older
+# buffered data. One mode remains: a tracker running TWO channels, live keepalives
+# with current fixtimes that keep the cursor advancing, plus a full-rate log uploaded minutes-to-hours later whose older
 # rows land below it, invisible to the pump forever. The pump now detects that upload
 # AS IT HAPPENS (a fetched row whose serverTime is fresh yet far ahead of its fixTime
 # is the visible top of the burst) and queues a bounded recovery loader.fetch over the
@@ -1194,8 +1192,7 @@ def _despike_block(km, server_id, device, lo_naive, hi_naive, advance_cursor=Tru
 # a time via _backfill_chunk (inline despike, steps past empty gaps — a derived MAX/MIN edge
 # cannot). behind = cursor < target. The BACKWARD edge is derived (MIN(fixtime)): a grow
 # (effective_floor < MIN) resets the cursor to re-sweep the new lower range; a shrink is the
-# loader's trim_windows drop-on-shrink — together they replace the old swept_floor/clamp
-# machinery. Live positions come from the Traccar WS relay, not here.
+# loader's trim_windows drop-on-shrink. Live positions come from the Traccar WS relay, not here.
 
 
 def catch_up_target(km, server_id, device):
@@ -1229,10 +1226,9 @@ def _resolve_cursor(km, server_id, device, window_start, real_low):
     (advanced in _despike_block) — a purely derived MAX/MIN edge cannot, so a dormant
     >FETCH_WINDOW gap would stall it. effective_floor = max(window_start, real_low): never
     below the device's real earliest, so a now-window floor predating the device's data does
-    not re-trigger a grow on the empty range below it (the old swept_floor stall guard, now
-    explicit).
-      - unarmed (NULL backfill_at): start at the despiked frontier (a device already loaded
-        under the old model is caught up there — no needless re-sweep) else effective_floor.
+    not re-trigger a grow on the empty range below it.
+      - unarmed (NULL backfill_at): start at the despiked frontier (what is loaded up to
+        there needs no re-sweep) else effective_floor.
       - grow (effective_floor < MIN(fixtime) AND effective_floor < grow_floor): coverage
         reaches below the loaded block AND below every floor already swept from — reset to
         effective_floor and re-sweep the newly-included lower range (idempotent over the

@@ -33,7 +33,11 @@ services:
     ports:
       - "127.0.0.1:5446:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h localhost -p 5432 -U ${POSTGRES_USER:-kalamaps_user} -d ${POSTGRES_DB:-kalamaps_db} --timeout=5 --quiet || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -h localhost -p 5432 -U ${POSTGRES_USER:-kalamaps_user} -d ${POSTGRES_DB:-kalamaps_db} --timeout=5 --quiet || exit 1",
+        ]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -51,8 +55,7 @@ services:
     # The webservice .env is injected via env_file, not bind-mounted to /app/.env.
     # A bind mount of a missing file makes Docker create a root-owned directory on
     # a bare `git clone` + up; env_file with required:false just skips it. Root
-    # .env is listed last so it keeps precedence over the webservice file, as the
-    # old dotenv load did (dotenv never overrode already-set vars).
+    # .env is listed last so it takes precedence over the webservice file.
     env_file:
       - path: kalaMaps_webservice/.env
         required: false
@@ -91,7 +94,11 @@ services:
     restart: unless-stopped
     logging: *default-logging
     healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/api/health', timeout=5)\""]
+      test:
+        [
+          "CMD-SHELL",
+          'python3 -c "import urllib.request; urllib.request.urlopen(''http://localhost:5000/api/health'', timeout=5)"',
+        ]
       interval: 60s
       timeout: 10s
       retries: 3
@@ -110,7 +117,11 @@ services:
     restart: unless-stopped
     logging: *default-logging
     healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5002/health', timeout=5)\""]
+      test:
+        [
+          "CMD-SHELL",
+          'python3 -c "import urllib.request; urllib.request.urlopen(''http://localhost:5002/health'', timeout=5)"',
+        ]
       interval: 60s
       timeout: 10s
       retries: 3
@@ -129,7 +140,11 @@ services:
     restart: unless-stopped
     logging: *default-logging
     healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:5003/health', timeout=5)\""]
+      test:
+        [
+          "CMD-SHELL",
+          'python3 -c "import urllib.request; urllib.request.urlopen(''http://localhost:5003/health'', timeout=5)"',
+        ]
       interval: 60s
       timeout: 10s
       retries: 3

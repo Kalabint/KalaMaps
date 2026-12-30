@@ -46,9 +46,9 @@ process.on('uncaughtException', (err) => {
 const PORT = process.env.PORT || '3000';
 const HOST = process.env.HOST || '0.0.0.0';
 
-// The Traccar upstream is no longer read from env — the WS relay resolves it from
-// km_connections at upgrade time, bound to the viewer's login provenance (the IdP
-// row the user logged in via supplies the URL + service token).
+// The WS relay resolves the Traccar upstream from km_connections at upgrade time,
+// bound to the viewer's login provenance (the IdP row the user logged in via
+// supplies the URL + service token).
 
 // Define certificate paths (relative to project root)
 const certPath = process.env.TLS_CERT_PATH || './cert.pem';

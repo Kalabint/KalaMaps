@@ -3,10 +3,10 @@
 // MapLibre mock, same shape as HeadingSpring.
 //
 // The one hard requirement is that it converges while the target is MOVING, at any
-// playback multiplier. The old recenter was a one-shot 660 ms flyTo aimed at the
-// target as of the frame it opened; at 60x the playhead ran ~50 s of path time
-// during that flight, so the camera landed where the device had been a kilometre
-// ago and then hard-snapped. Hence `step()` takes the LIVE target every frame.
+// playback multiplier. A one-shot flight aimed at the target as of its first frame
+// would not do: at 60x the playhead covers most of a minute of path time during
+// it, and the camera would land behind the device and snap. Hence `step()` takes
+// the LIVE target every frame.
 
 import { easeCubicInOut } from 'd3-ease';
 import { haversineKm } from '$lib/utils/routeGeometry';
