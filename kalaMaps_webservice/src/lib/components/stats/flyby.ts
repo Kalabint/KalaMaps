@@ -258,6 +258,59 @@ export function bakeStrip(grid: Grid): HTMLCanvasElement {
 	return canvas;
 }
 
+/**
+ * The window [k0, k1] of a strip drawn into a plot: `colKm` per source column,
+ * km counted from the strip's first. Columns sit on a fixed km lattice, so a
+ * sliding or panned window must not resample them at a new phase each frame.
+ * Magnified, whole source columns are drawn at their own km edges; minified, the
+ * window's start is read at a whole-pixel step of km.
+ */
+export function drawStripWindow(
+	ctx: CanvasRenderingContext2D,
+	strip: HTMLCanvasElement,
+	{ nCols, nRows }: { nCols: number; nRows: number },
+	colKm: number,
+	[k0, k1]: [number, number],
+	[px, py, pw, ph]: [number, number, number, number]
+): void {
+	const span = k1 - k0 || 1;
+	const X = (km: number) => px + ((km - k0) / span) * pw;
+	const pxPerCol = pw / (span / colKm);
+	let s0: number;
+	let s1: number;
+	if (pxPerCol >= 1) {
+		s0 = Math.max(0, Math.floor(k0 / colKm));
+		s1 = Math.min(nCols, Math.ceil(k1 / colKm));
+	} else {
+		const kmPerPx = span / pw;
+		const q0 = Math.round(k0 / kmPerPx) * kmPerPx;
+		s0 = Math.max(0, q0 / colKm);
+		s1 = Math.min(nCols, (q0 + span) / colKm);
+	}
+	if (!(s1 > s0)) return;
+	ctx.save();
+	ctx.beginPath();
+	ctx.rect(px, py, pw, ph);
+	ctx.clip();
+	ctx.imageSmoothingEnabled = pxPerCol < 1 || ph < nRows;
+	const x0 = X(s0 * colKm);
+	ctx.drawImage(strip, s0, 0, s1 - s0, nRows, x0, py, X(s1 * colKm) - x0, ph);
+	ctx.restore();
+}
+
+/**
+ * Columns of a fold's grid: as fine as the speed corridor, so a zoom has
+ * something to show, but no finer than the positions lie apart.
+ */
+export function foldColumns(cumKm: number[], routeKm: number): number {
+	const steps = cumKm
+		.slice(1)
+		.map((km, i) => km - cumKm[i])
+		.sort((a, b) => a - b);
+	const spacingM = (steps.length ? steps[steps.length >> 1] : routeKm) * 1000;
+	return columnCountAt(routeKm, Math.max(DEFAULT_COL_M, spacingM));
+}
+
 export interface Section {
 	/** Column range, half-open. */
 	c0: number;

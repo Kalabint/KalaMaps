@@ -58,6 +58,8 @@
 	import { fetchRouteStatsChunked } from '$lib/utils/routeStatsChunked';
 	import {
 		buildFoldGrid,
+		GAP_FACTOR,
+		type Grid,
 		foldAt,
 		gaussianSmoothMasked,
 		tipLeft,
@@ -65,6 +67,8 @@
 		type FoldPositionRow
 	} from '$lib/components/stats/routeChart';
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
+	import WholeButton from '$lib/components/stats/WholeButton.svelte';
+	import { chartZoom, clampWindow, type Win } from '$lib/components/stats/chartZoom';
 	import DriveChart, { driveSeries, hasDriveRows } from '$lib/components/stats/DriveChart.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
 	import { dayLabel } from '$lib/utils/dayLabel';
@@ -74,6 +78,9 @@
 	import {
 		bakeStrip,
 		buildCorridor,
+		drawStripWindow,
+		foldColumns,
+		MIN_SPAN_KM,
 		sectionsFromProfile,
 		SPEED_EDGES
 	} from '$lib/components/stats/flyby';
@@ -560,7 +567,14 @@
 		let best = positions[0];
 		for (const p of positions)
 			if (Math.abs(p.cum_km - hoverKm) < Math.abs(best.cum_km - hoverKm)) best = p;
-		const near = Math.abs(best.cum_km - hoverKm) <= Math.max(0.1, route.distanceKm / 600);
+		const span = chartView ? chartView[1] - chartView[0] : route.distanceKm;
+		const colKm =
+			route.distanceKm /
+			foldColumns(
+				positions.map((p) => p.cum_km),
+				route.distanceKm
+			);
+		const near = Math.abs(best.cum_km - hoverKm) <= Math.max(colKm * GAP_FACTOR, span / 600);
 		const bin = Math.min(n_bins - 1, Math.floor(hoverFoldY * n_bins));
 		const s0 = bin * bin_s;
 		const kind = stats.fold ?? 'hour';
@@ -582,12 +596,46 @@
 		top: chartPtr.h - CHART_MB + (CHART_MB - foldTipH) / 2
 	};
 	function onChartMove(e: PointerEvent) {
+		const zoomed = foldZoom.move(e);
+		if (zoomed) {
+			if (zoomed === 'drag') hoverKm = null;
+			return;
+		}
 		hoverKm = chartKmFromEvent(e, foldScrub);
 		if (foldScrub && hoverKm !== null) pickKm(hoverKm, false);
+		if (foldScrub) foldZoom.edge(e.clientX);
 		hoverFoldY = chartYFromEvent(e);
 		const r = (e.currentTarget as HTMLCanvasElement).getBoundingClientRect();
 		chartPtr = { x: e.clientX - r.left, w: r.width, h: r.height };
 	}
+
+	/** A press scrubs, Shift+press pans a zoomed chart, a second finger pinches. */
+	function onChartDown(e: PointerEvent & { currentTarget: HTMLCanvasElement }) {
+		if (foldZoom.down(e) === 'pinch') {
+			foldScrub = false;
+			foldDragging = false;
+			hoverKm = null;
+			return;
+		}
+		if (e.shiftKey) {
+			foldDragging = foldZoom.dragStart(e);
+			return;
+		}
+		const km = chartKmFromEvent(e);
+		if (km === null) return;
+		foldScrub = true;
+		e.currentTarget.setPointerCapture(e.pointerId);
+		pickKm(km, true);
+	}
+
+	function onChartUp(e: PointerEvent) {
+		foldZoom.up(e);
+		foldScrub = false;
+		foldDragging = false;
+	}
+
+	/** The fold chart's x axis, km: the route its stats were computed on. */
+	const foldKm = (): number => statsKm || route?.distanceKm || 0;
 
 	/** The km under a pointer event; outside the plot null, or the nearer end with `clamp`. */
 	function chartKmFromEvent(e: PointerEvent, clamp = false): number | null {
@@ -597,8 +645,27 @@
 		let px = e.clientX - rect.left - CHART_ML;
 		if (clamp) px = Math.max(0, Math.min(plotW, px));
 		if (plotW <= 0 || px < 0 || px > plotW) return null;
-		return (px / plotW) * route.distanceKm;
+		const [a, b] = chartView ?? [0, foldKm()];
+		return a + (px / plotW) * (b - a);
 	}
+
+	// Zoom and pan of the fold chart, as of the speed chart and on the same window.
+	let foldDragging = false;
+	const foldZoom = chartZoom({
+		plot: () => {
+			if (!chartCanvas) return null;
+			const r = chartCanvas.getBoundingClientRect();
+			return { left: r.left + CHART_ML, width: r.width - CHART_ML - CHART_MR };
+		},
+		extent: () => [0, foldKm()],
+		view: () => chartView,
+		set: (v) => (chartView = v),
+		minSpan: MIN_SPAN_KM,
+		scrolled: (v, u) => {
+			hoverKm = v[0] + u * (v[1] - v[0]);
+			pickKm(hoverKm, false);
+		}
+	});
 
 	// ── Speed mode: the fly-by's own renderer ────────────────────────────────────
 	// This page and the fly-by drew the same picture from the same payload with two
@@ -861,7 +928,7 @@
 	$: if (browser && chartCanvas && stats) {
 		// Touch `smooth`/`hoverKm` so toggle and hover re-render the chart.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		(smooth, foldSmooth, hoverKm, hoverFoldY, $fly, clockMs, panelTrail, $themeVersion);
+		(smooth, foldSmooth, hoverKm, hoverFoldY, $fly, clockMs, panelTrail, chartView, $themeVersion);
 		drawChart();
 	}
 
@@ -927,6 +994,7 @@
 		stopFeed();
 		tripDetail.destroy();
 		// followDevice is left as the page left it: the device list's follow.
+		foldZoom.destroy();
 		if (browser) {
 			routingMode.set(false);
 			pointRouteMode.set(false);
@@ -941,6 +1009,23 @@
 		return c;
 	}
 	$: if ($themeVersion !== undefined) colours.clear();
+
+	/** The fold's grid, baked once per data, smoothing and length. */
+	let foldBaked: { of: unknown[]; strip: HTMLCanvasElement; grid: Grid } | null = null;
+	function foldStrip(data: FoldResponse, smoothed: boolean, km: number) {
+		const of = [data, smoothed, km];
+		if (!foldBaked?.of.every((v, i) => v === of[i])) {
+			const columns = foldColumns(
+				data.positions.map((p) => p.cum_km),
+				km
+			);
+			const raw = buildFoldGrid(data.positions, data.n_bins, km, columns);
+			const grid = smoothed ? gaussianSmoothMasked(raw, 1, 1, true) : raw;
+			// The bake (row flip, turbo, background for an empty bin) is the fly-by's.
+			foldBaked = { of, strip: bakeStrip(grid), grid };
+		}
+		return foldBaked;
+	}
 
 	function drawChart() {
 		// Fold only. Speed goes through FlyByPanel above.
@@ -966,22 +1051,21 @@
 		ctx.fillStyle = colour('--km-surface-sunk');
 		ctx.fillRect(0, 0, cssW, cssH);
 
-		const routeKm = statsKm || route.distanceKm;
-		// The bake (row flip, turbo, background for an empty bin) is bakeStrip,
-		// shared with the fly-by. The hover tip reads the raw bins either way.
-		const raw = buildFoldGrid(stats.positions, stats.n_bins, routeKm);
-		const grid = foldSmooth ? gaussianSmoothMasked(raw, 1, 1, true) : raw;
-		const off = bakeStrip(grid);
+		const routeKm = foldKm();
+		const [k0, k1] = chartView ?? [0, routeKm];
+		// The hover tip reads the raw bins either way.
+		const { strip, grid } = foldStrip(stats, foldSmooth, routeKm);
 		// Upscaling: crisp cell blocks; downscaling: average so rows aren't dropped.
-		ctx.imageSmoothingEnabled = plotW < grid.nCols || plotH < grid.nRows;
-		ctx.drawImage(off, mL, mT, plotW, plotH);
+		ctx.imageSmoothingQuality = 'high';
+		const plot: [number, number, number, number] = [mL, mT, plotW, plotH];
+		drawStripWindow(ctx, strip, grid, routeKm / grid.nCols, [k0, k1], plot);
 		ctx.imageSmoothingEnabled = true;
 
 		// Axes: ~5 ticks on x (d3-scale for the tick math only), the fold's own on y.
 		const axis = FOLD_AXIS[stats.fold ?? 'hour'];
 		const yMax = axis.max;
 		const x = scaleLinear()
-			.domain([0, routeKm])
+			.domain([k0, k1])
 			.range([mL, mL + plotW]);
 		const y = scaleLinear()
 			.domain([0, yMax])
@@ -993,13 +1077,14 @@
 
 		ctx.textAlign = 'center';
 		ctx.textBaseline = 'top';
+		const tickText = x.tickFormat(5);
 		for (const t of x.ticks(5)) {
 			const px = x(t);
 			ctx.beginPath();
 			ctx.moveTo(px, mT + plotH);
 			ctx.lineTo(px, mT + plotH + 3);
 			ctx.stroke();
-			ctx.fillText(String(t), px, mT + plotH + 5);
+			ctx.fillText(tickText(t), px, mT + plotH + 5);
 		}
 		ctx.font = '11px sans-serif';
 		ctx.fillText('km', mL + plotW / 2, mT + plotH + 17);
@@ -1086,7 +1171,7 @@
 		}
 
 		// Hover guide: vertical line + km label at the hovered distance.
-		if (hoverKm !== null) {
+		if (hoverKm !== null && hoverKm >= k0 && Math.min(hoverKm, routeKm) <= k1) {
 			const gx = x(Math.min(hoverKm, routeKm));
 			ctx.strokeStyle = colour('--km-chart-guide-85');
 			ctx.beginPath();
@@ -1106,7 +1191,11 @@
 			ctx.font = '10px sans-serif';
 			ctx.textAlign = gx > mL + plotW - 40 ? 'right' : 'left';
 			ctx.textBaseline = 'top';
-			ctx.fillText(`${hoverKm.toFixed(1)} km`, gx + (gx > mL + plotW - 40 ? -4 : 4), mT + 2);
+			ctx.fillText(
+				`${hoverKm.toFixed(k1 - k0 < 5 ? 2 : 1)} km`,
+				gx + (gx > mL + plotW - 40 ? -4 : 4),
+				mT + 2
+			);
 		}
 	}
 
@@ -1127,8 +1216,41 @@
 				}
 			: null
 	);
-	/** FlyByPanel's zoom window, axis km; null = the whole route. */
-	let chartView: [number, number] | null = null;
+	// ── One zoom window for all views ────────────────────────────────────────────
+	/** The km views' zoom window, axis km; null = the whole route. */
+	let chartView: Win | null = null;
+	/** The same stretch on Drive's clock, epoch ms. */
+	let msView: Win | null = null;
+	/** The chartView msView was last brought in line with. */
+	let syncedView: Win | null = null;
+	// Converted only as one side moves: a stop has time and no distance, so a trip
+	// there and back would lose it.
+	$: if (chartView !== syncedView) {
+		syncedView = chartView;
+		const a = chartView && trip ? tsAtKm(trip.timeline, chartView[0]) : null;
+		const b = chartView && trip ? tsAtKm(trip.timeline, chartView[1]) : null;
+		msView = a !== null && b !== null ? [a, b] : null;
+	}
+	function setDriveView(v: Win | null): void {
+		msView = v;
+		const a = v && kmAtMs(v[0]);
+		const b = v && kmAtMs(v[1]);
+		let km: Win | null = null;
+		if (trip && a != null && b != null) {
+			const mid = (a + b) / 2;
+			const half = Math.max(b - a, MIN_SPAN_KM) / 2;
+			km = clampWindow(mid - half, mid + half, 0, trip.cum[trip.cum.length - 1]);
+		}
+		chartView = syncedView = km;
+	}
+	// A new route drops the zoom; a live corridor's rebuilds are the same route.
+	$: zoomKey = source === 'live' ? `live:${$followDevice}` : routeKey;
+	let zoomedRoute = '';
+	$: if (zoomKey !== zoomedRoute) {
+		zoomedRoute = zoomKey;
+		chartView = null;
+		msView = null;
+	}
 	$: tripDetail.setChartView(
 		source === 'trip' && mode === 'speed' ? chartView : null,
 		statsParams('speed', hour, fold)
@@ -1257,7 +1379,7 @@
 				bind:hoverKm
 				bind:view={chartView}
 				fill={inDock}
-				{routeKey}
+				routeKey={zoomKey}
 				onpick={pickKm}
 			/>
 		</div>
@@ -1271,18 +1393,22 @@
 			<canvas
 				bind:this={chartCanvas}
 				class="chart-canvas"
+				class:zoomed={chartView !== null}
+				class:dragging={foldDragging}
+				data-view-km={chartView ? `${chartView[0]},${chartView[1]}` : null}
 				on:pointermove={onChartMove}
-				on:pointerdown={(e) => {
-					const km = chartKmFromEvent(e);
-					if (km === null) return;
-					foldScrub = true;
-					e.currentTarget.setPointerCapture(e.pointerId);
-					pickKm(km, true);
-				}}
-				on:pointerup={() => (foldScrub = false)}
-				on:pointercancel={() => (foldScrub = false)}
+				on:pointerdown={onChartDown}
+				on:pointerup={onChartUp}
+				on:pointercancel={onChartUp}
 				on:pointerleave={() => ((hoverKm = null), (hoverFoldY = null))}
+				on:wheel|nonpassive={foldZoom.wheel}
+				on:dblclick={foldZoom.reset}
 			></canvas>
+			{#if chartView}
+				<div class="chart-out">
+					<WholeButton label="Whole route" onclick={foldZoom.reset} />
+				</div>
+			{/if}
 			{#if foldCell && hoverKm !== null}
 				<div
 					class="fold-tip"
@@ -1313,6 +1439,8 @@
 					{series}
 					trip={driveView}
 					cursor={driveAt}
+					view={msView}
+					onview={setDriveView}
 					onhover={(ms) => (hoverKm = ms === null ? null : kmAtMs(ms))}
 					onpick={drivePick}
 				/>
@@ -1559,6 +1687,17 @@
 	.chart-wrap {
 		position: relative;
 		width: 100%;
+	}
+	.chart-canvas.zoomed {
+		cursor: grab;
+	}
+	.chart-canvas.dragging {
+		cursor: grabbing;
+	}
+	.chart-out {
+		position: absolute;
+		top: 2px;
+		right: 2px;
 	}
 	.fold-tip {
 		position: absolute;

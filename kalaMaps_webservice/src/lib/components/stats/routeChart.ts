@@ -110,9 +110,9 @@ function buildGrid(
 	cumKm: number[],
 	nRows: number,
 	routeKm: number,
-	columnFor: (posIdx: number) => Float64Array
+	columnFor: (posIdx: number) => Float64Array,
+	nCols = columnCount(cumKm.length)
 ): Grid {
-	const nCols = columnCount(cumKm.length);
 	const values = new Float32Array(nRows * nCols);
 	if (cumKm.length === 0 || routeKm <= 0) return { values, nCols, nRows };
 	const maxGapKm = (routeKm / nCols) * GAP_FACTOR;
@@ -227,12 +227,18 @@ export function buildSpeedGrid(
 }
 
 /** mode=fold response → grid: x = cum_km, y = 15 s minute-of-hour bin (row 0 = :00). */
-export function buildFoldGrid(positions: FoldPositionRow[], nBins: number, routeKm: number): Grid {
+export function buildFoldGrid(
+	positions: FoldPositionRow[],
+	nBins: number,
+	routeKm: number,
+	nCols?: number
+): Grid {
 	return buildGrid(
 		positions.map((p) => p.cum_km),
 		nBins,
 		routeKm,
-		(i) => normalizeToUnitMax(foldBinWeights(positions[i].bins, nBins))
+		(i) => normalizeToUnitMax(foldBinWeights(positions[i].bins, nBins)),
+		nCols
 	);
 }
 

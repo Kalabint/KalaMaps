@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+	foldColumns,
 	bucketAt,
 	buildCorridor,
 	columnCountAt,
@@ -266,5 +267,14 @@ describe('bucketAt and shareBelow', () => {
 		expect(shareBelow(cdf, EDGES, 0)).toBe(0);
 		expect(shareBelow(cdf, EDGES, 500)).toBe(1);
 		expect(shareBelow([0, 0, 0, 0, 0, 0], EDGES, 30)).toBeNull();
+	});
+});
+
+describe('foldColumns', () => {
+	it('is one column per 20 m, but no finer than the positions lie apart', () => {
+		const every = (km: number) => Array.from({ length: 100 }, (_, i) => i * km);
+		expect(foldColumns(every(0.01), 1)).toBe(50);
+		expect(foldColumns(every(0.1), 10)).toBe(100);
+		expect(foldColumns([0.5], 1)).toBe(1);
 	});
 });

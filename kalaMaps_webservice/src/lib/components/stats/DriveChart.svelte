@@ -5,6 +5,7 @@
   Hovering reads all rows at that instant; `cursor` marks an instant while the
   pointer is elsewhere. `onhover` hears each fix the pointer moves onto, `onpick`
   a press and the drag after it, as FlyByPanel's.
+  Zoomed (chartZoom), the window is time and each row scales to the part shown.
 -->
 <script module lang="ts">
 	import { droveOn, TRIP_GAP_S } from '$lib/shared/trips';
@@ -44,6 +45,40 @@
 		return !!series && VALUE_KEYS.some((k) => series[k]?.some((v) => v !== null));
 	}
 
+	/** The narrowest window a zoom reaches, ms. */
+	const MIN_SPAN_MS = 20_000;
+	/** Fixes this far apart, px, are marked by dots. */
+	const DOT_APART_PX = 8;
+	/** The wheel hint is shown once per page load. */
+	let hinted = false;
+	const HINT_MS = 1800;
+
+	/** A touchpad pinch sends small steps with Ctrl, a wheel notch 100: both capped. */
+	const ctrlZoom = (dy: number) => Math.exp(Math.max(-0.2, Math.min(0.2, dy * 0.01)));
+
+	/** Whether a plain wheel over `el` has something to scroll. */
+	function canScroll(el: Element): boolean {
+		for (let n = el.parentElement; n; n = n.parentElement) {
+			if (n.scrollHeight <= n.clientHeight + 1) continue;
+			const overflow = getComputedStyle(n).overflowY;
+			if (overflow === 'auto' || overflow === 'scroll') return true;
+			if (n === document.scrollingElement && overflow !== 'hidden') return true;
+		}
+		return false;
+	}
+
+	/** The first index of ascending `times` at or after `ms`. */
+	function firstFrom(times: readonly number[], ms: number): number {
+		let lo = 0;
+		let hi = times.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if (times[mid] < ms) lo = mid + 1;
+			else hi = mid;
+		}
+		return lo;
+	}
+
 	/** One drive's columns (/api/drives/series, at most 24 h); null when the request fails. */
 	export async function driveSeries(
 		trip: Pick<PointRouteStats, 'serverId' | 'deviceId' | 'from' | 'to'>,
@@ -57,14 +92,20 @@
 </script>
 
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { clockAt } from '$lib/utils/dateLabels';
+	import { wheelPixels } from '$lib/utils/wheel';
 	import { SPEED_MARK_STYLE, speedMarkLines } from '$lib/shared/speedMarks';
+	import { chartZoom, claimPinch, clampWindow, type Win } from './chartZoom';
+	import WholeButton from './WholeButton.svelte';
 
 	let {
 		series,
 		trip,
 		speedMarks = [],
 		cursor = null,
+		view = $bindable(null),
+		onview,
 		onhover,
 		onpick
 	}: {
@@ -75,6 +116,10 @@
 		speedMarks?: number[];
 		/** An instant (epoch ms) marked while the pointer is not over the chart. */
 		cursor?: number | null;
+		/** The zoomed window, epoch ms; null = the whole drive. */
+		view?: Win | null;
+		/** The window each time a gesture here moves it. */
+		onview?: (view: Win | null) => void;
 		/** The fix time under the pointer, each time it moves onto another fix; null as it leaves. */
 		onhover?: (ms: number | null) => void;
 		/** Press and drag: the fix time under the pointer, `start` on the press. */
@@ -110,22 +155,72 @@
 	const span = $derived(Math.max(1, (t[t.length - 1] ?? 0) - t0));
 	/** Every row keeps the marks' right margin, as they share the time axis. */
 	const MR = $derived(speedMarks.length ? SPEED_MARK_STYLE.margin : 6);
-	const x = (ms: number) => ML + ((ms - t0) / span) * (W - ML - MR);
+	const plotW = $derived(Math.max(1, W - ML - MR));
+
+	/** `view` inside the drive and no narrower than the zoom goes; null = the whole. */
+	const zoomed = $derived.by(() => {
+		if (!view) return null;
+		let [a, b] = view;
+		if (b - a < MIN_SPAN_MS) {
+			const mid = (a + b) / 2;
+			[a, b] = [mid - MIN_SPAN_MS / 2, mid + MIN_SPAN_MS / 2];
+		}
+		return clampWindow(a, b, t0, t0 + span);
+	});
+	/** The window drawn. */
+	const from = $derived(zoomed ? zoomed[0] : t0);
+	const to = $derived(zoomed ? zoomed[1] : t0 + span);
+	const x = (ms: number) => ML + ((ms - from) / (to - from)) * plotW;
+	const within = (i: number) => t[i] >= from && t[i] <= to;
+	/** The fixes shown, `i0` up to but not `i1`. */
+	const i0 = $derived(firstFrom(t, from));
+	const i1 = $derived(firstFrom(t, to + 0.5));
+	/** And one fix to each side, past the noted points, which carry their own values only. */
+	const reach = $derived.by(() => {
+		let a = Math.max(0, i0 - 1);
+		let b = Math.min(t.length - 1, i1);
+		while (a > 0 && shown.note?.[a]) a--;
+		while (b < t.length - 1 && shown.note?.[b]) b++;
+		return [a, b];
+	});
+	const dots = $derived.by(() => {
+		const gaps: number[] = [];
+		for (let i = i0 + 1; i < i1; i++) {
+			gaps.push(t[i] - t[i - 1]);
+			// More fixes than that cannot lie apart.
+			if (gaps.length > (2 * plotW) / DOT_APART_PX) return false;
+		}
+		gaps.sort((a, b) => a - b);
+		const median = gaps[gaps.length >> 1] ?? Infinity;
+		return (median / (to - from)) * plotW >= DOT_APART_PX;
+	});
+
 	/** The fix read out and marked: the pointer's, else the cursor's. Not read by `rows`. */
 	const at = $derived.by(() => {
 		if (hover !== null) return hover;
 		const i = cursor === null ? -1 : nearestIndex(t, cursor);
-		return i < 0 ? null : i;
+		return i < 0 || !within(i) ? null : i;
 	});
+	const atShown = $derived(at !== null && within(at));
+
+	/** Seconds too, where the window is short enough for them to tell instants apart. */
+	const clock = (ms: number) =>
+		to - from >= 600_000
+			? clockAt(ms)
+			: new Date(ms).toLocaleTimeString(undefined, {
+					hour: '2-digit',
+					minute: '2-digit',
+					second: '2-digit'
+				});
 
 	/** Axis labels are ~LABEL_PX wide: the start or end one gives way while the cursor's would overlap it. */
 	const LABEL_PX = 64;
-	const nearStart = $derived(at !== null && x(t[at]) - ML < LABEL_PX);
-	const nearEnd = $derived(at !== null && W - MR - x(t[at]) < LABEL_PX);
+	const nearStart = $derived(atShown && x(t[at!]) - ML < LABEL_PX);
+	const nearEnd = $derived(atShown && W - MR - x(t[at!]) < LABEL_PX);
 
-	const rows = $derived.by(() => {
-		let top = 0;
-		const listed = DRIVE_ROWS.flatMap((r) => ('label' in r ? [{ ...r, col: shown[r.key] }] : []));
+	/** Each row the drive has a value for, with its range over the whole drive. */
+	const listed = $derived.by(() => {
+		const known = DRIVE_ROWS.flatMap((r) => ('label' in r ? [{ ...r, col: shown[r.key] }] : []));
 		const others = Object.entries(shown.more ?? {}).map(([name, col]) => ({
 			key: `more:${name}`,
 			label: name,
@@ -133,20 +228,39 @@
 			color: 'var(--km-series-violet)',
 			col
 		}));
-		return [...listed, ...others].flatMap((r) => {
-			const col = r.col;
-			if (!col) return [];
-			const vals = col.filter((v): v is number => v !== null);
-			if (!vals.length) return [];
-			const lo = Math.min(...vals);
-			const hi = Math.max(...vals);
+		return [...known, ...others].flatMap((r) => {
+			if (!r.col) return [];
+			const all = range(r.col, 0, r.col.length - 1);
+			return all ? [{ ...r, col: r.col, all }] : [];
+		});
+	});
+
+	/** Lowest and highest of col[a..b]; null without a value there. */
+	function range(col: Col, a: number, b: number): [number, number] | null {
+		let lo = Infinity;
+		let hi = -Infinity;
+		for (let i = a; i <= b; i++) {
+			const v = col[i];
+			if (v === null) continue;
+			if (v < lo) lo = v;
+			if (v > hi) hi = v;
+		}
+		return lo <= hi ? [lo, hi] : null;
+	}
+
+	const rows = $derived.by(() => {
+		let top = 0;
+		return listed.map((r) => {
+			const seen = zoomed ? range(r.col, i0, i1 - 1) : r.all;
+			// Nothing inside: the line crossing the window sets the scale.
+			const [lo, hi] = seen ?? range(r.col, ...(reach as [number, number])) ?? r.all;
 			const marked = r.key === 'kmh' && speedMarks.length > 0;
 			const h = marked ? MARKED_ROW_H : ROW_H;
 			const y = yScale(lo, hi, h);
 			const marks = marked ? speedMarkLines(speedMarks, lo, hi, y) : [];
-			const row = { ...r, col, lo, hi, h, top, marks, d: path(col, y) };
+			const row = { ...r, seen, h, top, marks, d: path(r.col, y), dot: dotPath(r.col, y) };
 			top += h;
-			return [row];
+			return row;
 		});
 	});
 	const chartH = $derived(rows.reduce((h, r) => h + r.h, 0));
@@ -157,19 +271,69 @@
 		return (v) => 4 + (1 - (v - lo) / range) * (h - 22);
 	}
 
+	/**
+	 * The line over the fixes in reach. Those sharing a pixel column are drawn as
+	 * its first, lowest, highest and last, which looks the same and keeps every
+	 * extreme.
+	 */
 	function path(col: Col, y: (v: number) => number): string {
 		let d = '';
 		let open = false;
-		for (let i = 0; i < col.length; i++) {
-			if (open && !droveOn((t[i] - t[i - 1]) / 1000)) open = false;
+		let column = NaN;
+		let first = 0;
+		let low = 0;
+		let high = 0;
+		let last = 0;
+		const emit = (i: number) => {
+			d += `${open ? 'L' : 'M'}${x(t[i]).toFixed(1)},${y(col[i]!).toFixed(1)}`;
+			open = true;
+		};
+		const flush = () => {
+			if (Number.isNaN(column)) return;
+			column = NaN;
+			const [a, b] = low < high ? [low, high] : [high, low];
+			emit(first);
+			if (a > first) emit(a);
+			if (b > a && b > first) emit(b);
+			if (last > b) emit(last);
+		};
+		const [start, end] = reach;
+		for (let i = start; i <= end; i++) {
+			if (i > start && !droveOn((t[i] - t[i - 1]) / 1000)) {
+				flush();
+				open = false;
+			}
 			const v = col[i];
 			if (v === null) {
 				// A noted point carries its own values only: nothing is said about the rest.
-				if (!shown.note?.[i]) open = false;
+				if (!shown.note?.[i]) {
+					flush();
+					open = false;
+				}
 				continue;
 			}
-			d += `${open ? 'L' : 'M'}${x(t[i]).toFixed(1)},${y(v).toFixed(1)}`;
-			open = true;
+			const px = Math.floor(x(t[i]));
+			if (px !== column) {
+				flush();
+				column = px;
+				first = low = high = last = i;
+			} else {
+				if (v < col[low]!) low = i;
+				if (v > col[high]!) high = i;
+				last = i;
+			}
+		}
+		flush();
+		return d;
+	}
+
+	/** A dot on each fix shown, once they lie far enough apart to be told apart. */
+	function dotPath(col: Col, y: (v: number) => number): string {
+		if (!dots) return '';
+		let d = '';
+		for (let i = i0; i < i1; i++) {
+			const v = col[i];
+			if (v !== null) d += `M${x(t[i]).toFixed(1)},${y(v).toFixed(1)}h0`;
 		}
 		return d;
 	}
@@ -182,24 +346,82 @@
 	}
 
 	/** The fix under the pointer: the nearest wherever it is, a stop's gap included. */
-	function fixAt(e: PointerEvent): number {
-		const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-		return nearestIndex(t, t0 + ((e.clientX - r.left - ML) / (W - ML - MR)) * span, Infinity);
+	function fixAt(clientX: number): number {
+		const u = (clientX - svg!.getBoundingClientRect().left - ML) / plotW;
+		return nearestIndex(t, from + u * (to - from), Infinity);
 	}
 
-	function onMove(e: PointerEvent): void {
-		const i = fixAt(e);
+	function hoverOn(i: number): void {
 		if (i === hover) return;
 		hover = i;
 		onhover?.(t[i]);
 		if (scrubbing) onpick?.(t[i], false);
 	}
 
+	// ── Zoom and pan (chartZoom) ─────────────────────────────────────────────
+	let svg = $state<SVGSVGElement | null>(null);
+	let dragging = $state(false);
+
+	function setView(v: Win | null): void {
+		view = v;
+		onview?.(v);
+	}
+
+	const zoom = chartZoom({
+		plot: () => (svg ? { left: svg.getBoundingClientRect().left + ML, width: plotW } : null),
+		extent: () => [t0, t0 + span],
+		view: () => zoomed,
+		set: setView,
+		minSpan: MIN_SPAN_MS,
+		scrolled: (v, u) => hoverOn(nearestIndex(t, v[0] + u * (v[1] - v[0]), Infinity))
+	});
+
+	let hint = $state(false);
+	let hintTimer: ReturnType<typeof setTimeout> | undefined;
+	onDestroy(() => {
+		clearTimeout(hintTimer);
+		zoom.destroy();
+	});
+
+	/** Ctrl zooms and Shift pans; a plain wheel scrolls where there is something to. */
+	function onWheel(e: WheelEvent): void {
+		const d = wheelPixels(e, plotW);
+		if (!e.ctrlKey && !e.shiftKey) {
+			if (Math.abs(d.dx) > Math.abs(d.dy)) {
+				if (!zoomed) return;
+			} else if (canScroll(svg!)) {
+				if (hinted) return;
+				hinted = hint = true;
+				hintTimer = setTimeout(() => (hint = false), HINT_MS);
+				return;
+			}
+		}
+		zoom.wheel(e, e.ctrlKey ? ctrlZoom : undefined);
+	}
+
+	function onMove(e: PointerEvent): void {
+		const moved = zoom.move(e);
+		if (moved) return;
+		hoverOn(fixAt(e.clientX));
+		if (scrubbing) zoom.edge(e.clientX);
+	}
+
 	function onDown(e: PointerEvent): void {
 		// No native text selection or drag-image from the row labels, with or without onpick.
 		e.preventDefault();
+		if (zoom.down(e) === 'pinch') {
+			scrubbing = dragging = false;
+			onLeave();
+			return;
+		}
+		// Shift+drag pans; so does a plain mouse drag where nothing is picked. One
+		// finger is always the cursor.
+		if (e.shiftKey || (!onpick && e.pointerType !== 'touch')) {
+			dragging = zoom.dragStart(e);
+			return;
+		}
 		if (!onpick) return;
-		const i = fixAt(e);
+		const i = fixAt(e.clientX);
 		if (i !== hover) {
 			hover = i;
 			onhover?.(t[i]);
@@ -209,8 +431,9 @@
 		onpick(t[i], true);
 	}
 
-	function endPick(): void {
-		scrubbing = false;
+	function endPick(e: PointerEvent): void {
+		zoom.up(e);
+		scrubbing = dragging = false;
 	}
 
 	function onLeave(): void {
@@ -223,16 +446,33 @@
 	{#if t.length < 2}
 		<p class="muted">Not enough fixes to draw this drive.</p>
 	{:else}
+		<!-- Held at the top of whatever scrolls the rows. -->
+		<div class="over">
+			{#if zoomed}
+				<div class="out"><WholeButton label="Whole drive" onclick={zoom.reset} /></div>
+			{/if}
+			{#if hint}
+				<div class="hint">Ctrl + wheel zooms</div>
+			{/if}
+		</div>
 		<svg
+			bind:this={svg}
+			class="chart"
+			class:zoomed
+			class:dragging
 			width={W}
 			height={chartH + 16}
 			role="img"
 			aria-label="Drive chart"
+			data-view-ms={zoomed ? `${zoomed[0]},${zoomed[1]}` : null}
+			use:claimPinch
+			onwheel={onWheel}
+			ondblclick={zoom.reset}
 			onpointermove={onMove}
 			onpointerdown={onDown}
 			onpointerup={endPick}
 			onpointercancel={endPick}
-			onlostpointercapture={endPick}
+			onlostpointercapture={(e) => e.target === e.currentTarget && endPick(e)}
 			ondragstart={(e) => e.preventDefault()}
 			onselectstart={(e) => e.preventDefault()}
 			onpointerleave={onLeave}
@@ -260,25 +500,33 @@
 						{/if}
 					{/each}
 					<line class="base" x1={ML} x2={W - MR} y1={r.h - 18} y2={r.h - 18} />
-					<path d={r.d} stroke={r.color} />
+					<!-- Cut at the plot's sides: the fix to each side of a window lies outside it. -->
+					<svg x={ML} width={plotW} height={r.h - 14} viewBox="{ML} 0 {plotW} {r.h - 14}">
+						<path d={r.d} stroke={r.color} />
+						{#if r.dot}
+							<path class="dot" d={r.dot} stroke={r.color} />
+						{/if}
+					</svg>
 					<text class="lab" x={ML} y={r.h - 5}>
 						{r.label}
 						<tspan class="val">{at === null ? '' : fmt(r.col[at], r.unit)}</tspan>
 					</text>
-					<text class="rng" x={W - MR} y={r.h - 5}>{fmt(r.lo, r.unit)} – {fmt(r.hi, r.unit)}</text>
+					<text class="rng" x={W - MR} y={r.h - 5}
+						>{r.seen ? `${fmt(r.seen[0], r.unit)} – ${fmt(r.seen[1], r.unit)}` : '–'}</text
+					>
 				</g>
 			{/each}
-			{#if at !== null}
-				<line class="cursor" x1={x(t[at])} x2={x(t[at])} y1="0" y2={chartH} />
+			{#if atShown}
+				<line class="cursor" x1={x(t[at!])} x2={x(t[at!])} y1="0" y2={chartH} />
 			{/if}
 			{#if !nearStart}
-				<text class="axis" x={ML} y={chartH + 12}>{clockAt(t0)}</text>
+				<text class="axis" x={ML} y={chartH + 12}>{clock(from)}</text>
 			{/if}
-			{#if at !== null}
-				<text class="axis" x={x(t[at])} y={chartH + 12} text-anchor="middle">{clockAt(t[at])}</text>
+			{#if atShown}
+				<text class="axis" x={x(t[at!])} y={chartH + 12} text-anchor="middle">{clock(t[at!])}</text>
 			{/if}
 			{#if !nearEnd}
-				<text class="axis" x={W - MR} y={chartH + 12} text-anchor="end">{clockAt(t0 + span)}</text>
+				<text class="axis" x={W - MR} y={chartH + 12} text-anchor="end">{clock(to)}</text>
 			{/if}
 		</svg>
 		{#if trip && series.others?.length}
@@ -293,14 +541,49 @@
 	.dc {
 		width: 100%;
 	}
-	svg {
+	.chart {
 		display: block;
 		touch-action: pan-y;
 		user-select: none;
 	}
+	.chart.zoomed {
+		cursor: grab;
+	}
+	.chart.dragging {
+		cursor: grabbing;
+	}
 	path {
 		fill: none;
 		stroke-width: 1.4;
+	}
+	.dot {
+		stroke-width: 4;
+		stroke-linecap: round;
+	}
+	.over {
+		position: sticky;
+		top: 0;
+		height: 0;
+		z-index: 2;
+		pointer-events: none;
+	}
+	.out {
+		position: absolute;
+		top: 2px;
+		right: 2px;
+	}
+	.hint {
+		position: absolute;
+		top: 4px;
+		left: 50%;
+		transform: translateX(-50%);
+		padding: 4px 10px;
+		background: var(--km-glass-tip);
+		color: var(--km-text-strong);
+		border: 1px solid var(--km-line-soft);
+		border-radius: 4px;
+		font-size: 12px;
+		white-space: nowrap;
 	}
 	.mark-label {
 		dominant-baseline: central;
