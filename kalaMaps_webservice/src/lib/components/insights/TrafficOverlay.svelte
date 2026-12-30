@@ -1,26 +1,31 @@
 <!--
   The Traffic map overlay's furniture on the map: the cell inspector cards (pinned, and the hovered
-  cell beside it), and for the flow the line that says why there is none. That it is loading is the
+  cell beside it), and for the flow the notice that says why there is none. That it is loading is the
   map's loading indicator's to say (MapLoadingChip).
 -->
 <script lang="ts">
+	import { clearNotice, raiseNotice } from '$lib/notices/store';
 	import type { TrafficState } from '$lib/utils/trafficLayer';
 	import CellInspectorCard from '$lib/components/insights/CellInspectorCard.svelte';
 
 	let { view = null, onunpin }: { view?: TrafficState | null; onunpin: () => void } = $props();
-</script>
 
-{#if view?.flow && view.flow.status !== 'ready' && view.flow.status !== 'loading'}
-	<div class="flow-bar">
-		{#if view.flow.status === 'zoom'}
-			<span class="flow-note">Zoom in to see the flow</span>
-		{:else if view.flow.status === 'failed'}
-			<span class="flow-note">The flow could not be drawn</span>
-		{:else}
-			<span class="flow-note">No traffic recorded here</span>
-		{/if}
-	</div>
-{/if}
+	const FLOW_NOTES = {
+		zoom: 'Zoom in to see the flow',
+		empty: 'No traffic recorded here',
+		failed: 'The flow could not be drawn'
+	};
+	const flowNote = $derived.by(() => {
+		const status = view?.flow?.status;
+		return status && status !== 'ready' && status !== 'loading' ? FLOW_NOTES[status] : null;
+	});
+	// Raised only as the words change: a raise brings a notice hidden by a double click back.
+	$effect(() => {
+		if (!flowNote) return;
+		raiseNotice({ id: 'traffic-flow', severity: 'local', message: flowNote });
+		return () => clearNotice('traffic-flow');
+	});
+</script>
 
 <div class="inspector-stack">
 	{#if view?.pinned}
@@ -38,30 +43,6 @@
 </div>
 
 <style>
-	/* Top centre: clear of the zoom stack, the cards and the legend. */
-	.flow-bar {
-		position: absolute;
-		top: 8px;
-		left: 50%;
-		transform: translateX(-50%);
-		z-index: 3;
-	}
-	@media (max-width: 1023px) {
-		.flow-bar {
-			top: 64px;
-		}
-	}
-	.flow-note {
-		background: var(--km-surface-deep);
-		color: var(--km-text);
-		box-shadow: 0 1px 6px var(--km-shadow-60);
-		display: block;
-		padding: 7px 14px;
-		border-radius: 999px;
-		font-size: 13px;
-		white-space: nowrap;
-	}
-
 	/* Top right, clear of the zoom stack (desktop) or below the top bar (phone).
 	   The stack is click-through; the cards take pointer events again. */
 	.inspector-stack {

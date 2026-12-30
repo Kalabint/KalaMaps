@@ -8,7 +8,7 @@
 {#if $activeNotice && $activeNotice !== hidden}
 	<div
 		class="notice-banner {$activeNotice.severity}"
-		role="alert"
+		role={$activeNotice.severity === 'local' ? 'status' : 'alert'}
 		title="Double-click to hide"
 		on:dblclick={() => (hidden = $activeNotice)}
 	>

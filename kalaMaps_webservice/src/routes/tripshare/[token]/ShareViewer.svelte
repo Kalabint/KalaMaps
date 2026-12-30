@@ -34,6 +34,8 @@
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { driveGoesOn } from '$lib/shared/trips';
 	import { shareTime } from '$lib/share/labels';
+	import Banner from '$lib/notices/Banner.svelte';
+	import { clearNotice, raiseNotice } from '$lib/notices/store';
 	import type { PageData } from './$types';
 
 	// Only rendered once the share is open (see +page.svelte).
@@ -102,6 +104,18 @@
 	// True from page open until the FIRST /track fetch settles (ok or fail); drives
 	// the centred "Loading…" state so the user sees activity before any data arrives.
 	let loading = $state(true);
+	const missing = $derived(
+		failed
+			? 'No data available'
+			: !loading && !data.live && positions.length === 0
+				? 'No positions to show'
+				: null
+	);
+	$effect(() => {
+		if (!missing) return;
+		raiseNotice({ id: 'share-track', severity: 'local', message: missing });
+		return () => clearNotice('share-track');
+	});
 	let now = $state(Date.now()); // ticking clock so the "age" label stays fresh
 	// The way to the sharer's destination, when the link shows it (track?ahead=1).
 	let ahead = $state.raw<{ arrivesAt: number | null; line: [number, number][] } | null>(null);
@@ -1313,17 +1327,16 @@
 		     (see .gaugeslot in the style block) without touching the shared component. -->
 		{#if data.speed}<div class="gaugeslot"><VehicleGauges speed={gaugeSpeed} /></div>{/if}
 
-		<!-- Centred load / empty / error state. Visible from page open (positions
-		     empty + initial /track in flight), independent of the graph toggle. -->
-		{#if positions.length === 0}
+		<!-- Centred load / wait state. Visible from page open (positions empty +
+		     initial /track in flight), independent of the graph toggle. What cannot be
+		     shown is a notice. -->
+		{#if positions.length === 0 && (loading || (data.live && !failed))}
 			<div class="loadstate" role="status" aria-live="polite">
 				{#if loading}
 					<span class="spinner" aria-hidden="true"></span>
 					<span>Loading…</span>
-				{:else if failed}
-					<span class="lserr">No data available</span>
 				{:else}
-					<span>{!data.live ? 'No positions to show' : 'Waiting for the first position'}</span>
+					<span>Waiting for the first position</span>
 				{/if}
 			</div>
 		{/if}
@@ -1590,6 +1603,8 @@
 		</div>
 	</div>
 </MapShell>
+
+<Banner />
 
 <style>
 	.scale {
@@ -2001,9 +2016,6 @@
 		backdrop-filter: blur(10px);
 		-webkit-backdrop-filter: blur(10px);
 		pointer-events: none;
-	}
-	.loadstate .lserr {
-		color: var(--km-danger-coral);
 	}
 	.spinner {
 		width: 18px;
