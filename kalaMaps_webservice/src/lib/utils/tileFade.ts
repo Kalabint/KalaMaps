@@ -269,6 +269,12 @@ export function fadeNewTile(tile: any, inMemory: boolean): void {
 	tile.hadContent = true;
 }
 
+/** Whether a loaded tile with something in it lies over the whole of `tile`. */
+function standsIn(tile: any): boolean {
+	for (let t = tile?.parent; t; t = t.parent) if (t.isLoaded && t.content) return true;
+	return false;
+}
+
 /** Whether `t` is an ancestor or a descendant of `tile`. */
 function related(tile: any, t: any): boolean {
 	for (let p = tile.parent; p; p = p.parent) if (p === t) return true;
@@ -316,8 +322,22 @@ export class FadeMVTLayer extends MVTLayer<any> {
 	static override defaultProps: any = {
 		onTileLoad: { type: 'function', value: fadeOnTileLoad, compare: false },
 		// What a tile's sublayers draw, made of its content (trackPoints.ts).
-		styleTile: { type: 'function', value: null, compare: false, optional: true }
+		styleTile: { type: 'function', value: null, compare: false, optional: true },
+		// Before a tile that has a stand-in is asked for: false drops it, unasked (wheelLevel.ts).
+		tileWait: { type: 'function', value: null, compare: false, optional: true }
 	};
+
+	override getTileData(tile: any): any {
+		const wait = (this.props as any).tileWait;
+		const header = () => (this as any).state.tileset.tiles.find((t: any) => t.id === tile.id);
+		if (!wait || !standsIn(header())) return super.getTileData(tile);
+		return wait(tile.signal).then((wanted: boolean) => {
+			if (wanted) return super.getTileData(tile);
+			// Aborted, deck.gl asks again when the view comes back to it.
+			header()?.abort();
+			return null;
+		});
+	}
 
 	// A new query: another period or device set. The first one has no picture to keep.
 	override updateState(params: any): void {

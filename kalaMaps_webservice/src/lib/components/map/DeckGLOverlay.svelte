@@ -23,6 +23,7 @@
 	import { inMemory, loadTile, recordDeckTile } from '$lib/utils/tileCache';
 	import { TileFadeExtension, fadeNewTile } from '$lib/utils/tileFade';
 	import { deckFader, stackedAlpha } from '$lib/utils/fade';
+	import { levelStays, watchWheel } from '$lib/utils/wheelLevel';
 	import { onDarkMap } from '$lib/utils/trackLine';
 	import { mapDark } from '$lib/theme';
 
@@ -47,6 +48,7 @@
 
 	// --- Internal State ---
 	let deckOverlay: MapLibreOverlay | null = null;
+	let unwatchWheel = () => {};
 	let layers: Layer[] = []; // This will hold the generated Deck.GL layers
 	// luma.gl watches the canvas's pixel ratio with a media query listener that deck's
 	// finalize leaves on the window: it held every left map with its loaded tiles.
@@ -195,6 +197,8 @@
 					...commonProps,
 					...config,
 					...pickOverride,
+					// A turning wheel asks for no tiles of the levels it only passes.
+					tileWait: map && ((signal: AbortSignal) => levelStays(map!, signal)),
 					loadOptions: {
 						...config.loadOptions,
 						mvt: { ...config.loadOptions?.mvt, workerUrl: mvtWorkerUrl }
@@ -361,6 +365,7 @@
 				layers: layers // Initial layers
 			});
 			map.addControl(deckOverlay);
+			unwatchWheel = watchWheel(map);
 			// Gate deck.gl picking on real user gestures only (see userMoving).
 			map.on('movestart', onUserMoveStart);
 			map.on('moveend', onMoveEnd);
@@ -376,6 +381,7 @@
 		frame = null;
 		map?.off('movestart', onUserMoveStart);
 		map?.off('moveend', onMoveEnd);
+		unwatchWheel();
 		// Clean up Deck instance and remove control from map
 		if (deckOverlay) {
 			map?.removeControl(deckOverlay);
