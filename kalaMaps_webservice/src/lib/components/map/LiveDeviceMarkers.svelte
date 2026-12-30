@@ -5,7 +5,8 @@
   deck.gl canvas and need no picking. A click follows the device; a click on
   the followed one stops following. Below GROUP_MAX_ZOOM, markers within
   GROUP_PX of each other show as one circle with their count (markerGroups.ts);
-  a click on it zooms to them. The followed device is never grouped.
+  a click on it ends the follow, which would take the camera back, and zooms to
+  them. The followed device is never grouped.
   MapLibre writes the place of every marker on the map in every frame that moves
   it, so only what can be seen is on the map: no grouped device, nothing outside
   the view. Texts and colours are written only when they change.
@@ -138,6 +139,8 @@
 			}
 			if (b.isEmpty()) return;
 			const [sw, ne] = b.toArray() as [[number, number], [number, number]];
+			// Before the fit: ending a follow stops the camera's running move.
+			followDevice.set(null);
 			viewport?.fitBounds([sw, ne], { padding: 80, maxZoom: GROUP_MAX_ZOOM });
 		});
 		return { marker: new maplibregl.Marker({ element: root, anchor: 'center' }), root };

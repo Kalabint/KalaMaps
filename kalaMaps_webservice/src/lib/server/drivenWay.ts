@@ -8,7 +8,7 @@
  */
 import type { DeviceRef } from '$lib/deviceRef';
 import type { PassTrack } from '$lib/server/storage/passes';
-import { droveOn, MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
+import { droveOn, MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';
 
 /** Tracks are compared at points this far apart along the road, metres. */
 const STEP_M = 25;
@@ -19,10 +19,12 @@ const OFF_STEPS = 2;
 /** The car's own way that an earlier drive must share, metres; none when too few do. */
 const SHARED_M = [300, 0];
 const MIN_SHARED = 2;
-/** Standing this long is an end, not a red light. */
-const STAND_S = 300;
-/** Fixes this close to each other while the clock runs are a car that stands. */
+/** Fixes this close to each other while the clock runs for STOP_S are a car that stands. */
 const STAND_M = 150;
+/** A way that comes back along itself this far has turned round; a hairpin's legs part sooner. */
+const BACK_M = 75;
+/** Manoeuvring about the place where a way ends stays within this of where it got there. */
+const PARK_M = 50;
 /** Drives of unknown opinion added to the count: one drive alone is not a certainty. */
 const DOUBT = 0.5;
 /** A drive of the car itself says this many times as much as another's. */
@@ -38,6 +40,8 @@ const MIN_BRANCH_SHARE = 0.1;
 /** Drives that ended within this of each other ended at one place, metres. */
 const END_SPAN_M = 100;
 const MIN_END_SHARE = 0.2;
+/** Once more of the drives than this have stopped on the way, the line stops too. */
+const STOPPED_SHARE = 0.5;
 
 export interface WayPoint {
 	lon: number;
@@ -103,7 +107,7 @@ interface Line {
 	x: number[];
 	y: number[];
 	t: number[];
-	/** The car stood at the last point; else the track is not known any further. */
+	/** The car stood or turned round at the last point; else the track is not known any further. */
 	stood: boolean;
 }
 
@@ -121,7 +125,7 @@ function stepLine(from: number[], next: Iterable<number[]>): Line {
 	for (const [x, y, t] of next) {
 		const hop = Math.hypot(x - px, y - py);
 		const wait = Math.abs(t - pt);
-		if (hop < STAND_M && wait >= STAND_S) {
+		if (hop < STAND_M && wait >= STOP_S) {
 			line.stood = true;
 			break;
 		}
@@ -141,6 +145,60 @@ function stepLine(from: number[], next: Iterable<number[]>): Line {
 		[px, py, pt] = [x, y, t];
 	}
 	return line;
+}
+
+/**
+ * The index in `line` at which it turns round: from there on it comes back for
+ * BACK_M or more within OFF_M of where it went, the other way. `before` is the
+ * way up to the line's first point, from that point back; a turn found in it is
+ * before the line, index 0 or less.
+ */
+function turnOf(line: Line, before: Line): number | null {
+	const lead = Math.min(before.x.length - 1, BACK_M / STEP_M);
+	const x = [...before.x.slice(1, lead + 1).reverse(), ...line.x];
+	const y = [...before.y.slice(1, lead + 1).reverse(), ...line.y];
+	let run = 0;
+	let turn = 0;
+	for (let k = 2; k < x.length; k++) {
+		const [dx, dy] = [x[k] - x[k - 1], y[k] - y[k - 1]];
+		let went: number | null = null;
+		// The latest first: the way out nearest the turn.
+		for (let i = k - 2; i >= 0 && went === null; i--) {
+			// Nearly all of the way is far off: a segment is at most STEP_M long.
+			if (Math.abs(x[k] - x[i]) > STEP_M + OFF_M || Math.abs(y[k] - y[i]) > STEP_M + OFF_M)
+				continue;
+			const [ex, ey] = [x[i + 1] - x[i], y[i + 1] - y[i]];
+			const dot = dx * ex + dy * ey;
+			if (dot >= 0 || dot * dot < 0.49 * (dx * dx + dy * dy) * (ex * ex + ey * ey)) continue;
+			if (project(x[k], y[k], x[i], y[i], x[i + 1], y[i + 1]).d2 <= OFF_M * OFF_M) went = i + 1;
+		}
+		if (went === null) run = 0;
+		else {
+			if (!run++) turn = Math.floor((went + k) / 2);
+			if (run >= BACK_M / STEP_M) return turn - lead;
+		}
+	}
+	return null;
+}
+
+/**
+ * `line` cut where it turns round, and, where it ends for either reason, at the
+ * point from which it only moved about the place.
+ */
+function toItsEnd(line: Line, before: Line): Line {
+	const turn = turnOf(line, before);
+	let last = turn === null ? line.x.length - 1 : Math.max(0, turn);
+	const stood = line.stood || turn !== null;
+	if (stood) {
+		for (let k = 0; (last - k) * STEP_M >= 2 * PARK_M; k++) {
+			let near = true;
+			for (let i = k + 1; near && i <= last; i++)
+				near = Math.hypot(line.x[i] - line.x[k], line.y[i] - line.y[k]) <= PARK_M;
+			if (near) last = k;
+		}
+	}
+	const cut = (v: number[]) => v.slice(0, last + 1);
+	return { x: cut(line.x), y: cut(line.y), t: cut(line.t), stood };
 }
 
 /** Nearest point of the segment a-b to p: how far along (0 to 1), and the distance squared. */
@@ -326,9 +384,10 @@ export function drivenWay(
 			if (!foot || d2 < foot.d2) foot = { i, at: a.map((v, q) => v + f * (b[q] - v)), d2 };
 		}
 		if (!foot || !getsAway(p, foot)) continue;
+		const back = stepLine(foot.at, p.slice(0, foot.i + 1).reverse());
 		all.push({
-			on: stepLine(foot.at, p.slice(foot.i + 1)),
-			back: stepLine(foot.at, p.slice(0, foot.i + 1).reverse()),
+			on: toItsEnd(stepLine(foot.at, p.slice(foot.i + 1)), back),
+			back,
 			weight:
 				(car.device?.serverId === serverId && car.device.deviceId === deviceId ? OWN_WEIGHT : 1) *
 				(1 + (HOUR_WEIGHT - 1) * Math.exp(-((hoursApart(first, car.at) / HOUR_SPAN) ** 2)))
@@ -392,7 +451,12 @@ export function drivenWay(
 		return out;
 	};
 
-	const segments = points(main, clock(main, car.kmh), 0);
+	const total = sum(drives.map((d) => d.weight));
+	let gone = 0;
+	const stop = main.stood.slice(0, main.n).findIndex((w) => (gone += w) > STOPPED_SHARE * total);
+	// Two points at least: a line needs a direction.
+	const cut = stop < 0 ? main : { ...main, n: Math.max(2, stop + 1) };
+	const segments = points(cut, clock(main, car.kmh), 0);
 
 	// The rest by the same rule, each from where it leaves the ways already given.
 	const branches: DrivenWay['branches'] = [];
@@ -415,7 +479,6 @@ export function drivenWay(
 
 	const ends: DrivenWay['ends'] = [];
 	const span = END_SPAN_M / STEP_M;
-	const total = sum(drives.map((d) => d.weight));
 	for (let k = 0; k < segments.length; k += span) {
 		const here = main.stood.slice(k, k + span);
 		const share = sum(here) / total;

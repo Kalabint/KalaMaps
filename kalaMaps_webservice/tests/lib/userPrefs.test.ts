@@ -3,7 +3,8 @@ import {
 	normalizeUserPrefs,
 	parsePositionItems,
 	prefsFromTraccarUser,
-	USER_PREFS_GUARDS
+	USER_PREFS_GUARDS,
+	deviceCardKeys
 } from '$lib/userPrefs';
 
 describe('mainDevice pref', () => {
@@ -79,7 +80,7 @@ describe('positionItems pref', () => {
 		expect(ok('')).toBe(true);
 		expect(ok('a.b,c-d, e_f')).toBe(true);
 		expect(ok('<b>')).toBe(false);
-		expect(ok('x'.repeat(301))).toBe(false);
+		expect(ok('x'.repeat(2001))).toBe(false);
 		expect(ok(['speed'])).toBe(false);
 		expect(normalizeUserPrefs({ positionItems: '<b>' }).positionItems).toBe(
 			'fixTime,address,speed,parkedSince,totalDistance'
@@ -187,5 +188,29 @@ describe('deviceLooks pref', () => {
 		expect(ok({ 'osm:4': { color: 1, size: 2 } })).toBe(false);
 		expect(ok({ junk: { color: 1 } })).toBe(false);
 		expect(ok(null)).toBe(false);
+	});
+});
+
+describe('card rows of one device', () => {
+	const prefs = normalizeUserPrefs({
+		positionItems: 'speed,address',
+		deviceLooks: { 'osm:4': { positionItems: 'odometer' } }
+	});
+
+	it('are its own list, else the common one', () => {
+		expect(deviceCardKeys(prefs, 'osm:4')).toEqual(['odometer']);
+		expect(deviceCardKeys(prefs, 'osm:5')).toEqual(['speed', 'address']);
+		expect(deviceCardKeys(prefs, null)).toEqual(['speed', 'address']);
+	});
+
+	it('a bad list is dropped on read and refused on write, the rest of the entry kept', () => {
+		for (const bad of ['', ' , ', 'a<b', 'x'.repeat(2001), 3, ['speed']]) {
+			const looks = { 'osm:4': { color: 1, positionItems: bad } };
+			expect(normalizeUserPrefs({ deviceLooks: looks }).deviceLooks).toEqual({
+				'osm:4': { color: 1 }
+			});
+			expect(USER_PREFS_GUARDS.deviceLooks(looks)).toBe(false);
+		}
+		expect(USER_PREFS_GUARDS.deviceLooks({ 'osm:4': { positionItems: 'speed' } })).toBe(true);
 	});
 });

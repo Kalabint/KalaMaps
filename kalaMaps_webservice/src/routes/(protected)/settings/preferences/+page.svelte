@@ -1,17 +1,8 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
-	import MultiSelect, { type Item } from '$lib/components/MultiSelect.svelte';
 	import ThemeSwitch from '$lib/components/ThemeSwitch.svelte';
-	import {
-		DEFAULT_POSITION_ITEMS,
-		MAP_LOOKS,
-		parsePositionItems,
-		type DeviceSecondaryField,
-		type MapLook,
-		type Theme
-	} from '$lib/userPrefs';
-	import { KNOWN_POSITION_ITEMS } from '$lib/utils/deviceCardRows';
+	import { MAP_LOOKS, type DeviceSecondaryField, type MapLook, type Theme } from '$lib/userPrefs';
 	import { parseSpeedMarks, SPEED_MARKS_RULE } from '$lib/shared/speedMarks';
 
 	export let data;
@@ -41,27 +32,6 @@
 		const stored = mapLook;
 		mapLook = m;
 		if (!(await save({ mapLook: m }))) mapLook = stored;
-	}
-
-	// The stored value is one comma-separated string; the picker holds the keys in that
-	// order, and a newly ticked key goes to the end. Empty saves '' (the default).
-	let rowKeys = parsePositionItems(data.prefs.positionItems as string);
-	const LABELS = new Map(KNOWN_POSITION_ITEMS.map((k) => [k.key, k.label]));
-	// The known keys, then any other key in use (read as a position field or attribute).
-	$: rowItems = [
-		...KNOWN_POSITION_ITEMS.map(
-			(k): Item => ({ id: k.key, label: k.label, hint: k.key, hintInternal: true })
-		),
-		...rowKeys.filter((k) => !LABELS.has(k)).map((k): Item => ({ id: k, label: k }))
-	];
-	// Traccar's rule for a key typed in: word characters, dots and dashes (userPrefs.ts).
-	const asKey = (t: string) => (/^[\w.-]+$/.test(t) ? t : null);
-	const DEFAULT_LABEL = DEFAULT_POSITION_ITEMS.split(',')
-		.map((k) => LABELS.get(k) ?? k)
-		.join(', ');
-	function onRowsChange(e: CustomEvent<(string | number)[]>) {
-		rowKeys = e.detail.map(String);
-		void save({ positionItems: rowKeys.join(',') });
 	}
 
 	// null = the server's list; an emptied field is an own list of no marks.
@@ -251,29 +221,6 @@
 				</label>
 			</div>
 		</div>
-
-		<div class="set-row rows-row">
-			<div class="set-info">
-				<div class="keyline"><span class="kkey">Device card rows</span></div>
-				<div class="desc">
-					Rows of the card that opens when a device is selected on the map, in the order picked. A
-					row shows only when the device reports it; a typed key that is not in the list is read as
-					a position field or attribute and shown raw. Empty restores the default.
-				</div>
-			</div>
-			<div class="set-ctl">
-				<MultiSelect
-					items={rowItems}
-					selected={rowKeys}
-					disabled={busy}
-					custom={asKey}
-					noun="row"
-					filterPlaceholder="Filter by name or key, or type a key"
-					placeholder={`Empty: default (${DEFAULT_LABEL})`}
-					on:change={onRowsChange}
-				/>
-			</div>
-		</div>
 	</div>
 
 	<div class="blk">
@@ -418,12 +365,6 @@
 </div>
 
 <style>
-	/* The rows picker needs more than the 220px control column: it holds chips. */
-	@media (min-width: 1024px) {
-		.set-row.rows-row {
-			grid-template-columns: 1fr minmax(220px, 26rem);
-		}
-	}
 	/* The settings control column is a fixed width: the row's controls fill it. */
 	.set-ctl .km-select {
 		width: 100%;

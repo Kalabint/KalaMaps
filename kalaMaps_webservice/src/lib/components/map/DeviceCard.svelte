@@ -22,26 +22,23 @@
   a navigation is not doubled by a close.
   Dragged by its header with plain pointer events, kept inside that wrapper.
 
-  The gear unfolds "For you" (colour, icon, main device, on the map at start:
-  the user's own preferences) with the link to Settings > Devices. It stands
-  above the button row: the card hangs from its foot, so it grows upwards and
-  the gear stays under the finger. The rows give way first.
+  The gear is a link to the device's settings page (/settings/devices/[ref]).
+
+  The first picture is the last shape: what an answer fills in has its place
+  from the start (parked since or the speed, the naming button, the place's name in the
+  head), own shares are read before a card asks, and every line stays one line.
 -->
 <script lang="ts">
-	import { tick } from 'svelte';
 	import { noticeClear } from '$lib/notices/place';
-	import { LiveData, deviceCategories, followDevice } from '$lib/stores/shared';
+	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { cardNode, cardOpen, stripNode } from '$lib/stores/cardDismissed';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { deviceHref } from '$lib/utils/urlState';
-	import { apiFetch } from '$lib/utils/settingsPage';
-	import { deviceCss, setOwnColors, swatches, type Swatch } from '$lib/utils/deviceColor';
-	import { DEVICE_ICONS, categoryIcon, withLook, type DeviceLook } from '$lib/utils/deviceLooks';
 	import { pointRouteStats } from '$lib/stores/pointRoute';
-	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
-	import { buildCardRows } from '$lib/utils/deviceCardRows';
-	import { ParkedWatch, type Parked } from '$lib/utils/parked';
+	import { deviceCardKeys, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
+	import { buildCardRows, type CardRow } from '$lib/utils/deviceCardRows';
+	import { watchParked } from '$lib/utils/parkedState.svelte';
 	import { cardCoverTop, clampOffset, FOLLOW_BAND_PX } from '$lib/utils/cardPlacement';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { nameSpot, places } from '$lib/stores/places';
@@ -104,25 +101,14 @@
 	let position = $derived(id === null ? undefined : $LiveData.positions[id]);
 	let info = $derived(id === null ? null : ($deviceInfo.byDevice[id] ?? null));
 
-	// Since when it stands (ParkedWatch: asked as the card opens and as the device
-	// comes to rest, not per fix).
-	let parked = $state.raw<Parked | null>(null);
-	let watch: ParkedWatch | null = null;
-	$effect(() => {
-		parked = null;
-		if (!open || id === null) return;
-		const w = (watch = new ParkedWatch(id, (p) => (parked = p)));
-		w.ask();
-		return () => {
-			w.stop();
-			watch = null;
-		};
-	});
-	// After the effect above, so that the watch of a new selection sees its position.
-	$effect(() => {
-		const at = position;
-		watch?.see(at, now);
-	});
+	// Since when it stands: asked as the card opens and as the device comes to rest.
+	const watched = watchParked(
+		() => (open ? id : null),
+		() => position,
+		() => now
+	);
+	let stand = $derived(watched.stand);
+	let parked = $derived(stand?.parked ?? null);
 
 	// The place it stands in, by the same answer.
 	let here = $derived(parked ? placeAt($places, parked.lat, parked.lon) : null);
@@ -130,11 +116,13 @@
 	// A report without satellites carries a fresh time on a held position. A boolean,
 	// so that the time is asked once per loss and not at every fix.
 	let noSat = $derived(open && position?.attributes?.sat === 0);
-	let satAt = $state.raw<number | null>(null);
+	let satAnswer = $state.raw<{ key: string; at: number } | null>(null);
+	let satAt = $derived(satAnswer && satAnswer.key === id ? satAnswer.at : null);
 	$effect(() => {
-		satAt = null;
+		satAnswer = null;
 		const ref = noSat && id !== null ? parseDeviceRefKey(id) : null;
 		if (!ref) return;
+		const key = deviceRefKey(ref);
 		const abort = new AbortController();
 		void (async () => {
 			try {
@@ -144,7 +132,7 @@
 				);
 				if (!res.ok) return;
 				const { fix } = (await res.json()) as { fix: { satTs: number | null } | null };
-				if (!abort.signal.aborted) satAt = fix?.satTs ?? null;
+				if (!abort.signal.aborted && fix?.satTs != null) satAnswer = { key, at: fix.satTs };
 			} catch {
 				// No answer: the row says "No satellites".
 			}
@@ -152,9 +140,12 @@
 		return () => abort.abort();
 	});
 
-	// The caller's links, read as the card opens and as the sheet closes.
+	// The caller's links, one list for all devices: read with the map, again as the
+	// card opens and as the sheet closes, not per device. So the first picture of a
+	// card knows whether there is one.
 	$effect(() => {
-		if (open && id !== null && !$shareTarget) void loadOwnShares();
+		void open;
+		if (!$shareTarget) void loadOwnShares();
 	});
 	let target = $derived(id === null ? null : parseDeviceRefKey(id));
 	// Links to where this device is now; `now` ticks, so an ended one leaves.
@@ -176,96 +167,32 @@
 		for (const s of shared) await endShare(s.id);
 	}
 
-	// ── For you: the user's own preferences of this device ──
-	/** The device whose part is unfolded; another device or a closed card folds it. */
-	let youFor = $state<string | null>(null);
-	let you = $derived(open && youFor === id);
-	$effect(() => {
-		if (!open || youFor !== id) youFor = null;
+	/** Rows this device has shown: a fix without the reading does not take one away. */
+	let held = $derived.by(() => {
+		void id;
+		return new Map<string, CardRow>();
 	});
-
-	/** Chosen and not yet read back, so that a second tap builds on the first. */
-	let draft = $state.raw<Partial<Pick<UserPrefs, 'deviceLooks' | 'mainDevice'>>>({});
-	let mine = $derived({ ...prefs, ...draft });
-	let look = $derived(id === null ? {} : (mine.deviceLooks[id] ?? {}));
-	let unsaved = 0;
-	let saving = Promise.resolve();
-	/** One write at a time, in the order tapped; apiFetch reads the page's data again. */
-	function save(patch: typeof draft): void {
-		draft = { ...draft, ...patch };
-		unsaved++;
-		saving = saving.then(async () => {
-			try {
-				await apiFetch('PUT', '/api/user/prefs', patch);
-			} catch {
-				// Not stored: the switch goes back to what is.
-			}
-			if (--unsaved === 0) draft = {};
-		});
-	}
-	function setLook(change: Partial<DeviceLook>): void {
-		if (id !== null) save({ deviceLooks: withLook(mine.deviceLooks, id, change) });
-	}
-
-	let dot = $derived.by(() => {
-		if (!you || !target) return '';
-		setOwnColors(mine.deviceLooks);
-		return deviceCss(target);
+	let rows = $derived.by(() => {
+		const built = buildCardRows(
+			deviceCardKeys(prefs, id),
+			{ position, info, now, parked: stand ? (parked?.since ?? null) : undefined, satAt },
+			held
+		);
+		// A line still waiting for its value is not held.
+		for (const r of built) if (r.value !== '') held.set(r.slot, r);
+		return built;
 	});
-	let choices = $derived.by(() => {
-		if (!you || !target) return [];
-		void devices; // their order gives the automatic colour
-		return swatches(target, look.color);
-	});
-	const chosen = (s: Swatch) => (look.color === undefined ? s.auto : s.slot === look.color);
-
-	let autoIcon = $derived(
-		categoryIcon(
-			id === null
-				? null
-				: ($LiveData.devices[id]?.category ?? $deviceCategories[id] ?? info?.category)
-		)
-	);
-	let icon = $derived(look.icon ?? autoIcon);
-	/** The row of icons scrolls: it opens with the chosen one in view. */
-	function showChosen(node: HTMLElement) {
-		const at = node.querySelector<HTMLElement>('[aria-checked=true]');
-		if (at) node.scrollLeft = at.offsetLeft - (node.clientWidth - at.offsetWidth) / 2;
-	}
-
-	let switches = $derived([
-		{
-			icon: 'star',
-			label: 'Main device',
-			on: mine.mainDevice === id,
-			flip: () => save({ mainDevice: mine.mainDevice === id ? null : id })
-		},
-		{
-			icon: 'map',
-			label: 'On the map at start',
-			on: look.atStart !== false,
-			flip: () => setLook({ atStart: look.atStart === false ? undefined : false })
-		}
-	]);
-
-	// A card dragged up has no room above it to grow into.
-	async function unfold(): Promise<void> {
-		youFor = you ? null : id;
-		await tick();
-		if (!cardEl || !wrapEl) return;
-		const rect = cardEl.getBoundingClientRect();
-		const over = wrapEl.getBoundingClientRect().top - rect.top;
-		if (over > 0) off = { x: off.x, y: off.y + over };
-	}
-
-	let rows = $derived(
-		buildCardRows(parsePositionItems(prefs.positionItems), {
-			position,
-			info,
-			now,
-			parkedSince: parked?.since,
-			satAt
-		})
+	/** The naming button's title; without a place it says what it waits for. */
+	let spotTitle = $derived(
+		parked
+			? here
+				? 'Edit place'
+				: 'Name this place'
+			: !stand
+				? 'Name this place: looking it up'
+				: stand.moving
+					? 'Name this place: once it is parked'
+					: 'Name this place: no parking place known'
 	);
 	// The follow is already a deviceRefKey, the form the pages take as ?device=.
 	let ref = $derived(id);
@@ -421,8 +348,15 @@
 				onpointerup={drop}
 				onpointercancel={drop}
 			>
-				{#if dot}<span class="dc-dot" style:background={dot}></span>{/if}
-				<span class="dc-name" title={name}>{name}</span>
+				<span class="dc-title">
+					<span class="dc-name" title={name}>{name}</span>
+					{#if here}
+						<span class="dc-here" title="At {here.name}">
+							<span class="material-icons">{PLACE_ICONS[here.icon]}</span>
+							<span class="dc-cut">{here.name}</span>
+						</span>
+					{/if}
+				</span>
 				<button
 					type="button"
 					class="dc-close"
@@ -443,18 +377,13 @@
 				</button>
 			</div>
 			<div class="dc-mid km-scroll">
-				{#if here}
-					<p class="dc-here">
-						<span class="material-icons">{PLACE_ICONS[here.icon]}</span>At {here.name}
-					</p>
-				{/if}
 				{#if rows.length}
 					<table>
 						<tbody>
-							{#each rows as r (r.key)}
+							{#each rows as r (r.slot)}
 								<tr data-row={r.key}>
-									<th scope="row"><div class="dc-label">{r.label}</div></th>
-									<td class:dc-time={r.age}
+									<th scope="row" title={r.key}><div class="dc-label">{r.label}</div></th>
+									<td class:dc-time={r.age} title={r.age ? `${r.value} (${r.age})` : r.value}
 										>{r.age ? `${r.value} ` : r.value}{#if r.age}<span class="dc-age"
 												>({r.age})</span
 											>{/if}</td
@@ -463,26 +392,26 @@
 							{/each}
 						</tbody>
 					</table>
-				{:else}
+				{:else if !position && stand}
 					<p class="dc-empty">No position data for this device yet.</p>
 				{/if}
 				{#if target}
 					<div class="dc-share">
 						{#if last}
+							{@const until =
+								last.to === null
+									? 'Shared until you stop'
+									: `Shared until ${shareTime(last.to, now)}`}
 							<div class="dc-shared">
 								<button
 									type="button"
 									class="dc-link"
-									title="Show the link"
+									title="{until}: show the link"
 									data-share="show"
 									onclick={() => target && openShare({ ...target, name, share: last })}
 								>
 									<span class="material-icons">sensors</span>
-									<span
-										>{last.to === null
-											? 'Shared until you stop'
-											: `Shared until ${shareTime(last.to, now)}`}</span
-									>
+									<span class="dc-cut">{until}</span>
 								</button>
 								<button
 									type="button"
@@ -504,83 +433,33 @@
 					</div>
 				{/if}
 			</div>
-			{#if you}
-				<div class="dc-you km-scroll" data-testid="device-you">
-					<p class="dc-you-head">For you</p>
-					<div class="dc-swatches" role="radiogroup" aria-label="Colour">
-						{#each choices as s, i (i)}
-							<button
-								type="button"
-								role="radio"
-								aria-checked={chosen(s)}
-								aria-label={s.auto ? 'Automatic colour' : `Colour ${i + 1}`}
-								data-colour={s.auto ? 'auto' : s.slot}
-								onclick={() => setLook({ color: s.auto ? undefined : s.slot! })}
-							>
-								<span class="dc-swatch" style:background={s.css}>
-									{#if chosen(s)}<span class="material-icons">check</span>{/if}
-								</span>
-								<span class="dc-auto">{s.auto ? 'auto' : ''}</span>
-							</button>
-						{/each}
-					</div>
-					<div class="dc-icons km-scroll" role="radiogroup" aria-label="Icon" use:showChosen>
-						{#each DEVICE_ICONS as g (g)}
-							<button
-								type="button"
-								role="radio"
-								aria-checked={g === icon}
-								aria-label={g.replaceAll('_', ' ')}
-								data-icon={g}
-								onclick={() => setLook({ icon: g === autoIcon ? undefined : g })}
-							>
-								<span class="material-icons">{g}</span>
-							</button>
-						{/each}
-					</div>
-					{#each switches as s (s.label)}
-						<button type="button" class="dc-row" role="switch" aria-checked={s.on} onclick={s.flip}>
-							<span class="material-icons">{s.icon}</span>
-							<span class="dc-row-text">{s.label}</span>
-							<span class="dc-switch"></span>
-						</button>
-					{/each}
-					<a class="dc-row dc-all" href="/settings/devices{device}">
-						<span class="material-icons">dns</span>
-						<span class="dc-row-text">All devices</span>
-						<span class="material-icons">chevron_right</span>
-					</a>
-				</div>
-			{/if}
 			<div class="dc-foot">
 				{#each actions as a (a.label)}
 					<a href={a.href} title={a.label} aria-label={a.label} data-action={a.label}>
 						<span class="material-icons">{a.icon}</span>
 					</a>
 				{/each}
+				{#if ref}
+					<a
+						href="/settings/devices/{ref}"
+						title="Device settings"
+						aria-label="Device settings"
+						data-action="Device settings"
+					>
+						<span class="material-icons">settings</span>
+					</a>
+				{/if}
 				<button
 					type="button"
-					class="dc-gear"
-					title="Device settings"
-					aria-label="Device settings"
-					aria-expanded={you}
-					data-action="Device settings"
-					onclick={unfold}
+					class="dc-place"
+					title={spotTitle}
+					aria-label={spotTitle}
+					data-action="Name this place"
+					disabled={!parked}
+					onclick={() => parked && void nameSpot(parked.lat, parked.lon)}
 				>
-					<span class="material-icons">settings</span>
+					<span class="material-icons">{here ? 'edit_location_alt' : 'add_location_alt'}</span>
 				</button>
-				{#if parked}
-					<button
-						type="button"
-						class="dc-place"
-						title={here ? 'Edit place' : 'Name this place'}
-						aria-label={here ? 'Edit place' : 'Name this place'}
-						data-action="Name this place"
-						onclick={() => parked && void nameSpot(parked.lat, parked.lon)}
-					>
-						<span class="material-icons">{here ? 'edit_location_alt' : 'add_location_alt'}</span>
-					</button>
-				{/if}
 			</div>
 		</div>
 	</div>
@@ -635,8 +514,15 @@
 	.dc-head:active {
 		cursor: grabbing;
 	}
-	.dc-name {
+	.dc-title {
+		display: flex;
 		flex: 1;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+	}
+	.dc-name {
+		flex: 0 1 auto;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -644,19 +530,25 @@
 		font-size: 14px;
 		font-weight: 600;
 	}
+	/* Gives way long before the device's name does. */
 	.dc-here {
 		display: flex;
+		flex: 0 100000 auto;
 		align-items: center;
-		gap: 6px;
-		margin: 0;
-		padding: 4px 12px;
-		font-size: 13px;
-		font-weight: 600;
-		overflow-wrap: anywhere;
+		gap: 4px;
+		min-width: 0;
+		overflow: hidden;
+		font-size: 12px;
+		color: var(--km-text-muted);
+	}
+	.dc-cut {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.dc-here .material-icons {
-		font-size: 16px;
-		color: var(--km-text-muted);
+		font-size: 14px;
 	}
 	.dc-share {
 		display: flex;
@@ -686,16 +578,22 @@
 	.dc-share .dc-do {
 		flex: 1;
 	}
+	/* Beside an own share it takes its words' width: the end time needs the rest. */
+	.dc-share .dc-shared + .dc-do {
+		flex: none;
+	}
 	/* One frame, two targets: the text shows the link, only Stop ends it. */
 	.dc-shared {
 		display: flex;
-		flex: 3;
+		flex: 1;
 		min-width: 0;
 		border: 1px solid var(--km-accent);
 		border-radius: 6px;
 		overflow: hidden;
 	}
+	/* Less the frame's two pixels: as high as Share. */
 	.dc-share .dc-shared button {
+		min-height: 34px;
 		border: 0;
 		border-radius: 0;
 	}
@@ -703,12 +601,14 @@
 		flex: 1;
 		justify-content: flex-start;
 		min-width: 0;
+		padding: 0 6px;
 		text-align: left;
 	}
 	.dc-share .dc-stop {
 		flex: none;
 		justify-content: center;
-		min-width: 56px;
+		padding: 0 8px;
+		min-width: 48px;
 		border-left: 1px solid var(--km-divider);
 		color: var(--km-danger);
 	}
@@ -731,8 +631,12 @@
 	.dc-foot .dc-place {
 		margin-left: auto;
 	}
+	.dc-foot button:disabled {
+		opacity: 0.4;
+		cursor: default;
+	}
 	.dc-close:hover,
-	.dc-foot button:hover,
+	.dc-foot button:enabled:hover,
 	.dc-foot a:hover {
 		background: var(--km-tint-10);
 		color: var(--km-text-strong);
@@ -741,9 +645,8 @@
 	.dc-foot .material-icons {
 		font-size: 20px;
 	}
-	/* The rows give way long before "For you" does. */
 	.dc-mid {
-		flex: 0 10000 auto;
+		flex: 0 1 auto;
 		overflow-y: auto;
 		min-height: 0;
 		padding-top: 4px;
@@ -752,149 +655,11 @@
 	.dc-foot {
 		flex: none;
 	}
-	.dc-dot {
-		flex: none;
-		width: 10px;
-		height: 10px;
-		border-radius: 50%;
-	}
-	.dc-foot .dc-gear[aria-expanded='true'] {
-		background: var(--km-accent);
-		color: var(--km-on-accent);
-	}
-	.dc-you {
-		flex: 0 1 auto;
-		min-height: 0;
-		overflow-y: auto;
-		padding: 6px 12px 0;
-		border-top: 1px solid var(--km-divider);
-		font-size: 13px;
-	}
-	.dc-you button {
-		border: 0;
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		cursor: pointer;
-	}
-	.dc-you-head {
-		margin: 0 0 6px;
-		font-size: 12px;
-		color: var(--km-text-muted);
-	}
-	.dc-swatches {
-		display: flex;
-		justify-content: space-between;
-	}
-	.dc-you .dc-swatches button {
-		display: flex;
-		flex: 1;
-		flex-direction: column;
-		align-items: center;
-		min-width: 0;
-		padding: 2px 0 0;
-	}
-	.dc-swatch {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 26px;
-		height: 26px;
-		border-radius: 50%;
-	}
-	[aria-checked='true'] > .dc-swatch {
-		box-shadow:
-			0 0 0 2px var(--km-surface-sunk),
-			0 0 0 4px var(--km-text-strong);
-	}
-	.dc-swatch .material-icons {
-		font-size: 18px;
-		/* theme-lint: data colour (the tick on a device's colour) */
-		color: #111;
-	}
-	.dc-auto {
-		height: 15px;
-		font-size: 11px;
-		color: var(--km-text-muted);
-	}
-	.dc-icons {
-		display: flex;
-		position: relative;
-		overflow-x: auto;
-		gap: 4px;
-		padding: 4px 0;
-	}
-	.dc-you .dc-icons button {
-		display: flex;
-		flex: none;
-		align-items: center;
-		justify-content: center;
-		/* Narrow enough that the next icon peeks in on a phone: the row scrolls. */
-		width: 34px;
-		height: 36px;
-		border: 1px solid transparent;
-		border-radius: 6px;
-		color: var(--km-text-4);
-	}
-	.dc-you .dc-icons button[aria-checked='true'] {
-		border-color: var(--km-accent);
-		background: var(--km-tint-10);
-		color: var(--km-text-strong);
-	}
-	.dc-icons .material-icons {
-		font-size: 20px;
-	}
-	.dc-you .dc-row {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		width: 100%;
-		min-height: 40px;
-		padding: 0;
-		text-align: left;
-	}
-	.dc-row .material-icons {
-		font-size: 18px;
-		color: var(--km-text-muted);
-	}
-	.dc-row-text {
-		flex: 1;
-		min-width: 0;
-	}
-	.dc-switch {
-		position: relative;
-		flex: none;
-		width: 34px;
-		height: 20px;
-		border-radius: 10px;
-		background: var(--km-border-strong);
-	}
-	.dc-switch::after {
-		content: '';
-		position: absolute;
-		top: 2px;
-		left: 2px;
-		width: 16px;
-		height: 16px;
-		border-radius: 50%;
-		background: var(--km-on-accent);
-	}
-	[aria-checked='true'] > .dc-switch {
-		background: var(--km-accent);
-	}
-	[aria-checked='true'] > .dc-switch::after {
-		left: 16px;
-	}
-	.dc-you .dc-all {
-		border-top: 1px solid var(--km-divider);
-		color: var(--km-accent);
-		text-decoration: none;
-	}
-	.dc-all .material-icons {
-		color: inherit;
-	}
+	/* Fixed: the columns do not follow the values, and a picture of the page (it
+	   copies computed widths) comes out as the screen does. */
 	table {
 		width: 100%;
+		table-layout: fixed;
 		border-collapse: collapse;
 		font-size: 13px;
 	}
@@ -904,9 +669,9 @@
 		vertical-align: top;
 		text-align: left;
 	}
-	/* The label column takes what its longest label needs, the value the rest. */
+	/* The label column holds the longest known label, the value takes the rest. */
 	th {
-		width: 1%;
+		width: calc(8em + 24px);
 		font-weight: 400;
 		color: var(--km-text-muted);
 	}
@@ -916,14 +681,17 @@
 		max-width: 8em;
 		overflow-wrap: anywhere;
 	}
+	/* One line whatever the value. */
 	td {
-		overflow-wrap: anywhere;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.dc-time {
 		font-variant-numeric: tabular-nums;
 	}
 	/* The age counts every second: it holds the width of the longest one, unseen
-	   behind it, so the row breaks the same way and the card keeps its height. */
+	   behind it, so the cut stays where it is. */
 	.dc-age {
 		display: inline-block;
 		white-space: nowrap;

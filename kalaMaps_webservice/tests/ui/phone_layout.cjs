@@ -28,7 +28,8 @@ const ROUTES = [
 	'/insights/review',
 	'/insights/route-analysis',
 	'/insights/live-delta',
-	'/settings/devices'
+	'/settings/devices',
+	'/settings/data'
 ];
 
 const token = crypto.randomBytes(32).toString('hex');
@@ -315,6 +316,7 @@ function panels(trip, name, live) {
 		});
 	for (const href of [
 		'/settings/devices',
+		'/settings/data',
 		'/settings/preferences',
 		'/settings/access-keys',
 		'/settings/system',

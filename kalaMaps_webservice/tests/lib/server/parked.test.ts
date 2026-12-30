@@ -46,15 +46,28 @@ describe('queryParked', () => {
 	it('answers the arrival and the newest fix as the place', async () => {
 		lastFix.mockResolvedValue(fix(min(2), 0));
 		query.mockResolvedValue({ rows: [{ since: min(90) }] });
-		expect(await queryParked('a', 1)).toEqual({ since: min(90), lat: 46.5, lon: 7.5 });
+		expect(await queryParked('a', 1)).toEqual({
+			parked: { since: min(90), lat: 46.5, lon: 7.5 },
+			moving: false
+		});
 		expect(query.mock.calls[0][1]).toEqual(['a', 1, 7.5, 46.5, 200]);
 	});
 
 	it('says nothing without a fix, or when it never moved in the stored positions', async () => {
+		const unknown = { parked: null, moving: false };
 		lastFix.mockResolvedValue(null);
-		expect(await queryParked('a', 1)).toBeNull();
+		expect(await queryParked('a', 1)).toEqual(unknown);
 		lastFix.mockResolvedValue(fix(min(2), 0));
 		query.mockResolvedValue({ rows: [] });
-		expect(await queryParked('a', 1)).toBeNull();
+		expect(await queryParked('a', 1)).toEqual(unknown);
+	});
+
+	it('tells an arrival too recent to park from a silence at speed', async () => {
+		lastFix.mockResolvedValue(fix(min(1), 0));
+		query.mockResolvedValue({ rows: [{ since: min(3) }] });
+		expect(await queryParked('a', 1)).toEqual({ parked: null, moving: true });
+		lastFix.mockResolvedValue(fix(min(59), 60));
+		query.mockResolvedValue({ rows: [{ since: min(60) }] });
+		expect(await queryParked('a', 1)).toEqual({ parked: null, moving: false });
 	});
 });
