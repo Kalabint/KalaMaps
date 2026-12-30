@@ -61,7 +61,7 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 	// full-width mobile chrome in the 768–1023 band. MapShell CSS shifts the
 	// control containers clear of the 56px bars on ≤1023px.
 	// One placement set for every width — MapShell CSS handles the chrome offsets
-	// (56px bars <=1023px; sidebar-width + menu-row lift for the scale >=1024px):
+	// (56px bars <=1023px; beside the sidebar column for the scale >=1024px):
 	// nav top-right, scale (distance) bottom-left, attribution bottom-right
 	// (collapsed to the (i) pill on mobile).
 	const isMobile = window.matchMedia('(max-width: 1023px)').matches;

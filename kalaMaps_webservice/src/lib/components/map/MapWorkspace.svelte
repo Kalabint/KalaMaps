@@ -510,16 +510,6 @@
 	// band) reaches up over the map; the device card sits above it. Measured, because
 	// the slot's height is its content's. Zero on desktop, where the slot is a side column.
 	let cardInset = $state(0);
-	// How far the open sidebar column floats over the map's left: the card is centred
-	// in what is left.
-	let cardLeft = $state(0);
-	$effect(() => {
-		const floating = panelOpen && !isMobileView;
-		const container = sidebarEl?.parentElement?.querySelector('.map-container');
-		cardLeft = container
-			? Math.max(0, sidebarCover(sidebarEl, floating, container.getBoundingClientRect().left))
-			: 0;
-	});
 	$effect(() => {
 		void isMobileView;
 		void mapInsetBottom;
@@ -995,16 +985,9 @@
 		if (viewportManager) {
 			viewportManager.coveredLeft = (canvasLeft) =>
 				sidebarCover(sidebarEl, panelOpen && !isMobileView, canvasLeft);
+			// A desktop's card stands at the side: the camera takes no notice of it.
 			viewportManager.coveredBottom = (canvas) =>
-				cardCover(
-					{
-						left: canvas.left + (viewportManager?.coveredLeft(canvas.left) ?? 0),
-						top: canvas.top,
-						right: canvas.right,
-						bottom: canvas.bottom
-					},
-					deviceCard?.getBoundingClientRect()
-				);
+				isMobileView ? cardCover(canvas, deviceCard?.getBoundingClientRect()) : 0;
 			// Read per frame: the strip is the map page's overlay, rendered inside the container.
 			viewportManager.coveredTop = (canvas) =>
 				cardCoverTop(canvas, container.querySelector('.strip')?.getBoundingClientRect());
@@ -1171,13 +1154,7 @@
 		<MapLegendStack />
 		<!-- The insights layout has no top bar to hold it. -->
 		{#if framed && filters && insightsMenuHref}<MapLoadingChip />{/if}
-		{#if g.live}<DeviceCard
-				{devices}
-				{prefs}
-				bottomInset={cardInset}
-				leftInset={cardLeft}
-				bind:card={deviceCard}
-			/>{/if}
+		{#if g.live}<DeviceCard {devices} {prefs} bottomInset={cardInset} bind:card={deviceCard} />{/if}
 		{@render overlayExtras?.(m)}
 	{/snippet}
 

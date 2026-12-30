@@ -13,8 +13,9 @@
   home place; clearing the follow removes it. A full page
   reload forgets.
 
-  Placement: bottom centre of the map area, right of the sidebar column on
-  desktop. `bottomInset` is how far the layout's bottom slot reaches up over
+  Placement: bottom centre of the map on a phone; on a desktop bottom left, beside
+  the sidebar column (--km-column), its foot level with the panel's, whatever the
+  card holds. `bottomInset` is how far the layout's bottom slot reaches up over
   the map (phone: the menu and the drive card); the wrapper stops above it, and
   only the card itself takes pointer events, so the markers stay clickable.
   A double click anywhere on the card closes it, like the × (and never reaches
@@ -51,14 +52,11 @@
 		devices = [],
 		prefs = USER_PREFS_DEFAULTS,
 		bottomInset = 0,
-		leftInset = 0,
 		card: cardEl = $bindable()
 	}: {
 		devices?: { serverId: string; deviceId?: number; id?: number; name?: string }[];
 		prefs?: UserPrefs;
 		bottomInset?: number;
-		/** Px of the map's left a side panel floats over. */
-		leftInset?: number;
 		/** The card's element while it is open. */
 		card?: HTMLDivElement | null;
 	} = $props();
@@ -326,9 +324,8 @@
 	<div
 		class="dc-wrap"
 		bind:this={wrapEl}
-		style:left="{leftInset}px"
 		style:top="{topCover}px"
-		style:bottom="{Math.max(bottomInset, attribH)}px"
+		style:--dc-floor="{Math.max(bottomInset, attribH)}px"
 	>
 		<div
 			class="dc"
@@ -473,6 +470,7 @@
 		left: 0;
 		right: 0;
 		top: 0;
+		bottom: var(--dc-floor);
 		/* Above the follow-mode gauges (500) that sit bottom right. */
 		z-index: 600;
 		display: flex;
@@ -482,9 +480,12 @@
 		box-sizing: border-box;
 		pointer-events: none;
 	}
+	/* The foot stays at the panel's 30px; only a credit line taller than that lifts it. */
 	@media (min-width: 1024px) {
 		.dc-wrap {
-			padding-bottom: 16px;
+			left: var(--km-column, 0px);
+			justify-content: flex-start;
+			padding: 0 10px max(30px - var(--dc-floor), 4px);
 		}
 	}
 	.dc {

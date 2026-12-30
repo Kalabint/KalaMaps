@@ -1017,7 +1017,7 @@ async function legendStack(page, check, id, where) {
 		if (!c) continue;
 		check(c.title.includes(label) && c.title.includes(what), `${tag}: ${label} legend is titled with its layer and what it measures`, c.title);
 		check(c.events === 'none', `${tag}: ${label}, the legend stack is click-through`);
-		// Desktop has no bottom menu: its legends sit 64 px up, clear of the sidebar column (MapShell's rule).
+		// Desktop has no bottom menu: its legends stand top left, beside the sidebar column.
 		if (where === 'phone')
 			check(c.box.bottom <= st.menuTop, `${tag}: ${label} legend ends above the bottom menu`, `lowest edge ${Math.round(c.box.bottom)} px, menu top ${Math.round(st.menuTop)} px`);
 		if (process.env.KM_SHOTS) await page.screenshot({ path: path.join(process.env.KM_SHOTS, `legends-${name}-${where}.png`) });
