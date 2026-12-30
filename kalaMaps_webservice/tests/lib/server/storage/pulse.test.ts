@@ -172,10 +172,10 @@ describe('pulse SQL parameter numbering', () => {
 	});
 
 	it.each([
-		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 8],
-		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 9],
+		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 9],
+		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 10],
 		['PULSE_SLOTS_SQL', PULSE_SLOTS_SQL, 7],
-		['PULSE_FLEET_SQL', PULSE_FLEET_SQL, 7]
+		['PULSE_FLEET_SQL', PULSE_FLEET_SQL, 8]
 	])('%s has a contiguous parameter list with no gap', (_name, sql, expectedMax) => {
 		const used = [...new Set(params(sql))].sort((a, b) => a - b);
 		// Contiguous from 1: a missing $n is exactly the 500 above.

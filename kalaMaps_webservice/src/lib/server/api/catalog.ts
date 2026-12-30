@@ -403,7 +403,11 @@ export const ENDPOINTS: readonly Endpoint[] = [
 		query: [
 			SERVER,
 			req('at', 'string', 'Instant, ISO 8601 with offset'),
-			p('gap_s', 'integer', 'Silence that ends a trip, seconds, default 900'),
+			p(
+				'gap_s',
+				'integer',
+				'Silence that ends a trip, seconds, default the setting “Trip interruption” (900)'
+			),
 			p('quality', 'integer', '0 leaves quality out')
 		],
 		answer: {

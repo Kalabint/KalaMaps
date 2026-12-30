@@ -6,6 +6,7 @@ import { getEffectiveSetting } from '$lib/server/settings';
 import { commentsEnabled } from '$lib/server/commentsAccess';
 import { env } from '$env/dynamic/private';
 import { DEFAULT_SPEED_MARKS, parseSpeedMarks } from '$lib/shared/speedMarks';
+import { driveRules } from '$lib/shared/trips';
 
 export const load: LayoutServerLoad = async (event) => {
 	const { fetch, locals, depends } = event;
@@ -43,5 +44,13 @@ export const load: LayoutServerLoad = async (event) => {
 	const comments =
 		user.isAdmin && (await commentsEnabled()) ? { version: env.KALAMAPS_VERSION || 'dev' } : null;
 
-	return { user, authorizedDevices, serverNames: servers, mapDefaults, speedMarks, comments };
+	return {
+		user,
+		authorizedDevices,
+		serverNames: servers,
+		mapDefaults,
+		speedMarks,
+		comments,
+		driveRules: driveRules()
+	};
 };

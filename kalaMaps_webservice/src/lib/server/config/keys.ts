@@ -4,6 +4,7 @@
  * the consuming worker. Adding a setting = one entry here + one worker default.
  */
 import { DEFAULT_QR_PARAMS, validateQrParams } from '$lib/shared/phoneQr';
+import { DEFAULT_DRIVE_RULES } from '$lib/shared/trips';
 import { DEFAULT_SPEED_MARKS, parseSpeedMarks, SPEED_MARKS_RULE } from '$lib/shared/speedMarks';
 
 export interface SettingSchema {
@@ -113,6 +114,45 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		type: 'string',
 		default: DEFAULT_SPEED_MARKS.join(', '),
 		description: `${SPEED_MARKS_RULE}. Route analysis and the Drive view draw them; a user's speedMarks preference wins.`,
+		consumer: 'webservice'
+	},
+	{
+		key: 'webservice.trip_gap_min',
+		label: 'Trip interruption',
+		help: 'A silence this long ends a drive. Higher keeps a long tunnel or a short stop within one drive. Lower gives more, shorter drives. The traffic statistics keep 15 minutes.',
+		type: 'number',
+		default: DEFAULT_DRIVE_RULES.tripGapS / 60,
+		min: 5,
+		max: 120,
+		unit: 'min',
+		group: 'Drives',
+		description: 'TRIP_GAP_S (shared/trips.ts). Drives are made anew from the stored positions.',
+		consumer: 'webservice'
+	},
+	{
+		key: 'webservice.min_trip_m',
+		label: 'Minimum trip displacement',
+		help: 'A drive has to get this far from its start. Higher leaves out short errands. Lower lets a phone drifting indoors show up as drives.',
+		type: 'number',
+		default: DEFAULT_DRIVE_RULES.minTripM,
+		min: 50,
+		max: 2000,
+		unit: 'm',
+		group: 'Drives',
+		description: 'MIN_TRIP_EXTENT_M (shared/trips.ts); also how far a parked device may wander.',
+		consumer: 'webservice'
+	},
+	{
+		key: 'webservice.stop_min',
+		label: 'Stationary detection period',
+		help: 'Staying at one place this long is standing: the device card says parked and the live view stops. Higher does not take a red light or a jam for a stop. Lower notices stops sooner. At most the trip interruption.',
+		type: 'number',
+		default: DEFAULT_DRIVE_RULES.stopS / 60,
+		min: 1,
+		max: 30,
+		unit: 'min',
+		group: 'Drives',
+		description: 'STOP_S (shared/trips.ts).',
 		consumer: 'webservice'
 	},
 	{

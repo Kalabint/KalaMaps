@@ -161,7 +161,7 @@ const lastAt = (col: string) =>
 	`(array_agg(${ms('fixtime')} ORDER BY fixtime DESC) FILTER (WHERE ${col} IS NOT NULL))[1]`;
 
 /** $1 server, $2 device, $3 zone, [$4, $5) window. Every figure that is absent stays NULL. */
-const VEHICLE_SQL = `
+const vehicleSql = () => `
 	WITH p AS MATERIALIZED (
 		SELECT ${ROW},
 		       ((k.fixtime AT TIME ZONE 'UTC') AT TIME ZONE $3)::date AS day,
@@ -280,7 +280,7 @@ export async function queryVehicle(
 		days: VehicleDay[] | null;
 		refuels: Refuel[] | null;
 		latest: VehicleLatest | null;
-	}>(VEHICLE_SQL, [serverId, deviceId, timeZone, from.toISOString(), to.toISOString()]);
+	}>(vehicleSql(), [serverId, deviceId, timeZone, from.toISOString(), to.toISOString()]);
 	const row = r.rows[0];
 	return {
 		obd: true,
