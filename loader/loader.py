@@ -1509,7 +1509,9 @@ _import_task = None  # (AsyncResult, file id)
 
 
 def import_tick(km):
-    """Start the next waiting file, or end one whose worker has gone quiet."""
+    """Start the next waiting file, or end one whose worker has gone quiet. True while a
+    file is with the worker: the loop re-ticks soon then, so that the next waiting one does
+    not sit out a steady-state tick."""
     global _import_pool, _import_task
     if _import_task is not None:
         result, file_id = _import_task
@@ -1529,13 +1531,14 @@ def import_tick(km):
                 _import_pool.terminate()
                 _import_pool = _import_task = None
                 track_import.fail(km, file_id, "The loader stopped while working on this file.")
-            return
+            return True  # after a lost worker: the next one waits for a fresh pool
     file_id = track_import.claim(km)
     if file_id is None:
-        return
+        return False
     if _import_pool is None:
         _import_pool = mp.get_context("spawn").Pool(1, initializer=_worker_init, maxtasksperchild=1)
     _import_task = (_import_pool.apply_async(track_import.work, (file_id,)), file_id)
+    return True
 
 
 def _shutdown_pool(grace_s=8.0):
@@ -2429,14 +2432,14 @@ def main():
                     # second burst arriving mid-chain goes stale (LATE_RECENT_S) before any tick
                     # re-scans it. One run_tick between claims keeps the inline detector live.
 
-                import_tick(km)
+                importing = import_tick(km)
                 # a slice per run, so that loading goes on beside a long check
                 rechecking = recheck_tick(km, BACKFILL_DRAIN_S)
                 if not (srcs or pushed):
                     # idle: no data source, no push unit. The rows of a deleted device still
                     # have to go: it may have been the only one (an import, a phone).
                     purging = reconcile_deleted(km)
-                    busy = purging or rechecking
+                    busy = purging or rechecking or importing
                     time.sleep(BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
                     continue
 
@@ -2450,7 +2453,7 @@ def main():
                     f"tick: +{inserted} positions in {(time.perf_counter() - t0) * 1000:.0f}ms"
                     + (" (catching up)" if busy else "")
                 )
-                busy = busy or purging or rechecking
+                busy = busy or purging or rechecking or importing
                 time.sleep(BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
 
             except psycopg2.Error as e:
