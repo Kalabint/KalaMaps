@@ -19,7 +19,7 @@
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { categoryIcon, type DeviceLooks } from '$lib/utils/deviceLooks';
 	import {
-		deviceCategories,
+		deviceData,
 		followDevice,
 		followPoint,
 		iconLayer_data,
@@ -289,7 +289,7 @@
 		if (!m) return;
 		const entries = $iconLayer_data;
 		const status = $LiveData.devices;
-		const categories = $deviceCategories;
+		const listed = $deviceData;
 		const followed = $followDevice;
 		followedId = followed;
 		const seen = new Set<string>();
@@ -303,10 +303,9 @@
 				s.at = at;
 				if (!s.away) s.marker.setLngLat(at);
 			}
-			const label = e.name ?? String(e.deviceId);
+			const label = listed[key]?.name ?? e.name ?? String(e.deviceId);
 			write(s.name, 'textContent', label);
-			const category = status?.[key]?.category ?? categories[key] ?? e.category;
-			const glyph = looks[key]?.icon ?? categoryIcon(category);
+			const glyph = looks[key]?.icon ?? categoryIcon(listed[key]?.category);
 			write(s.icon, 'textContent', glyph);
 			const color = STATUS[status?.[key]?.status ?? ''] ?? NEUTRAL;
 			if (s.color !== color) s.icon.style.color = s.color = color;

@@ -92,9 +92,18 @@ describe('"Speed" and "Parked since" share one place', () => {
 
 	it('one of the two alone is itself, with no line when it has nothing to say', () => {
 		expect(shown(build(['speed'], { parked: since }))).toEqual([['speed', '0 km/h']]);
-		expect(build(['parkedSince'])).toEqual([]);
+		expect(build(['parkedSince'], { parked: null })).toEqual([]);
 		expect(build(['parkedSince'], { position: driving, parked: since })).toEqual([]);
 		expect(build(['parkedSince'], { parked: since })[0].key).toBe('parkedSince');
+	});
+
+	it('"Parked since" alone: a standing device has its line at once, only the value arrives', () => {
+		const alone = (s: Partial<CardSource>) => build(['parkedSince'], s);
+		for (const position of [pos, undefined]) {
+			expect(shown(alone({ position }))).toEqual([['parkedSince', '']]);
+			expect(alone({ position, parked: since })).toHaveLength(1);
+		}
+		expect(alone({ position: driving })).toEqual([]);
 	});
 
 	it('without a live position: "Parked since" alone, empty while the answer is out', () => {

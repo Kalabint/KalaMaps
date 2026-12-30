@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { afterNavigate, beforeNavigate } from '$app/navigation';
-	import { LiveData, deviceCategories, followDevice } from '$lib/stores/shared';
+	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { cardOpen, isMapPath } from '$lib/stores/cardDismissed';
 	import { deviceInfo, loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
@@ -25,6 +25,7 @@
 	} from '$lib/utils/deviceCardRows';
 	import { statusText } from '$lib/utils/deviceStatus';
 	import { watchParked } from '$lib/utils/parkedState.svelte';
+	import DeviceDetails from '$lib/components/devices/DeviceDetails.svelte';
 	import DeviceHead from './DeviceHead.svelte';
 	import DeviceLookPart from './DeviceLookPart.svelte';
 	import DeviceValues from './DeviceValues.svelte';
@@ -77,11 +78,7 @@
 				: ''
 	);
 
-	let autoIcon = $derived(
-		categoryIcon(
-			$LiveData.devices[ref]?.category ?? $deviceCategories[ref] ?? info?.category ?? null
-		)
-	);
+	let autoIcon = $derived(categoryIcon(listed?.category));
 	// The automatic colour follows the order of the whole list, as on the map.
 	let dot = $derived.by(() => {
 		listDevices(data.authorizedDevices ?? [], data.prefs, true);
@@ -201,5 +198,19 @@
 			ondefault={() => save({ positionItems: '' })}
 		/>
 	{/key}
-	<!-- The device's own details (DeviceDetails) go here. -->
+	<div class="blk" data-testid="device-details">
+		<div class="blk-head">
+			<div class="lhs"><h4>Details</h4></div>
+		</div>
+		{#key ref}
+			<DeviceDetails
+				serverId={target.serverId}
+				deviceId={target.deviceId}
+				values={data.details.values}
+				edited={data.details.edited}
+				synced={data.details.source === 'traccar'}
+				canEdit={data.canEdit}
+			/>
+		{/key}
+	</div>
 </div>

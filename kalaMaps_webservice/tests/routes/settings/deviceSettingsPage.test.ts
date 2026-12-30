@@ -36,7 +36,7 @@ function open(given: Partial<typeof USER_PREFS_DEFAULTS> = {}, status = 200) {
 		})
 	);
 	LiveData.set({
-		devices: { [REF]: { id: 7, category: 'van' } },
+		devices: { [REF]: { id: 7 } },
 		positions: {
 			[REF]: {
 				id: 1,
@@ -53,9 +53,13 @@ function open(given: Partial<typeof USER_PREFS_DEFAULTS> = {}, status = 200) {
 	const page = render(Page, {
 		data: {
 			ref: REF,
+			details: { source: 'traccar', edited: [], values: { name: 'Invented van' } },
+			canEdit: false,
 			values: { door: { value: true, at: Date.now() - 3_600_000 } },
 			prefs: { ...USER_PREFS_DEFAULTS, positionItems: 'speed,address', ...given },
-			authorizedDevices: [{ serverId: 'a1b2', id: 7, name: 'Invented van', disabled: false }]
+			authorizedDevices: [
+				{ serverId: 'a1b2', id: 7, name: 'Invented van', disabled: false, category: 'van' }
+			]
 		} as never
 	});
 	return { ...page, sent, stored };

@@ -36,10 +36,6 @@ export interface DeviceDetail {
 	/** When Traccar last HEARD from the device — its receive clock, so monotonic. */
 	lastUpdate: string | null;
 	uniqueId: string | null;
-	phone: string | null;
-	model: string | null;
-	contact: string | null;
-	category: string | null;
 	/** Battery charge in percent, from the last position; null when unreported. */
 	battery: number | null;
 	/** Whether that last position reported the device as charging. */

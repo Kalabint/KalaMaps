@@ -13,6 +13,7 @@ export const load = async (event: RequestEvent) => {
 			serverId: d.serverId,
 			id: d.id,
 			name: d.name,
+			category: d.category,
 			uniqueId: d.uniqueId,
 			source: d.source,
 			lastFixtime: d.lastFixtime,

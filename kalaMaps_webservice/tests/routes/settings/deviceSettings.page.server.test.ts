@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({ kmQuery: vi.fn(), queryRecentValues: vi.fn(async () => ({})) }));
-vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery: m.kmQuery }));
+vi.mock('$lib/server/storage/kalamapsDb', () => ({
+	kmQuery: m.kmQuery,
+	// the details' one read
+	kmTransaction: (fn: (db: unknown) => unknown) =>
+		fn({
+			query: async () => ({ rows: [{ source: 'traccar', edited: [], name: 'Van', model: 'M' }] })
+		})
+}));
 vi.mock('$lib/server/storage/lastFix', () => ({ queryRecentValues: m.queryRecentValues }));
 
 import { load } from '../../../src/routes/(protected)/settings/devices/[ref]/+page.server';
@@ -17,7 +24,11 @@ beforeEach(() => vi.clearAllMocks());
 describe('who may open a device page', () => {
 	it('whoever may see the device, admin or not', async () => {
 		for (const admin of [false, true])
-			expect(await open('a:7', true, admin)).toMatchObject({ ref: 'a:7' });
+			expect(await open('a:7', true, admin)).toMatchObject({
+				ref: 'a:7',
+				canEdit: admin,
+				details: { values: { name: 'Van', model: 'M' } }
+			});
 		expect(m.queryRecentValues).toHaveBeenLastCalledWith('a', 7);
 	});
 

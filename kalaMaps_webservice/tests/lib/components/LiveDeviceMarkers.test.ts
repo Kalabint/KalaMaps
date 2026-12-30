@@ -52,6 +52,7 @@ import {
 	followPoint,
 	iconLayer_data,
 	LiveData,
+	deviceData,
 	type IconEntry
 } from '$lib/stores/shared';
 
@@ -104,6 +105,7 @@ beforeEach(() => {
 	followPoint.set(null);
 	iconLayer_data.set([]);
 	LiveData.set({ devices: {}, positions: {}, events: [] });
+	deviceData.set({});
 });
 
 describe('LiveDeviceMarkers', () => {
@@ -125,14 +127,15 @@ describe('LiveDeviceMarkers', () => {
 		expect(get(followDevice)).toBeNull();
 	});
 
-	it('takes status and category from its own ref\'s live device', async () => {
+	it('takes name and category from the device list under its own ref, not from a frame', async () => {
 		render(LiveDeviceMarkers, { map: map as never });
 		iconLayer_data.set([entry('trc', 'A', 1), entry('osm', 'B', 2)]);
 		LiveData.set({
-			devices: { 'osm:1': { id: 1, serverId: 'osm', status: 'online', category: 'person' } },
+			devices: { 'osm:1': { id: 1, serverId: 'osm', status: 'online', name: 'Frame name' } },
 			positions: {},
 			events: []
 		});
+		deviceData.set({ 'osm:1': { id: 1, name: 'B', category: 'person' } });
 		await tick();
 		const icon = (name: string) =>
 			[...document.querySelectorAll<HTMLElement>('.ldm')]

@@ -67,11 +67,13 @@ describe('Devices page: the list', () => {
 				new Response(
 					JSON.stringify({
 						serverId: 'tc',
-						devices: [{ deviceId: 1, status: 'online', lastUpdate: hours(5), category: 'car' }]
+						devices: [{ deviceId: 1, status: 'online', lastUpdate: hours(5) }]
 					})
 				)
 		);
-		const { container } = draw([dev({ serverId: 'tc', source: 'traccar', lastFixtime: hours(5) })]);
+		const { container } = draw([
+			dev({ serverId: 'tc', source: 'traccar', lastFixtime: hours(5), category: 'car' })
+		]);
 		await waitFor(() => expect(lines(container)[0]).toHaveTextContent('Online'));
 		expect(lines(container)[0].querySelector('.icon')).toHaveTextContent('directions_car');
 	});

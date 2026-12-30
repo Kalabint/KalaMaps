@@ -3,7 +3,6 @@ import {
 	resolveTraccarRelay,
 	resolveSoleTraccarRelay,
 	allowedDeviceIds,
-	fetchTraccarCategories,
 	fetchTraccarWindow,
 	fetchPushedWindow
 } from '$lib/shared/relayDb';
@@ -60,11 +59,10 @@ export async function GET(event: RequestEvent) {
 	const user = event.locals.user!;
 	const deviceParam = event.url.searchParams.get('device');
 	const only = deviceParam === null ? undefined : parseDeviceRefKey(deviceParam);
-	if (only === null) return json({ serverId: null, positions: [], categories: {} });
+	if (only === null) return json({ serverId: null, positions: [] });
 	const { from, to } = bridgeWindow(event.url.searchParams.get('from'));
 
 	let serverId: string | null = null;
-	let categories: Record<string, string> = {};
 
 	async function fromTraccar(): Promise<BridgePosition[]> {
 		// Same upstream resolution as the WS relay: login provenance first, then the
@@ -79,12 +77,6 @@ export async function GET(event: RequestEvent) {
 		// Devices worth bridging = the viewer's set INTERSECT devices with a fix in
 		// the window (admins: all such devices on the server).
 		const allowed = await allowedDeviceIds(target.serverId, user.id, user.isAdmin);
-		// The live markers' icons: one /devices read, the viewer's devices only.
-		categories = Object.fromEntries(
-			Object.entries(await fetchTraccarCategories(target)).filter(
-				([id]) => allowed === null || allowed.has(Number(id))
-			)
-		);
 		const params: unknown[] = [target.serverId, from];
 		let where = 'server_id = $1 AND last_fixtime >= $2';
 		if (allowed !== null) where += ` AND device_id = ANY($${params.push([...allowed])}::bigint[])`;
@@ -125,5 +117,5 @@ export async function GET(event: RequestEvent) {
 	}
 	// One flat, time-ordered payload — the client seeds the trail from it.
 	positions.sort((a, b) => new Date(a.fixTime).getTime() - new Date(b.fixTime).getTime());
-	return json({ serverId, positions, categories });
+	return json({ serverId, positions });
 }

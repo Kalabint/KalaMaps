@@ -1,4 +1,5 @@
 import { logger } from '$lib/logger';
+import type { DeviceFieldKey } from '$lib/shared/deviceFields';
 
 export interface FrontendDevice {
 	// (serverId, id) is the real identity — id alone collides across servers.
@@ -8,6 +9,12 @@ export interface FrontendDevice {
 	disabled: boolean;
 	/** ISO time of the newest fix; null when the device has none. */
 	lastFixtime?: string | null;
+	category?: string;
+	model?: string;
+	phone?: string;
+	contact?: string;
+	note?: string;
+	edited?: DeviceFieldKey[];
 }
 
 /** null when the list could not be read, which is not the same as no devices. */

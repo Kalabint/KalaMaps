@@ -49,7 +49,16 @@ describe('/settings/devices load', () => {
 		expect(listDevicePolicies).toHaveBeenCalledWith(who);
 		expect(listDeletedMarkers).not.toHaveBeenCalled();
 		expect(Object.keys(data.devices[0]).sort()).toEqual(
-			['dismissable', 'id', 'lastFixtime', 'name', 'serverId', 'source', 'uniqueId'].sort()
+			[
+				'category',
+				'dismissable',
+				'id',
+				'lastFixtime',
+				'name',
+				'serverId',
+				'source',
+				'uniqueId'
+			].sort()
 		);
 		expect(data).toMatchObject({ isAdmin: admin, mainDevice: 'tc:3' });
 		expect(data.qrParams).toEqual(admin ? { interval: 60 } : undefined);

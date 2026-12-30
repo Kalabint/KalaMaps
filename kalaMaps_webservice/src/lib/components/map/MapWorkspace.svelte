@@ -267,6 +267,7 @@
 			name?: string;
 			uniqueId?: string;
 			disabled?: boolean;
+			category?: string;
 		}[];
 		serverNames?: Record<string, string>;
 		/** The viewer's own UI preferences, relayed to DevicePanel for the row keys. */
@@ -421,10 +422,11 @@
 	// it lacks (dataProcessing.ts) and the trip card reads its device name here.
 	// Keyed by deviceRefKey: a device shows once it has live data, whatever its server.
 	$effect(() => {
-		const names: Record<string, TraccarDevice> = {};
+		const names: Record<string, TraccarDevice & { category?: string }> = {};
 		for (const d of devices) {
 			const id = (d.id ?? d.deviceId) as number;
-			names[deviceRefKey({ serverId: d.serverId, deviceId: id })] = { id, name: d.name };
+			const { name, category } = d;
+			names[deviceRefKey({ serverId: d.serverId, deviceId: id })] = { id, name, category };
 		}
 		deviceData.set(names);
 	});

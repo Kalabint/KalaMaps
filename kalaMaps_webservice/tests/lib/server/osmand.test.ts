@@ -690,7 +690,7 @@ describe('editPhone', () => {
 	const cur = (source = 'osmand') => ({ rows: [{ name: 'Old', unique_id: 'old1', source }] }) as never;
 
 	it('takes the register lock, checks the identifier on the server, then updates in place', async () => {
-		script({ rows: [] }, cur(), { rows: [] }, { rows: [] });
+		script({ rows: [] }, cur(), { rows: [] }, { rows: [] }, { rows: [] });
 		expect(await editPhone(3, 'osmand', { name: 'New', uniqueId: 'new1' })).toEqual({
 			old: { name: 'Old', uniqueId: 'old1' },
 			name: 'New',
@@ -700,8 +700,11 @@ describe('editPhone', () => {
 		expect(calls[1].sql).toContain('FOR UPDATE');
 		expect(calls[2].sql).toContain('unique_id = $2 AND device_id <> $3');
 		expect(calls[2].params).toEqual(['osmand', 'new1', 3]);
-		expect(calls[3].sql).toContain('UPDATE km_devices SET name = $3, unique_id = $4');
-		expect(calls[3].params).toEqual(['osmand', 3, 'New', 'new1']); // device_id is only the key
+		// the name by the writer of every detail, the identifier beside it; device_id is only the key
+		expect(calls[3].sql).toContain('UPDATE km_devices SET name = $3,');
+		expect(calls[3].params).toEqual(['osmand', 3, 'New']);
+		expect(calls[4].sql).toContain('SET unique_id = $3');
+		expect(calls[4].params).toEqual(['osmand', 3, 'new1']);
 	});
 
 	it('a name-only edit skips the duplicate check and keeps the identifier', async () => {

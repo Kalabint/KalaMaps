@@ -181,16 +181,18 @@ describe('importDevicesForUser (OIDC login import)', () => {
 		// disabled is the operator's coverage decision: new rows enter disabled=true
 		// and the conflict path must never write it (the disabled-clobber bug).
 		expect(upsertSql).toContain(
-			'DO UPDATE SET name = EXCLUDED.name, unique_id = COALESCE(EXCLUDED.unique_id, km_devices.unique_id), last_fixtime = COALESCE(EXCLUDED.last_fixtime, km_devices.last_fixtime)'
+			'unique_id = COALESCE(EXCLUDED.unique_id, km_devices.unique_id), last_fixtime = COALESCE(EXCLUDED.last_fixtime, km_devices.last_fixtime) RETURNING'
 		);
 		expect(upsertSql).not.toContain('disabled = EXCLUDED');
-		// params: server_id, then arrays unzipped: [ids], [names], [uniqueIds], [lastUpdates]
+		// params: server_id, then arrays unzipped: [ids], [uniqueIds], [lastUpdates] and one
+		// per synced field, the name first
 		expect(paramsOf(0)).toEqual([
 			'mirror-a',
 			[1, 2],
-			['Phone', 'Van'],
 			[null, null],
-			[null, '2026-07-01T00:00:00Z']
+			[null, '2026-07-01T00:00:00Z'],
+			['Phone', 'Van'],
+			...Array(4).fill([null, null])
 		]);
 
 		const grantSql = sqlOf(1);
