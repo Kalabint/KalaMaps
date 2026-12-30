@@ -440,8 +440,8 @@
 
 	/**
 	 * Fetches the engine series of each play window once per load. A sample speaks for
-	 * the playhead within five median sample spacings: the pruned series is about 1 s
-	 * apart (p99 6 s), so that bridges the odd missing fix, while a stop's long gap
+	 * the playhead within five median sample spacings: with fixes about 1 s apart that
+	 * bridges the odd missing one, while a stop's long gap
 	 * or the stretch between marked drives reads as no data. Never less than the RPM
 	 * dial's hold, so that a shorter gap does not blink the dial.
 	 */
@@ -454,15 +454,20 @@
 			ws.map((w) => driveSeries({ ...ref, ...w }, signal).catch(() => null))
 		);
 		if (signal.aborted) return;
-		const t = parts.flatMap((p) => p?.t ?? []) as number[];
-		const rpm = parts.flatMap((p) => p?.rpm ?? p?.t?.map(() => null) ?? []);
+		const all = (key: 't' | 'rpm' | 'ignition' | 'note') =>
+			parts.flatMap((p) => p?.[key] ?? p?.t?.map(() => null) ?? []);
+		const [rpmAll, note] = [all('rpm'), all('note')];
+		// A noted point of another value says nothing about the engine at its instant.
+		const told = <T,>(col: T[]) => col.filter((_, i) => !note[i] || rpmAll[i] !== null);
+		const t = told(all('t')) as number[];
+		const rpm = told(rpmAll);
 		if (!rpm.some((v) => v !== null)) return;
 		const gaps = t.slice(1).map((v, i) => v - t[i]);
 		const median = gaps.sort((a, b) => a - b)[gaps.length >> 1] ?? 0;
 		engine = {
 			t,
 			rpm,
-			ignition: parts.flatMap((p) => p?.ignition ?? p?.t?.map(() => null) ?? []),
+			ignition: told(all('ignition')),
 			within: Math.max(5 * median, RPM_HOLD_MS)
 		};
 	}

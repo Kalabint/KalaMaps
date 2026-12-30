@@ -209,6 +209,7 @@ export const ENDPOINTS: readonly Endpoint[] = [
 			height: 'Metres',
 			heartRate: 'bpm; like every column, only where the positions have it',
 			rpm: 'Where the tracker sends it',
+			note: '1 on a point from a value note: only the noted values are set',
 			others: 'Names of the other numbers the positions carry',
 			more: 'With more=1: a column per name in others'
 		}

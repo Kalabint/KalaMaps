@@ -133,6 +133,17 @@ describe('DriveChart rows', () => {
 		expect(labels(container)).not.toContain('respiration');
 	});
 
+	it('runs a line past a noted point, and breaks it at a missing value or a silence', () => {
+		const at = [T0, T0 + 1000, T0 + 2000, T0 + 3000, T0 + 2_000_000];
+		const moves = (note?: (number | null)[]) => {
+			const series = { t: at, kmh: [1, null, 3, 4, 5], rpm: [1, 2, 3, 4, 5], note };
+			const [speed] = render(DriveChart, { series }).container.querySelectorAll('path');
+			return speed.getAttribute('d')!.replace(/[^ML]/g, '');
+		};
+		expect(moves()).toBe('MMLM');
+		expect(moves([null, 1, null, null, null])).toBe('MLLM');
+	});
+
 	it('offers none without a drive to ask for, or without any', () => {
 		expect(render(DriveChart, { series }).container.querySelector('button')).toBeNull();
 		const none = { ...series, others: [] };

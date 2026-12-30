@@ -1,7 +1,7 @@
 <!--
   One drive as stacked rows on a shared time axis: speed, then each value of
-  DRIVE_ROWS the device sent, and on request every other number. Every pruned row
-  is drawn (no averaging); a silence that ends a trip breaks the line.
+  DRIVE_ROWS the device sent, and on request every other number. Every row is
+  drawn (no averaging); a silence that ends a trip breaks the line.
   Hovering reads all rows at that instant; `cursor` marks an instant while the
   pointer is elsewhere. `onhover` hears each fix the pointer moves onto, `onpick`
   a press and the drag after it, as FlyByPanel's.
@@ -161,13 +161,14 @@
 		let d = '';
 		let open = false;
 		for (let i = 0; i < col.length; i++) {
+			if (open && !droveOn((t[i] - t[i - 1]) / 1000)) open = false;
 			const v = col[i];
 			if (v === null) {
-				open = false;
+				// A noted point carries its own values only: nothing is said about the rest.
+				if (!shown.note?.[i]) open = false;
 				continue;
 			}
-			const cmd = !open || !droveOn((t[i] - t[i - 1]) / 1000) ? 'M' : 'L';
-			d += `${cmd}${x(t[i]).toFixed(1)},${y(v).toFixed(1)}`;
+			d += `${open ? 'L' : 'M'}${x(t[i]).toFixed(1)},${y(v).toFixed(1)}`;
 			open = true;
 		}
 		return d;

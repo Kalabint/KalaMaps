@@ -210,15 +210,86 @@ const LISTED = FROM_ATTRS.flatMap((r) => [...r.attrs]);
 /** More names than this in one drive are not offered. */
 const MAX_OTHERS = 64;
 
+/** Asked once per process, as the pruner does: the column comes only with a remade table. */
+let notesColumn: Promise<boolean> | null = null;
+function hasNotes(): Promise<boolean> {
+	notesColumn ??= kmQueryLong(
+		// migrations-lint: allow (run-time check like the pruner's _has_notes, converts nothing)
+		`SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+		 AND table_name = 'km_pruned' AND column_name = 'att_compressed'`
+	).then(
+		(r) => r.rows.length > 0,
+		(e) => {
+			notesColumn = null;
+			throw e;
+		}
+	);
+	return notesColumn;
+}
+
+/** A note's own time: its kept row's, less the whole seconds it stores. */
+const NOTE_T = `p.fixtime - make_interval(secs => (n.value->>1)::float8)`;
+/**
+ * The value notes (pruner/value_notes.py) of one window, one row per value: those
+ * whose raw fix is gone. The first kept row past the window owns its last stretch.
+ * Codes ("event=", "alarm=") are no curve.
+ */
+const NOTES_SQL = `
+	SELECT (extract(epoch FROM ${NOTE_T}) * 1000)::float8 AS t,
+	       rtrim(n.key, '<>') AS key, (n.value->>0)::float8 AS v
+	FROM (
+		SELECT fixtime, att_compressed FROM km_pruned
+		WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4
+		UNION ALL
+		(SELECT fixtime, att_compressed FROM km_pruned
+		 WHERE server_id = $1 AND deviceid = $2 AND fixtime > $4 ORDER BY fixtime LIMIT 1)
+	) p
+	CROSS JOIN LATERAL jsonb_each(p.att_compressed) AS n
+	WHERE right(n.key, 1) <> '=' AND ${NOTE_T} >= $3 AND ${NOTE_T} <= $4
+	  AND NOT EXISTS (SELECT 1 FROM km_positions r
+	      WHERE r.server_id = $1 AND r.deviceid = $2 AND r.is_spike IS NOT TRUE
+	        AND r.fixtime BETWEEN ${NOTE_T} - interval '0.5 s' AND ${NOTE_T} + interval '0.5 s')
+	ORDER BY t`;
+
+type SeriesRow = Record<string, unknown> & { others?: Record<string, number> | null };
+
+/**
+ * The series rows with each noted value as a point of its own, only that value
+ * set and `note` 1; one at a row's very time fills what that row lacks.
+ */
+function withNotes(rows: SeriesRow[], notes: { t: number; key: string; v: number }[]): SeriesRow[] {
+	if (!notes.length) return rows;
+	const at = new Map(rows.map((row) => [Number(row.t), row]));
+	/** The attribute each row's value of a point came from: the first listed one wins. */
+	const rank = new Map<string, number>();
+	for (const { t, key, v } of notes) {
+		let point = at.get(t);
+		if (!point) at.set(t, (point = { t, note: 1 }));
+		const attr = FROM_ATTRS.find((r) => (r.attrs as readonly string[]).includes(key));
+		if (key === 'speed') point.kmh ??= v;
+		else if (key === 'altitude') point.height ??= v;
+		else if (attr) {
+			const n = (attr.attrs as readonly string[]).indexOf(key);
+			const held = rank.get(`${t} ${attr.key}`);
+			if ((point[attr.key] ?? null) !== null && (held === undefined || held <= n)) continue;
+			point[attr.key] = v;
+			rank.set(`${t} ${attr.key}`, n);
+		} else (point.others ??= {})[key] ??= v;
+	}
+	return [...at.values()].sort((a, b) => Number(a.t) - Number(b.t));
+}
+
 /** The other numbers of a position: what the device sent that no row draws. */
 const OTHERS = `json_each(attributes::json) AS e
 	 WHERE json_typeof(e.value) = 'number' AND e.key <> ALL($5::text[])`;
 
 /**
- * Every pruned row of one window as columns: t (epoch ms), kmh, and each of
- * DRIVE_ROWS the rows carry (null where a row lacks it). All tiers, so the chart
- * keeps the drive's extremes. `others` names the numbers no row draws; with
- * `more` their columns come too.
+ * Every stored position of one window as columns: t (epoch ms), kmh, and each of
+ * DRIVE_ROWS the rows carry (null where a row lacks it), one row per fix time.
+ * The pruner keeps a point for its place, not for its values, so km_positions is
+ * read; a km_pruned row stands in only where its raw row is gone, and its value
+ * notes then add the extremes of the fixes it dropped. `others` names the numbers
+ * no row draws; with `more` their columns come too.
  */
 export async function queryDriveSeries(
 	serverId: string,
@@ -235,28 +306,39 @@ export async function queryDriveSeries(
 	const fields = LISTED.map((a) => `"${a}" text`).join(', ');
 	const window = `server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4`;
 	const at = [serverId, deviceId, from.toISOString(), to.toISOString()];
-	const [r, names] = await Promise.all([
+	const columns = 'id, fixtime, speed, altitude, attributes';
+	const stored = `(SELECT ${columns} FROM km_positions
+		 WHERE ${window} AND is_spike IS NOT TRUE
+		 UNION ALL
+		 SELECT ${columns} FROM km_pruned p
+		 WHERE ${window} AND NOT EXISTS (SELECT 1 FROM km_positions r
+		   WHERE r.server_id = p.server_id AND r.deviceid = p.deviceid AND r.id = p.id))`;
+	const [r, names, notes] = await Promise.all([
 		kmQueryLong<Record<string, unknown>>(
 			// json_to_record parses a row's text once; `->>` on a cast in a subquery parses it per read
 			`SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t,
 			        round((COALESCE(speed, 0) * 1.852)::numeric, 1)::float8 AS kmh,
 			        altitude::float8 AS height, ${cols}
 			        ${more ? `, (SELECT json_object_agg(e.key, e.value) FROM ${OTHERS}) AS others` : ''}
-			 FROM km_pruned LEFT JOIN LATERAL json_to_record(attributes::json) AS a(${fields}) ON true
-			 WHERE ${window}
+			 FROM (SELECT DISTINCT ON (fixtime) * FROM ${stored} u ORDER BY fixtime, id DESC) w
+			 LEFT JOIN LATERAL json_to_record(attributes::json) AS a(${fields}) ON true
 			 ORDER BY t`,
 			more ? [...at, LISTED] : at
 		),
 		more
 			? null
 			: kmQueryLong<{ key: string }>(
-					`SELECT DISTINCT e.key FROM km_pruned CROSS JOIN LATERAL ${OTHERS} AND ${window}
+					`SELECT DISTINCT e.key FROM ${stored} w CROSS JOIN LATERAL ${OTHERS}
 					 ORDER BY 1 LIMIT ${MAX_OTHERS}`,
 					[...at, LISTED]
-				)
+				),
+		hasNotes().then((has) =>
+			has ? kmQueryLong<{ t: number; key: string; v: number }>(NOTES_SQL, at) : null
+		)
 	]);
-	const column = (read: (row: Record<string, unknown>) => unknown) =>
-		r.rows.map((row) => (read(row) ?? null) as number | null);
+	const rows = withNotes(r.rows, notes?.rows ?? []);
+	const column = (read: (row: SeriesRow) => unknown) =>
+		rows.map((row) => (read(row) ?? null) as number | null);
 	const out: DriveSeries = { t: column((row) => Number(row.t)), kmh: column((row) => row.kmh) };
 	for (const row of DRIVE_ROWS) {
 		if (row.key === 'kmh') continue;
@@ -264,15 +346,14 @@ export async function queryDriveSeries(
 		// a height of 0 on every row is a device that has none
 		if (col.some((v) => v !== null && (row.key !== 'height' || v !== 0))) out[row.key] = col;
 	}
-	const sent = (row: Record<string, unknown>) => row.others as Record<string, number> | null;
-	out.others = names
-		? names.rows.map((n) => n.key)
-		: [...new Set(r.rows.flatMap((row) => Object.keys(sent(row) ?? {})))]
-				.sort()
-				.slice(0, MAX_OTHERS);
+	if (rows.some((row) => row.note)) out.note = column((row) => row.note);
+	const found = rows.flatMap((row) => Object.keys(row.others ?? {}));
+	out.others = [...new Set([...(names?.rows.map((n) => n.key) ?? []), ...found])]
+		.sort()
+		.slice(0, MAX_OTHERS);
 	if (more)
 		out.more = Object.fromEntries(
-			out.others.map((name) => [name, column((row) => sent(row)?.[name])])
+			out.others.map((name) => [name, column((row) => row.others?.[name])])
 		);
 	return out;
 }
