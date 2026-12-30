@@ -1,5 +1,6 @@
 <script module lang="ts">
 	import type { Snippet } from 'svelte';
+	import type * as maplibregl from 'maplibre-gl';
 	import type { MapMode } from '$lib/stores/ui';
 	import type { LegendSpec } from '$lib/utils/mapLegend';
 
@@ -27,8 +28,6 @@
 		 * that has a rank (layerRules.ts). Without one it goes with any.
 		 */
 		rank?: number;
-		/** It draws the page's date range: the Layers panel and the closed bar offer the dates. */
-		ranged?: boolean;
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		layerConfigs?: any[];
 		onmapready?: (
@@ -101,7 +100,7 @@
 	 * nothing mounted twice. Order: deck draws in a style layer of its own, which
 	 * deck moves back to the end of the style on every style change
 	 * (resolveLayerGroups), so a MapLibre layer a tool adds stays below
-	 * `deck-layer-group-last`. A tool's deck layers sit above the track cloud and
+	 * `deck-maplibre-layer-group-last`. A tool's deck layers sit above the track cloud and
 	 * below the shared groups, the live trail among them.
 	 */
 	import MapShell from '$lib/components/map/MapShell.svelte';
@@ -117,6 +116,7 @@
 	import InsightsMenuSheet from '$lib/components/insights/InsightsMenuSheet.svelte';
 	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
+	import { tileRevision } from '$lib/utils/trackTiles';
 	import { loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import {
@@ -128,7 +128,8 @@
 		setMapMode
 	} from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
-	import { layerSet, type ToolUrl } from '$lib/utils/urlState';
+	import { layerSet, urlSlice, type ToolUrl } from '$lib/utils/urlState';
+	import { startSelection } from '$lib/utils/deviceLooks';
 	import { switchLayer, tidyLayers } from '$lib/utils/layerRules';
 	import {
 		clearPointRoute,
@@ -170,6 +171,7 @@
 	import { pointRoutePath, type TrackPoint } from '$lib/stores/pointRoute';
 	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { browser } from '$app/environment';
+	import { DataFilterExtension } from '@deck.gl/extensions';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
@@ -179,6 +181,8 @@
 		futurePathForecast,
 		scatterplot_data,
 		pendingTrail_data,
+		followPoint,
+		trailSeconds,
 		type PathHop,
 		type ScatterEntry
 	} from '$lib/stores/shared';
@@ -200,7 +204,7 @@
 	import { processData } from '$lib/utils/live/dataProcessing';
 	import { startLiveBackfill } from '$lib/utils/live/liveBackfill';
 	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
-	import { anchorPrediction } from '$lib/utils/flybyCorridor';
+	import { anchorPrediction, leadIn } from '$lib/utils/flybyCorridor';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { escStopsFollow } from '$lib/utils/follow/escStopsFollow';
@@ -264,6 +268,7 @@
 			name?: string;
 			uniqueId?: string;
 			disabled?: boolean;
+			category?: string;
 		}[];
 		serverNames?: Record<string, string>;
 		/** The viewer's own UI preferences, relayed to DevicePanel for the row keys. */
@@ -418,10 +423,11 @@
 	// it lacks (dataProcessing.ts) and the trip card reads its device name here.
 	// Keyed by deviceRefKey: a device shows once it has live data, whatever its server.
 	$effect(() => {
-		const names: Record<string, TraccarDevice> = {};
+		const names: Record<string, TraccarDevice & { category?: string }> = {};
 		for (const d of devices) {
 			const id = (d.id ?? d.deviceId) as number;
-			names[deviceRefKey({ serverId: d.serverId, deviceId: id })] = { id, name: d.name };
+			const { name, category } = d;
+			names[deviceRefKey({ serverId: d.serverId, deviceId: id })] = { id, name, category };
 		}
 		deviceData.set(names);
 	});
@@ -505,16 +511,6 @@
 	// band) reaches up over the map; the device card sits above it. Measured, because
 	// the slot's height is its content's. Zero on desktop, where the slot is a side column.
 	let cardInset = $state(0);
-	// How far the open sidebar column floats over the map's left: the card is centred
-	// in what is left.
-	let cardLeft = $state(0);
-	$effect(() => {
-		const floating = panelOpen && !isMobileView;
-		const container = sidebarEl?.parentElement?.querySelector('.map-container');
-		cardLeft = container
-			? Math.max(0, sidebarCover(sidebarEl, floating, container.getBoundingClientRect().left))
-			: 0;
-	});
 	$effect(() => {
 		void isMobileView;
 		void mapInsetBottom;
@@ -669,12 +665,23 @@
 		});
 	});
 
+	// Deck's filter keeps the trail's points up to the followed vehicle (trailSeconds).
+	const TRAIL_WHOLE = 1e9;
+	const TRAIL_FILTER = [new DataFilterExtension({ filterSize: 1 })];
+
 	// ── Shared layer groups ──────────────────────────────────────────────────────
 	const baseUrl = browser ? `${window.location.protocol}//${window.location.host}` : '';
 	let pointsLoading = $state(false);
 	const setPointsLoading = (on: boolean) => (pointsLoading = on);
 	let trackUrl = $derived(
-		trackPointsUrl(baseUrl, trackDevices ?? $selectedDevices, t_start, t_end, DENSITY_FACTOR)
+		trackPointsUrl(
+			baseUrl,
+			trackDevices ?? $selectedDevices,
+			t_start,
+			t_end,
+			DENSITY_FACTOR,
+			$tileRevision
+		)
 	);
 	let g = $derived({
 		tracks: layers.tracks ?? (layersOn.has(TRACKS) ? 'always' : 'off'),
@@ -683,8 +690,6 @@
 		prediction: layers.prediction ?? true,
 		live: layers.live ?? true
 	});
-	// Something on the map draws the date range.
-	let rangeUsed = $derived(g.tracks !== 'off' || enabledTools.some((t) => t.ranged));
 	let tracksVisible = $derived(
 		g.tracks === 'always' || (g.tracks === 'auto' && ($pointRouteMode || $followDevice !== null))
 	);
@@ -693,24 +698,50 @@
 		trackDevices ? new Set(trackDevices.map(deviceRefKey)) : $selectedDeviceKeys
 	);
 	let drawnPointRoute = $derived(pointRouteLine ?? $pointRoutePath);
-	// Apart from allLayers, which live fixes rebuild: the trip's chevrons and its line
+	// Apart from the layer lists, which live fixes rebuild: the trip's chevrons and its line
 	// are built again only when the trip is.
 	let pointRouteSegments = $derived(
 		drawnPointRoute.length > 1 ? buildTrackSegments(drawnPointRoute) : []
 	);
 	const forecastSegments = (hops: PathHop[]) =>
 		hops.map((h, idx) => ({ idx, path: h.path, speed: h.speed_kmh, share: h.share }));
+	// The followed vehicle as the follow draws it, behind its newest fix.
+	let followedAt = $derived(
+		$followPoint && $followPoint.key === $followDevice ? $followPoint : null
+	);
+	// The live trail's points of that device end there. A number, so that the layers
+	// change as a fix is passed, not with every frame.
+	let trailEnd = $derived(followedAt ? trailSeconds(followedAt.passedTs) : TRAIL_WHOLE);
+
 	// The prediction is held while the car stays on it (future_path.js); it is
-	// drawn from the followed car's newest fix, not from behind it.
-	let drawnPrediction = $derived.by(() => {
+	// joined at the followed car's newest fix, not behind it, and led in from where
+	// the car is drawn.
+	let anchoredPrediction = $derived.by(() => {
 		const segments = forecastSegments($futurePathData);
 		const p = $followDevice === null ? undefined : $LiveData.positions?.[$followDevice];
 		if (!p || !Number.isFinite(p.longitude) || !Number.isFinite(p.latitude)) return segments;
 		return anchorPrediction(segments, [p.longitude, p.latitude]);
 	});
+	let drawnPrediction = $derived(
+		anchoredPrediction.length ? leadIn(anchoredPrediction, followedAt) : anchoredPrediction
+	);
+	// A list of its own: it changes with every follow frame, the others must not.
+	let forecastLayers = $derived(
+		g.prediction
+			? predictionLayers('future-path', drawnPrediction, {
+					guess: $futurePathForecast?.source === 'statistics',
+					branches: $futurePathForecast?.branches.map(forecastSegments)
+				})
+			: []
+	);
+	const trailProps = (followed: string | null, end: number) => ({
+		getFilterValue: (d: ScatterEntry) =>
+			d.key === followed && d.t !== undefined ? d.t : -TRAIL_WHOLE,
+		filterRange: [-2 * TRAIL_WHOLE, end]
+	});
 	// 'off' builds no layer: deck's TileLayer fetches the viewport's tiles in
 	// updateState whether or not it is visible, so a hidden cloud still loaded.
-	let allLayers = $derived([
+	let lowerLayers = $derived([
 		...(g.tracks === 'off'
 			? []
 			: [
@@ -725,13 +756,9 @@
 					})
 				]),
 		...toolLayers,
-		...(g.plannedRoute ? $routeLayerData.map((c) => ({ ...c, type: 'PathLayer' })) : []),
-		...(g.prediction
-			? predictionLayers('future-path', drawnPrediction, {
-					guess: $futurePathForecast?.source === 'statistics',
-					branches: $futurePathForecast?.branches.map(forecastSegments)
-				})
-			: []),
+		...(g.plannedRoute ? $routeLayerData.map((c) => ({ ...c, type: 'PathLayer' })) : [])
+	]);
+	let upperLayers = $derived([
 		...(g.pointRoute && drawnPointRoute.length > 1
 			? [
 					...trackLineLayers({
@@ -755,7 +782,10 @@
 						id: 'live-track-scatterplot-layer',
 						type: 'ScatterplotLayer',
 						pickable: false,
+						extensions: TRAIL_FILTER,
+						updateTriggers: { getFilterValue: [$followDevice] },
 						props: {
+							...trailProps($followDevice, trailEnd),
 							data: $scatterplot_data,
 							getPosition: (d: ScatterEntry) => d.position,
 							getRadius: (d: ScatterEntry) => d.size ?? 1,
@@ -767,7 +797,10 @@
 						id: 'live-track-pending-scatterplot-layer',
 						type: 'ScatterplotLayer',
 						pickable: false,
+						extensions: TRAIL_FILTER,
+						updateTriggers: { getFilterValue: [$followDevice] },
 						props: {
+							...trailProps($followDevice, trailEnd),
 							data: $pendingTrail_data,
 							getPosition: (d: ScatterEntry) => d.position,
 							getRadius: (d: ScatterEntry) => d.size ?? 1,
@@ -861,7 +894,13 @@
 			}
 		];
 	});
-	let deckLayers = $derived([...allLayers, ...pulseLineLayers, ...pulseLayer]);
+	let deckLayers = $derived([
+		...lowerLayers,
+		...forecastLayers,
+		...upperLayers,
+		...pulseLineLayers,
+		...pulseLayer
+	]);
 	$effect(() => {
 		if (!$pointRouteLoading) stopPulse();
 	});
@@ -893,17 +932,24 @@
 	let deviceCard = $state<HTMLDivElement | null>(null);
 
 	function pushFix(p: TraccarPosition | undefined): void {
-		// typeof NaN === 'number', so isFinite has to be explicit: a bad fix would
-		// interpolate to a NaN centre and crash MapLibre ("failed to invert matrix").
-		if (!p || !Number.isFinite(p.latitude) || !Number.isFinite(p.longitude)) return;
-		viewportManager?.pushFix({
-			ts: Date.now(),
-			lat: p.latitude,
-			lng: p.longitude,
-			course: typeof p.course === 'number' && Number.isFinite(p.course) ? p.course : undefined,
-			// Traccar reports knots; the VM buffer is km/h.
-			speed: typeof p.speed === 'number' && Number.isFinite(p.speed) ? p.speed * KNOTS_TO_KMH : 0
-		});
+		if (!p) return;
+		viewportManager?.pushFix(
+			// typeof NaN === 'number', so isFinite has to be explicit: a bad fix would
+			// interpolate to a NaN centre and crash MapLibre ("failed to invert matrix").
+			(p.fixes ?? [p]).flatMap((f) => {
+				const ts = Date.parse(f.fixTime ?? '');
+				if (!Number.isFinite(ts)) return [];
+				return {
+					ts,
+					lat: f.latitude,
+					lng: f.longitude,
+					course: typeof f.course === 'number' && Number.isFinite(f.course) ? f.course : undefined,
+					// Traccar reports knots; the VM buffer is km/h.
+					speed:
+						typeof f.speed === 'number' && Number.isFinite(f.speed) ? f.speed * KNOTS_TO_KMH : 0
+				};
+			})
+		);
 	}
 
 	// A device list that grows (a late device's refresh) draws its icon without
@@ -940,16 +986,20 @@
 		if (viewportManager) {
 			viewportManager.coveredLeft = (canvasLeft) =>
 				sidebarCover(sidebarEl, panelOpen && !isMobileView, canvasLeft);
+			// Beside a live vehicle's gauges a desktop's card stands at the side: the camera takes
+			// no notice of it there.
 			viewportManager.coveredBottom = (canvas) =>
-				cardCover(
-					{
-						left: canvas.left + (viewportManager?.coveredLeft(canvas.left) ?? 0),
-						top: canvas.top,
-						right: canvas.right,
-						bottom: canvas.bottom
-					},
-					deviceCard?.getBoundingClientRect()
-				);
+				!isMobileView && container.querySelector(':scope > .gauges.live')
+					? 0
+					: cardCover(
+							{
+								left: canvas.left + (viewportManager?.coveredLeft(canvas.left) ?? 0),
+								top: canvas.top,
+								right: canvas.right,
+								bottom: canvas.bottom
+							},
+							deviceCard?.getBoundingClientRect()
+						);
 			// Read per frame: the strip is the map page's overlay, rendered inside the container.
 			viewportManager.coveredTop = (canvas) =>
 				cardCoverTop(canvas, container.querySelector('.strip')?.getBoundingClientRect());
@@ -1050,9 +1100,8 @@
 		if ((layers.tracks ?? 'always') === 'always') {
 			// A coverage-off device has no data to draw and no checkbox to untick it.
 			selectedDevices.seedOnce(
-				devices
-					.filter((d) => !d.disabled)
-					.map((d) => ({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id) as number }))
+				startSelection(devices, prefs.deviceLooks, urlSlice('trip').read().device),
+				devices.some((d) => !d.disabled)
 			);
 		}
 		let stopBackfill = () => {};
@@ -1117,13 +1166,7 @@
 		<MapLegendStack />
 		<!-- The insights layout has no top bar to hold it. -->
 		{#if framed && filters && insightsMenuHref}<MapLoadingChip />{/if}
-		{#if g.live}<DeviceCard
-				{devices}
-				{prefs}
-				bottomInset={cardInset}
-				leftInset={cardLeft}
-				bind:card={deviceCard}
-			/>{/if}
+		{#if g.live}<DeviceCard {devices} {prefs} bottomInset={cardInset} bind:card={deviceCard} />{/if}
 		{@render overlayExtras?.(m)}
 	{/snippet}
 
@@ -1154,7 +1197,7 @@
 			dock={tripCard}
 			band={tabBand ? tabBandSnippet : undefined}
 			insetBottom={dock && !isMobileView ? dockH : 0}
-			line={isInitialized && !isMobileView && rangeUsed ? dateLine : undefined}
+			line={isInitialized && !isMobileView ? dateLine : undefined}
 		>
 			{#snippet header()}
 				<TopBar
@@ -1205,7 +1248,7 @@
 
 			{#snippet panel()}
 				<!-- The date range tops every panel this workspace owns, outside their scroll. -->
-				{#if devicePanelOpen || (layersPanelOpen && rangeUsed) || tabTool}
+				{#if devicePanelOpen || layersPanelOpen || tabTool}
 					<TrackRange bind:t_start bind:t_end />
 				{/if}
 				{#if devicePanelOpen}

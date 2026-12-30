@@ -4,13 +4,13 @@
  *
  * A MapLibre custom layer. It lies on the ground (pan, zoom, turn and tilt move it
  * with the map), and reads the heatmap's own density picture, which MapLibre keeps
- * on the layer (HeatmapStyleLayer.heatmapFbo) and draws before any visible layer.
+ * on the layer (HeatmapStyleLayer.heatmapFbos) and draws before any visible layer.
  *
  * The opening does not follow that picture at once: tiles of a new zoom level arrive late and replace
  * their parent all together. A second picture of the same size follows it over TAU_MS, carried from
  * the last view to this one on the ground.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { FADE, type SelfFading } from '$lib/utils/fade';
 
 export interface CoverLook {
@@ -267,10 +267,9 @@ export interface Cover {
 }
 
 type Uniform = WebGLUniformLocation | null;
-/** MapLibre's own, not in its types (3.6.2). */
+/** MapLibre's own, not in its types. */
 interface Painter {
-	options?: unknown;
-	render?(style: unknown, options: unknown): void;
+	render(...args: unknown[]): void;
 }
 type Density = { colorAttachment?: { get(): WebGLTexture } };
 type Format = { internal: number; type: number };
@@ -355,6 +354,26 @@ export function mountCover(
 	/** The last change of the view or of the density. */
 	let changed = 0;
 	let timer: ReturnType<typeof setTimeout> | null = null;
+	/** The painter's render and what MapLibre last handed it, for drift(). */
+	let painted: { render: Painter['render']; args: unknown[] } | null = null;
+	let unwatch = () => {};
+	const watchPainter = () => {
+		const { painter } = map as unknown as { painter?: Painter };
+		if (!painter?.render) return;
+		const own = Object.hasOwn(painter, 'render') ? painter.render : null;
+		const render = painter.render;
+		const watched: Painter['render'] = function (this: Painter, ...args) {
+			painted = { render, args };
+			render.apply(this, args);
+		};
+		painter.render = watched;
+		unwatch = () => {
+			if (painter.render !== watched) return;
+			if (own) painter.render = own;
+			else delete (painter as Partial<Painter>).render;
+			painted = null;
+		};
+	};
 	let last = performance.now();
 	/** How far each sheet has drifted, in worlds. */
 	const drifted = [
@@ -420,8 +439,11 @@ export function mountCover(
 
 	/** The density of the heatmap's last pass. */
 	const density = (): WebGLTexture | null => {
+		// MapLibre keeps one picture for the whole view under this key.
 		const fbo = heat
-			? (map.getLayer(heat) as unknown as { heatmapFbo?: Density } | undefined)?.heatmapFbo
+			? (
+					map.getLayer(heat) as unknown as { heatmapFbos?: Map<string, Density> } | undefined
+				)?.heatmapFbos?.get('big-fb')
 			: undefined;
 		return fbo?.colorAttachment?.get() ?? null;
 	};
@@ -448,7 +470,7 @@ export function mountCover(
 	 * One step of the eased picture, the size of MapLibre's density picture. Run in the offscreen pass,
 	 * after the heatmap's, as the heatmap lies before the cover.
 	 */
-	function follow(matrix: unknown): void {
+	function follow(matrix: ArrayLike<number>): void {
 		if (!gl || !easing || !format || !heat || still.matches) {
 			was = null;
 			return;
@@ -471,7 +493,7 @@ export function mountCover(
 			size = [w, h];
 		}
 		const now = performance.now();
-		const m = Array.from(matrix as number[]);
+		const m = Array.from(matrix);
 		if (!was || was.some((v, i) => v !== m[i])) changed = now;
 		const { middle, world } = view();
 
@@ -511,15 +533,14 @@ export function mountCover(
 	 */
 	function drift(): void {
 		timer = null;
-		const { painter, style } = map as unknown as { painter?: Painter; style: unknown };
+		const { painter } = map as unknown as { painter?: Painter };
 		// Something still loads or moves: MapLibre draws by itself, and has to prepare its tiles first.
-		if (map.isMoving() || !map.loaded() || !painter?.render || !painter.options)
-			return map.triggerRepaint();
+		if (map.isMoving() || !map.loaded() || !painter || !painted) return map.triggerRepaint();
 		const h = heat
 			? (map.getLayer(heat) as unknown as { hasOffscreenPass?: () => boolean } | undefined)
 			: undefined;
 		if (h) h.hasOffscreenPass = () => false;
-		painter.render(style, painter.options);
+		painted.render.apply(painter, painted.args);
 		if (h) delete h.hasOffscreenPass;
 		// deck.gl's layers in the map forget the view on it.
 		map.fire('render' as never);
@@ -542,9 +563,11 @@ export function mountCover(
 		onAdd(_map: maplibregl.Map, context: WebGLRenderingContext) {
 			gl = context as WebGLRenderingContext;
 			build();
+			watchPainter();
 		},
 		onRemove() {
 			stop();
+			unwatch();
 			dropPictures();
 			gl?.deleteProgram(program);
 			gl?.deleteProgram(easing);
@@ -552,10 +575,10 @@ export function mountCover(
 			at.clear();
 			gl = program = easing = quad = null;
 		},
-		prerender(_gl: WebGLRenderingContext, matrix: unknown) {
-			follow(matrix);
+		prerender(_gl: WebGLRenderingContext, args: maplibregl.CustomRenderMethodInput) {
+			follow(args.defaultProjectionData.mainMatrix);
 		},
-		render(_gl: WebGLRenderingContext, matrix: unknown) {
+		render(_gl: WebGLRenderingContext, args: maplibregl.CustomRenderMethodInput) {
 			if (!gl || !program) return;
 			const now = performance.now();
 			const zoom = map.getZoom();
@@ -565,7 +588,7 @@ export function mountCover(
 			for (const k of [0, 1]) for (const i of [0, 1]) drifted[k][i] += (DRIFT[k][i] * dt) / world;
 
 			const { middle } = view();
-			const local = localMatrix(matrix as number[], middle, world);
+			const local = localMatrix(Array.from(args.defaultProjectionData.mainMatrix), middle, world);
 
 			const canvas = map.getCanvas();
 			const ratio = canvas.width / canvas.clientWidth;

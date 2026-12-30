@@ -147,4 +147,25 @@ describe('player order', () => {
 		expect(o.slice(0, 7)).toEqual([0, 1, 2, 3, 4, 5, 6].map((d) => d * 24 + 9));
 		expect(new Set(o).size).toBe(168);
 	});
+
+	it('takes the ring around a loaded view into stock, none while the player runs', async () => {
+		collapseMode.set('day');
+		const f = mount();
+		await drain();
+		const load = f.layers()[0].props as unknown as {
+			onViewportLoad: (t: { index: { z: number; x: number; y: number } }[]) => void;
+		};
+		fetches.length = 0;
+		load.onViewportLoad([{ index: { z: 6, x: 10, y: 20 } }]);
+		await drain();
+		const ring = fetches.map((r) => r.url).filter((u) => u.includes('time_bin=5&'));
+		expect(ring).toHaveLength(8);
+		expect(ring.some((u) => u.includes('/6/10/20?'))).toBe(false);
+		f.t.togglePlay();
+		fetches.length = 0;
+		load.onViewportLoad([{ index: { z: 6, x: 40, y: 20 } }]);
+		await drain();
+		expect(fetches.some((r) => r.url.includes('/6/39/'))).toBe(false);
+		f.t.destroy();
+	});
 });

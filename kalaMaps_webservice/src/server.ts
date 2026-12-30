@@ -8,7 +8,7 @@ import fs from 'fs'; // Import fs to read cert files
 import { handler } from '../build/handler.js';
 import { WebSocketServer, WebSocket } from 'ws';
 import { parse } from 'url';
-import { SESSION_COOKIE } from './lib/shared/cookies.js';
+import { sessionCandidates } from './lib/shared/cookies.js';
 import { addressedHost } from './lib/shared/requestHost.js';
 import { shareUnlockCookieName, shareUnlockValid } from './lib/shared/shareUnlock.js';
 import {
@@ -17,14 +17,13 @@ import {
 	resolveSoleTraccarRelay,
 	resolveShareRelay,
 	allowedDeviceIds,
-	latestPushPositions,
-	isPushDevice,
+	latestStoredPositions,
 	shareTokenDevice,
 	type RelayTarget
 } from './lib/shared/relayDb.js';
 import { recheckSocket, CLOSE_UNAUTHORISED } from './lib/shared/relayRecheck.js';
 import { filterFrame, filterShareFrame, tagFrame } from './lib/shared/relayFilter.js';
-import { subscribePush } from './lib/shared/pushBus.js';
+import { subscribeListChange, subscribePush } from './lib/shared/pushBus.js';
 import { createPushRelay, PUSH_FOLLOW_MAX_BYTES } from './lib/shared/pushRelay.js';
 import { createSharePush } from './lib/shared/shareFeed.js';
 import { guardShareSocket, shareView } from './lib/shared/shareGuard.js';
@@ -148,13 +147,14 @@ interface SessionScope {
  * (no remote IdP) and unmatched issuers fall back to the sole enabled connection,
  * if unambiguous; otherwise there is no live upstream.
  */
-async function sessionScope(sessionToken: string): Promise<SessionScope | null> {
-	const user = await sessionUser(sessionToken);
+async function sessionScope(tokens: string[]): Promise<(SessionScope & { token: string }) | null> {
+	const user = await sessionUser(tokens);
 	if (!user) return null;
 	const target =
 		(user.oidcIssuer ? await resolveTraccarRelay(user.oidcIssuer) : null) ??
 		(await resolveSoleTraccarRelay());
 	return {
+		token: user.token,
 		userId: user.id,
 		isAdmin: user.isAdmin,
 		target,
@@ -181,17 +181,12 @@ async function upgradeShare(
 	const unlocked = (secretHash: string | null) =>
 		!secretHash || shareUnlockValid(token, secretHash, unlockCookie);
 	let share: Awaited<ReturnType<typeof shareTokenDevice>>;
-	// The link's own connection (without one: the sole enabled connection), or none
-	// for a device that sends straight here.
+	// The link's own connection (of a link that names no server: the sole enabled
+	// one). null = the socket is fed from our own tables and the push bus.
 	let upstream: RelayTarget | null = null;
-	let pushed = false;
 	try {
 		share = await shareTokenDevice(token);
-		if (share) {
-			upstream = await resolveShareRelay(share.serverId);
-			pushed =
-				!upstream && !!share.serverId && (await isPushDevice(share.serverId, share.deviceId));
-		}
+		if (share) upstream = await resolveShareRelay(share.serverId);
 	} catch (err) {
 		console.error(
 			`WSS: share-token upgrade error (client: ${clientIp}):`,
@@ -200,8 +195,8 @@ async function upgradeShare(
 		reject(socket, 500, 'Internal Server Error', clientIp);
 		return;
 	}
-	// Unknown/expired token, nothing to relay, or locked → refuse.
-	if (!share || (!upstream && !pushed) || !unlocked(share.secretHash)) {
+	// Unknown/expired token, no server to tell the device by, or locked → refuse.
+	if (!share || (!upstream && !share.serverId) || !unlocked(share.secretHash)) {
 		reject(socket, 401, 'Unauthorized', clientIp);
 		return;
 	}
@@ -212,12 +207,9 @@ async function upgradeShare(
 		const { send } = guardShareSocket(clientWs, link, view, {
 			reload: () => shareTokenDevice(token),
 			unlocked,
-			// The link's connection disabled, removed, re-pointed or given a new token:
-			// the open backend socket belongs to the old one.
-			upstreamChanged: async (now) =>
-				pushed
-					? !(await isPushDevice(serverId!, deviceId))
-					: !sameUpstream(upstream, await resolveShareRelay(now.serverId))
+			// The link's connection enabled, disabled, removed, re-pointed or given a
+			// new token: the page reconnects and is fed from what is there then.
+			upstreamChanged: async (now) => !sameUpstream(upstream, await resolveShareRelay(now.serverId))
 		});
 		clientWs.on('error', (error) =>
 			console.error(`WSS: share client connection error (${clientIp}):`, error.message)
@@ -228,7 +220,7 @@ async function upgradeShare(
 				serverId: serverId!,
 				deviceId,
 				subscribe: subscribePush,
-				loadLatest: () => latestPushPositions({ serverId: serverId!, deviceId }),
+				loadLatest: () => latestStoredPositions({ serverId: serverId!, deviceId }),
 				send,
 				view: () => view
 			});
@@ -346,18 +338,29 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		return;
 	}
 
-	// --- Identity: the km_session cookie, DB-validated (no Traccar cookie anymore) ---
-	const sessionToken = parseCookies(req.headers.cookie)[SESSION_COOKIE];
-	if (!sessionToken) {
+	// --- Identity: the session cookie, DB-validated (no Traccar cookie anymore) ---
+	const cookies = Object.entries(parseCookies(req.headers.cookie)).map(([name, value]) => ({
+		name,
+		value
+	}));
+	const tokens = sessionCandidates(
+		cookies,
+		addressedHost(
+			clientIp ?? '',
+			req.headers['x-forwarded-host'] as string | undefined,
+			req.headers.host
+		)
+	).map((c) => c.value);
+	if (!tokens.length) {
 		reject(socket, 401, 'Unauthorized', clientIp);
 		return;
 	}
 
 	// Validate the session and resolve the live upstream + this user's device authz
 	// BEFORE upgrading, so failures 401/500 cleanly at the raw socket.
-	let resolved: SessionScope | null;
+	let resolved: Awaited<ReturnType<typeof sessionScope>>;
 	try {
-		resolved = await sessionScope(sessionToken);
+		resolved = await sessionScope(tokens);
 	} catch (err) {
 		console.error(
 			`WSS: upgrade auth error (client: ${clientIp}):`,
@@ -371,6 +374,8 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		return;
 	}
 	const initial: SessionScope = resolved;
+	// The re-checks ask for the session this socket was opened with, no other.
+	const sessionToken = resolved.token;
 
 	wss.handleUpgrade(req, socket, head, (clientWs) => {
 		// The scope in force: the upgrade's, then whatever the last re-check found.
@@ -378,19 +383,25 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		// link can end while the socket is open.
 		let scope = initial;
 		const target = initial.target;
-		// Push devices (OsmAnd receiver) have no upstream: their fixes arrive over the
+		// Its first frames place every device at its newest stored fix, with or without an
+		// upstream. Push devices (OsmAnd receiver) have none: their fixes arrive over the
 		// in-process bus, authorised per event against km_device_access. This runs with or
 		// without a Traccar upstream, so a socket that idles on Traccar still gets them.
 		const push = createPushRelay({
 			subscribe: subscribePush,
 			loadAllowed: (serverId) => allowedDeviceIds(serverId, scope.userId, scope.isAdmin),
-			loadLatest: latestPushPositions,
+			loadLatest: latestStoredPositions,
 			send: (frame) => {
 				if (clientWs.readyState === WebSocket.OPEN) clientWs.send(frame);
 			},
 			view: () => ({})
 		});
 		clientWs.on('close', () => push.dispose());
+		// A hint only, no device data: the client asks /api/devices, which authorises.
+		const unlistenList = subscribeListChange(() => {
+			if (clientWs.readyState === WebSocket.OPEN) clientWs.send('{"devicesChanged":true}');
+		});
+		clientWs.on('close', unlistenList);
 		// The browser's one client frame: which device it follows (sets the push feed
 		// rate only). Handled here and never forwarded to the Traccar backend socket,
 		// which no client frame ever reaches. Binary frames are not follow messages.
@@ -402,12 +413,12 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			.sendInitial()
 			.catch((err) =>
 				console.error(
-					`WSS: push initial state failed (client: ${clientIp}):`,
+					`WSS: initial state failed (client: ${clientIp}):`,
 					err instanceof Error ? err.message : String(err)
 				)
 			);
 		recheckSocket(clientWs, async () => {
-			const now = await sessionScope(sessionToken);
+			const now = await sessionScope([sessionToken]);
 			if (!now) return { code: CLOSE_UNAUTHORISED, reason: 'Session no longer valid' };
 			// Another upstream (a connection disabled, enabled, re-pointed or given a new
 			// service token): the open backend socket and the device ids belong to the

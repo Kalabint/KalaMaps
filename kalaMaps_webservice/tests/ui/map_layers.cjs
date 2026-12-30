@@ -27,10 +27,10 @@ const TRACKS_BOX = '.layers-panel [data-layer="tracks"] input';
 /**
  * The overlays: their row, the MapLibre layer that marks them on (or the deck
  * layer, for one that draws with deck only), the prefix of their style layers,
- * their controls (none for Fog of war: its tuner is dev-only), and the page each replaced.
+ * their controls (none for Fog of war and Heatmap: their tuners are dev-only), and the page each replaced.
  */
 const FOG = { name: 'fog', label: 'Fog of war', mark: 'fog-cover', prefix: ['fog-'], controls: null, old: '/insights/fog', fade: [{ name: 'fog heatmap', style: 'fog-' }] };
-const HEAT = { name: 'heat', label: 'Heatmap', mark: DARKEN, prefix: [DARKEN, 'trackheat'], controls: '.heat-controls', old: '/insights/heat', one: true, fade: [{ name: 'heat raster', style: 'trackheat' }, { name: 'darkening', style: DARKEN }] };
+const HEAT = { name: 'heat', label: 'Heatmap', mark: DARKEN, prefix: [DARKEN, 'trackheat'], controls: null, old: '/insights/heat', one: true, fade: [{ name: 'heat raster', style: 'trackheat' }, { name: 'darkening', style: DARKEN }] };
 const TRAFFIC = { name: 'traffic', label: 'Traffic map', deck: 'h3-heatmap', prefix: [], controls: '.traffic-controls', old: '/insights/heatmap', one: true, fade: [{ name: 'cells', deck: 'h3-heatmap' }] };
 const OVERLAYS = [FOG, HEAT, TRAFFIC];
 /** Travel-time is a mode, not an overlay: its row, its deck layers (cells, origin pin) and the routes it replaced. */
@@ -110,14 +110,14 @@ async function baseline(page, check) {
 		// deck moves its group on the next styledata, which needs a render frame:
 		// under load that is 0.2 s to over 1 s. Poll until it has moved.
 		const read = () => (typeof m.getLayersOrder === 'function' ? m.getLayersOrder() : [...m.style._order]);
-		for (let i = 0; i < 100 && read().at(-1) !== 'deck-layer-group-last'; i++)
+		for (let i = 0; i < 100 && read().at(-1) !== 'deck-maplibre-layer-group-last'; i++)
 			await new Promise((r) => setTimeout(r, 100));
 		const order = read();
 		m.removeLayer('km-test-tool');
 		return order.slice(-2);
 	});
 	check(
-		same(tail, ['km-test-tool', 'deck-layer-group-last']),
+		same(tail, ['km-test-tool', 'deck-maplibre-layer-group-last']),
 		'a MapLibre layer added after deck lands below its group',
 		tail.join(' < ')
 	);
@@ -438,7 +438,7 @@ async function overlayRow(page, check, id, t) {
 		);
 	else
 		check(
-			(await page.$('.lp-ctl .fog-tuner')) === null && (await page.$(`.layers-panel [data-layer="${t.name}"] ~ .lp-ctl`)) === null,
+			(await page.$('.lp-ctl :is(.fog-tuner, .heat-controls)')) === null && (await page.$(`.layers-panel [data-layer="${t.name}"] ~ .lp-ctl`)) === null,
 			`device ${id}: ${t.label}, nothing under the row (no tuning in production)`
 		);
 	check(
@@ -607,15 +607,10 @@ async function heatQuietWhenOff(page, check, id) {
 	await sleep(2000);
 	page.off('request', onRequest);
 	check(seen.length === 0, `device ${id}: Heatmap off, panning sends no /api/heat request`, `${seen.length} requests`);
-	// The tuning panel is dev-only and not there; the colour scale and loading line are.
+	// The colour scale is in the legend stack; the row has nothing under it.
 	await page.click(boxOf(HEAT));
-	await page.waitForSelector('.heat-controls');
-	const ctl = await page.evaluate(() => ({
-		scale: !!document.querySelector('[data-legend="heat"] .lg-bar'),
-		loading: !!document.querySelector('.heat-controls .status-row'),
-		tuning: !!document.querySelector('.lp-ctl .lh')
-	}));
-	check(ctl.scale && ctl.loading && !ctl.tuning, `device ${id}: Heatmap: colour scale in the map's legend stack, loading line in its controls, no tuning`, JSON.stringify(ctl));
+	await page.waitForSelector('[data-legend="heat"] .lg-bar');
+	check((await page.$('.lp-ctl')) === null, `device ${id}: Heatmap: colour scale in the map's legend stack, no controls in the panel`);
 }
 
 /** A coverage-off device is sent by no overlay and no tile request, shown or not; select-none leaves no device in any URL. */
@@ -1017,7 +1012,7 @@ async function legendStack(page, check, id, where) {
 		if (!c) continue;
 		check(c.title.includes(label) && c.title.includes(what), `${tag}: ${label} legend is titled with its layer and what it measures`, c.title);
 		check(c.events === 'none', `${tag}: ${label}, the legend stack is click-through`);
-		// Desktop has no bottom menu: its legends sit 64 px up, clear of the sidebar column (MapShell's rule).
+		// Desktop has no bottom menu: its legends stand top left, beside the sidebar column.
 		if (where === 'phone')
 			check(c.box.bottom <= st.menuTop, `${tag}: ${label} legend ends above the bottom menu`, `lowest edge ${Math.round(c.box.bottom)} px, menu top ${Math.round(st.menuTop)} px`);
 		if (process.env.KM_SHOTS) await page.screenshot({ path: path.join(process.env.KM_SHOTS, `legends-${name}-${where}.png`) });

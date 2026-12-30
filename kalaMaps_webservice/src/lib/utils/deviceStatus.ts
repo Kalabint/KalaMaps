@@ -3,6 +3,7 @@
  * relative age and its online/offline rule.
  */
 import type { DeviceDetail } from '$lib/types';
+import { PUSH_ONLINE_MS } from '$lib/shared/pushRelay';
 
 const SECOND_MS = 1_000;
 
@@ -51,7 +52,7 @@ export function fromNow(iso: string, now: number): string {
  * cannot be misread. The number is kept for exactly the case where its magnitude is
  * the point: the device has stopped, and how long ago it stopped is the question.
  */
-export function statusText(info: DeviceDetail, now: number): string {
+export function statusText(info: Pick<DeviceDetail, 'status' | 'lastUpdate'>, now: number): string {
 	if (info.status === 'online' || !info.lastUpdate) {
 		return info.status.charAt(0).toUpperCase() + info.status.slice(1);
 	}
@@ -67,4 +68,22 @@ export function statusText(info: DeviceDetail, now: number): string {
  */
 export function statusColor(status: string): 'online' | 'offline' | 'unknown' {
 	return status === 'online' ? 'online' : status === 'offline' ? 'offline' : 'unknown';
+}
+
+/**
+ * A list line's state: the live feed's word where it has the device, else from the
+ * newest stored fix. A phone counts as online by the push feed's own limit.
+ */
+export function deviceState(
+	info: Pick<DeviceDetail, 'status' | 'lastUpdate'> | undefined,
+	device: { source: string; lastFixtime: string | null },
+	now: number
+): { text: string; kind: 'online' | 'offline' | 'unknown' } {
+	if (info) return { text: statusText(info, now), kind: statusColor(info.status) };
+	const at = device.lastFixtime;
+	if (!at) return { text: 'No fix yet', kind: 'unknown' };
+	if (device.source === 'osmand' && now - Date.parse(at) < PUSH_ONLINE_MS) {
+		return { text: 'Online', kind: 'online' };
+	}
+	return { text: fromNow(at, now), kind: 'unknown' };
 }

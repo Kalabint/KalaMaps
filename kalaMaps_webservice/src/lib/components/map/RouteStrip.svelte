@@ -10,6 +10,7 @@
 	import { stripNode } from '$lib/stores/cardDismissed';
 	import { NO_TRACK, NOT_MOVING, type FlyByState } from '$lib/utils/flybyCorridor';
 	import { cellsFrom } from '$lib/utils/liveDelta';
+	import { minuteStamp } from '$lib/utils/dateLabels';
 	import {
 		endLabels,
 		fromLink,
@@ -30,6 +31,8 @@
 	>;
 	/** Seconds since the newest fix; null where the drive is not live. */
 	export let lagS: number | null = null;
+	/** Epoch ms of a silent device's last fix; null while fixes come in. */
+	export let silentSince: number | null = null;
 	/** The ways on, left to right. */
 	export let links: StripLink[] = [];
 
@@ -101,7 +104,9 @@
 		if (e.key === 'Enter' || e.key === ' ') toggleTransparency(e);
 	}}
 >
-	{#if parked}
+	{#if silentSince !== null}
+		<p class="muted">last fix {minuteStamp(silentSince)}</p>
+	{:else if parked}
 		<p class="muted">{NOT_MOVING}</p>
 	{:else if short}
 		<p class="muted">{NO_TRACK}</p>

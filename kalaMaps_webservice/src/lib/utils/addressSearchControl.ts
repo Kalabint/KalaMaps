@@ -1,4 +1,4 @@
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import {
 	createAddressSearch,
 	MIN_QUERY_CHARS,

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import DemoData from '$lib/components/DemoData.svelte';
 	import { enhance } from '$app/forms';
-	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { confirmSubmit, keepPage, lostSubmit } from '$lib/utils/forms';
 	import type { PageData, ActionData } from './$types';
@@ -257,7 +257,7 @@
 								<button type="submit" class="abtn" name="mode" value="window"
 									>Last {form.windowDays} days</button
 								>
-								<a href="/settings/devices">Decide per device later</a>
+								<a href="/settings/data">Decide per device later</a>
 							</div>
 						</form>
 					</div>
@@ -372,6 +372,10 @@
 					</tbody>
 				</table>
 			</div>
+		{/if}
+
+		{#if guide || (showForm && !editing)}
+			<DemoData kind="add" />
 		{/if}
 
 		{#if guide}
@@ -552,8 +556,6 @@
 		autoRegister={data.autoRegister}
 		phoneCount={data.phoneCount}
 		qrParams={data.qrParams}
-		startAdding={$page.url.searchParams.get('guide') === 'phone'}
-		onadded={() => invalidateAll()}
 	/>
 </div>
 

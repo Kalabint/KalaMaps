@@ -7,6 +7,7 @@ export const statsAccess = derived(page, ($page) => {
 	const d = ($page.data ?? {}) as {
 		user?: { isAdmin?: boolean };
 		authorizedDevices?: unknown[];
+		everyDevice?: unknown[];
 	};
-	return hasStatsAccess(d.user, d.authorizedDevices);
+	return hasStatsAccess(d.user, d.everyDevice ?? d.authorizedDevices);
 });

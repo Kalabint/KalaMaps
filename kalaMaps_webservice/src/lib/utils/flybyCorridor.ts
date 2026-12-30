@@ -321,6 +321,26 @@ export function anchorPrediction<T extends { path: number[][] }>(
 	return [{ ...on, path: [here, path[join]] }, ...segments.slice(join)];
 }
 
+/**
+ * A forecast that starts at the newest fix, led in from the followed vehicle drawn
+ * behind it: over the fixes it has yet to reach, then as forecast.
+ */
+export function leadIn<T extends { path: number[][]; speed: number }>(
+	segments: T[],
+	at: { lng: number; lat: number; ahead: { lng: number; lat: number; speed?: number }[] } | null
+): T[] {
+	if (!at || !segments.length) return segments;
+	const way: T[] = [];
+	let from = [at.lng, at.lat];
+	for (const fix of at.ahead) {
+		const to = [fix.lng, fix.lat];
+		if (to[0] !== from[0] || to[1] !== from[1])
+			way.push({ ...segments[0], path: [from, to], speed: fix.speed ?? segments[0].speed });
+		from = to;
+	}
+	return [...way, ...segments];
+}
+
 /** A standing car's counter does not advance, so the km trim alone keeps every fix; this bounds the per-tick work. */
 export const TRAIL_MAX_FIXES = 10_000;
 

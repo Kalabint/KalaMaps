@@ -151,6 +151,14 @@ CREATE TABLE IF NOT EXISTS km_devices (
 	server_id text NOT NULL DEFAULT 'traccar',
 	device_id bigint NOT NULL,
 	name text NOT NULL,
+	-- the details kept here (lib/shared/deviceFields.ts); edited = the fields changed in
+	-- KalaMaps, which the Traccar sync leaves alone
+	category text,
+	model text,
+	phone text,
+	contact text,
+	note text,
+	edited text[] NOT NULL DEFAULT '{}',
 	-- Traccar's uniqueId (IMEI etc.) — the physical-tracker fingerprint; the
 	-- duplicate-server detector matches on it across connections
 	unique_id text,
@@ -532,15 +540,16 @@ export async function getTiers(): Promise<KmTier[]> {
 
 /**
  * The `detail` tolerance (metres) the client shows for a tier: the pruner's
- * per-level DP epsilon (`distance_m`) scaled by densityFactor (null/≤0 → 1),
- * floored at 1 so the 8 m finest tier never rounds to "0m". Factored out so the
+ * per-level DP epsilon (`distance_m`, at least 1) scaled by densityFactor (null/≤0 → 1).
+ * No floor on the product: the tile's grid cells nest only where the tolerances stay the
+ * tiers' powers of two apart (queries/mvt.ts). Factored out so the
  * zoom-pick (resolvePrunedTier) and the bbox step-down (queryLodTrack, which
  * needs the tolerance for an already-chosen level, not a zoom) report it the
  * same way.
  */
 function tierTolerance(distanceM: number, densityFactor: number | null): number {
 	const factor = densityFactor && densityFactor > 0 ? densityFactor : 1;
-	return Math.max(1, distanceM * factor);
+	return Math.max(1, distanceM) * factor;
 }
 
 /**

@@ -557,12 +557,13 @@ state('phone-settings-menu', '/settings/system', {
 	steps: seq(click('.settings-phone-menu .menu-item[aria-label="Settings"]'), (s) => s.wait('.menu-sheet'))
 });
 state('settings-rail-mini', '/settings/preferences', { steps: click('.settings-rail [aria-label="Hide the menu"]') });
-both('settings-devices', '/settings/devices', { tall: true, ready: '.dtable', steps: (s) => s.all('details:not([open]) > summary', 4) });
-state('settings-devices-hover', '/settings/devices', { ready: '.dtable', steps: (s) => s.hover('.dtable .seg-btn:not(.active)') });
+both('settings-devices', '/settings/devices', { tall: true, ready: '.dtable' });
 state('settings-devices-no-match', '/settings/devices', { ready: '.dtable', steps: (s) => s.type('[aria-label="Search devices"]', 'zzzz') });
-both('settings-devices-delete', '/settings/devices', { ready: '.dtable', steps: seq(click('.dev-delete'), (s) => s.wait('dialog[open]')) });
-state('settings-devices-phone-edit', '/settings/devices', { ready: '.dtable', steps: seq(click('.dev-edit'), (s) => s.wait('.phone-card')), optional: true });
+state('settings-devices-phone-edit', '/settings/devices', { ready: '.dtable', steps: seq(click('[aria-label^="Edit "]'), (s) => s.wait('.phone-card')), optional: true });
 state('settings-devices-phone-setup', '/settings/devices', { ready: '.dtable', steps: seq(click('[aria-label^="Set up"]'), (s) => s.wait('.phone-card')), optional: true });
+both('settings-data', '/settings/data', { tall: true, ready: '.dtable', steps: (s) => s.all('details:not([open]) > summary', 4) });
+state('settings-data-hover', '/settings/data', { ready: '.dtable', steps: (s) => s.hover('.dtable .seg-btn:not(.active)') });
+both('settings-data-delete', '/settings/data', { ready: '.dtable', steps: seq(click('.dev-delete'), (s) => s.wait('dialog[open]')) });
 both('settings-connections', '/settings/connections', { tall: true, ready: '#phone' });
 both('settings-connections-edit', '/settings/connections', {
 	tall: true,
@@ -600,14 +601,13 @@ state('settings-connections-guide-2', '/settings/connections?guide=1', { ready: 
 const guide3 = seq(guide2, click('.guide .acts .btn-accent'), (s) => s.type('.guide input:not([type="hidden"])', 'token'), click('.guide .acts .btn-accent'), (s) => s.wait('.token-result'));
 state('settings-connections-guide-3', '/settings/connections?guide=1', { ready: '.guide', action: guideOk, steps: guide3 });
 state('settings-connections-guide-4', '/settings/connections?guide=1', { ready: '.guide', action: guideOk, steps: seq(guide3, click('.guide .acts .btn-accent'), (s) => s.pause(500)) });
-both('settings-phone-add', '/settings/connections?guide=phone', { tall: true, ready: '.phone-card' });
+both('settings-phone-add', '/settings/devices?add=1', { tall: true, ready: '.phone-card' });
 state('settings-qr', '/settings/connections', {
 	tall: true,
 	ready: '#phone',
 	steps: seq((s) => s.text('button', 'QR settings'), (s) => s.wait('.qr-settings'))
 });
 both('settings-preferences', '/settings/preferences', { tall: true });
-state('settings-preferences-rows', '/settings/preferences', { steps: seq(click('.rows-row .set-ctl .dms .field, .rows-row .set-ctl button, .rows-row .set-ctl [class*="field"]'), (s) => s.pause(300)) });
 state('settings-preferences-password', '/settings/preferences', {
 	tall: true,
 	steps: seq(

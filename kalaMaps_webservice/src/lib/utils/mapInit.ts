@@ -1,4 +1,5 @@
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
+import '$lib/utils/mapWorker';
 import { MAP_STYLE_URL, DATA_CREDIT } from '$lib/publicConfig';
 import { mountMapPalette } from '$lib/utils/mapPalette';
 
@@ -45,7 +46,12 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 			zoom: vs.zoom,
 			pitch: vs.pitch ?? 0,
 			bearing: vs.bearing ?? 0,
-			attributionControl: false
+			attributionControl: false,
+			// A drag to the side turns the map the same way wherever the pointer is.
+			aroundCenter: false,
+			// Past a source's last zoom its tiles are drawn larger, not cut up: cutting them
+			// places other labels.
+			zoomLevelsToOverscale: undefined
 			// The style comes from mountMapPalette, which changes it for a dark map on the way.
 		} as maplibregl.MapOptions);
 	} catch (e) {
@@ -59,7 +65,7 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 	// full-width mobile chrome in the 768–1023 band. MapShell CSS shifts the
 	// control containers clear of the 56px bars on ≤1023px.
 	// One placement set for every width — MapShell CSS handles the chrome offsets
-	// (56px bars <=1023px; sidebar-width + menu-row lift for the scale >=1024px):
+	// (56px bars <=1023px; beside the sidebar column for the scale >=1024px):
 	// nav top-right, scale (distance) bottom-left, attribution bottom-right
 	// (collapsed to the (i) pill on mobile).
 	const isMobile = window.matchMedia('(max-width: 1023px)').matches;

@@ -196,3 +196,18 @@ describe('what a socket’s frames are cut to', () => {
 		expect([v.viewFromMs, v.viewToMs]).toEqual([T0, T0 + 90_000]);
 	});
 });
+
+describe('a link from "now"', () => {
+	it('drops a fix from before the link, however late it arrives', async () => {
+		const s = await open({ shows: { name: false, speed: true, to: null } });
+		for (const ms of [T0 - 1, T0]) {
+			const raw = JSON.stringify({
+				positions: [{ deviceId: 3, fixTime: new Date(ms).toISOString(), latitude: 1 }]
+			});
+			const out = filterShareFrame(raw, 3, s.view.viewToMs, s.view.viewFromMs, s.view.speed);
+			if (out !== null) s.send(out);
+		}
+		expect(s.ws.sent).toHaveLength(1);
+		expect(s.ws.sent[0]).toContain(new Date(T0).toISOString());
+	});
+});

@@ -22,12 +22,17 @@
 	import { applySweep, tapMarks, type DriveMarks } from '$lib/utils/driveMarks';
 	import { isoLocal, whenLabel } from '$lib/utils/dateLabels';
 	import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
+	import type { FrontendDevice } from '../../layout-helpers';
+	import { goneDevices } from '$lib/stores/devices';
+	import { shownDevices } from '$lib/utils/deviceLooks';
+	import { stillListed } from '$lib/utils/live/deviceList';
 
 	let {
 		data
 	}: {
 		data: {
 			serverNames?: Record<string, string>;
+			authorizedDevices?: FrontendDevice[];
 			user?: { prefs?: { mainDevice?: string | null } };
 			speedMarks?: number[];
 		};
@@ -54,8 +59,9 @@
 		}
 	});
 
-	let devices = $state<PickerDevice[]>([]);
+	let known = $state<PickerDevice[]>([]);
 	let selected = $state<string | null>(null);
+	const devices = $derived(stillListed(known, data.authorizedDevices, $goneDevices));
 	let mainDevice = $state(untrack(() => data.user?.prefs?.mainDevice ?? null));
 	let err = $state<string | null>(null);
 
@@ -103,14 +109,15 @@
 				name: string;
 				disabled?: boolean;
 				lastFixtime?: string | null;
-			}[] = res.ok ? await res.json() : [];
+				hidden?: true;
+			}[] = shownDevices(res.ok ? await res.json() : [], arrival.searchParams.get('device'));
 			// A linked device is shown even when disabled: the link names it.
 			link = linkedTrip(arrival, list);
 			const linkedKey = link && deviceRefKey(link.device);
 			const shown = list.filter(
 				(d) => !d.disabled || deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === linkedKey
 			);
-			devices = shown.map((d) => ({
+			known = shown.map((d) => ({
 				key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
 				name: d.name,
 				serverId: d.serverId,
@@ -147,7 +154,7 @@
 	const summary = $derived(marks.length > 1 ? summarizeDrives(marks.map((m) => m.d)) : null);
 	const todayLabel = isoLocal(new Date());
 	/** The listed device's name: the marks can only span this device's drives. */
-	const deviceName = $derived(devices.find((d) => d.key === selected)?.name ?? null);
+	const deviceName = $derived(known.find((d) => d.key === selected)?.name ?? null);
 
 	/** The marks shrink to the open row alone (none without one). */
 	function resetMarks(): void {
@@ -163,7 +170,7 @@
 
 	/** Opens `d` (null: closes the open row), fetching its series and earlier passes once. */
 	async function show(d: Drive | null): Promise<void> {
-		if ((d?.startedAt ?? null) === open) return;
+		if ((d?.startedAt ?? null) === open || (selected && $goneDevices.has(selected))) return;
 		setOpen(d);
 		if (!d || series.has(d.startedAt) || !selectedRef) return;
 		const t = { ...selectedRef, from: d.startedAt, to: d.endedAt };
@@ -270,6 +277,10 @@
 			{#snippet detail(d)}
 				{@const t = selectedRef && { ...selectedRef, from: d.startedAt, to: d.endedAt }}
 				<div class="detail">
+					<!-- Above the chart and not waiting for it, so nothing jumps when it comes. -->
+					{#if t}
+						<TripLinks trip={t} />
+					{/if}
 					<div class="chart">
 						{#if series.has(d.startedAt)}
 							<DriveChart
@@ -284,7 +295,6 @@
 						{/if}
 					</div>
 					{#if t}
-						<TripLinks trip={t} />
 						<PlaceEnds ends={d} />
 						{#if compare.has(d.startedAt)}
 							{@const c = compare.get(d.startedAt)}
@@ -394,7 +404,7 @@
 	.detail {
 		--trip-links-bleed: var(--drive-bleed);
 		margin: 0 calc(-1 * var(--drive-bleed));
-		padding: 6px var(--drive-bleed) 12px;
+		padding: 0 var(--drive-bleed) 12px; /* no gap under the row: the links join it */
 	}
 	.cmp {
 		margin: 0;

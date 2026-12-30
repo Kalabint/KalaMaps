@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+	stripAt,
 	fromLink,
 	AHEAD_KM,
 	BACK_KM,
@@ -311,5 +312,22 @@ describe('fromLink', () => {
 	it('is false for the rest of the card', () => {
 		expect(hit(strip.querySelector('p')!)).toBe(false);
 		expect(hit(strip)).toBe(false);
+	});
+});
+
+describe('stripAt', () => {
+	const fix = (km: number, t: number) => ({ km, kmh: 36 + 36 * km, t, lon: km, lat: 0 });
+	const state = { trail: [fix(0, 0), fix(1, 1000), fix(2, 2000)], positionKm: 2, speedKmh: 108 };
+
+	it('ends the trail and the axis at the vehicle', () => {
+		const at = stripAt(state, 1500);
+		expect(at.positionKm).toBeCloseTo(1.5, 9);
+		expect(at.speedKmh).toBeCloseTo(90, 9);
+		expect(at.trail.map((f) => f.km)).toEqual([0, 1, 1.5]);
+	});
+
+	it('leaves the state as it is at or past the newest fix', () => {
+		expect(stripAt(state, 2000)).toBe(state);
+		expect(stripAt(state, -5)).toBe(state);
 	});
 });

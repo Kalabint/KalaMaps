@@ -203,7 +203,7 @@ describe('readPositions', () => {
 		expect(calls[0].sql.match(new RegExp(`OFFSET ${WINDOW_ROWS} `, 'g'))).toHaveLength(2);
 	});
 
-	it('takes both tables, without jumps and nothing twice', async () => {
+	it('takes both tables, without GPS errors and nothing twice', async () => {
 		script(next(null), { rows: [] });
 		await collect();
 		const { sql } = calls[1];
@@ -211,7 +211,7 @@ describe('readPositions', () => {
 		expect(sql).toContain('is_spike IS NOT TRUE');
 		expect(sql).toContain('FROM km_pruned p');
 		expect(sql).toContain('NOT EXISTS (SELECT 1 FROM km_positions r');
-		expect(sql).toContain('ORDER BY w.fixtime, w.id');
+		expect(sql).toContain('ORDER BY w.fixtime, w.error, w.id');
 	});
 
 	it('thinned: km_pruned alone', async () => {
@@ -235,11 +235,40 @@ describe('streamDeviceGpx', () => {
 		const file = await run(false, NOTHING_MISSING, next(null), {
 			rows: [row('2026-08-03 12:00:00', { attributes: '{"odometer":5}' })]
 		});
-		expect(file).toContain('<metadata><desc>All stored positions.</desc></metadata><trk>');
+		expect(file).toContain(
+			'<metadata><desc>All stored positions, GPS errors included.</desc></metadata><trk>'
+		);
 		expect(file).toContain('<name>A device</name>');
 		expect(file).toContain('<odometer>5</odometer>');
 		expect(calls[1].sql).toContain(`OFFSET ${WINDOW_ROWS_ATTRIBUTES} `);
 		expect(file.endsWith(gpxClose())).toBe(true);
+	});
+
+	it('a row marked as GPS error is in "All positions" and in no other export', async () => {
+		const replies = () => [next(null), { rows: [] }];
+		const marked = () => calls.filter((c) => c.sql.includes('is_spike IS NOT TRUE'));
+		const read = () => calls.find((c) => c.sql.includes('ORDER BY w.fixtime'))!.sql;
+
+		await run(false, NOTHING_MISSING, ...replies());
+		expect(read()).toContain('FROM km_positions WHERE');
+		expect(marked()).toEqual([]);
+		// (0, 0) is no position in any export
+		expect(read()).toContain('NOT (lat = 0 AND lon = 0)');
+
+		await run(true, NOTHING_MISSING, ...replies());
+		expect(read()).not.toContain('km_positions WHERE');
+
+		script(...replies());
+		await streamDriveGpx(
+			'srv',
+			7,
+			new Date(0),
+			new Date(1),
+			null,
+			{ times: true, speed: true, height: true, other: false },
+			() => {}
+		);
+		expect(read()).toContain('is_spike IS NOT TRUE');
 	});
 
 	it('names the time without raw positions', async () => {

@@ -22,6 +22,8 @@
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
 
+	/** '' before the first answer names a day. */
+	const dayText = $derived(ctx.isToday ? 'today' : longDay(ctx.day));
 	const dayTrips = $derived((ctx.detail?.trips ?? []).filter((t) => t.day === ctx.day));
 	const hm = $derived(
 		new Intl.DateTimeFormat('en-GB', {
@@ -57,7 +59,7 @@
 
 <section class="card">
 	<div class="card-head">
-		<h3>{ctx.isToday ? 'today' : longDay(ctx.day)} · trips</h3>
+		<h3>{dayText ? `${dayText} · ` : ''}trips</h3>
 		{#if dayReplay}
 			<a class="act" href={dayReplay}
 				><span class="material-icons">play_circle</span>Replay the day</a

@@ -13,7 +13,7 @@ function server() {
 	const calls: {
 		url: string;
 		signal: AbortSignal;
-		answer: (bytes: number[], status?: number) => void;
+		answer: (bytes: number[], status?: number, cacheControl?: string) => void;
 		fail: (e: Error) => void;
 	}[] = [];
 	vi.stubGlobal(
@@ -24,11 +24,12 @@ function server() {
 				calls.push({
 					url,
 					signal: o.signal,
-					answer: (bytes, status = 200) =>
+					answer: (bytes, status = 200, cacheControl = 'private, max-age=3600') =>
 						resolve({
 							ok: status < 300,
 							status,
 							statusText: 'x',
+							headers: new Headers({ 'Cache-Control': cacheControl }),
 							arrayBuffer: () => Promise.resolve(new Uint8Array(bytes).buffer)
 						}),
 					fail: reject
@@ -56,6 +57,20 @@ describe('track tile store', () => {
 		structuredClone(y, { transfer: [y] });
 		expect(read(await tile('/t'))).toEqual([1, 2]);
 		expect(calls).toHaveLength(1);
+	});
+
+	it('keeps no answer that says no-store', async () => {
+		const calls = server();
+		const tile = createTrackTiles();
+		const a = tile('/t');
+		calls[0].answer([1], 200, 'no-store');
+		expect(read(await a)).toEqual([1]);
+		const b = tile('/t');
+		expect(calls).toHaveLength(2);
+		calls[1].answer([1, 2]);
+		expect(read(await b)).toEqual([1, 2]);
+		expect(read(await tile('/t'))).toEqual([1, 2]);
+		expect(calls).toHaveLength(2);
 	});
 
 	it('goes on while one of two still wants the tile', async () => {

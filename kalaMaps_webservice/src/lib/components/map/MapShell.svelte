@@ -4,7 +4,7 @@
 	import type { Snippet } from 'svelte';
 	import { get } from 'svelte/store';
 	import { beforeNavigate } from '$app/navigation';
-	import maplibregl from 'maplibre-gl';
+	import * as maplibregl from 'maplibre-gl';
 	import { createKalaMap } from '$lib/utils/mapInit';
 	import { FADE, fadeTo } from '$lib/utils/fade';
 	import { viewStateStore } from '$lib/stores/viewState';
@@ -87,9 +87,9 @@
 		// state through this handle; nothing in the app itself uses it.
 		(window as unknown as Record<string, unknown>).__kalaMap = m;
 		// A GPU process crash (a phone's browser in the background) loses the WebGL
-		// context. MapLibre 3.6.2 rebuilds its painter on the restore but not the
-		// tiles' buffers, and deck.gl not at all: the map stayed blank. The map is
-		// made again where it was, and every page sets itself up on it as on a load.
+		// context. MapLibre restores its style but not the custom layers (deck.gl,
+		// fog, flow): the map is made again where it was, and every page sets itself
+		// up on it as on a load.
 		m.on('webglcontextrestored', () => void revive(m));
 		const result = onmapready?.(m, mapContainer);
 		if (typeof result === 'function') mapReadyCleanup = result;
@@ -213,6 +213,7 @@
 
 <div
 	class="page-container"
+	style:--map-glide="{FADE.ms}ms"
 	class:docked={insetBottom > 0}
 	class:framed={insetTop > 0 || insetLeft > 0}
 >
@@ -276,17 +277,47 @@
 		top: 0;
 	}
 	.framed .map-container :global(.maplibregl-ctrl-bottom-left) {
-		left: 0;
+		left: var(--km-column, 0px);
 		bottom: 0;
 	}
 
-	/* ≥1024px the scale lives bottom-left (mapInit) — clear of the floating
-	   sidebar column (pages with a wider one override --sidebar-width) and
-	   raised level with the sidebar's bottom-menu row, not the viewport edge. */
+	/* ≥1024px the scale lives bottom-left (mapInit), beside the sidebar column, its foot level with
+	   the panel's: the strip below is the credit line's. With a live vehicle's gauges up the card
+	   stands there, and the scale goes right of it on the same line. */
 	@media (min-width: 1024px) {
 		.map-container :global(.maplibregl-ctrl-bottom-left) {
-			left: var(--sidebar-width, 400px);
+			left: calc(var(--km-column, 0px) + 10px);
 			bottom: 20px;
+			transition:
+				left var(--map-glide) ease,
+				bottom var(--map-glide) ease;
+		}
+		/* Under the card's foot: the insights layout's scale is in the map's corner. */
+		.framed .map-container :global(.maplibregl-ctrl-scale) {
+			margin-bottom: 6px;
+		}
+	}
+	@media (min-width: 1110px) {
+		.map-container:has(> :global(.gauges.live)) :global(.maplibregl-ctrl-bottom-left) {
+			left: calc(var(--km-column, 0px) + 370px);
+		}
+	}
+	/* No room on that line for card, scale and gauges: the top beside the panel, its top edge
+	   level with the panel's (30px, 8px in a low window), its left with the card's. */
+	@media (min-width: 1024px) and (max-width: 1109px) {
+		.map-container:has(> :global(.gauges.live)) :global(.maplibregl-ctrl-bottom-left) {
+			left: var(--km-column, 0px);
+			bottom: calc(100% - 62px);
+		}
+	}
+	@media (min-width: 1024px) and (max-width: 1109px) and (max-height: 500px) {
+		.map-container:has(> :global(.gauges.live)) :global(.maplibregl-ctrl-bottom-left) {
+			bottom: calc(100% - 40px);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.map-container :global(.maplibregl-ctrl-bottom-left) {
+			transition: none;
 		}
 	}
 </style>

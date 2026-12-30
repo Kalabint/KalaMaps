@@ -2,7 +2,7 @@ import type { Map, AnimationOptions, CameraOptions, MapLibreEvent } from '$lib/t
 import { ViewportPriority } from '$lib/types/mapbox';
 import { easeCubicInOut } from 'd3-ease';
 import { get } from 'svelte/store';
-import { followDevice } from '$lib/stores/shared';
+import { followDevice, followPoint, type FollowPoint } from '$lib/stores/shared';
 import { viewStateStore, type ViewState } from '$lib/stores/viewState';
 import { updateURL } from '$lib/utils/viewStateUrl';
 import { HeadingSpring } from '$lib/utils/viewport/headingSpring';
@@ -44,6 +44,9 @@ const LOOK_AHEAD_Y = 2 / 3;
 const UNDER_TOP_CARD_Y = 2 / 3;
 // Time constant (s) of the eased change of the target's screen height.
 const FOCUS_EASE_S = 0.4;
+// A cover that got smaller frees its space once its size has held this long, so that one
+// that animates or is being resized moves the camera once.
+const COVER_SETTLE_MS = 200;
 // A follow frame this close to the camera leaves it alone: far below what shows, also
 // in the magnified foreground of a pitched map, and above float round-off.
 const STILL_CENTER_PX = 0.01;
@@ -55,6 +58,32 @@ const STILL_BEARING_DEG = 0.001;
 function holdIn(held: number, free: number, at: number, stale: boolean): number {
 	const margin = free >= 2 * FOLLOW_MARGIN_PX ? FOLLOW_MARGIN_PX : free / 4;
 	return stale || held < margin || held > free - margin ? free * at : held;
+}
+
+/** A cover's size in px, watched for having come to rest smaller by more than
+ *  FOLLOW_MARGIN_PX: a card's height changes with its text, and that must not move
+ *  the camera. */
+class SettlingCover {
+	private rested = 0;
+	private seen = 0;
+	private seenAt = 0;
+
+	reset(px: number): void {
+		this.rested = this.seen = px;
+	}
+
+	/** True once, in the frame such a size has held for COVER_SETTLE_MS. */
+	shrank(px: number, now: number): boolean {
+		if (px !== this.seen) {
+			this.seen = px;
+			this.seenAt = now;
+		}
+		if (now - this.seenAt < COVER_SETTLE_MS) return false;
+		const freed = this.rested - px > FOLLOW_MARGIN_PX;
+		// A few px less keeps the size it rested at, so that such steps add up.
+		if (freed || px > this.rested) this.rested = px;
+		return freed;
+	}
 }
 
 /** Whether what `wanted` sets is what `have` already shows, at `zoom`. */
@@ -118,7 +147,7 @@ export interface ViewportManagerOptions {
  *
  * Follow sessions:
  * - live feed: `beginFollow()` + `pushFix()` per fix — the internal FollowEngine
- *   buffers and the loop samples it at (now - adaptive lag);
+ *   buffers, the loop samples it behind the feed and publishes the point (followPoint);
  * - playback/scrub: `beginFollow(source)` — the source returns the per-frame
  *   target from the page's own clock (trackSample at a playhead);
  * - /map's session is driven by the followDevice store (subscription below).
@@ -157,8 +186,10 @@ export class ViewportManager {
 	private holdY = 0.5; // wanted, see followY
 	private holdFocus = 0.5; // the focus holdY was chosen for
 	private holdTop = 0; // the covered top holdY was chosen for
-	// The target's x while following, in window px: a panel floating in or out, or
-	// resizing the map container, does not move it. See followX.
+	private leftCover = new SettlingCover();
+	private bottomCover = new SettlingCover();
+	// The target's x while following, in window px: a panel floating in, or resizing
+	// the map container, does not move it. See followX.
 	private holdX = 0; // wanted
 	private xNow = 0; // applied value, eased toward holdX
 	private holdWindowW = 0; // window width holdX was chosen at
@@ -169,6 +200,7 @@ export class ViewportManager {
 	private followActive = false;
 	private followRaf: number | null = null;
 	private pageDriven = false; // followNow ran since the loop's last callback
+	private publishes = false; // followPoint holds this session's point
 	private storeDriven = false; // session came from the followDevice store
 	private storeDeviceId: string | null = null; // subscription dedupe
 	private pendingEngageZoom: number | undefined;
@@ -295,6 +327,7 @@ export class ViewportManager {
 		this.transientFollow = false;
 		this.storeDriven = false;
 		this.engine.reset();
+		this.publishPoint(null);
 		this.resetFollowSmoothing();
 		if (wasActive) {
 			console.log('[ViewportManager] ending follow');
@@ -304,18 +337,15 @@ export class ViewportManager {
 	}
 
 	/**
-	 * Feed a live fix into the follow buffer (any clock/rate; the adaptive lag
-	 * turns it into smooth motion). Movement also drives the heading spring's
-	 * input-rate measurement, so callers don't signal that separately.
+	 * Feed the live fixes of one update into the follow buffer, at their own fix
+	 * times (followEngine).
 	 */
-	public pushFix(fix: FollowFix): void {
-		if (!Number.isFinite(fix.lat) || !Number.isFinite(fix.lng)) return;
-		if (fix.lat === 0 && fix.lng === 0) return; // Traccar default for "no fix"
-		const last = this.engine.latest;
-		if (!last || last.lat !== fix.lat || last.lng !== fix.lng) {
-			this.headingSpring.noteInputFix();
-		}
-		this.engine.push(fix);
+	public pushFix(fix: FollowFix | FollowFix[]): void {
+		const good = (Array.isArray(fix) ? fix : [fix]).filter(
+			// (0, 0) is Traccar's default for "no fix".
+			(f) => Number.isFinite(f.lat) && Number.isFinite(f.lng) && (f.lat !== 0 || f.lng !== 0)
+		);
+		this.engine.push(good);
 	}
 
 	/**
@@ -360,12 +390,35 @@ export class ViewportManager {
 	}
 
 	// Ask the session source for a target (playback/scrub), fall back to the live
-	// buffer sampled at (now - adaptive lag), and animate one frame toward it.
+	// buffer, and animate one frame toward it. A live target is published first:
+	// what marks the vehicle moves with it, also while a gesture holds the camera.
 	private runFollowFrame(): void {
-		const target =
-			(this.followSource ? this.followSource() : null) ??
-			this.engine.sampleAt(Date.now() - this.engine.lagMs);
+		let target = this.followSource ? this.followSource() : null;
+		if (target) this.publishPoint(null);
+		else {
+			const step = this.engine.step(Date.now());
+			if (step) {
+				// Per fix the vehicle reaches, not per delivery: a batch is no burst.
+				for (let i = 0; i < step.crossed; i++) this.headingSpring.noteInputFix();
+				const { sample, ts, passedTs, ahead } = step;
+				this.publishPoint({
+					key: this.storeDriven ? this.storeDeviceId : null,
+					lat: sample.latitude,
+					lng: sample.longitude,
+					ts,
+					passedTs,
+					ahead
+				});
+				target = sample;
+			}
+		}
 		if (target) this.followFrame(target);
+	}
+
+	private publishPoint(point: FollowPoint | null): void {
+		if (!point && !this.publishes) return;
+		this.publishes = point !== null;
+		followPoint.set(point);
 	}
 
 	/**
@@ -472,13 +525,16 @@ export class ViewportManager {
 	 * Canvas x for the target in this follow frame. On a resume it is the middle of
 	 * the part of the canvas no panel covers; after that it is held in window px. It
 	 * moves to the free middle again, eased, when the held x is under the panel or
-	 * within FOLLOW_MARGIN_PX of it or of a side, or the window's width changed.
+	 * within FOLLOW_MARGIN_PX of it or of a side, when the covered strip has become
+	 * smaller (the space is free to use), or the window's width changed.
 	 */
 	private followX(area: FreeArea, resuming: boolean, ease: number): number {
 		const { left, width, covered } = area;
 		const from = covered < width ? covered : 0;
 		const windowW = browser ? window.innerWidth : 0;
-		const stale = resuming || windowW !== this.holdWindowW;
+		if (resuming) this.leftCover.reset(covered);
+		const freed = this.leftCover.shrank(covered, Date.now());
+		const stale = resuming || freed || windowW !== this.holdWindowW;
 		this.holdX = left + from + holdIn(this.holdX - left - from, width - from, 0.5, stale);
 		this.holdWindowW = windowW;
 		this.xNow = resuming ? this.holdX : this.xNow + (this.holdX - this.xNow) * ease;
@@ -489,7 +545,8 @@ export class ViewportManager {
 	 * Set focusYNow, the target's height for this follow frame. On a resume, or when
 	 * `focus` or the covered top changes, it is that fraction of the canvas between its
 	 * covered top and bottom; after that it is held. It moves there again, eased, when
-	 * the held height is under a cover or within FOLLOW_MARGIN_PX of it. A covered top
+	 * the held height is under a cover or within FOLLOW_MARGIN_PX of it, or the covered
+	 * bottom has become smaller. A covered top
 	 * puts the target at UNDER_TOP_CARD_Y of that height, whatever `focus` is.
 	 */
 	private followY(area: FreeArea, focus: number, resuming: boolean, ease: number): void {
@@ -499,8 +556,10 @@ export class ViewportManager {
 		const top = area.above > 0 && height - bottom - area.above >= FOLLOW_BAND_PX ? area.above : 0;
 		const free = height - bottom - top;
 		const at = top > 0 ? UNDER_TOP_CARD_Y : focus;
+		if (resuming) this.bottomCover.reset(under);
+		const freed = this.bottomCover.shrank(under, Date.now());
 		if (free > 0) {
-			const stale = resuming || at !== this.holdFocus || top !== this.holdTop;
+			const stale = resuming || freed || at !== this.holdFocus || top !== this.holdTop;
 			this.holdY = (top + holdIn(this.holdY * height - top, free, at, stale)) / height;
 			this.holdFocus = at;
 			this.holdTop = top;
@@ -674,15 +733,15 @@ export class ViewportManager {
 	 * Pixels of the canvas, from its left edge (window x `canvasLeft`), under a panel
 	 * that floats over the map. Read when the camera is framed (each fit, each follow
 	 * frame), so what is framed lands beside the panel. A panel opening or closing
-	 * does not itself move the camera.
+	 * does not itself move a camera that follows nothing.
 	 */
 	public coveredLeft: (canvasLeft: number) => number = () => 0;
 
 	/**
 	 * Pixels of the canvas, from its bottom edge up, under a card that floats over the
 	 * map; `canvas` is its box in window px. Read by each follow frame, so the followed
-	 * device stays above the card. A card opening or closing moves the camera only
-	 * when it would hide the device.
+	 * device stays above the card. A card opening moves the camera only when it would
+	 * hide the device; a card going frees its space to the follow.
 	 */
 	public coveredBottom: (canvas: DOMRect) => number = () => 0;
 
@@ -1033,7 +1092,7 @@ export class ViewportManager {
 	}
 
 	/**
-	 * A mouse release, wherever it lands. MapLibre 3.6.2 ends a mouse drag only on a
+	 * A mouse release, wherever it lands. MapLibre ends a mouse drag only on a
 	 * mouseup over the map container (its drag handlers have no mouseupWindow): released
 	 * over the device list or a side panel, the drag stays active until the next mouse
 	 * move, and until then no dragend commits the camera. The camera is final at the

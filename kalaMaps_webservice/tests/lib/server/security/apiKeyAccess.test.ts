@@ -14,6 +14,7 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	kmTransaction: vi.fn()
 }));
 vi.mock('$lib/server/devicePoller', () => ({ startDevicePoller: vi.fn(), DEVICE_POLL_S: 30 }));
+vi.mock('$lib/server/demoTaxi', () => ({ startDemoTaxi: vi.fn() }));
 // The real sequence() needs SvelteKit's request store; only auth decides access.
 vi.mock('@sveltejs/kit/hooks', () => ({ sequence: (...h: unknown[]) => h.at(-1) }));
 
@@ -54,7 +55,13 @@ function database() {
 						name: 'One',
 						disabled: false,
 						unique_id: 'secret-id',
-						last_fixtime: null
+						last_fixtime: null,
+						category: 'van',
+						model: 'Tracker',
+						phone: 'secret-phone',
+						contact: 'secret-contact',
+						note: 'secret-note',
+						edited: ['phone']
 					}
 				]
 			};
@@ -94,6 +101,7 @@ async function send({
 		}),
 		cookies: {
 			get: vi.fn(() => cookie),
+			getAll: vi.fn(() => (cookie ? [{ name: 'km_session', value: cookie }] : [])),
 			delete: vi.fn()
 		},
 		locals: {} as App.Locals,
@@ -183,6 +191,7 @@ describe('every route and method of the app', () => {
 			'GET /api/h3-cells/{z}/{x}/{y}',
 			'GET /api/health',
 			'GET /api/heat',
+			'GET /api/observations',
 			'GET /api/openapi.json',
 			'GET /api/passes',
 			'GET /api/places',
@@ -273,6 +282,7 @@ describe('a key replaces the session', () => {
 			expect(r.res.headers.get('www-authenticate')).toContain('Bearer');
 			expect(r.reached).toBe(false);
 			expect(r.event.cookies.get).not.toHaveBeenCalled();
+			expect(r.event.cookies.getAll).not.toHaveBeenCalled();
 			expect(r.event.locals.user).toBeUndefined();
 		}
 	});
@@ -281,6 +291,7 @@ describe('a key replaces the session', () => {
 		const r = await send({ ...drives, key: GOOD, cookie: 'session' });
 		expect(r.reached).toBe(true);
 		expect(r.event.cookies.get).not.toHaveBeenCalled();
+			expect(r.event.cookies.getAll).not.toHaveBeenCalled();
 		expect(r.event.locals).toMatchObject({ user: { id: 7 }, apiKey: { id: 4 } });
 	});
 
@@ -387,12 +398,12 @@ describe("a key reads its owner's devices only", () => {
 		expect(sql.some((s) => /km_positions|km_pruned/.test(s))).toBe(false);
 	});
 
-	it('gets its device list without the identifier a phone posts with', async () => {
+	it('gets its device list without the identifier a phone posts with and the personal details', async () => {
 		const devices = await import('../../../../src/routes/(protected)/api/devices/+server');
 		const r = await get(devices, '/(protected)/api/devices', '/api/devices');
 		expect(r.body).toEqual([
-			{ serverId: 'a', id: 1, name: 'One', disabled: false, lastFixtime: null }
+			{ serverId: 'a', id: 1, name: 'One', disabled: false, lastFixtime: null, category: 'van', model: 'Tracker' }
 		]);
-		expect(JSON.stringify(r.body)).not.toContain('secret-id');
+		expect(JSON.stringify(r.body)).not.toContain('secret-');
 	});
 });

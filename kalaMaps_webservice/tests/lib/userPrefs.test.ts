@@ -3,7 +3,8 @@ import {
 	normalizeUserPrefs,
 	parsePositionItems,
 	prefsFromTraccarUser,
-	USER_PREFS_GUARDS
+	USER_PREFS_GUARDS,
+	deviceCardKeys
 } from '$lib/userPrefs';
 
 describe('mainDevice pref', () => {
@@ -79,7 +80,7 @@ describe('positionItems pref', () => {
 		expect(ok('')).toBe(true);
 		expect(ok('a.b,c-d, e_f')).toBe(true);
 		expect(ok('<b>')).toBe(false);
-		expect(ok('x'.repeat(301))).toBe(false);
+		expect(ok('x'.repeat(2001))).toBe(false);
 		expect(ok(['speed'])).toBe(false);
 		expect(normalizeUserPrefs({ positionItems: '<b>' }).positionItems).toBe(
 			'fixTime,address,speed,parkedSince,totalDistance'
@@ -155,5 +156,61 @@ describe('map look pref', () => {
 		expect(USER_PREFS_GUARDS.mapLook('auto')).toBe(false);
 		expect(normalizeUserPrefs({}).mapLook).toBe('app');
 		expect(normalizeUserPrefs({ mapLook: 'dark' }).mapLook).toBe('dark');
+	});
+});
+
+describe('deviceLooks pref', () => {
+	const good = { 'osm:4': { color: 7, atStart: false as const }, 'a1b2:1': { color: 0 } };
+
+	it('keeps what it knows and lets the rest fall away, entry by entry', () => {
+		expect(normalizeUserPrefs({ deviceLooks: good }).deviceLooks).toEqual(good);
+		const stored = {
+			'osm:4': { color: 8, icon: 'auto_awesome', atStart: false, size: 2 },
+			'a1b2:1': { color: '1', atStart: true },
+			junk: { color: 1 },
+			'osm:05': { color: 1 },
+			'osm:6': null,
+			// an icon of the user's own is no preference: the category is the icon
+			'osm:7': { icon: 'train' }
+		};
+		expect(normalizeUserPrefs({ deviceLooks: stored }).deviceLooks).toEqual({
+			'osm:4': { atStart: false }
+		});
+		for (const bad of [null, 'x', [1]])
+			expect(normalizeUserPrefs({ deviceLooks: bad }).deviceLooks).toEqual({});
+	});
+
+	it('a write is refused for anything the read would drop', () => {
+		const ok = USER_PREFS_GUARDS.deviceLooks;
+		expect(ok(good)).toBe(true);
+		expect(ok({})).toBe(true);
+		expect(ok({ 'osm:4': { color: 8 } })).toBe(false);
+		expect(ok({ 'osm:4': { color: 1, size: 2 } })).toBe(false);
+		expect(ok({ junk: { color: 1 } })).toBe(false);
+		expect(ok(null)).toBe(false);
+	});
+});
+
+describe('card rows of one device', () => {
+	const prefs = normalizeUserPrefs({
+		positionItems: 'speed,address',
+		deviceLooks: { 'osm:4': { positionItems: 'odometer' } }
+	});
+
+	it('are its own list, else the common one', () => {
+		expect(deviceCardKeys(prefs, 'osm:4')).toEqual(['odometer']);
+		expect(deviceCardKeys(prefs, 'osm:5')).toEqual(['speed', 'address']);
+		expect(deviceCardKeys(prefs, null)).toEqual(['speed', 'address']);
+	});
+
+	it('a bad list is dropped on read and refused on write, the rest of the entry kept', () => {
+		for (const bad of ['', ' , ', 'a<b', 'x'.repeat(2001), 3, ['speed']]) {
+			const looks = { 'osm:4': { color: 1, positionItems: bad } };
+			expect(normalizeUserPrefs({ deviceLooks: looks }).deviceLooks).toEqual({
+				'osm:4': { color: 1 }
+			});
+			expect(USER_PREFS_GUARDS.deviceLooks(looks)).toBe(false);
+		}
+		expect(USER_PREFS_GUARDS.deviceLooks({ 'osm:4': { positionItems: 'speed' } })).toBe(true);
 	});
 });

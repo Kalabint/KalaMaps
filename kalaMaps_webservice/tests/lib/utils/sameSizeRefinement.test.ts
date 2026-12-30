@@ -56,11 +56,36 @@ describe('sameSizeRefinement', () => {
 		const b = tile(13, old, false);
 		expect(frame(rule, [old, a, b], [a, b])).toEqual([12]);
 		load(a);
-		expect(frame(rule, [old, a, b], [a, b])).toEqual([12, 13]);
+		expect(frame(rule, [old, a, b], [a, b])).toEqual([12]);
 		load(b);
 		expect(frame(rule, [old, a, b], [a, b])).toEqual([13, 13]);
 		const later = tile(13, old, false);
 		expect(frame(rule, [old, a, b, later], [later])).toEqual([]);
+	});
+
+	it('keeps a parent alone until all four of its children are in', () => {
+		const rule = sameSizeRefinement();
+		const old = tile(12);
+		frame(rule, [old], [old]);
+		const kids = [1, 2, 3, 4].map(() => tile(13, old, false));
+		const all = [old, ...kids];
+		for (const k of kids.slice(0, 3)) {
+			load(k);
+			frame(rule, all, kids);
+			expect(all.filter((t) => t.isVisible)).toEqual([old]);
+		}
+		load(kids[3]);
+		frame(rule, all, kids);
+		expect(all.filter((t) => t.isVisible)).toEqual(kids);
+	});
+
+	it('draws nothing under a tile that stands in, also with the same cells or two zooms down', () => {
+		const rule = sameSizeRefinement();
+		const above = tile(13);
+		const mid = tile(14, above, false);
+		const a = tile(15, mid);
+		const b = tile(15, mid, false);
+		expect(frame(rule, [above, mid, a, b], [a, b])).toEqual([13]);
 	});
 
 	it('does not take a third size for the old one over two limits', () => {

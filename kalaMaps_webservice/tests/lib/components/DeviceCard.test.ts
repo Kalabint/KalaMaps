@@ -4,6 +4,7 @@ import { render, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import type { Writable } from 'svelte/store';
 
+vi.mock('$app/navigation', () => ({ invalidateAll: vi.fn() }));
 // The Route analysis action follows statsAccess, which reads the layout data from $page.
 vi.mock('$app/stores', async () => {
 	const { writable } = await import('svelte/store');
@@ -62,20 +63,82 @@ describe('DeviceCard', () => {
 			});
 			pick('a1b2:7');
 			const spot = () => document.querySelector('[data-action="Name this place"]');
-			await vi.waitFor(() => expect(spot()).not.toBeNull());
+			await vi.waitFor(() => expect(spot()).toBeEnabled());
 			const card = getByTestId('device-card');
 			expect(card.querySelector('[data-row=parkedSince] td')?.textContent).toContain('(1h ago)');
-			await vi.waitFor(() => expect(card.textContent).toContain('At Home'));
-			// Moving off takes both away.
+			await vi.waitFor(() =>
+				expect(card.querySelector('.dc-head .dc-here')).toHaveAttribute('title', 'At Home')
+			);
+			// Moving off gives the place to the speed, and takes no line away.
 			LiveData.update((d) => ({
 				...d,
 				positions: { ...d.positions, 'a1b2:7': { ...d.positions['a1b2:7'], latitude: 46.01 } }
 			}));
 			await tick();
-			expect(spot()).toBeNull();
+			expect(spot()).toBeDisabled();
+			expect(spot()).toHaveAttribute('title', 'Name this place: once it is parked');
+			expect(card.querySelector('[data-row=speed] td')?.textContent).toBe('7.4 km/h');
 			expect(card.querySelector('[data-row=parkedSince]')).toBeNull();
-			expect(card.textContent).not.toContain('At Home');
+			expect(card.querySelector('.dc-here')).toBeNull();
 			expect(fetchSpy.mock.calls.filter(([u]) => u.includes('/parked'))).toHaveLength(1);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('keeps its lines before the answer, and drops one that comes for the device before', async () => {
+		const late: ((r: Response) => void)[] = [];
+		vi.stubGlobal(
+			'fetch',
+			vi.fn((url: string) =>
+				url.includes('/parked')
+					? new Promise<Response>((r) => late.push(r))
+					: Promise.resolve(Response.json({ places: [], shares: [] }))
+			)
+		);
+		try {
+			const { getByTestId } = render(DeviceCard, {
+				devices,
+				prefs: { ...prefs, positionItems: 'parkedSince,speed' }
+			});
+			const lines = () =>
+				[...getByTestId('device-card').querySelectorAll('tr, [data-action]')].map(
+					(e) => (e.tagName === 'TR' ? 'row' : e.getAttribute('data-action'))
+				);
+			const cell = () => getByTestId('device-card').querySelector('tr td')?.textContent;
+			pick('a1b2:8');
+			await tick();
+			const first = lines();
+			expect(cell()).toBe('0 km/h');
+			pick('osm:7');
+			await tick();
+			// Device 8's answer arrives under the other name.
+			late[0](Response.json({ parked: { since: 1000, lat: 46, lon: 7 }, moving: false }));
+			await new Promise((r) => setTimeout(r));
+			await tick();
+			expect(cell()).toBe('19 km/h');
+			late[1](Response.json({ parked: { since: 1000, lat: 47, lon: 8 }, moving: false }));
+			await vi.waitFor(() => expect(cell()).toContain('1970'));
+			expect(lines()).toEqual(first);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('reads the own shares with the map, not again for another device', async () => {
+		const fetchSpy = vi.fn(async (_url: string) => Response.json({ shares: [] }));
+		vi.stubGlobal('fetch', fetchSpy);
+		const asked = () => fetchSpy.mock.calls.filter(([u]) => u === '/api/shares').length;
+		try {
+			render(DeviceCard, { devices, prefs });
+			await tick();
+			expect(asked()).toBe(1);
+			pick('a1b2:7');
+			await tick();
+			expect(asked()).toBe(2);
+			pick('osm:7');
+			await tick();
+			expect(asked()).toBe(2);
 		} finally {
 			vi.unstubAllGlobals();
 		}
@@ -279,14 +342,17 @@ describe('DeviceCard', () => {
 			'Drives',
 			'Pulse',
 			'Route analysis',
-			'Device settings'
+			'Device settings',
+			'Name this place'
 		]);
 		expect(actions.map((a) => a.getAttribute('href'))).toEqual([
 			'/trip-replay?device=a1b2%3A7',
 			'/insights/drives?device=a1b2%3A7',
 			'/insights?device=a1b2%3A7',
 			'/insights/route-analysis?device=a1b2%3A7',
-			'/settings/devices?device=a1b2%3A7'
+			'/settings/devices/a1b2:7',
+			// Opens the sheet.
+			null
 		]);
 		expect(actions[2].querySelector('.material-icons')?.textContent).toBe('timeline');
 		expect(actions[3].querySelector('.material-icons')?.textContent).toBe('route');
@@ -303,7 +369,7 @@ describe('DeviceCard', () => {
 		const names = [...getByTestId('device-card').querySelectorAll('[data-action]')].map((a) =>
 			a.getAttribute('data-action')
 		);
-		expect(names).toEqual(['Replay', 'Drives', 'Pulse', 'Device settings']);
+		expect(names).toEqual(['Replay', 'Drives', 'Pulse', 'Device settings', 'Name this place']);
 	});
 
 	it('the same id on two servers: each name, row values and page link stay its own', async () => {
@@ -322,5 +388,57 @@ describe('DeviceCard', () => {
 		expect(getByTestId('device-card').querySelector('[data-row=speed] td')?.textContent).toBe(
 			'7.4 km/h'
 		);
+	});
+
+	it('a device with its own list shows it, another one the common list', async () => {
+		const { getByTestId } = render(DeviceCard, {
+			devices,
+			prefs: { ...prefs, deviceLooks: { 'a1b2:7': { positionItems: 'address' } } }
+		});
+		const rows = () =>
+			[...getByTestId('device-card').querySelectorAll('tr')].map((r) => r.dataset.row);
+		pick('a1b2:7');
+		await tick();
+		expect(rows()).toEqual(['address']);
+		pick('osm:7');
+		await tick();
+		expect(rows()).toEqual(['speed', 'address']);
+	});
+
+	it('keeps a row a later fix comes without, with its last value', async () => {
+		const { getByTestId } = render(DeviceCard, { devices, prefs });
+		pick('a1b2:7');
+		await tick();
+		LiveData.update((d) => ({
+			...d,
+			positions: { ...d.positions, 'a1b2:7': { ...d.positions['a1b2:7'], address: null } }
+		}));
+		await tick();
+		expect(getByTestId('device-card').querySelector('[data-row=address] td')?.textContent).toBe(
+			'Bern'
+		);
+	});
+
+	// Its home moves with the gauges (by CSS): a dragged card holds the one it was dragged from.
+	it('holds its place once dragged, until the next card', async () => {
+		const { getByTestId } = render(DeviceCard, { devices, prefs });
+		pick('a1b2:7');
+		await tick();
+		const card = getByTestId('device-card');
+		card.style.marginLeft = '120px';
+		const head = card.querySelector<HTMLElement>('.dc-head')!;
+		head.setPointerCapture = () => {};
+		const at = (type: string, clientX: number) =>
+			fireEvent(head, new MouseEvent(type, { bubbles: true, button: 0, clientX }));
+		await at('pointerdown', 10);
+		expect(card.classList.contains('pinned')).toBe(false);
+		await at('pointermove', 40);
+		await at('pointerup', 40);
+		expect(card.classList.contains('pinned')).toBe(true);
+		expect(card.style.marginLeft).toBe('120px');
+
+		pick('osm:7');
+		await tick();
+		expect(getByTestId('device-card').classList.contains('pinned')).toBe(false);
 	});
 });

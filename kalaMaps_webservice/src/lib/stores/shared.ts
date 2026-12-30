@@ -9,8 +9,6 @@ export interface TraccarDevice {
 	serverId?: string;
 	positionId?: number;
 	name?: string;
-	/** Traccar's device category (car, person, ...): the live marker's icon. */
-	category?: string | null;
 	/** online | offline | unknown — pushed whenever Traccar flips a connection. */
 	status?: string;
 	lastUpdate?: string | null;
@@ -34,6 +32,11 @@ export interface TraccarPosition {
 	address?: string | null;
 	valid?: boolean;
 	attributes?: Record<string, unknown>;
+	/** The last known place, read from the database: no live fix. */
+	stored?: boolean;
+	/** Where the update that brought this one held several of the device: all of them,
+	 *  oldest first, this one last. */
+	fixes?: TraccarPosition[];
 }
 
 export interface TraccarEvent {
@@ -51,14 +54,32 @@ export const LiveData = writable<{
 	events: TraccarEvent[];
 }>({ devices: {}, positions: {}, events: [] });
 
-// Holds supplementary device data (e.g., from initial API load), keyed by deviceRefKey
-export const deviceData = writable<Record<string, TraccarDevice>>({});
+// The listed devices as the map was given them (name and category from km_devices), keyed by deviceRefKey
+export const deviceData = writable<Record<string, TraccarDevice & { category?: string }>>({});
+
+/** Counts the relay's hints that the device list has changed (live/deviceList.ts). */
+export const deviceListHint = writable(0);
 
 // Flag for WebSocket connection status
 export const websocket_connection_lost = writable<boolean>(false);
 
 // deviceRefKey ("serverId:deviceId") of the device to follow, or null
 export const followDevice = writable<string | null>(null);
+
+/** Where the followed vehicle is drawn in this frame: the point the camera is aimed at,
+ *  behind the newest fix. Written by the ViewportManager's follow loop; null while no
+ *  live follow runs. */
+export interface FollowPoint {
+	/** followDevice of a session it drives; null for a page's own (the shared page). */
+	key: string | null;
+	lat: number;
+	lng: number;
+	/** See followEngine's FollowStep. */
+	ts: number;
+	passedTs: number;
+	ahead: { ts: number; lat: number; lng: number; speed?: number }[];
+}
+export const followPoint = writable<FollowPoint | null>(null);
 
 // --- Deck.gl Layer Data Stores ---
 
@@ -68,7 +89,14 @@ export interface ScatterEntry {
 	size: number;
 	color: number[];
 	timestamp: string | undefined;
+	/** deviceRefKey, so a gone device's points can leave. */
+	key?: string;
+	/** The fix time as trailSeconds, for the trail to end at the followed vehicle. */
+	t?: number;
 }
+const TRAIL_EPOCH_MS = Date.now();
+/** Fix time as the trail's GPU filter takes it: small enough for its 32-bit floats. */
+export const trailSeconds = (ms: number): number => (ms - TRAIL_EPOCH_MS) / 1000;
 export const scatterplot_data = writable<ScatterEntry[]>([]);
 // Trail points queued but not yet flushed into scatterplot_data (about one second of
 // points): drawn by their own small layer so the trail still advances per fix.
@@ -87,9 +115,6 @@ export interface IconEntry {
 	timestamp: string | undefined;
 }
 export const iconLayer_data = writable<IconEntry[]>([]);
-
-/** Traccar's category per deviceRefKey, read with each /api/live-bridge answer; the socket's device updates carry it too. */
-export const deviceCategories = writable<Record<string, string>>({});
 
 // Deck.gl PathLayer config bags for the active route (built in osrm_router.js)
 export const routeLayerData = writable<Record<string, unknown>[]>([]);

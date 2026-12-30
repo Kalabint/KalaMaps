@@ -4,7 +4,7 @@
  * map's own look (mapDark), not the app's mode: each can be dark while the other is
  * bright.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { mapDark } from '$lib/theme';
 import { DARK_CITY_LABEL } from './mapPalette';
 import type { NamedPlace } from './places';

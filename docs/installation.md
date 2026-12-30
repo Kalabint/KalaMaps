@@ -5,7 +5,7 @@ nav_order: 3
 
 # Installation
 
-To look around first, [the demo stack](https://github.com/Kalabint/KalaMaps/blob/main/demo/README.md) fills a throwaway KalaMaps with four made-up people's drives and needs no Traccar.
+To look around first, [the demo stack](https://github.com/Kalabint/KalaMaps/blob/main/demo/README.md) fills a throwaway KalaMaps with the drives of four simulated people and two taxis and needs no Traccar. A KalaMaps without any device also offers them itself: **Try it with demo data** (administrators), removed again with **Remove demo data**.
 
 ## Prerequisites
 
@@ -59,8 +59,8 @@ PostGIS initialises automatically on first start from scripts in `postgis/build/
 
 Loading is demand-driven per device:
 
-1. Devices arrive from a sync switched off, and you are prompted right there for what to load: **Everything** or **Last N days**, and whether to use them for the statistics. Both are per-device settings (History, Statistics) on the **Devices** page afterwards.
-2. The **loader** then pages that range from Traccar into `km_positions` (despiking inline), the **pruner** derives the `km_pruned` LOD archive, and the **H3 ingestor** fills the `km_h3_*` statistics continuously. The **Progress** column of the Devices page shows how far loader and pruner are.
+1. Devices arrive from a sync switched off, and you are prompted right there for what to load: **Everything** or **Last N days**, and whether to use them for the statistics. Both are per-device settings (History, Statistics) under **Settings → Stored data** afterwards.
+2. The **loader** then pages that range from Traccar into `km_positions` (despiking inline), the **pruner** derives the `km_pruned` LOD archive, and the **H3 ingestor** fills the `km_h3_*` statistics continuously. The **Progress** column of **Stored data** shows how far loader and pruner are.
 
 ## Going to production
 

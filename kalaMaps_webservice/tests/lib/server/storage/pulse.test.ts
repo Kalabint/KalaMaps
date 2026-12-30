@@ -22,7 +22,8 @@ import {
 	SEQ_CTE,
 	PULSE_TRIPS_SQL,
 	PULSE_SERIES_SQL,
-	PULSE_SLOTS_SQL
+	PULSE_SLOTS_SQL,
+	PULSE_TAIL_SQL
 } from '$lib/server/storage/pulse';
 
 const kmQueryLongMock = vi.mocked(kmQueryLong);
@@ -209,6 +210,13 @@ describe('pulse SQL parameter numbering', () => {
 		// duration_s must stay derived from the same two columns, or the two
 		// figures can disagree on the same row.
 		expect(PULSE_TRIPS_SQL).toMatch(/EXTRACT\(EPOCH FROM \(ended_at - started_at\)\)/);
+	});
+});
+
+describe('PULSE_TAIL_SQL', () => {
+	it('bounds km_positions by the hours, not by the join alone', () => {
+		const raw = PULSE_TAIL_SQL.slice(PULSE_TAIL_SQL.indexOf('FROM km_positions'));
+		expect(raw).toContain("p.fixtime > (now() AT TIME ZONE 'UTC') - make_interval(hours => $3)");
 	});
 });
 

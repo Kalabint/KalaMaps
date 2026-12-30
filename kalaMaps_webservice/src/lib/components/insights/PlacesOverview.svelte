@@ -7,7 +7,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import 'maplibre-gl/dist/maplibre-gl.css';
-	import type maplibregl from 'maplibre-gl';
+	import type * as maplibregl from 'maplibre-gl';
 	import { roomRadii } from '$lib/shared/foundPlaces';
 	import { cssColour, themeVersion } from '$lib/theme';
 	import { createKalaMap } from '$lib/utils/mapInit';

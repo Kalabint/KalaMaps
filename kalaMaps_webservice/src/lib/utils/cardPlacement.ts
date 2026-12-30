@@ -49,7 +49,7 @@ export function coveredBottom(container: Box, slot: Box | null | undefined): num
 }
 
 /**
- * How far up from the map's bottom edge the floating device card covers it: to the
+ * How far up from the map's bottom edge the device card covers it: to the
  * card's top, while the card lies over the middle of the map, where the followed
  * device stands, and in its lower half. Zero otherwise: beside a card dragged
  * aside or raised the map is in view. `map` is the part no side panel covers.
@@ -74,8 +74,8 @@ export function cardCoverTop(map: Box, card: Box | null | undefined): number {
 }
 
 /**
- * How far above its resting place the gauge stands so that it sits directly on
- * an open device card, or null where there is no room for it: it would leave the
+ * How far above its resting place a phone's gauge stands so that it sits directly
+ * on an open device card, or null where there is no room for it: it would leave the
  * map at the top or lie on one of `blockers` (top bar, map buttons). Zero with no
  * card, or one that is not under it. `home` is the gauge's box at rest.
  */

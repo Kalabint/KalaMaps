@@ -179,11 +179,107 @@ describe('drivenWay', () => {
 		expect(w.ends).toHaveLength(1);
 		expect(w.ends[0].share).toBeCloseTo(0.6, 2);
 		expect(metres(w.ends[0])[1]).toBeGreaterThan(350);
+		// Most stopped there, so the line does; were it the fewer, it would go on.
+		expect(metres(w.segments.at(-1)!)[1]).toBeLessThan(450);
+		const few = drivenWay(
+			[...times(4, () => drive(north(400), { standS: 1800 })), ...times(6, () => drive(north(2500)))],
+			CAR
+		)!;
+		expect(metres(few.segments.at(-1)!)[1]).toBeGreaterThan(1000);
 
 		const all = drivenWay(parks, CAR)!;
 		expect(metres(all.segments.at(-1)!)[1]).toBeGreaterThan(370);
 		expect(all.segments.at(-1)!.t_s).toBeLessThan(60);
 		expect(all.ends[0].share).toBeCloseTo(1, 2);
+	});
+
+	it('ends a short errand up a side way at its goal, not where the car went after it', () => {
+		// 90 m in, a minute and a half there, out the same way and on to the north.
+		const errand = (): PassTrack => {
+			const there = drive(
+				[
+					[0, -400],
+					[0, 300],
+					[90, 300]
+				],
+				{ standS: 90 }
+			).fixes;
+			const out = drive([
+				[90, 300],
+				[0, 300],
+				[0, 2000]
+			]).fixes;
+			const on = there[there.length - 1];
+			return {
+				...drive(north(300)),
+				fixes: Float64Array.from([
+					...there,
+					...out.map((v, i) => (i % 3 === 2 ? v - out[2] + on : v))
+				])
+			};
+		};
+		const w = drivenWay(times(4, errand), { ...CAR, horizonS: 200 })!;
+		const [e, n] = metres(w.segments.at(-1)!);
+		expect(e).toBeGreaterThan(60);
+		expect(n).toBeCloseTo(300, -2);
+		expect(w.ends[0].share).toBeCloseTo(1, 2);
+	});
+
+	it('ends a way that goes in and comes out again at the turn', () => {
+		const outAndBack: Corner[] = [
+			[0, -400],
+			[0, 500],
+			[6, 505],
+			[6, -900]
+		];
+		const w = drivenWay(times(4, () => drive(outAndBack)), CAR)!;
+		expect(metres(w.segments.at(-1)!)[1]).toBeGreaterThan(440);
+		expect(metres(w.segments.at(-1)!)[1]).toBeLessThan(530);
+		expect(w.segments.at(-1)!.heading).toBeCloseTo(0, 0);
+		expect(w.ends[0].share).toBeCloseTo(1, 2);
+	});
+
+	it('leaves out the manoeuvring about the place where it ends', () => {
+		const parking: Corner[] = [
+			[0, -400],
+			[0, 400],
+			[25, 410],
+			[0, 420],
+			[25, 430],
+			[5, 410]
+		];
+		const w = drivenWay(times(4, () => drive(parking, { standS: 900 })), CAR)!;
+		expect(metres(w.segments.at(-1)!)[1]).toBeLessThan(430);
+		for (const p of w.segments) expect(Math.abs(metres(p)[0])).toBeLessThan(15);
+	});
+
+	it('goes on round a tight hairpin whose legs soon part, and round a block', () => {
+		const hairpin: Corner[] = [
+			[0, -400],
+			[0, 300],
+			[8, 310],
+			[16, 300],
+			[16, 250],
+			[200, 0],
+			[200, -900]
+		];
+		const round: Corner[] = [
+			[0, -400],
+			[0, 200],
+			[100, 200],
+			[100, 100],
+			[-900, 100]
+		];
+		for (const way of [hairpin, round]) {
+			const w = drivenWay(times(4, () => drive(way, { kmh: 36 })), { ...CAR, kmh: 36 })!;
+			expect(w.segments.at(-1)!.t_s).toBeGreaterThanOrEqual(120);
+			expect(w.ends).toEqual([]);
+		}
+	});
+
+	it('has a direction also where the drives stopped right at the car', () => {
+		const w = drivenWay(times(4, () => drive(north(20), { standS: 1800 })), CAR);
+		for (const p of w?.segments ?? []) expect(Number.isFinite(p.speed_kmh + p.heading)).toBe(true);
 	});
 
 	it('does not count a red light as an end, but the time it takes', () => {

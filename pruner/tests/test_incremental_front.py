@@ -168,7 +168,6 @@ def test_idle_escape_band_commits_the_newest_row(monkeypatch):
     ceiling, _seen, _seen_at = pruner.commit_ceiling(despiked, state, NOW)
     got = {}
     monkeypatch.setattr(pruner, "_fetch_rows", lambda km, s, d, a, b: [r for r in rows if r[1] < b])
-    monkeypatch.setattr(pruner, "_has_notes", lambda km: False)
     monkeypatch.setattr(
         pruner.psycopg2.extras, "execute_values", lambda cur, sql, v, **kw: got.update(rows=v)
     )

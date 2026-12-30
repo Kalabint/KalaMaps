@@ -7,7 +7,7 @@
  * the 5 x 5 blocks around it, blended between the four nearest tile centres. The
  * map engine covers pan, tilt and zoom as it does for the basemap.
  */
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
 import { encodeDeviceRefs, type DeviceRef } from '$lib/deviceRef';
 import { cacheableRange } from '$lib/utils/cacheRange';
@@ -128,6 +128,9 @@ const CONCURRENCY = 6;
 const FETCH_FIRST = { preview: 0, window: 1, scale: 2 };
 /** A failed block is asked for this often (not for a 4xx) before the tile fails. */
 const FETCH_TRIES = 3;
+/** A render's tiles that failed are asked for again this often, this long after. */
+const ASK_AGAIN = 2;
+const ASK_AGAIN_MS = 20_000;
 /**
  * Bytes of deflated blocks kept. A 512 px block is 11-60 KB deflated (512 KB
  * raw), so this holds a few thousand: every area and zoom looked at while the
@@ -202,7 +205,8 @@ type TileJob = {
 
 export interface Heat {
 	/** The devices and range drawn; no devices removes the heat layer. */
-	set(devices: DeviceRef[], from: Date, to: Date): void;
+	/** revision: tileRevision, for another address once more of the range is there. */
+	set(devices: DeviceRef[], from: Date, to: Date, revision?: number): void;
 	tune(s: HeatTuning): void;
 	/** Removes the protocol, workers, fetches, the heat layer and its source. */
 	destroy(): void;
@@ -273,6 +277,7 @@ export function mountHeat(
 	let devices: DeviceRef[] = [];
 	let tStart = new Date(0);
 	let tEnd = new Date(0);
+	let revision = 0;
 	let up = false;
 	let gone = false;
 
@@ -345,6 +350,7 @@ export function mountHeat(
 			t_end: end.toISOString()
 		});
 		for (const k of Object.keys(HEAT_DEFAULTS) as (keyof HeatSettings)[]) q.set(k, String(s[k]));
+		if (revision) q.set('rev', String(revision));
 		return q;
 	}
 
@@ -430,7 +436,10 @@ export function mountHeat(
 			};
 			fetches.set(key, f);
 			enqueue(f);
-			pumpFetches();
+			// After the map has asked for all its tiles, in one task: started here, the
+			// first tile's window and scale blocks took every slot before the other
+			// tiles' previews were in the queue.
+			queueMicrotask(pumpFetches);
 		} else if (!f.started && prio < f.prio) {
 			// A colour-scale block a preview now waits for moves up.
 			fetchQueue = fetchQueue.filter((x) => x !== f);
@@ -510,7 +519,7 @@ export function mountHeat(
 				}
 				// Deflated, no Content-Encoding: cached as it came, inflated in the worker.
 				const buf = await r.arrayBuffer();
-				cachePut(f.key, buf);
+				if (!r.headers.get('Cache-Control')?.includes('no-store')) cachePut(f.key, buf);
 				status.last = JSON.parse(r.headers.get('X-Heat-Stats') ?? 'null');
 				status.lastMs = Math.round(performance.now() - t0);
 				return f.resolve(buf);
@@ -668,14 +677,14 @@ export function mountHeat(
 	const tileJobs = new Set<TileJob>();
 
 	/**
-	 * The map's tile loader for trackheat://z/x/y?r=<render>. Every request the map
-	 * does not cancel itself gets an answer: MapLibre holds one of its 16 image
-	 * request slots until then, and with all 16 held no tile loads any more.
+	 * The map's tile loader for trackheat://z/x/y?r=<render>. Every promise settles,
+	 * a cancelled one by rejecting: MapLibre holds one of its 16 image request slots
+	 * until then, and with all 16 held no tile loads any more.
 	 */
 	function loadTile(
 		params: maplibregl.RequestParameters,
-		callback: maplibregl.ResponseCallback<Picture>
-	): maplibregl.Cancelable {
+		abort: AbortController
+	): Promise<maplibregl.GetResourceResponse<Picture>> {
 		const job: TileJob = {
 			url: params.url,
 			rid: /[?&]r=(\w+)/.exec(params.url)?.[1] ?? '',
@@ -685,13 +694,15 @@ export function mountHeat(
 		tileJobs.add(job);
 		const pre = ahead.get(params.url);
 		ahead.delete(params.url);
-		settle(job, pre?.pic ?? renderTile(params.url, job.ctrl.signal), callback);
-		return {
-			cancel: () => {
+		return new Promise((resolve, reject) => {
+			abort.signal.addEventListener('abort', () => {
 				job.cancelled = true;
 				job.ctrl.abort();
-			}
-		};
+				reject(abort.signal.reason);
+			});
+			const pic = pre?.pic ?? renderTile(params.url, job.ctrl.signal);
+			settle(job, pic, (data) => resolve({ data }), reject);
+		});
 	}
 
 	/**
@@ -703,7 +714,8 @@ export function mountHeat(
 	function settle(
 		job: TileJob,
 		pic: Promise<Picture>,
-		callback: maplibregl.ResponseCallback<Picture>
+		done: (picture: Picture) => void,
+		fail: (error: Error) => void
 	): void {
 		pic
 			.catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))))
@@ -714,12 +726,35 @@ export function mountHeat(
 					job.url = want;
 					job.rid = currentRid;
 					startAhead(want);
-					return settle(job, ahead.get(want)!.pic, callback);
+					return settle(job, ahead.get(want)!.pic, done, fail);
 				}
 				tileJobs.delete(job);
-				if (res instanceof Error) callback(res);
-				else callback(null, res, null, null);
+				if (!(res instanceof Error)) return done(res);
+				if (isAbort(res) || !askAgain()) return fail(res);
+				emptyTile().then(done, fail);
 			});
+	}
+
+	/**
+	 * Asks again for failed tiles after a while, ASK_AGAIN times per render: a read
+	 * cut off by the database's timeout has warmed its pages and may get through.
+	 * False with no goes left. Until then a failed one answers as empty; blocks
+	 * that came are in the cache.
+	 */
+	let again: ReturnType<typeof setTimeout> | null = null;
+	let asked = { rid: '', times: 0 };
+	function askAgain(): boolean {
+		if (asked.rid !== currentRid) asked = { rid: currentRid, times: 0 };
+		if (gone) return false;
+		if (again) return true;
+		if (asked.times >= ASK_AGAIN) return false;
+		again = setTimeout(() => {
+			again = null;
+			asked.times++;
+			if (!shownTiles || removal || !m.getSource(SRC)) return;
+			(m.getSource(SRC) as maplibregl.RasterTileSource).setTiles([shownTiles]);
+		}, ASK_AGAIN_MS);
+		return true;
 	}
 
 	/** The source's tile URL at url's address now; null with no render shown. */
@@ -895,7 +930,8 @@ export function mountHeat(
 	ready();
 
 	return {
-		set(d, from, to) {
+		set(d, from, to, rev = 0) {
+			revision = rev;
 			devices = d;
 			tStart = from;
 			tEnd = to;
@@ -907,6 +943,7 @@ export function mountHeat(
 		},
 		destroy() {
 			gone = true;
+			if (again) clearTimeout(again);
 			m.off('style.load', ready);
 			if (!up) return;
 			up = false;

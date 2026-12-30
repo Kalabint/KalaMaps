@@ -42,6 +42,7 @@ export function quietStyle(
 ): StyleSpecification {
 	return {
 		...style,
+		projection: { type: 'mercator' },
 		layers: style.layers.flatMap<StyleSpecification['layers'][number]>((l) => {
 			if (l.type === 'raster') return [];
 			if (l.type !== 'symbol') return [l];
@@ -78,8 +79,8 @@ export async function renderBasemap(
 	let map: import('maplibre-gl').Map | undefined;
 	try {
 		if (signal.aborted) return null;
-		const [{ default: maplibregl }, style] = await Promise.all([
-			import('maplibre-gl'),
+		const [maplibregl, style] = await Promise.all([
+			import('$lib/utils/mapWorker').then(() => import('maplibre-gl')),
 			quietMapStyle(req.ground, req.placeNames, ctl.signal)
 		]);
 		if (ctl.signal.aborted) return null;
@@ -99,7 +100,9 @@ export async function renderBasemap(
 			pixelRatio: MAP_RATIO,
 			interactive: false,
 			attributionControl: false,
-			preserveDrawingBuffer: true,
+			// As on the app's map (mapInit.ts).
+			zoomLevelsToOverscale: undefined,
+			canvasContextAttributes: { preserveDrawingBuffer: true },
 			fadeDuration: 0,
 			trackResize: false
 		});

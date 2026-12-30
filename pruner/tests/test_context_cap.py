@@ -47,7 +47,6 @@ class Db:
         self.visible = len(rows)
         monkeypatch.setattr(pruner, "LOOKBACK_ROWS", cap)
         monkeypatch.setattr(pruner, "LOOKBACK_S", lookback)
-        monkeypatch.setattr(pruner, "_has_notes", lambda km: False)
         monkeypatch.setattr(pruner, "_fetch_rows", self.fetch)
         monkeypatch.setattr(pruner, "_last_bead_before", self.last_before)
         monkeypatch.setattr(pruner.psycopg2.extras, "execute_values", self.insert)

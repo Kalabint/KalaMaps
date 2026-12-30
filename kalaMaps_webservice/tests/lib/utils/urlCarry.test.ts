@@ -92,6 +92,10 @@ describe('keepsFollow', () => {
 			expect(keepsFollow(path)).toBe(true);
 	});
 
+	it("keeps it on a device's own settings page, for the way back", () => {
+		expect(keepsFollow('/settings/devices/a1b2:7')).toBe(true);
+	});
+
 	it('ends it everywhere else', () => {
 		for (const path of ['/trip-replay', '/settings', '/settings/devices', '/mapx', '/'])
 			expect(keepsFollow(path)).toBe(false);

@@ -13,14 +13,22 @@
   home place; clearing the follow removes it. A full page
   reload forgets.
 
-  Placement: bottom centre of the map area, right of the sidebar column on
-  desktop. `bottomInset` is how far the layout's bottom slot reaches up over
+  Placement: bottom centre of the map on a phone. On a desktop its foot is level
+  with the panel's: centred in the free map, or beside the sidebar column
+  (--km-column) while a live vehicle's gauges take the corner; it glides between
+  the two, unless it has been dragged. `bottomInset` is how far the layout's bottom slot reaches up over
   the map (phone: the menu and the drive card); the wrapper stops above it, and
   only the card itself takes pointer events, so the markers stay clickable.
   A double click anywhere on the card closes it, like the × (and never reaches
   the map, so no zoom); on the action links and buttons it only stops there, so
   a navigation is not doubled by a close.
   Dragged by its header with plain pointer events, kept inside that wrapper.
+
+  The gear is a link to the device's settings page (/settings/devices/[ref]).
+
+  The first picture is the last shape: what an answer fills in has its place
+  from the start (parked since or the speed, the naming button, the place's name in the
+  head), own shares are read before a card asks, and every line stays one line.
 -->
 <script lang="ts">
 	import { noticeClear } from '$lib/notices/place';
@@ -30,9 +38,9 @@
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { deviceHref } from '$lib/utils/urlState';
 	import { pointRouteStats } from '$lib/stores/pointRoute';
-	import { parsePositionItems, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
-	import { buildCardRows } from '$lib/utils/deviceCardRows';
-	import { ParkedWatch, type Parked } from '$lib/utils/parked';
+	import { deviceCardKeys, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
+	import { buildCardRows, type CardRow } from '$lib/utils/deviceCardRows';
+	import { watchParked } from '$lib/utils/parkedState.svelte';
 	import { cardCoverTop, clampOffset, FOLLOW_BAND_PX } from '$lib/utils/cardPlacement';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { nameSpot, places } from '$lib/stores/places';
@@ -45,14 +53,11 @@
 		devices = [],
 		prefs = USER_PREFS_DEFAULTS,
 		bottomInset = 0,
-		leftInset = 0,
 		card: cardEl = $bindable()
 	}: {
-		devices?: { serverId: string; deviceId?: number; id?: number; name?: string }[];
+		devices?: { serverId: string; deviceId?: number; id?: number; name?: string; note?: string }[];
 		prefs?: UserPrefs;
 		bottomInset?: number;
-		/** Px of the map's left a side panel floats over. */
-		leftInset?: number;
 		/** The card's element while it is open. */
 		card?: HTMLDivElement | null;
 	} = $props();
@@ -60,6 +65,8 @@
 	const CLOCK_TICK_MS = 1000;
 
 	let off = $state({ x: 0, y: 0 });
+	/** The home's margin-left a dragged card keeps, so that it stays where it was put. */
+	let pin = $state<number | null>(null);
 	let now = $state(Date.now());
 	let wrapEl = $state<HTMLDivElement>();
 
@@ -68,6 +75,7 @@
 		void $followDevice;
 		void $cardOpen;
 		off = { x: 0, y: 0 };
+		pin = null;
 	});
 
 	let id = $derived($followDevice);
@@ -83,37 +91,29 @@
 		return () => clearInterval(t);
 	});
 
+	/** The device's row of the list: its name and note. */
+	let inList = $derived(
+		devices.find(
+			(d) => deviceRefKey({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id)! }) === id
+		)
+	);
 	let name = $derived.by(() => {
 		if (id === null) return '';
-		const listed = devices.find(
-			(d) => deviceRefKey({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id)! }) === id
-		);
 		return (
-			listed?.name ?? $LiveData.devices[id]?.name ?? `Device ${parseDeviceRefKey(id)?.deviceId}`
+			inList?.name ?? $LiveData.devices[id]?.name ?? `Device ${parseDeviceRefKey(id)?.deviceId}`
 		);
 	});
 	let position = $derived(id === null ? undefined : $LiveData.positions[id]);
 	let info = $derived(id === null ? null : ($deviceInfo.byDevice[id] ?? null));
 
-	// Since when it stands (ParkedWatch: asked as the card opens and as the device
-	// comes to rest, not per fix).
-	let parked = $state.raw<Parked | null>(null);
-	let watch: ParkedWatch | null = null;
-	$effect(() => {
-		parked = null;
-		if (!open || id === null) return;
-		const w = (watch = new ParkedWatch(id, (p) => (parked = p)));
-		w.ask();
-		return () => {
-			w.stop();
-			watch = null;
-		};
-	});
-	// After the effect above, so that the watch of a new selection sees its position.
-	$effect(() => {
-		const at = position;
-		watch?.see(at, now);
-	});
+	// Since when it stands: asked as the card opens and as the device comes to rest.
+	const watched = watchParked(
+		() => (open ? id : null),
+		() => position,
+		() => now
+	);
+	let stand = $derived(watched.stand);
+	let parked = $derived(stand?.parked ?? null);
 
 	// The place it stands in, by the same answer.
 	let here = $derived(parked ? placeAt($places, parked.lat, parked.lon) : null);
@@ -121,11 +121,13 @@
 	// A report without satellites carries a fresh time on a held position. A boolean,
 	// so that the time is asked once per loss and not at every fix.
 	let noSat = $derived(open && position?.attributes?.sat === 0);
-	let satAt = $state.raw<number | null>(null);
+	let satAnswer = $state.raw<{ key: string; at: number } | null>(null);
+	let satAt = $derived(satAnswer && satAnswer.key === id ? satAnswer.at : null);
 	$effect(() => {
-		satAt = null;
+		satAnswer = null;
 		const ref = noSat && id !== null ? parseDeviceRefKey(id) : null;
 		if (!ref) return;
+		const key = deviceRefKey(ref);
 		const abort = new AbortController();
 		void (async () => {
 			try {
@@ -135,7 +137,7 @@
 				);
 				if (!res.ok) return;
 				const { fix } = (await res.json()) as { fix: { satTs: number | null } | null };
-				if (!abort.signal.aborted) satAt = fix?.satTs ?? null;
+				if (!abort.signal.aborted && fix?.satTs != null) satAnswer = { key, at: fix.satTs };
 			} catch {
 				// No answer: the row says "No satellites".
 			}
@@ -143,9 +145,12 @@
 		return () => abort.abort();
 	});
 
-	// The caller's links, read as the card opens and as the sheet closes.
+	// The caller's links, one list for all devices: read with the map, again as the
+	// card opens and as the sheet closes, not per device. So the first picture of a
+	// card knows whether there is one.
 	$effect(() => {
-		if (open && id !== null && !$shareTarget) void loadOwnShares();
+		void open;
+		if (!$shareTarget) void loadOwnShares();
 	});
 	let target = $derived(id === null ? null : parseDeviceRefKey(id));
 	// Links to where this device is now; `now` ticks, so an ended one leaves.
@@ -167,14 +172,39 @@
 		for (const s of shared) await endShare(s.id);
 	}
 
-	let rows = $derived(
-		buildCardRows(parsePositionItems(prefs.positionItems), {
-			position,
-			info,
-			now,
-			parkedSince: parked?.since,
-			satAt
-		})
+	/** Rows this device has shown: a fix without the reading does not take one away. */
+	let held = $derived.by(() => {
+		void id;
+		return new Map<string, CardRow>();
+	});
+	let rows = $derived.by(() => {
+		const built = buildCardRows(
+			deviceCardKeys(prefs, id),
+			{
+				position,
+				info,
+				now,
+				parked: stand ? (parked?.since ?? null) : undefined,
+				satAt,
+				note: inList?.note
+			},
+			held
+		);
+		// A line still waiting for its value is not held.
+		for (const r of built) if (r.value !== '') held.set(r.slot, r);
+		return built;
+	});
+	/** The naming button's title; without a place it says what it waits for. */
+	let spotTitle = $derived(
+		parked
+			? here
+				? 'Edit place'
+				: 'Name this place'
+			: !stand
+				? 'Name this place: looking it up'
+				: stand.moving
+					? 'Name this place: once it is parked'
+					: 'Name this place: no parking place known'
 	);
 	// The follow is already a deviceRefKey, the form the pages take as ?device=.
 	let ref = $derived(id);
@@ -202,8 +232,7 @@
 							]
 						: [])
 				]
-			: []),
-		{ icon: 'settings', label: 'Device settings', href: `/settings/devices${device}` }
+			: [])
 	]);
 
 	$effect(() => {
@@ -259,6 +288,7 @@
 		oy: number;
 		home: DOMRect;
 		bounds: DOMRect;
+		margin: number;
 	} | null = null;
 
 	function grab(e: PointerEvent) {
@@ -271,12 +301,15 @@
 			oy: off.y,
 			// The card's box with no translation.
 			home: new DOMRect(rect.left - off.x, rect.top - off.y, rect.width, rect.height),
-			bounds: wrapEl.getBoundingClientRect()
+			bounds: wrapEl.getBoundingClientRect(),
+			// Read mid-glide, this is where the card is.
+			margin: parseFloat(getComputedStyle(cardEl).marginLeft) || 0
 		};
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 	}
 	function move(e: PointerEvent) {
 		if (!drag) return;
+		pin = drag.margin;
 		off = clampOffset(
 			{ x: drag.ox + e.clientX - drag.px, y: drag.oy + e.clientY - drag.py },
 			drag.home,
@@ -309,9 +342,8 @@
 	<div
 		class="dc-wrap"
 		bind:this={wrapEl}
-		style:left="{leftInset}px"
 		style:top="{topCover}px"
-		style:bottom="{Math.max(bottomInset, attribH)}px"
+		style:--dc-floor="{Math.max(bottomInset, attribH)}px"
 	>
 		<div
 			class="dc"
@@ -321,6 +353,8 @@
 			bind:this={cardEl}
 			use:noticeClear
 			style:transform="translate({off.x}px, {off.y}px)"
+			style:margin-left={pin === null ? null : `${pin}px`}
+			class:pinned={pin !== null}
 			style:max-height="calc(100% - {FOLLOW_BAND_PX}px)"
 		>
 			<div
@@ -331,7 +365,15 @@
 				onpointerup={drop}
 				onpointercancel={drop}
 			>
-				<span class="dc-name" title={name}>{name}</span>
+				<span class="dc-title">
+					<span class="dc-name" title={name}>{name}</span>
+					{#if here}
+						<span class="dc-here" title="At {here.name}">
+							<span class="material-icons">{PLACE_ICONS[here.icon]}</span>
+							<span class="dc-cut">{here.name}</span>
+						</span>
+					{/if}
+				</span>
 				<button
 					type="button"
 					class="dc-close"
@@ -352,18 +394,13 @@
 				</button>
 			</div>
 			<div class="dc-mid km-scroll">
-				{#if here}
-					<p class="dc-here">
-						<span class="material-icons">{PLACE_ICONS[here.icon]}</span>At {here.name}
-					</p>
-				{/if}
 				{#if rows.length}
 					<table>
 						<tbody>
-							{#each rows as r (r.key)}
+							{#each rows as r (r.slot)}
 								<tr data-row={r.key}>
-									<th scope="row"><div class="dc-label">{r.label}</div></th>
-									<td class:dc-time={r.age}
+									<th scope="row" title={r.key}><div class="dc-label">{r.label}</div></th>
+									<td class:dc-time={r.age} title={r.age ? `${r.value} (${r.age})` : r.value}
 										>{r.age ? `${r.value} ` : r.value}{#if r.age}<span class="dc-age"
 												>({r.age})</span
 											>{/if}</td
@@ -372,26 +409,26 @@
 							{/each}
 						</tbody>
 					</table>
-				{:else}
+				{:else if !position && stand}
 					<p class="dc-empty">No position data for this device yet.</p>
 				{/if}
 				{#if target}
 					<div class="dc-share">
 						{#if last}
+							{@const until =
+								last.to === null
+									? 'Shared until you stop'
+									: `Shared until ${shareTime(last.to, now)}`}
 							<div class="dc-shared">
 								<button
 									type="button"
 									class="dc-link"
-									title="Show the link"
+									title="{until}: show the link"
 									data-share="show"
 									onclick={() => target && openShare({ ...target, name, share: last })}
 								>
 									<span class="material-icons">sensors</span>
-									<span
-										>{last.to === null
-											? 'Shared until you stop'
-											: `Shared until ${shareTime(last.to, now)}`}</span
-									>
+									<span class="dc-cut">{until}</span>
 								</button>
 								<button
 									type="button"
@@ -419,18 +456,27 @@
 						<span class="material-icons">{a.icon}</span>
 					</a>
 				{/each}
-				{#if parked}
-					<button
-						type="button"
-						class="dc-place"
-						title={here ? 'Edit place' : 'Name this place'}
-						aria-label={here ? 'Edit place' : 'Name this place'}
-						data-action="Name this place"
-						onclick={() => parked && void nameSpot(parked.lat, parked.lon)}
+				{#if ref}
+					<a
+						href="/settings/devices/{ref}"
+						title="Device settings"
+						aria-label="Device settings"
+						data-action="Device settings"
 					>
-						<span class="material-icons">{here ? 'edit_location_alt' : 'add_location_alt'}</span>
-					</button>
+						<span class="material-icons">settings</span>
+					</a>
 				{/if}
+				<button
+					type="button"
+					class="dc-place"
+					title={spotTitle}
+					aria-label={spotTitle}
+					data-action="Name this place"
+					disabled={!parked}
+					onclick={() => parked && void nameSpot(parked.lat, parked.lon)}
+				>
+					<span class="material-icons">{here ? 'edit_location_alt' : 'add_location_alt'}</span>
+				</button>
 			</div>
 		</div>
 	</div>
@@ -444,6 +490,7 @@
 		left: 0;
 		right: 0;
 		top: 0;
+		bottom: var(--dc-floor);
 		/* Above the follow-mode gauges (500) that sit bottom right. */
 		z-index: 600;
 		display: flex;
@@ -453,9 +500,28 @@
 		box-sizing: border-box;
 		pointer-events: none;
 	}
+	/* The foot stays at the panel's 30px; only a credit line taller than that lifts it. The card
+	   is placed by its margin: centred (360px wide), or, with the gauges up, at the column. */
 	@media (min-width: 1024px) {
 		.dc-wrap {
-			padding-bottom: 16px;
+			left: var(--km-column, 0px);
+			justify-content: flex-start;
+			padding: 0 10px max(30px - var(--dc-floor), 4px);
+		}
+		.dc {
+			margin-left: max(var(--km-scale-room, 0px), calc(50% - 180px - var(--km-panel-gone, 0px)));
+			transition: margin-left var(--map-glide) ease;
+		}
+		:global(.map-container:has(> .gauges.live)) .dc {
+			margin-left: 0;
+		}
+		.dc.pinned {
+			transition: none;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.dc {
+			transition: none;
 		}
 	}
 	.dc {
@@ -485,8 +551,15 @@
 	.dc-head:active {
 		cursor: grabbing;
 	}
-	.dc-name {
+	.dc-title {
+		display: flex;
 		flex: 1;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+	}
+	.dc-name {
+		flex: 0 1 auto;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -494,19 +567,25 @@
 		font-size: 14px;
 		font-weight: 600;
 	}
+	/* Gives way long before the device's name does. */
 	.dc-here {
 		display: flex;
+		flex: 0 100000 auto;
 		align-items: center;
-		gap: 6px;
-		margin: 0;
-		padding: 4px 12px;
-		font-size: 13px;
-		font-weight: 600;
-		overflow-wrap: anywhere;
+		gap: 4px;
+		min-width: 0;
+		overflow: hidden;
+		font-size: 12px;
+		color: var(--km-text-muted);
+	}
+	.dc-cut {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.dc-here .material-icons {
-		font-size: 16px;
-		color: var(--km-text-muted);
+		font-size: 14px;
 	}
 	.dc-share {
 		display: flex;
@@ -536,16 +615,22 @@
 	.dc-share .dc-do {
 		flex: 1;
 	}
+	/* Beside an own share it takes its words' width: the end time needs the rest. */
+	.dc-share .dc-shared + .dc-do {
+		flex: none;
+	}
 	/* One frame, two targets: the text shows the link, only Stop ends it. */
 	.dc-shared {
 		display: flex;
-		flex: 3;
+		flex: 1;
 		min-width: 0;
 		border: 1px solid var(--km-accent);
 		border-radius: 6px;
 		overflow: hidden;
 	}
+	/* Less the frame's two pixels: as high as Share. */
 	.dc-share .dc-shared button {
+		min-height: 34px;
 		border: 0;
 		border-radius: 0;
 	}
@@ -553,12 +638,14 @@
 		flex: 1;
 		justify-content: flex-start;
 		min-width: 0;
+		padding: 0 6px;
 		text-align: left;
 	}
 	.dc-share .dc-stop {
 		flex: none;
 		justify-content: center;
-		min-width: 56px;
+		padding: 0 8px;
+		min-width: 48px;
 		border-left: 1px solid var(--km-divider);
 		color: var(--km-danger);
 	}
@@ -581,8 +668,12 @@
 	.dc-foot .dc-place {
 		margin-left: auto;
 	}
+	.dc-foot button:disabled {
+		opacity: 0.4;
+		cursor: default;
+	}
 	.dc-close:hover,
-	.dc-foot button:hover,
+	.dc-foot button:enabled:hover,
 	.dc-foot a:hover {
 		background: var(--km-tint-10);
 		color: var(--km-text-strong);
@@ -592,12 +683,20 @@
 		font-size: 20px;
 	}
 	.dc-mid {
+		flex: 0 1 auto;
 		overflow-y: auto;
 		min-height: 0;
 		padding-top: 4px;
 	}
+	.dc-head,
+	.dc-foot {
+		flex: none;
+	}
+	/* Fixed: the columns do not follow the values, and a picture of the page (it
+	   copies computed widths) comes out as the screen does. */
 	table {
 		width: 100%;
+		table-layout: fixed;
 		border-collapse: collapse;
 		font-size: 13px;
 	}
@@ -607,9 +706,9 @@
 		vertical-align: top;
 		text-align: left;
 	}
-	/* The label column takes what its longest label needs, the value the rest. */
+	/* The label column holds the longest known label, the value takes the rest. */
 	th {
-		width: 1%;
+		width: calc(8em + 24px);
 		font-weight: 400;
 		color: var(--km-text-muted);
 	}
@@ -619,14 +718,17 @@
 		max-width: 8em;
 		overflow-wrap: anywhere;
 	}
+	/* One line whatever the value. */
 	td {
-		overflow-wrap: anywhere;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.dc-time {
 		font-variant-numeric: tabular-nums;
 	}
 	/* The age counts every second: it holds the width of the longest one, unseen
-	   behind it, so the row breaks the same way and the card keeps its height. */
+	   behind it, so the cut stays where it is. */
 	.dc-age {
 		display: inline-block;
 		white-space: nowrap;

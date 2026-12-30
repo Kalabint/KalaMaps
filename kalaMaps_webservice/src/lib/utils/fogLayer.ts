@@ -2,7 +2,7 @@
  * The fog of war: a MapLibre heatmap over the track tiles that only counts, and
  * the cover over the ground that its density opens (fogCover.ts).
  */
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import { createSourceSwap } from '$lib/utils/sourceSwap';
 import { fogComing, fogFills, tileUnpacked, tileUrl, trackTile } from '$lib/utils/trackTiles';
 import { mountCover, type Cover, type CoverLook, type Ground } from '$lib/utils/fogCover';
@@ -88,21 +88,16 @@ const PROTOCOL = 'kmtrack';
 /** Fogs on any map: the protocol is there while there is one. */
 let fogs = 0;
 
-export function loadFogTile(
+/** Rejects once MapLibre has cancelled the request. */
+export async function loadFogTile(
 	params: maplibregl.RequestParameters,
-	callback: maplibregl.ResponseCallback<ArrayBuffer>
-): maplibregl.Cancelable {
-	const stop = new AbortController();
+	abort: AbortController
+): Promise<maplibregl.GetResourceResponse<ArrayBuffer>> {
 	const url = params.url.slice(`${PROTOCOL}://`.length);
-	// A request MapLibre has cancelled gets no answer.
-	trackTile(url, stop.signal).then(
-		async (bytes) => {
-			await tileUnpacked(url);
-			if (!stop.signal.aborted) callback(null, bytes, null, null);
-		},
-		(e) => stop.signal.aborted || callback(e)
-	);
-	return { cancel: () => stop.abort() };
+	const bytes = await trackTile(url, abort.signal);
+	await tileUnpacked(url);
+	abort.signal.throwIfAborted();
+	return { data: bytes };
 }
 
 /**

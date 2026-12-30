@@ -4,7 +4,7 @@
 	import { get } from 'svelte/store';
 	import { beforeNavigate } from '$app/navigation';
 	import { page } from '$app/stores';
-	import maplibregl from 'maplibre-gl';
+	import * as maplibregl from 'maplibre-gl';
 	import { browser } from '$app/environment';
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
@@ -29,6 +29,7 @@
 		buildTrackSegments,
 		chordGated,
 		trackSegment,
+		headSegment,
 		clickedFixTs,
 		type TrackSegment
 	} from '$lib/utils/follow/pathClick';
@@ -48,7 +49,7 @@
 	import MergedDrives from '$lib/components/insights/MergedDrives.svelte';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 	import { deviceCss } from '$lib/utils/deviceColor';
-	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
+	import { goneDevices, selectedDevices, selectStartDevice } from '$lib/stores/devices';
 	import { clockAt, dateText, isoLocal, stamp, whenLabel } from '$lib/utils/dateLabels';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { frameTracks } from '$lib/stores/pointRoute';
@@ -239,6 +240,9 @@
 		layerConfig: data.layerConfig,
 		fetchWindow: (from, to, zoom, signal, bbox) => {
 			if (!loaded) return Promise.reject(new Error('No trip loaded'));
+			// The loaded track stays as it is; an AbortError is not shown.
+			if ($goneDevices.has(deviceRefKey(loaded)))
+				return Promise.reject(new DOMException('Device gone', 'AbortError'));
 			// Between marked drives nothing is loaded: the track there is a drive not marked.
 			return fetchTrack(loaded, from, to, zoom, signal, bbox).then((r) =>
 				playWindows.length > 1 ? { ...r, positions: r.positions.filter((p) => inPlay(p.ts)) } : r
@@ -368,9 +372,12 @@
 		}
 	}
 
-	/** Takes `next` as the marks: the last one is loaded (with the rest drawn and framed), or the camera refits. */
-	function commitMarks(next: Mark[]) {
-		marks = next;
+	/** Without the drives of gone devices, whose tracks are not asked for. */
+	const stillThere = (list: Mark[]) => list.filter((m) => !$goneDevices.has(deviceRefKey(m.ref)));
+
+	/** Takes `picked` as the marks: the last one is loaded (with the rest drawn and framed), or the camera refits. */
+	function commitMarks(picked: Mark[]) {
+		const next = (marks = stillThere(picked));
 		const last = next[next.length - 1];
 		if (!last) return;
 		if (sigOf(next) !== loadedSig) pickDrive(last.ref, last.d);
@@ -380,6 +387,7 @@
 	/** A tap: a modifier key or several marks toggle the row; otherwise it is the plain pick of one drive. */
 	function tapDrive(ref: DeviceRef, d: Drive, e: MouseEvent) {
 		const m = { key: markKey(ref, d), ref, d };
+		marks = stillThere(marks);
 		if (!(e.ctrlKey || e.metaKey || e.shiftKey || marks.length > 1)) {
 			marks = [m];
 			return pickDrive(ref, d);
@@ -622,7 +630,7 @@
 	let speedMult = 1;
 	let skipGaps = true;
 	let playheadTs = 0;
-	let interpPos: Position | null = null;
+	let interpPos: (Position & { passed?: number }) | null = null;
 
 	const clock = new PlaybackClock({
 		positions: () => positions,
@@ -772,15 +780,27 @@
 	$: pathSegments = buildTrackSegments(positions, maxSegLenDeg).filter(
 		(sg) => !crossesDrives(positions[sg.idx], positions[sg.idx + 1])
 	);
-	// The segment under the playhead, drawn even when the chord gate drops it.
+	// Where the line is split into driven and ahead: the last fix the marker has passed,
+	// which on the paced track is not always the last one before the playhead's time.
+	$: passed = interpPos?.passed ?? currentIndex;
+	// The segment under the marker, drawn even when the chord gate drops it.
 	$: gatedCurrent =
-		currentIndex + 1 < positions.length &&
-		chordGated(positions[currentIndex], positions[currentIndex + 1], maxSegLenDeg) &&
-		!crossesDrives(positions[currentIndex], positions[currentIndex + 1])
-			? [trackSegment(positions, currentIndex)]
+		passed + 1 < positions.length &&
+		chordGated(positions[passed], positions[passed + 1], maxSegLenDeg) &&
+		!crossesDrives(positions[passed], positions[passed + 1])
+			? [trackSegment(positions, passed)]
 			: [];
-
-	$: trailStart = Math.max(0, currentIndex - TRAIL_LEN);
+	// By idx, not a plain slice: the chord gate drops segments, so array position is
+	// not the fix index.
+	$: trail = pathSegments.filter((s) => s.idx >= passed - TRAIL_LEN && s.idx < passed);
+	// The driven part of the segment under the marker: one segment a frame, so that the
+	// others are only recoloured as the marker passes a fix.
+	$: head =
+		engaged &&
+		passed + 1 < positions.length &&
+		!crossesDrives(positions[passed], positions[passed + 1])
+			? headSegment(positions, passed, interpPos)
+			: [];
 
 	// Progress bar spans the loaded data extent (first..last fix), not the requested query
 	// window — so the thumb sits on a real fix at both ends, with no dead zones when the
@@ -788,10 +808,12 @@
 	$: barStartTs = positions.length ? positions[0].ts : tStart.getTime();
 	$: barEndTs = positions.length ? positions[positions.length - 1].ts : tEnd.getTime();
 
-	// isPast read live from currentIndex here (not baked into the segment), re-run
+	const trailProps = segmentProps((d) => speedColorKmh(d.speed), 5, 3, 36);
+
+	// isPast read live from passed here (not baked into the segment), re-run
 	// by the getColor updateTrigger without a rebuild. Ahead dims only once engaged.
 	const routeProps = segmentProps(
-		(d) => speedColorKmh(d.speed, !engaged || d.idx < currentIndex ? 180 : 50),
+		(d) => speedColorKmh(d.speed, !engaged || d.idx < passed ? 180 : 50),
 		3,
 		2,
 		24
@@ -799,7 +821,7 @@
 
 	// The dark map's edge under the route: which of it is still ahead (trackLine.ts).
 	// Read on each recolouring (the layers' updateTriggers).
-	const aheadOfPlayhead = (d: TrackSegment) => engaged && d.idx >= currentIndex;
+	const aheadOfPlayhead = (d: TrackSegment) => engaged && d.idx >= passed;
 
 	$: deckLayerConfigs =
 		positions.length < 2
@@ -811,7 +833,7 @@
 						darkEdge: aheadOfPlayhead,
 						visible: true,
 						props: { ...routeProps, data: pathSegments },
-						updateTriggers: { getColor: [currentIndex, engaged] }
+						updateTriggers: { getColor: [passed, engaged] }
 					},
 					{
 						id: `current-segment-${tripN}`,
@@ -819,26 +841,30 @@
 						darkEdge: aheadOfPlayhead,
 						visible: gatedCurrent.length > 0,
 						props: { ...routeProps, data: gatedCurrent },
-						updateTriggers: { getColor: [currentIndex, engaged] }
+						updateTriggers: { getColor: [passed, engaged] }
 					},
 					{
 						id: `trail-${tripN}`,
 						type: 'PathLayer',
 						darkEdge: true,
 						visible: true,
-						props: {
-							// By idx, not a plain slice: the chord gate drops segments, so array
-							// position no longer equals the fix index trailStart/currentIndex are in.
-							data: pathSegments.filter((s) => s.idx >= trailStart && s.idx < currentIndex),
-							...segmentProps((d) => speedColorKmh(d.speed), 5, 3, 36)
-						},
-						updateTriggers: { getColor: [currentIndex], data: [currentIndex] }
+						props: { ...trailProps, data: trail },
+						updateTriggers: { getColor: [passed], data: [passed] }
+					},
+					// Always listed, empty without a head: a layer that leaves the list fades out.
+					{
+						id: `head-${tripN}`,
+						type: 'PathLayer',
+						darkEdge: true,
+						edgeButt: true,
+						visible: true,
+						props: { ...trailProps, data: head }
 					},
 					chevronConfig(`chevrons-${tripN}`, {
 						data: pathSegments,
 						positions,
 						base: basePositions,
-						behind: engaged ? currentIndex : null
+						behind: engaged ? passed : null
 					}),
 					// The other marked drives, whole and at rest; each fades in and out on its own id.
 					...extras.map((e) => ({
@@ -866,7 +892,7 @@
 										radiusMaxPixels: 14,
 										pickable: false
 									},
-									updateTriggers: { getPosition: [currentIndex, interpPos?.lat, interpPos?.lng] }
+									updateTriggers: { getPosition: [passed, interpPos?.lat, interpPos?.lng] }
 								}
 							]
 						: [])
@@ -938,7 +964,11 @@
 	});
 
 	function onPathClick(e: CustomEvent) {
-		const ts = clickedFixTs(positions, e.detail, [`full-route-${tripN}`, `trail-${tripN}`]);
+		const ts = clickedFixTs(positions, e.detail, [
+			`full-route-${tripN}`,
+			`trail-${tripN}`,
+			`head-${tripN}`
+		]);
 		if (ts === null) return;
 		engaged = true;
 		playheadTs = ts;

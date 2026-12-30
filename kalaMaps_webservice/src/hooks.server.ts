@@ -3,21 +3,29 @@ import { redirect } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { logger } from '$lib/logger';
 import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
-import { SESSION_COOKIE, cookieOptions, validateSession } from '$lib/server/security/session';
+import {
+	cookieOptions,
+	findSession,
+	ownSessionCookie,
+	sessionCookies
+} from '$lib/server/security/session';
 import { isCrossSiteForm } from '$lib/server/security/csrfGuard';
 import { redactToken } from '$lib/server/security/redactToken';
 import { bearerKey } from '$lib/server/security/apiKeys';
 import { keyAuth, keyRequired } from '$lib/server/security/apiKeyAuth';
 import { MCP_ROUTE } from '$lib/server/api/catalog';
+import { startDemoTaxi } from '$lib/server/demoTaxi';
 import { startDevicePoller } from '$lib/server/devicePoller';
 import { loadDriveRules } from '$lib/server/driveRules';
 import { ensureSchema } from '$lib/server/storage/kalamapsDb';
 
 // Module load = server startup. The tables first (the workers wait for them), then the
 // background device-freshness poller (keeps km_devices.last_fixtime = the loader's
-// catch-up target current); the poller is a no-op after the first call.
+// catch-up target current); the poller is a no-op after the first call. The demo data's
+// taxis go on sending, where there are any.
 ensureSchema();
 startDevicePoller();
+startDemoTaxi();
 
 /**
  * KalaMaps-owned session middleware.
@@ -118,16 +126,16 @@ const auth: Handle = async ({ event, resolve }) => {
 		return resolve(event, themed(event));
 	}
 
-	const sessionToken = cookies.get(SESSION_COOKIE);
-	if (!sessionToken) {
+	const candidates = sessionCookies(event);
+	if (!candidates.length) {
 		logger.warn('No session', { path: redactToken(url.pathname), data: isDataRequest(event) });
 		if (isDataRequest(event)) return unauthorized();
 		throw redirect(303, `/?redirect=${encodeURIComponent(url.pathname + url.search)}`);
 	}
 
-	let user;
+	let session;
 	try {
-		user = await validateSession(sessionToken);
+		session = await findSession(candidates.map((c) => c.value));
 	} catch (err) {
 		logger.error('Session validation error', {
 			error: err instanceof Error ? err.message : String(err)
@@ -144,13 +152,17 @@ const auth: Handle = async ({ event, resolve }) => {
 		);
 	}
 
-	if (!user) {
-		cookies.delete(SESSION_COOKIE, cookieOptions(event));
+	if (!session) {
+		// Only this address's cookie: another name may be another KalaMaps's session.
+		const own = ownSessionCookie(event);
+		if (candidates.some((c) => c.name === own)) cookies.delete(own, cookieOptions(event));
 		if (isDataRequest(event)) return unauthorized();
 		throw redirect(303, `/?redirect=${encodeURIComponent(url.pathname + url.search)}`);
 	}
 
+	const { user } = session;
 	event.locals.user = user;
+	event.locals.sessionToken = session.token;
 
 	logger.debug('User authenticated', {
 		userId: user.id,
@@ -166,7 +178,7 @@ const auth: Handle = async ({ event, resolve }) => {
  * binaries pass untouched. Vector tiles are binary but repetitive protobuf.
  */
 const COMPRESSIBLE =
-	/^(application\/(json|javascript|xml|geo\+json|x-protobuf)|text\/(?!event-stream)|image\/svg\+xml)/;
+	/^(application\/(json|javascript|xml|geo\+json|x-protobuf|x-ndjson)|text\/(?!event-stream)|image\/svg\+xml)/;
 /** Bytes below which gzip is skipped, when the length is known. */
 const MIN_GZIP_BYTES = 1024;
 

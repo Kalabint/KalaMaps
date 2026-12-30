@@ -72,7 +72,6 @@ vi.mocked(kmQuery).mockImplementation((async (sql: string, params: unknown[]) =>
 type Body = {
 	serverId: string | null;
 	positions: { serverId?: string; deviceId: number; speed: number; fixTime: string }[];
-	categories: Record<string, string>;
 };
 async function get(qs = '', user = { id: 1, isAdmin: true }): Promise<Body> {
 	const res = (await GET({
@@ -99,8 +98,6 @@ describe('GET /api/live-bridge', () => {
 			'fetch',
 			vi.fn(async (url: string) => {
 				fetched.push(url);
-				if (url.endsWith('/devices'))
-					return new Response(JSON.stringify([{ id: 1, category: 'car' }]));
 				const id = Number(new URL(url).searchParams.get('deviceId'));
 				return new Response(
 					JSON.stringify([
@@ -124,7 +121,6 @@ describe('GET /api/live-bridge', () => {
 		];
 		const b = await get();
 		expect(b.serverId).toBeNull();
-		expect(b.categories).toEqual({});
 		// Time-ordered; a fix without speed reads 0.
 		expect(b.positions).toEqual([
 			{
@@ -167,7 +163,6 @@ describe('GET /api/live-bridge', () => {
 		const b = await get();
 		expect(b).toEqual({
 			serverId: 'tc',
-			categories: { '1': 'car' },
 			positions: [
 				{ deviceId: 1, latitude: 47, longitude: 8, fixTime: iso(NOW - 500), speed: 3 }
 			]
@@ -223,7 +218,7 @@ describe('GET /api/live-bridge', () => {
 		traccarDevices = [1];
 		pushDevices = [['osmand', 4]];
 		for (const d of ['', '4', 'osmand:', 'osmand:x'])
-			expect(await get(`device=${d}`)).toEqual({ serverId: null, positions: [], categories: {} });
+			expect(await get(`device=${d}`)).toEqual({ serverId: null, positions: [] });
 		expect(pgQuery).not.toHaveBeenCalled();
 		const user = { id: 9, isAdmin: false };
 		expect((await get('device=osmand:4', user)).positions).toEqual([]);

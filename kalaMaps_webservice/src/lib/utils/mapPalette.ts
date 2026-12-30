@@ -6,6 +6,7 @@
  * What is dark is decided by mapDark (theme.ts). createKalaMap mounts this on every
  * map it makes.
  */
+import type { PaintMap } from '$lib/utils/fade';
 import type { LayerSpecification, Map, StyleSpecification } from 'maplibre-gl';
 import { MAP_ATTRIBUTION } from '$lib/publicConfig';
 import { mapDark } from '$lib/theme';
@@ -216,7 +217,10 @@ export function ownCredit(style: StyleSpecification): StyleSpecification {
 	};
 }
 
-export type PaletteMap = Pick<Map, 'getLayer' | 'setPaintProperty' | 'setLayoutProperty'>;
+export type PaletteMap = Pick<Map, 'getLayer'> &
+	Pick<PaintMap, 'setPaintProperty'> & {
+		setLayoutProperty(id: string, name: string, value: unknown): unknown;
+	};
 
 /** Puts one of the two palettes on a living map; only the style's own layers are painted. */
 export function applyPalette(map: PaletteMap, base: LayerSpecification[], dark: boolean): void {
@@ -254,8 +258,8 @@ export function mountMapPalette(map: Map, styleUrl: string): void {
 		container.classList.toggle('km-map-dark', d);
 		turn();
 	});
-	map.on('styleimagemissing', (e: { id: string }) => {
-		if (e.id === PLACE_DOT && !map.hasImage(PLACE_DOT))
+	map.setMissingStyleImageResolver((id) => {
+		if (id === PLACE_DOT && !map.hasImage(PLACE_DOT))
 			map.addImage(PLACE_DOT, placeDot(), { pixelRatio: 4 });
 	});
 	map.on('style.load', () => {
@@ -268,7 +272,8 @@ export function mountMapPalette(map: Map, styleUrl: string): void {
 		transformStyle: (_previous, next) => {
 			base = next.layers;
 			painted = dark;
-			const own = ownCredit(next);
+			// The host's style does not get to make a globe of the map.
+			const own = { ...ownCredit(next), projection: { type: 'mercator' as const } };
 			return dark ? darkStyle(own) : own;
 		}
 	});

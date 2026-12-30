@@ -39,6 +39,9 @@ own, day or night by the same `mapDark`.
   everything and a motorway zoomed out read as that. The discs are opaque, as a see-through one
   with depth hides what is behind it; a cap on their size does not remove the edge. Off while
   extruded columns are on the map, which the points' depth would cut into.
+  A tile's points come and go by their size (`tileFade.ts`), not by their alpha: a see-through
+  disc lies behind all opaque ones, and an alpha fade ends in one frame that moves a tile to the
+  front. Under columns there is no order and the alpha fade stays.
 - **The place dots** of villages, towns and cities are a black image in the style; the dark map
   names a light one of its own (contrast 7.4; black has 1.3).
 - **Darkening by tools** (`darkening.ts`) is chosen on the bright map; the dark one gets a share
@@ -79,8 +82,6 @@ own, day or night by the same `mapDark`.
   - Measured on real data while zooming out from a street view, flat and tilted: between two
     pictures of a standing camera, the largest mean change of a 64 px block is 10 to 18 grey levels
     with the easing and 41 to 43 without.
-  - The Places map card in Insights lays it under the base map's closing labels: the card is small and its
-    place names orient.
 - **A tool that draws light holds the map dark** while it is on, whatever the preference: Heatmap
   and Flow ([Traffic flow](traffic-flow.html)). A washed bright map keeps black place names on dark
   grey. `groundHold` in `darkening.ts` decides it for both. Fog of war keeps the preference: its
@@ -97,10 +98,12 @@ own, day or night by the same `mapDark`.
   and Place names go with any. A tool's `rank` says which kind it is (`layerRules.ts`).
 - **An address naming several keeps one:** Travel-time, then Tracks, Traffic map, Heatmap, the one
   that lay over the others. The address is written back without a new history entry.
-- **The date range shows where it is used:** Tracks, Heatmap and Fog of war (`ranged`). The Traffic
-  map and Travel-time read all recorded data. On the computer the closed panel keeps one line with
-  the range; it does not count as covering the map for the camera, also while its dates are open.
-  The device list and the tab tools always have the dates.
+- **The date range is always there:** whatever layers are on, so that switching one moves nothing
+  above the rows. Tracks, Heatmap, Fog of war and Passes read it; the Traffic map (cells and flow)
+  and Travel-time read all recorded data. On the computer the closed panel keeps one line with the
+  range; it does not count as covering the map for the camera, also while its dates are open.
+- **A line that comes and goes keeps its place** (loading, hints, states), or shares one that is
+  there anyway. A layer's controls open under its row and move the rows below.
 
 ## Loading indicator
 

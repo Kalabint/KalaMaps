@@ -9,6 +9,7 @@ import { viewStateStore } from '$lib/stores/viewState';
 vi.mock('$lib/stores/shared', () => ({
 	LiveData: { subscribe: vi.fn() },
 	followDevice: { subscribe: vi.fn() },
+	followPoint: { set: vi.fn() },
 	deviceData: { subscribe: vi.fn() }
 }));
 
@@ -665,11 +666,40 @@ describe('ViewportManager and a panel over the map', () => {
 		expect(300 + (map.center.lat - target.latitude) / 0.001).toBeCloseTo(400, 6);
 	});
 
-	it('closing and opening a floating panel keeps the target where it was', () => {
+	it('a panel hidden while following: eases to the middle of the whole map', () => {
 		follow();
 		panelRight = 0;
-		frames(10);
+		frames(2);
+		// Not before the strip has held its size.
 		expect(targetX()).toBeCloseTo(720, 6);
+		frames(1);
+		// 100 ms of a 0.4 s ease over the 220 px to x 500
+		expect(targetX()).toBeCloseTo(720 - 220 * (1 - Math.exp(-0.25)), 6);
+		frames(60);
+		expect(targetX()).toBeCloseTo(500, 2);
+	});
+
+	it('a panel opened while following, clear of the target: it stays', () => {
+		panelRight = 0;
+		follow();
+		panelRight = 300;
+		frames(20);
+		expect(targetX()).toBeCloseTo(500, 6);
+	});
+
+	it('a strip that is still shrinking moves nothing, then once to where it ends', () => {
+		follow();
+		for (panelRight = 400; panelRight > 100; panelRight -= 40) frames(1);
+		expect(targetX()).toBeCloseTo(720, 6);
+		panelRight = 100;
+		frames(60);
+		expect(targetX()).toBeCloseTo(550, 2);
+	});
+
+	it('a panel hidden and shown again at once moves nothing', () => {
+		follow();
+		panelRight = 0;
+		frames(1);
 		panelRight = 440;
 		frames(10);
 		expect(targetX()).toBeCloseTo(720, 6);
@@ -919,7 +949,7 @@ describe('ViewportManager and a panel over the map', () => {
 			expect(targetY()).toBeCloseTo(300, 6);
 		});
 
-		it('opening over the target eases it above the card, where it stays on close', () => {
+		it('opening over the target eases it above the card, and back once it goes', () => {
 			follow();
 			card = cardAt(340); // 40 px below the target, inside the margin
 			frames(1);
@@ -928,8 +958,19 @@ describe('ViewportManager and a panel over the map', () => {
 			frames(60);
 			expect(targetY()).toBeCloseTo(170, 2);
 			card = null;
-			frames(10);
-			expect(targetY()).toBeCloseTo(170, 2);
+			frames(60);
+			expect(targetY()).toBeCloseTo(300, 2);
+		});
+
+		it('a card 20 px shorter moves nothing; the card gone re-aims', () => {
+			card = cardAt(420);
+			follow();
+			card = cardAt(440);
+			frames(20);
+			expect(targetY()).toBeCloseTo(210, 6);
+			card = null;
+			frames(60);
+			expect(targetY()).toBeCloseTo(300, 2);
 		});
 
 		it('opening with no follow makes no camera call', () => {

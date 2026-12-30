@@ -2,7 +2,8 @@
 // engine kept fed with its fixes. Route analysis and live delta share this, and
 // the engine itself, so the two cannot drift apart and a switch between them
 // keeps the route.
-import { derived, writable } from 'svelte/store';
+import { goneDevices } from '$lib/stores/devices';
+import { derived, writable, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { LiveData, followDevice, liveBridge } from '$lib/stores/shared';
 import { liveServerId } from '$lib/stores/deviceInfo';
@@ -73,7 +74,8 @@ export function followLinked(
 			const key = follow === null ? linkedFollow(url, devices, live, data.positions) : null;
 			if (follow === null && key === null && live === null) return;
 			decided = true;
-			if (key !== null) followDevice.set(key);
+			// `devices` is the list of the page's arrival.
+			if (key !== null && !get(goneDevices).has(key)) followDevice.set(key);
 		}
 	);
 }
@@ -204,7 +206,9 @@ export function createLiveFeed(fly: FlyByEngine, opts: LiveFeedOptions = {}): Li
 		}
 		if (live !== prevLive) {
 			prevLive = live;
-			if (live) fly.tick(live.positions[follow]);
+			// A stored place is no fix of the way: the trail would join it to the first live one.
+			const p = live?.positions[follow];
+			if (p && !p.stored) fly.tick(p);
 		}
 	}
 

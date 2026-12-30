@@ -15,7 +15,13 @@
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import { isMobile, pointRouteMode, routingMode } from '$lib/stores/ui';
 	import { formatPeriod, linkedTrip, parsePeriod, urlSlice } from '$lib/utils/urlState';
-	import { LiveData, followDevice, routeInfo, routeEndpoints } from '$lib/stores/shared';
+	import {
+		LiveData,
+		followDevice,
+		followPoint,
+		routeInfo,
+		routeEndpoints
+	} from '$lib/stores/shared';
 	import {
 		clearPointRoute,
 		createDriveFramer,
@@ -80,7 +86,7 @@
 	import { clockAt, clockSecAt, dateText, minuteStamp, shortDate } from '$lib/utils/dateLabels';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
-	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
+	import { goneDevices, selectedDevices, selectStartDevice } from '$lib/stores/devices';
 	import {
 		bakeStrip,
 		buildCorridor,
@@ -91,7 +97,7 @@
 		SPEED_EDGES
 	} from '$lib/components/insights/flyby';
 	import type { SessionUser } from '$lib/types';
-	import type maplibregl from 'maplibre-gl';
+	import type * as maplibregl from 'maplibre-gl';
 
 	interface SpeedResponse {
 		mode: 'speed';
@@ -312,6 +318,8 @@
 		source === 'live' && !$fly.corridor && ($fly.error === NO_TRACK || $fly.error === NOT_MOVING);
 	$: if (mounted && noTrack && $followDevice !== null && watch?.key !== $followDevice)
 		watchStanding($followDevice);
+	// Nothing is asked for a gone device; a drive of it that is up stays.
+	$: if (watch && $goneDevices.has(watch.key)) stopStanding();
 	$: watch?.parked.see($LiveData.positions?.[watch.key], clockMs);
 	$: standingShown =
 		src === 'device' && standing && $pointRouteStats?.from === standing.from ? standing : null;
@@ -1316,16 +1324,34 @@
 	// last built, the device does not.
 	$: liveFix = source === 'live' && $fly.trail.length ? $fly.trail[$fly.trail.length - 1] : null;
 	$: cursorPoint = liveFix
-		? ([liveFix.lon, liveFix.lat] as [number, number])
+		? ((vehicle ? [vehicle.lng, vehicle.lat] : [liveFix.lon, liveFix.lat]) as [number, number])
 		: markerKm != null
 			? markerAt(markerKm, markerTrip, drawnTrip, activeCoords, activeCum)
 			: null;
 	// Apart from the configs below, which every hover rebuilds.
-	$: flySegments = source === 'live' ? drivenSegments($fly.trail) : [];
+	// The trail ends where the followed vehicle is drawn, behind its newest fix: the
+	// fixes it has passed, and from the last of them to it.
+	$: vehicle =
+		source === 'live' && $followPoint && $followPoint.key === $followDevice ? $followPoint : null;
+	$: passedTs = vehicle ? vehicle.passedTs : Infinity;
+	$: passedTrail = passedTs === Infinity ? $fly.trail : $fly.trail.filter((f) => f.t <= passedTs);
+	$: flySegments = source === 'live' ? drivenSegments(passedTrail) : [];
+	$: flyHead = vehicle && passedTrail.length ? [passedTrail[passedTrail.length - 1]] : [];
 	$: deckLayerConfigs = [
 		// The live trail in the track line's own speed colours, from the device's own
 		// fixes, so it needs no corridor. The part ahead is the map's prediction layer.
 		...drivenLineLayers('flyby-trail', flySegments),
+		...drivenLineLayers(
+			'flyby-head',
+			flyHead.map((f) => ({
+				idx: 0,
+				path: [
+					[f.lon, f.lat],
+					[vehicle!.lng, vehicle!.lat]
+				],
+				speed: f.kmh
+			}))
+		),
 		// No end marks: the drive is not over, and the device's own marker is at its end.
 		...(flySegments.length
 			? [chevronConfig('flyby-trail-chevrons', { data: flySegments, ends: false })]

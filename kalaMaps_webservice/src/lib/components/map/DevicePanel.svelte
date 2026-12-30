@@ -7,22 +7,21 @@
   which then sizes to its rows instead of scrolling itself.
 -->
 <script lang="ts" module>
-	import { setDeviceOrder } from '$lib/utils/deviceColor';
+	import { setOwnColors } from '$lib/utils/deviceColor';
 	import type { UserPrefs } from '$lib/userPrefs';
 
 	/**
 	 * The devices a page lists, from the user's whole list: the hideDisabledDevices
 	 * pref drops coverage-off ones unless the session peek (showDisabledDevices) is
 	 * on. disabledCount is what the pref could hide, not what is hidden, so the
-	 * panel's "Show all devices" survives its own toggle. Track colours follow the
-	 * whole list, so a device keeps its colour on every page.
+	 * panel's "Show all devices" survives its own toggle.
 	 */
 	export function listDevices<T extends { serverId: string; id: number; disabled: boolean }>(
 		all: T[],
 		prefs: UserPrefs,
 		peek: boolean
 	): { devices: T[]; disabledCount: number } {
-		setDeviceOrder(all.map((d) => ({ serverId: d.serverId, deviceId: d.id })));
+		setOwnColors(prefs.deviceLooks);
 		const hide = prefs.hideDisabledDevices;
 		return {
 			devices: all.filter((d) => !hide || peek || !d.disabled),
@@ -37,6 +36,7 @@
 	import { page } from '$app/stores';
 	import { searchDevices } from '$lib/utils/deviceSearch';
 	import DeviceSearchRow from '$lib/components/DeviceSearchRow.svelte';
+	import DemoData from '$lib/components/DemoData.svelte';
 	import TrackRange from '$lib/components/insights/TrackRange.svelte';
 	import FoldLine from '$lib/components/insights/FoldLine.svelte';
 	import { deviceCss } from '$lib/utils/deviceColor';
@@ -62,6 +62,10 @@
 		name?: string;
 		uniqueId?: string;
 		disabled?: boolean;
+		category?: string;
+		model?: string;
+		phone?: string;
+		contact?: string;
 	}[] = [];
 	// serverId -> display name, for the per-server group headers.
 	export let serverNames: Record<string, string> = {};
@@ -188,7 +192,7 @@
 		if (field === 'none') return '';
 		// uniqueId is known locally (km_devices) too, so it survives a missing snapshot.
 		if (field === 'uniqueId') return info?.uniqueId ?? dev.uniqueId ?? '';
-		return info?.[field] ?? '';
+		return dev[field] ?? '';
 	}
 
 	// --- Power readout ----------------------------------------------------------
@@ -259,6 +263,7 @@
 		<div
 			class="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-transparent via-[color:var(--km-divider)] to-transparent"
 		></div>
+		<DemoData kind="line" />
 		<DeviceSearchRow
 			bind:query
 			checked={allShown}
@@ -299,7 +304,7 @@
 					class:followed={onpick ? selected : isFollowed(device, currentFollowedDeviceId)}
 					class:coverage-off={device.disabled}
 					title={device.disabled
-						? 'Not loaded — set this device’s coverage under Settings → Devices'
+						? 'Not loaded — set this device’s coverage under Settings → Stored data'
 						: onpick
 							? 'Show only this device’s drives'
 							: undefined}
@@ -413,8 +418,9 @@
 					{#if $page.data.user?.isAdmin}
 						<div class="actions">
 							<a href="/settings/connections?guide=1">Connect Traccar</a>
-							<a href="/settings/connections?guide=phone">Add a phone</a>
+							<a href="/settings/devices?add=1">Add a phone</a>
 						</div>
+						<DemoData kind="offer" />
 					{:else}
 						<p class="who">An administrator has to connect Traccar or add a phone.</p>
 					{/if}

@@ -46,7 +46,10 @@ services:
     logging: *default-logging
 
   kalamaps_webservice:
-    build: ./kalaMaps_webservice
+    build:
+      context: ./kalaMaps_webservice
+      additional_contexts:
+        demo: ./demo
     ports:
       - "27155:3000"
     networks:
@@ -130,7 +133,10 @@ services:
         condition: service_healthy
 
   kalamaps_loader:
-    build: ./loader
+    build:
+      context: ./loader
+      additional_contexts:
+        demo: ./demo
     env_file:
       - path: .env
         required: false

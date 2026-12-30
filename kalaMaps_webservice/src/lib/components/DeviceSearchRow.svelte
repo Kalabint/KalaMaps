@@ -1,6 +1,6 @@
 <!--
   The row above a device list: the tick for every device shown, the search and
-  its icon. The map's device panel and Settings > Devices both wear it.
+  its icon. The map's device panel and the settings' device lists wear it.
 -->
 <script lang="ts">
 	export let query = '';
@@ -9,6 +9,13 @@
 	export let checked = false;
 	export let indeterminate = false;
 	export let disabled = false;
+	/** What the row says, for a list of something else than devices. */
+	export let words = {
+		search: 'Search devices',
+		all: 'Tick or untick all devices shown',
+		tick: 'Tick the devices shown',
+		untick: 'Untick the devices shown'
+	};
 </script>
 
 <div
@@ -23,18 +30,13 @@
 				{checked}
 				{indeterminate}
 				{disabled}
-				title={checked ? 'Untick the devices shown' : 'Tick the devices shown'}
-				aria-label="Tick or untick all devices shown"
+				title={checked ? words.untick : words.tick}
+				aria-label={words.all}
 				on:change={ontoggle}
 			/>
 		</label>
 	{/if}
-	<input
-		type="search"
-		placeholder="Search devices"
-		bind:value={query}
-		aria-label="Search devices"
-	/>
+	<input type="search" placeholder={words.search} bind:value={query} aria-label={words.search} />
 	<span class="material-icons">search</span>
 </div>
 

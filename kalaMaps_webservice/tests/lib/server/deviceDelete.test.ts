@@ -18,6 +18,7 @@ import {
 	removeDeletedMarker,
 	upsertDevices
 } from '../../../src/lib/server/devices';
+import { subscribeListChange } from '../../../src/lib/shared/pushBus';
 
 const kmQueryMock = vi.mocked(kmQuery);
 const txMock = vi.mocked(kmTransaction);
@@ -49,6 +50,15 @@ beforeEach(() => {
 });
 
 describe('deleteDevice', () => {
+	it('tells the open session sockets that the list changed', async () => {
+		script({ rows: [{ name: 'Van', source: 'traccar', unique_id: null }], rowCount: 1 });
+		const heard = vi.fn();
+		const off = subscribeListChange(heard);
+		await deleteDevice('srv', 7, { id: 1 });
+		off();
+		expect(heard).toHaveBeenCalledTimes(1);
+	});
+
 	it('runs the short transaction: jobs, kept days, grants, tokens, registry row, marker', async () => {
 		script(
 			{ rows: [{ name: 'Van', source: 'traccar', unique_id: 'IMEI1' }], rowCount: 1 }, // the device
@@ -233,7 +243,7 @@ describe('upsertDevices skips a marked device', () => {
 		expect(sql).toContain('FROM km_deleted_devices m');
 		expect(sql).toContain('m.server_id = $1 AND m.device_id = ids.id');
 		// The rows come from the unnest, so one marked id is dropped and the rest upsert.
-		expect(sql).toContain('unnest($2::bigint[], $3::text[], $4::text[], $5::timestamptz[])');
-		expect(kmQueryMock.mock.calls[0][1]).toEqual(['srv', [7], ['Van'], [null], [null]]);
+		expect(sql).toContain('unnest($2::bigint[], $3::text[], $4::timestamptz[], $5::text[]');
+		expect(kmQueryMock.mock.calls[0][1]).toEqual(['srv', [7], [null], [null], ['Van'], [null], [null], [null], [null]]);
 	});
 });

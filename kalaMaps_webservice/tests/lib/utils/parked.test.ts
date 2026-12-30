@@ -56,13 +56,36 @@ describe('ParkedWatch', () => {
 		expect(shown).toEqual([null]);
 	});
 
-	it('shows nothing when the request fails or the card has closed', async () => {
+	it('says nothing is known when the request fails, and nothing once the card has closed', async () => {
 		fetchSpy.mockResolvedValueOnce(new Response('no', { status: 500 }));
 		const w = watch();
 		await w.ask();
+		expect(shown).toEqual([null]);
 		const late = w.ask();
 		w.stop();
 		await late;
-		expect(shown).toEqual([]);
+		expect(shown).toEqual([null]);
+	});
+
+	it('asks again after an answer that says it is under way', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(0);
+		try {
+			fetchSpy.mockResolvedValueOnce(Response.json({ parked: null, moving: true }));
+			const w = watch();
+			w.see(HOME, 0);
+			vi.setSystemTime(400 * S);
+			w.see(HOME, 400 * S);
+			await flush();
+			// That was the standstill's own question, answered "under way".
+			w.see(HOME, 401 * S);
+			expect(fetchSpy).toHaveBeenCalledTimes(1);
+			w.see(HOME, 800 * S);
+			await flush();
+			expect(fetchSpy).toHaveBeenCalledTimes(2);
+			expect(shown.at(-1)).toEqual(parked);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

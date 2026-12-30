@@ -6,7 +6,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import 'maplibre-gl/dist/maplibre-gl.css';
-	import type maplibregl from 'maplibre-gl';
+	import type * as maplibregl from 'maplibre-gl';
 	import Sheet from './Sheet.svelte';
 	import { cssColour, themeVersion } from '$lib/theme';
 	import { createKalaMap } from '$lib/utils/mapInit';

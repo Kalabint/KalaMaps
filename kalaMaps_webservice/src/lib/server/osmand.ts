@@ -4,7 +4,8 @@ import { logger } from '$lib/logger';
 import { kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { coverageWindowDays } from '$lib/server/devices';
-import { publishPush, type PushEvent } from '$lib/shared/pushBus';
+import { publishListChange, publishPush, type PushEvent } from '$lib/shared/pushBus';
+import { writeDeviceFields } from '$lib/server/deviceDetails';
 
 /**
  * OsmAnd-protocol ingest: phones and trackers send fixes straight into km_positions.
@@ -507,7 +508,12 @@ export async function editPhone(
 	| 'taken'
 	| { old: { name: string; uniqueId: string | null }; name: string; uniqueId: string | null }
 > {
-	return kmTransaction(async (db) => {
+	const done = await kmTransaction<
+		| 'missing'
+		| 'refused'
+		| 'taken'
+		| { old: { name: string; uniqueId: string | null }; name: string; uniqueId: string | null }
+	>(async (db) => {
 		await registerLock(db, sid);
 		const cur = await db.query(
 			'SELECT name, unique_id, source FROM km_devices WHERE server_id = $1 AND device_id = $2 FOR UPDATE',
@@ -527,12 +533,17 @@ export async function editPhone(
 			);
 			if (dup.rowCount) return 'taken';
 		}
-		await db.query(
-			'UPDATE km_devices SET name = $3, unique_id = $4 WHERE server_id = $1 AND device_id = $2',
-			[sid, deviceId, name, uniqueId]
-		);
+		if (change.name !== undefined)
+			await writeDeviceFields(db, sid, deviceId, { name: change.name });
+		if (change.uniqueId !== undefined)
+			await db.query(
+				'UPDATE km_devices SET unique_id = $3 WHERE server_id = $1 AND device_id = $2',
+				[sid, deviceId, uniqueId]
+			);
 		return { old: { name: row.name, uniqueId: row.unique_id }, name, uniqueId };
 	});
+	if (typeof done === 'object') publishListChange();
+	return done;
 }
 
 /**
@@ -544,7 +555,9 @@ export async function dismissPhone(
 	deviceId: number,
 	sid: string = serverId()
 ): Promise<'refused' | 'missing' | { name: string; uniqueId: string | null }> {
-	return kmTransaction(async (db) => {
+	const done = await kmTransaction<
+		'refused' | 'missing' | { name: string; uniqueId: string | null }
+	>(async (db) => {
 		await registerLock(db, sid);
 		const del = await db.query(
 			`DELETE FROM km_devices d
@@ -574,6 +587,8 @@ export async function dismissPhone(
 		const row = del.rows[0] as { name: string; unique_id: string | null };
 		return { name: row.name, uniqueId: row.unique_id };
 	});
+	if (typeof done === 'object') publishListChange();
+	return done;
 }
 
 /** The stored fixes in Traccar's position shape (speed in knots as stored) for the live relay. */

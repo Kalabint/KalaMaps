@@ -5,11 +5,11 @@
 // process.env, mirroring the connection params the app pool uses (dbConfig).
 //
 // It provides precisely what the relay needs on a /ws/traccar upgrade:
-//   - sessionUser(token)     identity from the km_session cookie (DB-validated)
+//   - sessionUser(token)     identity from the session cookie (DB-validated)
 //   - resolveTraccarRelay()  the enabled Traccar data source: ws URL + service token
 //   - resolveShareRelay()    the upstream of a share link (its own connection, or the sole one)
 //   - allowedDeviceIds(...)  the km-side device authz set used to filter the feed
-//   - latestPushPositions()  newest fix of every enabled push device (initial live state)
+//   - latestStoredPositions() newest stored fix of every device (initial live state)
 //   - fetchPushedWindow()    push devices' fixes in a bounded window (/api/live-bridge)
 
 import { createHash } from 'node:crypto';
@@ -46,23 +46,29 @@ export interface RelayUser {
 }
 
 /**
- * Validate a km_session token — same sha256 scheme and validity predicate as the
- * app's security/session.ts (unknown/expired token, disabled or expired user all
- * return null). Read-only. Sessions have a fixed 7-day life (see validateSession).
+ * The first of the tokens that holds a session here, and its user: same sha256 scheme
+ * and validity predicate as the app's security/session.ts findSession (unknown/expired
+ * token, disabled or expired user all count for nothing). Read-only.
  */
-export async function sessionUser(token: string): Promise<RelayUser | null> {
-	const tokenHash = createHash('sha256').update(token).digest('hex');
+export async function sessionUser(
+	tokens: string[]
+): Promise<(RelayUser & { token: string }) | null> {
+	const hashes = tokens.map((t) => createHash('sha256').update(t).digest('hex'));
 	const r = await pool().query(
-		`SELECT u.id, u.is_admin, u.oidc_issuer
+		`SELECT s.token_hash, u.id, u.is_admin, u.oidc_issuer
 		   FROM km_sessions s
 		   JOIN km_users u ON u.id = s.user_id
-		  WHERE s.token_hash = $1 AND s.expires_at > now() AND s.created_at > now() - interval '7 days'
+		  WHERE s.token_hash = ANY($1::text[]) AND s.expires_at > now()
+		    AND s.created_at > now() - interval '7 days'
 		    AND NOT u.disabled
-		    AND (u.expires_at IS NULL OR u.expires_at > now())`,
-		[tokenHash]
+		    AND (u.expires_at IS NULL OR u.expires_at > now())
+		  ORDER BY array_position($1::text[], s.token_hash)
+		  LIMIT 1`,
+		[hashes]
 	);
 	if (r.rowCount === 0) return null;
 	return {
+		token: tokens[hashes.indexOf(r.rows[0].token_hash)],
 		id: Number(r.rows[0].id),
 		isAdmin: r.rows[0].is_admin === true,
 		oidcIssuer: r.rows[0].oidc_issuer ?? null
@@ -263,45 +269,43 @@ const PUSH_DEVICE_SQL = `NOT d.disabled AND d.source <> 'traccar'
 	                 WHERE c.server_id = d.server_id AND c.enabled
 	                   AND c.api_url IS NOT NULL AND c.service_token IS NOT NULL)`;
 
-/**
- * Whether the device sends straight to KalaMaps: it has no upstream, its track is
- * all here and its live fixes come over the push bus. False for a device of a
- * connection that is disabled or gone, whose source stays 'traccar'.
- */
-export async function isPushDevice(serverId: string, deviceId: number): Promise<boolean> {
-	const r = await pool().query(
-		`SELECT 1 FROM km_devices d
-		  WHERE d.server_id = $1 AND d.device_id = $2 AND ${PUSH_DEVICE_SQL}`,
-		[serverId, deviceId]
-	);
-	return r.rows.length > 0;
-}
-
 /** A naive-UTC timestamp column as ISO 8601 with Z. */
 const isoSql = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 /**
- * The newest clean fix of every enabled push device. One index probe per device on km_positions (server_id, deviceid, fixtime); no
- * Traccar call. Spike-flagged rows are skipped; pending (NULL) ones count, a
- * fresh fix is not yet despiked. Rows come back in Traccar's position shape.
+ * The newest clean stored fix of every device, or with `only` of that one: from
+ * km_positions, and for a device whose rows have rolled out of it from km_pruned
+ * (the rule of $lib/server/storage/lastFix). One index probe per device and table;
+ * no Traccar call. Spike-flagged rows and (0,0) are skipped; pending (NULL) ones
+ * count, a fresh fix is not yet despiked. Rows come back in Traccar's position
+ * shape. A deleted device has no km_devices row.
  */
-export async function latestPushPositions(only?: {
+export async function latestStoredPositions(only?: {
 	serverId: string;
 	deviceId: number;
 }): Promise<PushLatestRow[]> {
 	const r = await pool().query(
-		`SELECT d.server_id, d.device_id, d.name, d.source,
+		`SELECT d.server_id, d.device_id, d.name, d.source, (${PUSH_DEVICE_SQL}) AS push,
 		        p.id, ${isoSql('p.fixtime')} AS fix_time,
 		        ${isoSql("p.ingested_at AT TIME ZONE 'UTC'")} AS server_time,
 		        p.lat, p.lon, p.speed, p.course, p.altitude, p.accuracy, p.attributes
 		   FROM km_devices d
 		   LEFT JOIN LATERAL (
-		        SELECT * FROM km_positions q
-		         WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
-		           AND q.is_spike IS NOT TRUE
-		         ORDER BY q.fixtime DESC LIMIT 1) p ON true
-		  WHERE ${PUSH_DEVICE_SQL}
-		  ${only ? 'AND d.server_id = $1 AND d.device_id = $2' : ''}
+		        (SELECT q.id, q.fixtime, q.ingested_at, q.lat, q.lon,
+		                q.speed, q.course, q.altitude, q.accuracy, q.attributes
+		           FROM km_positions q
+		          WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
+		            AND q.is_spike IS NOT TRUE AND NOT (q.lat = 0 AND q.lon = 0)
+		          ORDER BY q.fixtime DESC LIMIT 1)
+		        UNION ALL
+		        (SELECT a.id, a.fixtime, NULL, ST_Y(a.geom), ST_X(a.geom),
+		                a.speed, a.course, a.altitude, a.accuracy, a.attributes
+		           FROM km_pruned a
+		          WHERE a.server_id = d.server_id AND a.deviceid = d.device_id
+		            AND NOT (ST_X(a.geom) = 0 AND ST_Y(a.geom) = 0)
+		          ORDER BY a.fixtime DESC LIMIT 1)
+		        LIMIT 1) p ON true
+		  ${only ? 'WHERE d.server_id = $1 AND d.device_id = $2' : ''}
 		  ORDER BY d.server_id, d.device_id`,
 		only ? [only.serverId, only.deviceId] : []
 	);
@@ -324,7 +328,7 @@ export async function latestPushPositions(only?: {
 				deviceId,
 				fixTime: row.fix_time,
 				deviceTime: row.fix_time,
-				serverTime: row.server_time,
+				...(row.server_time ? { serverTime: row.server_time } : {}),
 				latitude: Number(row.lat),
 				longitude: Number(row.lon),
 				speed: num(row.speed),
@@ -332,7 +336,9 @@ export async function latestPushPositions(only?: {
 				altitude: num(row.altitude),
 				accuracy: num(row.accuracy),
 				attributes,
-				valid: true
+				valid: true,
+				// Read from the archive: nothing that is coming in.
+				...(row.push === false || row.source === 'import' ? { stored: true } : {})
 			};
 		}
 		return {
@@ -340,6 +346,7 @@ export async function latestPushPositions(only?: {
 			deviceId,
 			name: String(row.name),
 			...(row.source === 'import' ? { imported: true } : {}),
+			...(row.push === false ? { positionOnly: true } : {}),
 			position
 		};
 	});
@@ -456,28 +463,6 @@ export interface TraccarPosition {
  * UNBOUNDED range (no from/to) once OOM-killed the Traccar JVM. from/to is the
  * only safe bound, so callers MUST pass a real, bounded window.
  */
-/** Device id -> category from Traccar's /devices; empty on any failure. */
-export async function fetchTraccarCategories(relay: RelayTarget): Promise<Record<number, string>> {
-	try {
-		const res = await fetch(`${relay.restApiBase}/devices`, {
-			headers: { Authorization: `Bearer ${relay.serviceToken}`, Accept: 'application/json' }
-		});
-		if (!res.ok) return {};
-		const body = await res.json();
-		const out: Record<number, string> = {};
-		if (Array.isArray(body))
-			for (const d of body as { id: number; category?: string | null }[])
-				if (d.category) out[d.id] = d.category;
-		return out;
-	} catch (err) {
-		console.warn(
-			'fetchTraccarCategories failed:',
-			err instanceof Error ? err.message : String(err)
-		);
-		return {};
-	}
-}
-
 export async function fetchTraccarWindow(
 	relay: RelayTarget,
 	deviceIds: number[],

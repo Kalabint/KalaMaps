@@ -1,6 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { beforeNavigate, goto } from '$app/navigation';
+	import { beforeNavigate, goto, invalidate } from '$app/navigation';
+	import { browser } from '$app/environment';
+	import { navigating } from '$app/stores';
+	import { get } from 'svelte/store';
+	import { followDeviceList, takeList } from '$lib/utils/live/deviceList';
+	import { setDeviceOrder } from '$lib/utils/deviceColor';
+	import type { FrontendDevice } from './layout-helpers';
 	import { carryQuery, keepsFollow } from '$lib/utils/urlCarry';
 	import { followDevice } from '$lib/stores/shared';
 	import { cardOpen } from '$lib/stores/cardDismissed';
@@ -17,13 +23,33 @@
 	const PlaceSheet = lazySheet(placeSheet, () => import('$lib/components/PlaceSheet.svelte'));
 	const ShareSheet = lazySheet(shareTarget, () => import('$lib/components/ShareSheet.svelte'));
 
-	// SvelteKit passes `data` to every layout; this one renders chrome only, so
-	// the prop is intentionally not declared.
+	export let data: {
+		authorizedDevices?: FrontendDevice[];
+		everyDevice?: FrontendDevice[];
+		devicesRead?: boolean;
+	};
+
+	// The colours follow every device, hidden ones too: hiding one changes no other's.
+	$: setDeviceOrder(
+		(data.everyDevice ?? []).map((d) => ({ serverId: d.serverId, deviceId: d.id }))
+	);
+
+	// Here and not on a page: every protected page follows the device list.
+	$: if (browser && data.devicesRead)
+		takeList(
+			data.authorizedDevices ?? [],
+			(data.everyDevice ?? []).filter((d) => d.hidden)
+		);
 
 	// The live WS opens on the map page only — the other pages don't consume the
 	// live feed, so an idle relay socket per tab is pointless.
 	onMount(() => {
 		installNotices();
+		return followDeviceList({
+			held: () => data.everyDevice ?? [],
+			reload: () => invalidate('app:devices'),
+			busy: () => document.readyState !== 'complete' || get(navigating) !== null
+		});
 	});
 
 	// Another page starts with the device card closed; a change of the query alone

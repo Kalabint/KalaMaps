@@ -15,6 +15,12 @@ describe('parseShows', () => {
 			to: 4
 		});
 	});
+
+	it('reads the last known position, and none from a half one', () => {
+		const last = { ts: T0, lat: 1, lng: 2 };
+		expect(parseShows({ last }).last).toEqual(last);
+		expect(parseShows({ last: { ts: T0, lat: 1 } })).not.toHaveProperty('last');
+	});
 });
 
 describe('isLiveWindow', () => {

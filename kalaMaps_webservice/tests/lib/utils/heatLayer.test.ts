@@ -4,10 +4,8 @@ import { FADE } from '$lib/utils/fade';
 
 const protocols = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('maplibre-gl', () => ({
-	default: {
-		addProtocol: (name: string, fn: unknown) => protocols.set(name, fn),
-		removeProtocol: (name: string) => protocols.delete(name)
-	}
+	addProtocol: (name: string, fn: unknown) => protocols.set(name, fn),
+		removeProtocol: (name: string) => protocols.delete(name),
 }));
 
 import { HEAT_TUNING, mountHeat } from '$lib/utils/heatLayer';
@@ -71,12 +69,21 @@ describe('mountHeat', () => {
 		// A tile asked for through the protocol fetches its blocks from /api/heat.
 		const load = protocols.get('trackheat') as (
 			p: { url: string },
-			cb: () => void
-		) => { cancel: () => void };
-		load({ url: tiles[0].replace('{z}', '12').replace('{x}', '2140').replace('{y}', '1436') }, () => {});
+			abort: AbortController
+		) => Promise<unknown>;
+		const at = (x: string) => ({
+			url: tiles[0].replace('{z}', '12').replace('{x}', x).replace('{y}', '1436')
+		});
+		load(at('2140'), new AbortController()).catch(() => {});
 		await new Promise((r) => setTimeout(r, 0));
 		expect(fetches.length).toBeGreaterThan(0);
 		expect(fetches.every((x) => x.url.startsWith('/api/heat?'))).toBe(true);
+
+		// MapLibre frees a request slot only once the promise settles.
+		const abort = new AbortController();
+		const cancelled = load(at('2150'), abort);
+		abort.abort();
+		await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
 
 		heat.destroy();
 		expect(f.layers.size).toBe(0);
@@ -85,6 +92,58 @@ describe('mountHeat', () => {
 		expect(workers.every((w) => w.terminated)).toBe(true);
 		expect(fetches.every((x) => x.signal.aborted)).toBe(true);
 		expect(f.listeners()).toBe(0);
+	});
+
+	const tileOf = (tiles: string, x: number) =>
+		tiles.replace('{z}', '12').replace('{x}', String(x)).replace('{y}', '1436');
+	type Load = (p: { url: string }, abort: AbortController) => Promise<{ data: unknown }>;
+
+	it('fetches every preview asked for at once before any other block', async () => {
+		const f = fakeMap(true);
+		const heat = mountHeat(f.map, TIERS, HEAT_TUNING);
+		heat.set(DEVICES, FROM, TO);
+		const load = protocols.get('trackheat') as Load;
+		const tiles = f.sources.get('trackheat')!.tiles[0];
+		const xs = [2140, 2141, 2142, 2143];
+		for (const x of xs) load({ url: tileOf(tiles, x) }, new AbortController()).catch(() => {});
+		await new Promise((r) => setTimeout(r, 0));
+		const first = fetches.slice(0, xs.length).map((r) => new URL(r.url, 'http://x').searchParams);
+		expect(first.map((q) => [Number(q.get('x0')) / 512, q.get('w')])).toEqual(
+			xs.map((x) => [x, '512'])
+		);
+		heat.destroy();
+	});
+
+	it('asks for a failed tile again, twice, then lets it fail', async () => {
+		vi.useFakeTimers();
+		// jsdom draws no canvas; its Blob has no arrayBuffer either.
+		vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done) =>
+			done({ arrayBuffer: async () => new ArrayBuffer(3) } as Blob)
+		);
+		vi.stubGlobal('fetch', async () => new Response('refused', { status: 400 }));
+		try {
+			const f = fakeMap(true);
+			const heat = mountHeat(f.map, TIERS, HEAT_TUNING);
+			heat.set(DEVICES, FROM, TO);
+			const src = f.sources.get('trackheat')!;
+			const reload = vi.spyOn(src, 'setTiles');
+			const load = protocols.get('trackheat') as Load;
+			const url = tileOf(src.tiles[0], 2140);
+			const answer = () => load({ url }, new AbortController());
+			for (let go = 1; go <= 2; go++) {
+				// Empty, not an error: the map's reload skips errored tiles.
+				await expect(answer()).resolves.toMatchObject({ data: expect.any(ArrayBuffer) });
+				await vi.advanceTimersByTimeAsync(20_000);
+				expect(reload).toHaveBeenCalledTimes(go);
+			}
+			await expect(answer()).rejects.toBeInstanceOf(Error);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(reload).toHaveBeenCalledTimes(2);
+			heat.destroy();
+		} finally {
+			vi.useRealTimers();
+			vi.restoreAllMocks();
+		}
 	});
 
 	it('waits for the style, then applies the range and tuning set meanwhile', () => {

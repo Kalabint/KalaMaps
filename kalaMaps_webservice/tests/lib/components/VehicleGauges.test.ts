@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 import { followDevice, LiveData } from '$lib/stores/shared';
 import { turboHex } from '$lib/utils/colormap';
+import { cardNode } from '$lib/stores/cardDismissed';
 
 beforeEach(() => {
 	window.innerWidth = 1200;
@@ -169,6 +170,13 @@ describe('VehicleGauges visibility', () => {
 		await tick();
 		expect(el(container, '.gauges').classList.contains('hidden')).toBe(false);
 		expect(dial(container, 'speed-gauge')!.text).toBe('19 km/h'); // 10 knots
+		// What the card and the scale make room by: the live gauges, not a replay's.
+		expect(el(container, '.gauges').classList.contains('live')).toBe(true);
+		LiveData.update((d) => ({ ...d, devices: { 7: { status: 'offline' } } }) as never);
+		await tick();
+		expect(el(container, '.gauges').classList.contains('live')).toBe(false);
+		LiveData.update((d) => ({ ...d, devices: {} }));
+		await tick();
 		expect(dial(container, 'rpm-gauge')!.text).toBe('3500');
 		expect(shown(container, 'rpm-gauge')).toBe(true);
 
@@ -201,6 +209,7 @@ describe('VehicleGauges visibility', () => {
 	it('shows no rpm with a speed alone', async () => {
 		const { container } = render(VehicleGauges, { speed: 50 });
 		await tick();
+		expect(el(container, '.gauges').classList.contains('live')).toBe(false);
 		expect(dial(container, 'speed-gauge')!.text).toBe('50 km/h');
 		expect(shown(container, 'rpm-gauge')).toBe(false);
 	});
@@ -238,5 +247,52 @@ describe('VehicleGauges visibility', () => {
 		followDevice.set('9');
 		await tick();
 		expect(shown(container, 'rpm-gauge')).toBe(false);
+	});
+});
+
+describe('VehicleGauges and the device card', () => {
+	/** The gauges at rest with a card reaching up under them; how far they move for it. */
+	async function moved(phone: boolean) {
+		const media = vi.mocked(window.matchMedia).getMockImplementation()!;
+		vi.mocked(window.matchMedia).mockImplementation((q) => ({ ...media(q), matches: phone }));
+		const layout = {
+			offsetParent: document.body,
+			offsetLeft: 200,
+			offsetTop: 500,
+			offsetWidth: 150,
+			offsetHeight: 150
+		};
+		for (const [key, value] of Object.entries(layout))
+			Object.defineProperty(HTMLElement.prototype, key, { configurable: true, get: () => value });
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				observe() {}
+				disconnect() {}
+			}
+		);
+		const card = document.createElement('div');
+		document.body.append(card);
+		card.getBoundingClientRect = () => new DOMRect(0, 400, 360, 300);
+		cardNode.set(card);
+		const { container, unmount } = render(VehicleGauges, { speed: 50 });
+		await tick();
+		await tick();
+		const translate = el(container, '.gauges').style.translate;
+		unmount();
+		cardNode.set(null);
+		card.remove();
+		for (const key of Object.keys(layout)) delete (HTMLElement.prototype as never)[key];
+		vi.mocked(window.matchMedia).mockImplementation(media);
+		vi.unstubAllGlobals();
+		return translate;
+	}
+
+	it('stand on the card on a phone', async () => {
+		expect(await moved(true)).toBe('0 -258px');
+	});
+
+	it('keep their one place on a desktop', async () => {
+		expect(await moved(false)).toBe('');
 	});
 });

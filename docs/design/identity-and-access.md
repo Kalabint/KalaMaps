@@ -31,17 +31,33 @@ All identity data lives in `kalamaps_db` (see the
 | `km_users`           | accounts: local (scrypt hash) and OIDC-provisioned (`oidc_issuer`+`oidc_sub`); `is_admin`, `disabled`, `expires_at`                                                                        | `tc_users`          |
 | `km_sessions`        | sha256-hashed 256-bit tokens, fixed 7-day lifetime                                                                                                                                         | Traccar sessions    |
 | `km_api_keys`        | access keys for programs: sha256 of 256 random bits, last 4 characters, expiry                                                                                                             | (user token)        |
-| `km_devices`         | device registry: from Traccar name, unique id and last fix time (device poller, Sync, OIDC login); phones and import devices; KalaMaps-owned coverage and consent                          | `tc_devices`        |
+| `km_devices`         | device registry: from Traccar unique id, last fix time and details (device poller, Sync, OIDC login); phones and import devices; KalaMaps-owned coverage, consent and changed details      | `tc_devices`        |
 | `km_device_access`   | user↔device grants                                                                                                                                                                        | `tc_user_device`    |
 | `km_deleted_devices` | deleted-device markers: `(server_id, device_id)` the sync skips, with `unique_id`, `deleted_at`, `deleted_by`, `purged_at` (NULL while the loader's purge of the device's rows is pending) | (none)              |
 | `km_audit`           | append-only log of auth + admin actions, actor denormalised                                                                                                                                | `LogAction`         |
+
+**Device details** (name, category, model, phone, contact, note) are KalaMaps'
+own columns, so every reader reads one place. Traccar only prefills them: a field
+changed here is named in `edited` and the sync leaves it alone until it is given
+back. They describe the device and are the same for all its users: whoever may see
+the device reads them, admins change them ([Data flow](../dataflow.html#device-details-kept-here)).
 
 **Login paths.** Local: username/password form action on `/`. OIDC: the
 callback provisions `km_users` by `(issuer, sub)`, imports the user's own
 Traccar device list into `km_devices` + `km_device_access` and their prefs
 (see Synced from Traccar), then **discards** the Traccar access token (used only for those imports). No user's
-Traccar token is persisted. Every non-public request without an access key validates the `km_session` cookie against
+Traccar token is persisted. Every non-public request without an access key validates the session cookie against
 the DB; Traccar can be down or absent.
+
+**Cookie name.** A browser keeps cookies by host name, not by port, so the login sets
+`km_session_<port>` (the port of the address the browser used, `X-Forwarded-Host` only
+from a trusted proxy; plain `km_session` without one) and KalaMaps on two ports do not
+replace each other's cookie. Reading takes every `km_session[_<digits>]` cookie, at
+most ten, this port's first, as a proxy can hand page and socket different hosts: a
+cookie of another KalaMaps at the same host is only a string unknown to this database.
+Logout ends every session those cookies hold here and leaves the other cookies. The
+live socket of an ended session closes at its next re-check (`KM_WS_RECHECK_S`, 60 s);
+a page that already says "session expired" closes it at once.
 
 **Throttling.** `security/rateLimiter.ts`, in memory (single process;
 a restart forgets, which only forgives). Failed password checks (login form and the
@@ -164,8 +180,9 @@ A program sends `Authorization: Bearer kmk_...`; the hooks then use the key and 
 - **sha256, not scrypt.** The key is 256 random bits; there is nothing to guess.
 - **Ends with the sessions** where an administrator ends them (disable, password reset, lapsed account): a key made by whoever had the account must not survive the reset. A person's own password change keeps keys, so programs keep running; the list is theirs to prune.
 - **Making one needs a standing session**, rechecked under the account row lock; a key cannot manage keys.
-- **No write means** in answers: a phone's `uniqueId` is its credential at `/api/osmand`, so keys get the device list without it.
+- **No write means** in answers: a phone's `uniqueId` is its credential at `/api/osmand`, so keys get the device list without it, and without `phone`, `contact`, `note` (personal) and `edited`.
 - **The MCP tools call the endpoints** with the caller's header, so scope and rules are in one place.
+- **Reads of stored observations count apart**, 20 a minute and one open answer per key, and nothing caps rows or time: the data is the owner's to take whole, and the server has others to serve.
 
 ## Traccar patterns: adopted and rejected
 

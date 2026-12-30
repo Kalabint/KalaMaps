@@ -161,6 +161,7 @@ describe('mountMapPalette', () => {
 			getLayer: () => ({}),
 			setPaintProperty: vi.fn(),
 			setLayoutProperty: vi.fn(),
+			setMissingStyleImageResolver: vi.fn(),
 			on: (ev: string, f: () => void) => (handlers[ev] = f),
 			once: (ev: string, f: () => void) => (handlers[ev] = f),
 			setStyle: (_: string, o: { transformStyle: (p: undefined, n: unknown) => unknown }) => {
@@ -170,7 +171,7 @@ describe('mountMapPalette', () => {
 		};
 		mountMapPalette(map as unknown as Map, 'https://tiles.invalid/style');
 		const colour = () => (given!.layers[0].paint as Record<string, unknown>)['fill-color'];
-		return { map, container, handlers, colour };
+		return { map, container, handlers, colour, given: () => given! };
 	}
 	const observed = () => new Promise((r) => setTimeout(r));
 
@@ -180,6 +181,13 @@ describe('mountMapPalette', () => {
 		expect(f.colour()).toBe('rgba(23, 44, 66, 1)');
 		expect(f.container.classList.contains('km-map-dark')).toBe(true);
 		expect(f.map.setPaintProperty).not.toHaveBeenCalled();
+		f.handlers.remove();
+	});
+
+	it('keeps the map flat, whatever the style of the host says', () => {
+		applyTheme('dark');
+		const f = fake();
+		expect(f.given().projection).toEqual({ type: 'mercator' });
 		f.handlers.remove();
 	});
 

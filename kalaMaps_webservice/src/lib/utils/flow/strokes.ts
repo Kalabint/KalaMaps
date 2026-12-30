@@ -4,7 +4,7 @@
  * on the ground and are only ever added, so panning and zooming keep the trails, and a
  * picture uploads no more than the steps made since the last one.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { FADE, type SelfFading } from '$lib/utils/fade';
 
 /** What is left of a stroke after a second is e to the minus this. */
@@ -183,7 +183,7 @@ export function mountStrokes(
 			gl?.deleteVertexArray(vao);
 			gl = program = vao = corners = lines = null;
 		},
-		render(_gl: WebGLRenderingContext, matrix: unknown) {
+		render(_gl: WebGLRenderingContext, args: maplibregl.CustomRenderMethodInput) {
 			if (fading()) map.triggerRepaint();
 			if (!gl || !program || !filled) return;
 			gl.bindVertexArray(vao);
@@ -196,7 +196,8 @@ export function mountStrokes(
 				gl.bufferSubData(gl.ARRAY_BUFFER, from * FLOATS * 4, steps, from * FLOATS, first * FLOATS);
 			if (many > first) gl.bufferSubData(gl.ARRAY_BUFFER, 0, steps, 0, (many - first) * FLOATS);
 			fresh = 0;
-			const m = Array.from(matrix as number[]);
+			// From mercator 0..1 to clip space.
+			const m = Array.from(args.defaultProjectionData.mainMatrix);
 			const local = new Float32Array(16);
 			for (let r = 0; r < 4; r++) {
 				local[r] = m[r] / SCALE;

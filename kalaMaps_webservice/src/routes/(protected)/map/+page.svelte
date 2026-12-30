@@ -4,8 +4,7 @@
 	import { page } from '$app/stores';
 
 	import { get } from 'svelte/store';
-	import { invalidate } from '$app/navigation';
-	import maplibregl from 'maplibre-gl';
+	import * as maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { linkedTrip, parsePeriod, trafficUrl, urlSlice } from '$lib/utils/urlState';
@@ -13,6 +12,8 @@
 	import { browser } from '$app/environment';
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
 	import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
+	import { frameDemoWith } from '$lib/components/DemoData.svelte';
+	import { DEMO_BOUNDS } from '$lib/shared/demo';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import FogTuner from '$lib/components/insights/FogTuner.svelte';
 	import HeatControls from '$lib/components/insights/HeatControls.svelte';
@@ -45,6 +46,7 @@
 
 	import { subYears } from 'date-fns';
 	import { DENSITY_FACTOR, trackPointsUrl } from '$lib/utils/trackPoints';
+	import { tileRevision } from '$lib/utils/trackTiles';
 	import { FOG_DEFAULTS, mountFog, type Fog, type FogSettings } from '$lib/utils/fogLayer';
 	import {
 		loadHeatTuning,
@@ -75,6 +77,7 @@
 	import { followDevice, LiveData } from '$lib/stores/shared';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { createUnknownDeviceWatch } from '$lib/utils/live/unknownDevices';
+	import { askDeviceList } from '$lib/utils/live/deviceList';
 	import type { SessionUser } from '$lib/types';
 	import type { ZoomBracketRange } from '$lib/utils/follow/trackLod';
 
@@ -92,6 +95,7 @@
 	interface PageData {
 		user: SessionUser;
 		authorizedDevices?: FrontendDevice[]; // Updated property name and type
+		everyDevice?: FrontendDevice[];
 		serverNames?: Record<string, string>;
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
 		tiers: HeatTier[];
@@ -123,8 +127,19 @@
 		}
 	}
 
+	// "Try it with demo data" takes the camera to where the four live, unless the user
+	// has moved the map since the press.
+	onDestroy(
+		frameDemoWith(() => {
+			const vm = viewport;
+			if (!vm) return;
+			const since = vm.userMoveCount;
+			return () => vm.fitBoundsSettled(DEMO_BOUNDS, {}, since);
+		})
+	);
+
 	// A live position for a device this page does not list (added after the layout
-	// loaded) re-runs the layout load once. The list is the FULL authorised one:
+	// loaded) asks for the list once. The list is the FULL authorised one:
 	// a hidden disabled device is known, so it never costs a refresh.
 	const unknownWatch = createUnknownDeviceWatch();
 	let unknownTimer: ReturnType<typeof setTimeout> | null = null;
@@ -140,7 +155,7 @@
 			Object.keys(get(LiveData).positions ?? {}),
 			Date.now()
 		);
-		if (refresh) void invalidate('app:devices');
+		if (refresh) askDeviceList();
 		if (waitMs !== null)
 			unknownTimer = setTimeout(() => {
 				unknownTimer = null;
@@ -164,7 +179,8 @@
 		const key = deviceRefKey({ serverId: d.serverId, deviceId: d.id });
 		if (listed.has(key)) continue;
 		listed.add(key);
-		if (!d.disabled) selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, true);
+		if (!d.disabled && prefs.deviceLooks[key]?.atStart !== false)
+			selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, true);
 	}
 
 	// Define SAFE fallback defaults (Restore this section)
@@ -316,7 +332,8 @@
 			$selectedDevices,
 			t_start,
 			t_end,
-			DENSITY_FACTOR
+			DENSITY_FACTOR,
+			$tileRevision
 		)
 	);
 	$: fog?.paint(fogSettings);
@@ -326,7 +343,7 @@
 	$: saveHeatTuning(heatSettings);
 	let heat: Heat | null = null;
 	let heatStatus: HeatStatus | null = null;
-	$: heat?.set($selectedDevices, t_start, t_end);
+	$: heat?.set($selectedDevices, t_start, t_end, $tileRevision);
 	$: heat?.tune(heatSettings);
 
 	// ── Traffic map: an overlay (MapTool) of the device-blind cell statistics ──
@@ -394,7 +411,6 @@
 			name: 'fog',
 			label: 'Fog of war',
 			icon: 'cloud',
-			ranged: true,
 			buildings3d: false,
 			// The tuner is dev-only: no controls otherwise.
 			controls: import.meta.env.DEV ? fogControls : undefined,
@@ -412,7 +428,6 @@
 			label: 'Heatmap',
 			icon: 'local_fire_department',
 			rank: 1,
-			ranged: true,
 			buildings3d: false,
 			dim: heatSettings.dim,
 			darkGround: true,
@@ -422,7 +437,8 @@
 				minLabel: '1',
 				maxLabel: 'most'
 			},
-			controls: heatControls,
+			// The tuner is dev-only: no controls otherwise.
+			controls: import.meta.env.DEV ? heatControls : undefined,
 			onmapready: (m) => {
 				const h = mountHeat(m, data.tiers, heatSettings, (st) => (heatStatus = st));
 				heat = h;
@@ -549,7 +565,7 @@
 	onmapready={setupMap}
 >
 	{#snippet overlayExtras(m)}
-		{#if !m && (!data.authorizedDevices || data.authorizedDevices.length === 0)}
+		{#if !m && !(data.everyDevice ?? data.authorizedDevices)?.length}
 			<p class="no-devices-message">No authorized devices found for this user.</p>
 		{/if}
 		<VehicleGauges />
@@ -645,13 +661,5 @@
 		padding: 5px 8px;
 		border-radius: 4px;
 		pointer-events: none; /* Important */
-	}
-
-	/* Control placement lives in MapShell (left offset past the sidebar on
-	   desktop, 56px chrome offsets on mobile) — this page only declares its
-	   wider sidebar. The old page-local rules also moved the scale to the
-	   RIGHT on mobile, colliding with the attribution. */
-	:root {
-		--sidebar-width: 450px; /* keep in sync with sidebar width */
 	}
 </style>

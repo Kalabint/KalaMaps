@@ -1,9 +1,12 @@
 import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { getEffectiveSetting } from '$lib/server/settings';
 import type { DeviceRef } from '$lib/deviceRef';
+import { logger } from '$lib/logger';
 import { isImportId } from '$lib/shared/trackImport';
 import { endSharesWithoutRight } from '$lib/server/security/shareToken';
 import { publishShareChange } from '$lib/shared/shareBus';
+import { publishListChange } from '$lib/shared/pushBus';
+import { DEVICE_FIELDS, type DeviceFieldKey } from '$lib/shared/deviceFields';
 
 export interface KmDevice {
 	// device_id is unique only WITHIN a server; the real identity is (serverId, id).
@@ -27,6 +30,14 @@ export interface KmDevice {
 	 * The device search reads it beside the name, and the map's list shows it.
 	 */
 	uniqueId?: string;
+	/** The details kept here (lib/shared/deviceFields.ts), each absent when there is none. */
+	category?: string;
+	model?: string;
+	phone?: string;
+	contact?: string;
+	note?: string;
+	/** Fields changed here, which the sync leaves alone; absent when there is none. */
+	edited?: DeviceFieldKey[];
 }
 
 // Coverage is the device's demand: now-all (full
@@ -54,7 +65,17 @@ interface DeviceRow {
 	dismissable?: boolean;
 	source?: string;
 	last_fixtime?: string | Date | null;
+	category?: string | null;
+	model?: string | null;
+	phone?: string | null;
+	contact?: string | null;
+	note?: string | null;
+	edited?: string[];
 }
+
+const DETAILS = DEVICE_FIELDS.map((f) => f.key).filter((k) => k !== 'name');
+/** The detail columns of a device list, under a table alias. */
+const detailColumns = (alias = '') => [...DETAILS, 'edited'].map((c) => alias + c).join(', ');
 
 function rowToDevice(row: DeviceRow): KmDevice {
 	return {
@@ -63,6 +84,8 @@ function rowToDevice(row: DeviceRow): KmDevice {
 		name: row.name,
 		disabled: row.disabled,
 		...(row.unique_id && !isImportId(row.unique_id) ? { uniqueId: row.unique_id } : {}),
+		...Object.fromEntries(DETAILS.filter((k) => row[k]).map((k) => [k, row[k]])),
+		...(row.edited?.length ? { edited: row.edited as DeviceFieldKey[] } : {}),
 		lastFixtime:
 			row.last_fixtime === null || row.last_fixtime === undefined
 				? null
@@ -75,7 +98,8 @@ function rowToDevice(row: DeviceRow): KmDevice {
 
 export async function listDevices(): Promise<KmDevice[]> {
 	const r = await kmQuery<DeviceRow>(
-		'SELECT server_id, device_id, name, disabled, last_fixtime, unique_id FROM km_devices ORDER BY server_id, device_id'
+		`SELECT server_id, device_id, name, disabled, last_fixtime, unique_id, ${detailColumns()}
+		 FROM km_devices ORDER BY server_id, device_id`
 	);
 	return r.rows.map(rowToDevice);
 }
@@ -90,7 +114,8 @@ export async function countPhones(): Promise<number> {
 
 export async function listUserDevices(userId: number): Promise<KmDevice[]> {
 	const r = await kmQuery<DeviceRow>(
-		`SELECT m.server_id, m.device_id, m.name, m.disabled, m.last_fixtime, m.unique_id
+		`SELECT m.server_id, m.device_id, m.name, m.disabled, m.last_fixtime, m.unique_id,
+		        ${detailColumns('m.')}
 		 FROM km_devices m
 		 JOIN km_device_access a
 		   ON a.server_id = m.server_id AND a.device_id = m.device_id
@@ -147,6 +172,7 @@ export async function setUserDevices(userId: number, devices: DeviceRef[]): Prom
 		);
 	}
 	await endSharesWithoutRight(userId);
+	publishListChange();
 }
 
 /** Set or clear a per-user block on a device (deny-override; non-admin only). */
@@ -170,15 +196,33 @@ export async function setUserDeviceBlock(
 		);
 	}
 	await endSharesWithoutRight(userId);
+	publishListChange();
+}
+
+/** A device as Traccar's /devices answers it; the sync takes these keys. */
+export type TraccarDevice = {
+	id: number;
+	uniqueId?: string;
+	lastUpdate?: string | null;
+} & Partial<Record<DeviceFieldKey, string | null>>;
+
+const SYNCED = DEVICE_FIELDS.filter((f) => f.sync);
+
+/** Traccar's value as the column holds it: cut to length, none when blank. */
+function traccarValue(d: TraccarDevice, key: DeviceFieldKey, max: number): string | null {
+	const v = d[key]?.trim().slice(0, max) || null;
+	return key === 'name' ? (v ?? `Device ${d.id}`) : v;
 }
 
 /**
  * Canonical km_devices upsert from a Traccar device list — the ONLY writer of the
  * registry from Traccar. A NEW device enters DISABLED (coverage off) until an operator
- * sets coverage; on CONFLICT only name + last_fixtime refresh. km_devices.disabled is the
- * operator's coverage decision and is NEVER written from Traccar's device flag. Both the
- * admin/scheduled sync and the per-user OIDC import funnel through here so the invariant
- * lives in one place (the divergence between the two paths was the disabled-clobber bug).
+ * sets coverage; on CONFLICT only identifier, last_fixtime and the synced details nobody
+ * changed here (km_devices.edited) refresh; a device of another source keeps its own.
+ * km_devices.disabled is the operator's coverage decision and is NEVER written from
+ * Traccar's device flag. Both the admin/scheduled sync and the per-user OIDC import
+ * funnel through here so the invariant lives in one place (the divergence between the
+ * two paths was the disabled-clobber bug).
  * A device the admin DELETED is skipped: its (server_id, device_id) marker in
  * km_deleted_devices filters the insert itself (not a pre-check, so a sync racing a
  * delete cannot re-create the row), and a marked device is never refreshed either —
@@ -188,30 +232,39 @@ export async function setUserDeviceBlock(
  */
 export async function upsertDevices(
 	serverId: string,
-	devices: { id: number; name?: string; uniqueId?: string; lastUpdate?: string | null }[]
+	devices: TraccarDevice[]
 ): Promise<{ id: number; name: string }[]> {
 	if (devices.length === 0) return [];
+	const columns = SYNCED.map((f) => f.key).join(', ');
+	const refresh = SYNCED.map(
+		({
+			key
+		}) => `${key} = CASE WHEN km_devices.source = 'traccar' AND '${key}' <> ALL(km_devices.edited)
+		                 THEN EXCLUDED.${key} ELSE km_devices.${key} END`
+	);
 	const r = await kmQuery<{ device_id: string; name: string; created: boolean }>(
-		`INSERT INTO km_devices (server_id, device_id, name, unique_id, disabled, last_fixtime)
-		 SELECT $1, ids.id, ids.name, ids.unique_id, true, ids.last_update
-		 FROM unnest($2::bigint[], $3::text[], $4::text[], $5::timestamptz[])
-		 	AS ids(id, name, unique_id, last_update)
+		`INSERT INTO km_devices (server_id, device_id, unique_id, disabled, last_fixtime, ${columns})
+		 SELECT $1, ids.id, ids.unique_id, true, ids.last_update, ${columns}
+		 FROM unnest($2::bigint[], $3::text[], $4::timestamptz[],
+		             ${SYNCED.map((_, i) => `$${i + 5}::text[]`).join(', ')})
+		 	AS ids(id, unique_id, last_update, ${columns})
 		 WHERE NOT EXISTS (
 		 	SELECT 1 FROM km_deleted_devices m
 		 	WHERE m.server_id = $1 AND m.device_id = ids.id)
 		 ON CONFLICT (server_id, device_id)
-		 DO UPDATE SET name = EXCLUDED.name,
+		 DO UPDATE SET ${refresh.join(',\n\t\t               ')},
 		               unique_id = COALESCE(EXCLUDED.unique_id, km_devices.unique_id),
 		               last_fixtime = COALESCE(EXCLUDED.last_fixtime, km_devices.last_fixtime)
 		 RETURNING device_id, name, (xmax = 0) AS created`,
 		[
 			serverId,
 			devices.map((d) => d.id),
-			devices.map((d) => d.name ?? `Device ${d.id}`),
 			devices.map((d) => d.uniqueId ?? null),
-			devices.map((d) => d.lastUpdate ?? null)
+			devices.map((d) => d.lastUpdate ?? null),
+			...SYNCED.map((f) => devices.map((d) => traccarValue(d, f.key, f.max)))
 		]
 	);
+	publishListChange();
 	return r.rows
 		.filter((row) => row.created)
 		.map((row) => ({ id: parseInt(row.device_id), name: row.name }));
@@ -227,7 +280,7 @@ export async function upsertDevices(
 export async function importDevicesForUser(
 	serverId: string,
 	userId: number,
-	devices: { id: number; name?: string; uniqueId?: string; lastUpdate?: string | null }[]
+	devices: TraccarDevice[]
 ): Promise<void> {
 	if (devices.length === 0) return;
 	await upsertDevices(serverId, devices);
@@ -236,38 +289,56 @@ export async function importDevicesForUser(
 		 SELECT $1, $2, unnest($3::bigint[]), 'allow' ON CONFLICT DO NOTHING`,
 		[serverId, userId, devices.map((d) => d.id)]
 	);
+	publishListChange();
 }
 
 /**
  * Sync one connection's device registry: pull /api/devices with the service
  * token and upsert km_devices keyed (server_id, device_id). Config-plane,
- * admin-initiated. Only the Traccar-sourced fields (name, disabled) are written;
- * KalaMaps-owned consent flags are left untouched. Returns the total count plus
+ * admin-initiated. Only what upsertDevices takes is written; KalaMaps-owned consent
+ * flags are left untouched. `only` narrows to one device. Returns the total count plus
  * the devices this sync created (for the coverage onboarding prompt).
  */
 export async function syncServerDevices(
 	serverId: string,
 	apiUrl: string,
-	serviceToken: string
+	serviceToken: string,
+	only?: number
 ): Promise<{ total: number; created: { id: number; name: string }[] }> {
-	const resp = await fetch(`${apiUrl.replace(/\/$/, '')}/devices`, {
+	const query = only === undefined ? '' : `?id=${only}`;
+	const resp = await fetch(`${apiUrl.replace(/\/$/, '')}/devices${query}`, {
 		headers: { Authorization: `Bearer ${serviceToken}`, Accept: 'application/json' }
 	});
 	if (!resp.ok) throw new Error(`Traccar /devices failed: ${resp.status} ${resp.statusText}`);
-	const body = (await resp.json()) as {
-		id: number;
-		name?: string;
-		uniqueId?: string;
-		disabled?: boolean;
-		lastUpdate?: string | null;
-	}[];
-	const devices = Array.isArray(body) ? body.filter((d) => d && typeof d.id === 'number') : [];
+	const body = (await resp.json()) as TraccarDevice[];
+	const devices = Array.isArray(body)
+		? body.filter((d) => d && typeof d.id === 'number' && (only === undefined || d.id === only))
+		: [];
 	if (devices.length === 0) return { total: 0, created: [] };
-	// Admin/scheduled registry sync: name + last_fixtime (Traccar's lastUpdate) refresh;
-	// new devices enter disabled, existing devices' coverage decision untouched. The
-	// invariant + the SQL live in upsertDevices (shared with the OIDC-login import).
+	// Admin/scheduled registry sync: new devices enter disabled, existing devices'
+	// coverage decision untouched. The invariant + the SQL live in upsertDevices
+	// (shared with the OIDC-login import).
 	const created = await upsertDevices(serverId, devices);
 	return { total: devices.length, created };
+}
+
+/** Fills one device from its connection at once; without one, or unanswered, nothing. */
+export async function syncDevice(serverId: string, deviceId: number): Promise<void> {
+	const r = await kmQuery<{ api_url: string; service_token: string }>(
+		`SELECT api_url, service_token FROM km_connections
+		 WHERE server_id = $1 AND enabled AND api_url IS NOT NULL AND service_token IS NOT NULL`,
+		[serverId]
+	);
+	const c = r.rows[0];
+	if (!c) return;
+	try {
+		await syncServerDevices(serverId, c.api_url, c.service_token, deviceId);
+	} catch (err) {
+		logger.warn('device sync failed', {
+			server: serverId,
+			message: err instanceof Error ? err.message : String(err)
+		});
+	}
 }
 
 /** Devices with their processing-consent flags; userId null = all devices. */
@@ -277,12 +348,14 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 			? await kmQuery<DeviceRow>(
 					`SELECT server_id, device_id, name, disabled, h3_enabled, unique_id, last_fixtime,
 					        (EXTRACT(EPOCH FROM coverage_window) / 86400)::int AS coverage_days,
-					        (source = 'osmand' AND disabled AND last_fixtime IS NULL) AS dismissable, source
+					        (source = 'osmand' AND disabled AND last_fixtime IS NULL) AS dismissable, source,
+					        ${detailColumns()}
 					 FROM km_devices ORDER BY server_id, device_id`
 				)
 			: await kmQuery<DeviceRow>(
 					`SELECT m.server_id, m.device_id, m.name, m.disabled, m.h3_enabled, m.unique_id, m.last_fixtime,
-					        (EXTRACT(EPOCH FROM m.coverage_window) / 86400)::int AS coverage_days, m.source
+					        (EXTRACT(EPOCH FROM m.coverage_window) / 86400)::int AS coverage_days, m.source,
+					        ${detailColumns('m.')}
 					 FROM km_devices m
 					 JOIN km_device_access a
 					   ON a.server_id = m.server_id AND a.device_id = m.device_id
@@ -365,6 +438,7 @@ export async function setCoverage(
 			[serverId, deviceId, days]
 		);
 	}
+	publishListChange();
 }
 
 /** server_id -> connection display name, for labelling multi-server device sections. */
@@ -501,6 +575,7 @@ export async function deleteDevice(
 		return { name, source, deleted, purge: 'pending' };
 	});
 	publishShareChange();
+	publishListChange();
 	return done;
 }
 

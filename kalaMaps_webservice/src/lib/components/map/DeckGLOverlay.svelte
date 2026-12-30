@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, onDestroy, createEventDispatcher } from 'svelte';
-	import type maplibregl from 'maplibre-gl';
+	import type * as maplibregl from 'maplibre-gl';
 	import { type PickingInfo } from '@deck.gl/core';
 	// Layer types that the factory function might create
 	import { MVTLayer, TileLayer, H3HexagonLayer, TripsLayer } from '@deck.gl/geo-layers';
@@ -9,15 +9,19 @@
 	// Import specific layer types we need
 	import { ScatterplotLayer, PathLayer } from '@deck.gl/layers';
 	// Extensions that might be used in configs
-	import { MapboxOverlay } from '@deck.gl/mapbox';
+	import { MapLibreOverlay } from '@deck.gl/maplibre';
 	import type { Layer } from '@deck.gl/core';
 	import type { ScatterEntry } from '$lib/stores/shared';
 
 	// deck.gl draws a layer at opacity ** (1 / 2.2) (its layer uniforms): a fade's alpha is
 	// raised by this, so the alpha drawn is the one fade.ts gives.
 	const DECK_OPACITY_GAMMA = 2.2;
+	const CELL_FADE = new TileFadeExtension();
+	/** Cell tiles answered from memory, by their data: they show at once. */
+	const fromMemory = new WeakSet<object>();
 	const FLAT_PARAMETERS = { depthCompare: 'always', depthWriteEnabled: false } as const;
-	import { loadTile, recordDeckTile } from '$lib/utils/tileCache';
+	import { inMemory, loadTile, recordDeckTile } from '$lib/utils/tileCache';
+	import { TileFadeExtension, fadeNewTile } from '$lib/utils/tileFade';
 	import { deckFader, stackedAlpha } from '$lib/utils/fade';
 	import { onDarkMap } from '$lib/utils/trackLine';
 	import { mapDark } from '$lib/theme';
@@ -42,7 +46,7 @@
 	export let picking = true;
 
 	// --- Internal State ---
-	let deckOverlay: MapboxOverlay | null = null;
+	let deckOverlay: MapLibreOverlay | null = null;
 	let layers: Layer[] = []; // This will hold the generated Deck.GL layers
 	// luma.gl watches the canvas's pixel ratio with a media query listener that deck's
 	// finalize leaves on the window: it held every left map with its loaded tiles.
@@ -164,7 +168,7 @@
 			updateTriggers: config.updateTriggers ?? {}
 		};
 		// Interleaved deck layers get depthWriteEnabled and depthCompare 'less-equal'
-		// (@deck.gl/mapbox deck-utils); flat layers draw in layer order instead.
+		// (@deck.gl/maplibre deck-utils); flat layers draw in layer order instead.
 		// `depthTest: true`, or an extruded layer, keeps the depth test.
 		const keepDepth = config.depthTest ?? Boolean(commonProps.extruded);
 		commonProps.parameters = { ...(keepDepth ? {} : FLAT_PARAMETERS), ...commonProps.parameters };
@@ -263,15 +267,21 @@
 					// asks loadTile for EXACTLY these URLs (it mirrors the indices recorded
 					// here), so bin scrubs over warmed data cost zero network.
 					// eslint-disable-next-line @typescript-eslint/no-explicit-any
-					getTileData: (tile: any) => {
+					getTileData: async (tile: any) => {
 						const { x, y, z } = tile.index;
 						recordDeckTile(z, x, y);
 						const url = tileTemplate
 							.replace('{z}', String(z))
 							.replace('{x}', String(x))
 							.replace('{y}', String(y));
-						return loadTile(url, tile.signal, true);
+						const held = inMemory(url);
+						const data = await loadTile(url, tile.signal, true);
+						if (data && held) fromMemory.add(data);
+						return data;
 					},
+					// A tile's cells fade in where the map had none (tileFade.ts).
+					// eslint-disable-next-line @typescript-eslint/no-explicit-any
+					onTileLoad: (tile: any) => fadeNewTile(tile, fromMemory.has(tile.content)),
 					pickable: tilePickable,
 					autoHighlight: tilePickable && (commonProps.autoHighlight ?? true),
 					highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
@@ -286,6 +296,8 @@
 						return new H3HexagonLayer({
 							...props,
 							id: `${props.id}-hex`,
+							extensions: [CELL_FADE],
+							tileFade: props.tile.fade,
 							data: props.data,
 							getHexagon: (d: { h3_index: string }) => d.h3_index,
 							getFillColor: hexFillColor,
@@ -322,7 +334,7 @@
 	// --- Lifecycle ---
 	onMount(() => {
 		if (map) {
-			deckOverlay = new MapboxOverlay({
+			deckOverlay = new MapLibreOverlay({
 				onClick: (info, event) => {
 					dispatch('click', { info, event });
 				},

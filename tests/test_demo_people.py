@@ -1,6 +1,7 @@
 """The demo's people (demo/): their files laid on the calendar and handed out in time."""
 
 import gzip
+import re
 import sys
 from datetime import UTC, date, datetime, timedelta
 from itertools import islice
@@ -9,9 +10,12 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "demo"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "demo"))
 
 import cars  # noqa: E402
+import demo_people  # noqa: E402
+import make_loop  # noqa: E402
 
 ZURICH = ZoneInfo("Europe/Zurich")
 HEADER = (
@@ -40,7 +44,7 @@ def test_differences_add_up_and_empty_fields_are_left_out(tmp_path):
         "60,4700000,800000,36,0,500,0,1,900,,20,80,14.1",
         "30,5,-3,,,,0,0,,,,,",
     )
-    (first_ms, first), (second_ms, second) = islice(cars.fixes(path, date(2026, 3, 2)), 2)
+    (first_ms, first), (second_ms, second) = islice(demo_people.fixes(path, date(2026, 3, 2)), 2)
     assert local(first_ms) == datetime(2026, 3, 2, 0, 1)
     assert second_ms - first_ms == 30_000
     assert first["coords"] == {
@@ -73,13 +77,13 @@ def test_further_fixes_of_a_second_go_to_its_end(tmp_path):
         "1,1,0,0,0,0,0,1,,,,,",
     )
     monday = date(2026, 3, 2)
-    ids = [ms for ms, _ in islice(cars.fixes(path, monday), 6)]
+    ids = [ms for ms, _ in islice(demo_people.fixes(path, monday), 6)]
     assert [ms - ids[0] for ms in ids] == [0, 991, 1000, 1991, 1992, 2000]
     # A restart reads the stored last fix as KalaMaps spells it, to the millisecond.
     for i, ms in enumerate(ids[:-1]):
         stored = datetime.fromtimestamp(ms // 1000, UTC).strftime("%Y-%m-%dT%H:%M:%S")
         after = cars.iso_ms(f"{stored}.{ms % 1000:03d}Z")
-        assert next(cars.fixes(path, monday, after))[0] == ids[i + 1]
+        assert next(demo_people.fixes(path, monday, after))[0] == ids[i + 1]
 
 
 @pytest.mark.parametrize("monday", [date(2026, 3, 23), date(2026, 10, 19)])
@@ -90,7 +94,7 @@ def test_the_local_clock_is_kept_over_a_change_of_summer_time(tmp_path, monday):
         f"{6 * 86400 + 8 * 3600},4700000,800000,0,0,0,0,0,,,,,",
         "86400,0,0,0,0,0,0,0,,,,,",
     )
-    got = [local(ms) for ms, _ in islice(cars.fixes(path, monday), 2)]
+    got = [local(ms) for ms, _ in islice(demo_people.fixes(path, monday), 2)]
     sunday = datetime(monday.year, monday.month, monday.day, 8) + timedelta(days=6)
     assert got == [sunday, sunday + timedelta(days=1)]
 
@@ -102,7 +106,7 @@ def test_a_time_the_spring_change_skips_is_left_out(tmp_path):
         f"{two_thirty},4700000,800000,0,0,0,0,0,,,,,",
         "3600,0,0,0,0,0,0,0,,,,,",
     )
-    ms, _ = next(cars.fixes(path, date(2026, 3, 23)))
+    ms, _ = next(demo_people.fixes(path, date(2026, 3, 23)))
     assert local(ms) == datetime(2026, 3, 29, 3, 30)
 
 
@@ -110,15 +114,15 @@ def test_a_time_the_spring_change_skips_is_left_out(tmp_path):
 def test_the_weeks_end_with_the_current_one(today):
     monday = cars.first_monday(today)
     assert monday == date(2026, 6, 29)
-    assert monday + timedelta(weeks=cars.WEEKS) == date(2026, 12, 28)
+    assert monday + timedelta(weeks=demo_people.WEEKS) == date(2026, 12, 28)
 
 
 def test_the_file_starts_over_after_its_weeks(tmp_path):
     path = write(tmp_path, "3600,4700000,800000,0,0,0,0,0,,,,,")
-    got = [local(ms) for ms, _ in islice(cars.fixes(path, date(2026, 6, 29)), 3)]
+    got = [local(ms) for ms, _ in islice(demo_people.fixes(path, date(2026, 6, 29)), 3)]
     assert got == [datetime(2026, 6, 29, 1), datetime(2026, 12, 28, 1), datetime(2027, 6, 28, 1)]
     # A restart goes on after what is stored, in whichever turn that is.
-    ms, _ = next(cars.fixes(path, date(2026, 6, 29), ms_of(2026, 12, 28, 1)))
+    ms, _ = next(demo_people.fixes(path, date(2026, 6, 29), ms_of(2026, 12, 28, 1)))
     assert local(ms) == datetime(2027, 6, 28, 1)
 
 
@@ -134,7 +138,7 @@ class Receiver:
 
 def test_history_goes_at_once_and_later_fixes_in_their_time(tmp_path):
     path = write(tmp_path, "60,4700000,800000,0,0,0,0,0,,,,,", "60,0,0,0,0,0,0,0,,,,,")
-    feed = cars.Feed({}, cars.fixes(path, date(2026, 6, 29)))
+    feed = cars.Feed({}, demo_people.fixes(path, date(2026, 6, 29)))
     km = Receiver()
     first = ms_of(2026, 6, 29, 0, 1)
     assert feed.flush(km, first) == 1
@@ -219,7 +223,7 @@ def test_decimal_seconds_reach_the_id(tmp_path):
         "2,1,0,0,0,0,0,1,,,,,",
         "0,1,0,0,0,0,0,1,,,,,",
     )
-    ids = [ms for ms, _ in islice(cars.fixes(path, date(2026, 3, 2)), 6)]
+    ids = [ms for ms, _ in islice(demo_people.fixes(path, date(2026, 3, 2)), 6)]
     assert ids[0] == ms_of(2026, 3, 2, 0, 1) + 250
     # Of one time: the end of the second when it is free, else the next millisecond.
     assert [ms - ids[0] for ms in ids] == [0, 100, 101, 300, 2300, 3291]
@@ -259,3 +263,150 @@ def test_a_failed_request_is_asked_again_and_a_failed_job_is_an_error(monkeypatc
             cars.finish_setup(km, {"early": device}, {"early": feed}, True)
     assert len(km.asked) == 4
     assert km.switched == (job == "done")
+
+
+def test_the_webservice_names_the_same_people():
+    ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
+    named = re.findall(r"\{ key: '(\w+)', name: '([^']+)' \}", ts)
+    assert named == [(p.key, p.name) for p in demo_people.PEOPLE]
+
+
+def test_the_webservice_frames_their_homes_and_works():
+    ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
+    block = re.search(r"DEMO_BOUNDS[^=]*= \[(.*?)\n\];", ts, re.S)[1]
+    west, south, east, north = map(float, re.findall(r"\d+\.\d+", block))
+    spots = [spot for p in demo_people.PEOPLE for _, _, spot in demo_people.spots(p)]
+    lats, lons = zip(*spots)
+    assert (west, south, east, north) == (min(lons), min(lats), max(lons), max(lats))
+
+
+def test_a_loop_follows_itself_from_the_epoch_on(tmp_path):
+    path = write(tmp_path, "0,4700000,800000,30,0,0,0,1,,,,,", "40,100,0,0,0,0,0,0,,,,,")
+    rounds = demo_people.loop_fixes(path, 0, 199_999, length=100_000)
+    got = [(ms, p["coords"]["latitude"]) for ms, p in islice(rounds, 4)]
+    assert got == [(200_000, 47.0), (240_000, 47.001), (300_000, 47.0), (340_000, 47.001)]
+    # a shifted taxi drives the same rounds that much later
+    later = demo_people.loop_fixes(path, 7, 199_999, length=100_000)
+    assert [ms for ms, _ in islice(later, 3)] == [207_000, 247_000, 307_000]
+
+
+def test_the_webservice_names_the_same_taxis_and_loop():
+    ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
+    named = re.findall(r"\{ key: '(\w+)', name: '([^']+)', shiftS: (\d+) \}", ts)
+    assert named == [(p.key, p.name, str(p.shift_s)) for p in demo_people.TAXIS]
+    assert int(re.search(r"DEMO_LOOP_MS = ([\d_]+)", ts)[1]) == demo_people.LOOP_MS
+
+
+def test_the_loop_in_the_repository_is_as_long_as_said():
+    rows = list(demo_people.read_rows(demo_people.DATA / f"{demo_people.TAXI_LOOP}.csv.gz"))
+    times = [t for t, *_ in rows]
+    assert times[0] == 0 and times == sorted(set(times))
+    # its last row is followed by the first of the next round without a gap or a jump
+    assert 0 < demo_people.LOOP_MS - times[-1] < 75_000
+    assert demo_people.metres(rows[0][1:3], rows[-1][1:3]) < 30
+
+
+def row(s, lat, speed, ignition=1):
+    """A row of make_loop's input: time in s, latitude in m from a point."""
+    fields = {"speed_kmh": str(speed), "ignition": str(ignition)}
+    return s * 1000, 47 + lat / 111_195, 8.0, fields
+
+
+def test_waits_are_cut_and_ways_are_kept():
+    day = [
+        row(0, 0, 0, ignition=0),  # in the yard over the day's end
+        row(100, 0, 0),  # the engine starts, 60 s before it moves
+        row(130, 0, 0),
+        row(160, 0, 30),
+        row(170, 80, 30),
+        row(180, 160, 0),  # a stand, and out of it a way with no reception
+        row(230, 160, 0),
+        row(300, 900, 30),
+        row(310, 980, 0, ignition=0),  # switched off for 690 s
+        row(350, 980, 0, ignition=0),
+        row(500, 980, 0, ignition=0),
+        row(1000, 980, 0),
+        row(1010, 1060, 30),
+        row(1020, 1060, 0, ignition=0),
+    ]
+    rows, length = make_loop.loop(day)
+    got = [(t // 1000, r["ignition"], r["speed_kmh"]) for t, _, _, r in rows]
+    assert got == [
+        (0, "1", "0"),  # 20 s of the minute before the car moves
+        (20, "1", "30"),
+        (30, "1", "30"),
+        (40, "1", "0"),  # the stand before the way: 20 s, the way itself as it was
+        (60, "1", "0"),
+        (130, "1", "30"),
+        (140, "0", "0"),  # on again 75 s after off
+        (180, "0", "0"),
+        (215, "1", "0"),
+        (225, "1", "30"),
+        (235, "0", "0"),
+    ]
+    # the yard at the day's end and start: 75 s from off to the next round
+    assert length == 310_000
+
+
+def test_a_taxi_has_three_days_of_history_and_the_people_their_days():
+    monday, today = date(2026, 7, 6), date(2026, 12, 30)
+    early, taxi = cars.PEOPLE[0], cars.TAXIS[1]
+    assert cars.history_from(early, monday, today, 182) == monday
+    assert cars.history_from(taxi, monday, today, 182) == date(2026, 12, 27)
+    assert cars.history_from(taxi, monday, today, 1) == date(2026, 12, 29)
+
+
+def fix(s, north, speed, course=0):
+    """A row of make_loop's input: time in s, latitude in m from a point."""
+    return (
+        *row(s, north, speed)[:3],
+        {"speed_kmh": str(speed), "course": str(course), "ignition": "1"},
+    )
+
+
+def places(rows):
+    return [(t // 1000, round((lat - 47) * 111_195), r["speed_kmh"]) for t, lat, _, r in rows]
+
+
+def test_a_first_fix_gone_astray_is_put_back():
+    day = [
+        fix(0, 0, 0),
+        fix(1, 400, 4),  # the first fix after the start, and its way back, against its course
+        fix(2, 200, 0),
+        fix(3, 80, 6),
+        fix(4, 10, 20),
+        fix(5, 15, 20),  # at the spot again and off the way the course points
+        fix(6, 21, 20),
+    ]
+    got = places(make_loop.astray(day))
+    assert got[:5] == [(0, 0, "0"), (1, 0, "0"), (2, 0, "0"), (3, 0, "0"), (4, 10, "20")]
+    # a car that leaves at once and does not come back has driven
+    gone = [fix(0, 0, 0), fix(1, 400, 4), fix(2, 405, 20), fix(3, 411, 20)]
+    assert make_loop.astray(gone) == gone
+
+
+def test_a_place_held_on_the_way_becomes_a_way_without_reception():
+    day = [
+        fix(0, 0, 72),
+        fix(1, 20, 72),
+        *(fix(s, 20, 0) for s in range(2, 12)),  # held, the car 20 m/s under way
+        fix(12, 200, 72),
+    ]
+    got = places(make_loop.held(day))
+    # 180 m at 20 m/s: the rows of the last 9 s are of the way, the first at the place stays
+    assert [t for t, _, _ in got] == [0, 1, 2, 3, 12]
+    assert not any(make_loop.jump(make_loop.held(day), i) for i in range(1, len(got)))
+
+
+def test_a_jump_on_the_way_is_evened_out():
+    day = [fix(s, 20 * s + (40 if s >= 6 else 0), 72) for s in range(12)]
+    got = make_loop.even(day)
+    assert [r[1:3] for r in (got[0], got[-1])] == [r[1:3] for r in (day[0], day[-1])]
+    assert not any(make_loop.jump(got, i) for i in range(1, len(got)))
+
+
+def test_the_loop_in_the_repository_has_no_jump():
+    rows = list(demo_people.read_rows(demo_people.DATA / f"{demo_people.TAXI_LOOP}.csv.gz"))
+    # the seam included
+    ring = rows + [(t + demo_people.LOOP_MS, *rest) for t, *rest in rows[:20]]
+    assert not [i for i in range(1, len(ring)) if make_loop.jump(ring, i)]

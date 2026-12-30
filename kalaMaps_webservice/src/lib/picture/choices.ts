@@ -11,6 +11,8 @@ export interface ShareChoices extends PictureChoices {
 	tab: ShareTab;
 	/** The link's page alone: speed, the way ahead and the place it leads to. */
 	linkSpeed: boolean;
+	/** The last known position on a live link from "now". */
+	lastPosition: boolean;
 	way: boolean;
 	placeId: number | null;
 }
@@ -78,6 +80,7 @@ export function loadChoices(): ShareChoices {
 		height: kept.height !== false,
 		other: kept.other !== false,
 		linkSpeed: kept.linkSpeed !== false,
+		lastPosition: kept.lastPosition !== false,
 		way: kept.way === true,
 		placeId: typeof kept.placeId === 'number' ? kept.placeId : null
 	};

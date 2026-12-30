@@ -35,7 +35,7 @@ function parseParts(raw: string | null): Set<string> {
  *   device    narrow to one device. Omitted ⇒ every authorized device, which
  *             is what the page's per-device list needs; its byDay rows carry no
  *             movingS and trips (queryKeptFleet).
- *   days      window length, default 7, capped at 31.
+ *   days      window length, default 7; any length, back to 1970.
  *   parts     comma list of the optional detail parts to read: speedBands,
  *             cellDiscovery. Absent = both; empty = neither; an unknown name is
  *             a 400. A part not asked for is null in `detail`. Only with `device`.
@@ -59,7 +59,8 @@ export async function GET(event: RequestEvent) {
 		return json({ tz: timeZone, from: null, to: null, days: [], devices: [], today: null });
 	}
 
-	const days = clampDays(url.searchParams.get('days'));
+	// Back to 1970 at most: no fix is older, and each day of the window is listed.
+	const days = clampDays(url.searchParams.get('days'), Math.ceil(Date.now() / 86_400_000));
 	// The window covers `days` LOCAL days ending today; pulseWindowBounds is the
 	// one definition of those bounds, shared with /api/pulse/routine.
 	const { from, to, today: todayLabel } = pulseWindowBounds(timeZone, days);

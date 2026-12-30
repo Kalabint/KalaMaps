@@ -23,6 +23,10 @@
  * Grooves are found in the traversals' start minutes and today's start falls
  * into the nearest one; it is not a band centred on today, which would move
  * with a late start and hide it.
+ *
+ * Ahead of the car the groove's members are followed on, over anchors on the
+ * predicted way, by the same matching. Only they are read further: they are all
+ * that is drawn there.
  */
 import { haversineM } from '$lib/utils/flybyCorridor';
 import { bearingDeg } from '$lib/components/insights/cellInspector';
@@ -59,6 +63,12 @@ export const GROOVE_CONTRAST = 3;
 export const CAPTURE_MAX_S = 10 * 60;
 /** Most anchors one request matches; a longer drive is thinned evenly, ends kept. */
 export const MAX_ANCHORS = 150;
+/** Most anchors ahead one request matches. */
+export const MAX_AHEAD_ANCHORS = 100;
+/** Newest groove members followed ahead: what bounds that read, and enough for its shape. */
+export const MAX_AHEAD_MEMBERS = 200;
+/** Anchors ahead a member may miss in a row and still be on the way. */
+const AHEAD_MISSES = 1;
 const HOUR_S = 3600;
 export const M_PER_DEG = 111_320;
 
@@ -529,32 +539,45 @@ export interface GrooveResult {
 	points: GroovePoint[];
 	/** Each member traversal's clock at the points, s after the centre minute (whole s); null where missed. */
 	tracks: (number | null)[][];
+	/** The groove further on, at the anchors ahead that enough members reached. */
+	ahead?: AheadPoint[];
 }
 
-/** The whole figure from the anchors, their pass rows and the record they were found in. */
-export function grooveFor(
+/** The groove's clock at one anchor ahead: as GroovePoint's, without a today. */
+export interface AheadPoint {
+	/** The anchor's metres. */
+	m: number;
+	q1S: number;
+	medS: number;
+	q3S: number;
+	/** The members' clocks there, s after the centre minute (whole s). */
+	vals: number[];
+}
+
+/**
+ * The whole figure from the anchors, their pass rows and the record they were
+ * found in, and the traversals of the groove today fell into (empty without one).
+ */
+export function grooveMatch(
 	anchors: readonly Anchor[],
 	rows: readonly PassRow[],
 	record: readonly RecordFix[] = [],
 	departed = false
-): GrooveResult {
+): { result: GrooveResult; members: Traversal[] } {
 	const base = { anchors: anchors.length, grooves: [], groove: null, points: [], tracks: [] };
-	if (anchors.length < 2) return { ...base, traversals: 0, reason: 'short' };
+	const none = (traversals: number, reason: NoGroove, grooves: GrooveResult['grooves'] = []) => ({
+		result: { ...base, traversals, grooves, reason },
+		members: []
+	});
+	if (anchors.length < 2) return none(0, 'short');
 	const trav = traversals(anchors, passTimes(rows, anchors.length), record, departed);
-	if (trav.length < MIN_GROOVE_N)
-		return { ...base, traversals: trav.length, reason: 'few-traversals' };
+	if (trav.length < MIN_GROOVE_N) return none(trav.length, 'few-traversals');
 	const gs = findGrooves(trav.map((t) => t.start));
 	const grooves = gs.map((g) => ({ minute: g.centreS / 60, n: g.members.length }));
 	const cap = captureGroove(gs, anchors[0].t);
-	const points = cap ? grooveProfile(anchors, trav, cap.groove) : [];
-	if (!cap)
-		return {
-			...base,
-			traversals: trav.length,
-			grooves,
-			reason: gs.length ? 'outside' : 'no-groove'
-		};
-	return {
+	if (!cap) return none(trav.length, gs.length ? 'outside' : 'no-groove', grooves);
+	const points = grooveProfile(anchors, trav, cap.groove);
+	const result: GrooveResult = {
 		anchors: anchors.length,
 		traversals: trav.length,
 		grooves,
@@ -568,6 +591,11 @@ export function grooveFor(
 		points,
 		tracks: memberTracks(anchors, trav, cap.groove, points)
 	};
+	return { result, members: cap.groove.members.map((k) => trav[k]) };
+}
+
+export function grooveFor(...args: Parameters<typeof grooveMatch>): GrooveResult {
+	return grooveMatch(...args).result;
 }
 
 /** Each member's clock at the profile's points, whole seconds after the groove's centre. */
@@ -585,6 +613,113 @@ function memberTracks(
 			return e === null ? null : Math.round(off + e);
 		});
 	});
+}
+
+/**
+ * Anchors on the way ahead, every ANCHOR_M from `from` (at `fromKm` of the
+ * caller's distance axis) to `toKm` and one at the end, with the time the device
+ * is expected there. `place` and `timeAt` answer on that axis; the way ends
+ * where either does not.
+ */
+export function aheadAnchors(
+	from: Anchor,
+	fromKm: number,
+	toKm: number,
+	place: (km: number) => [number, number] | undefined,
+	timeAt: (km: number) => number | null
+): (Anchor & { km: number })[] {
+	const out: (Anchor & { km: number })[] = [];
+	const step = ANCHOR_M / 1000;
+	let t = from.t;
+	for (let k = 1; ; k++) {
+		let km = fromKm + k * step;
+		// The last stretch gets an anchor of its own unless it is a stub.
+		if (km > toKm) {
+			if (toKm - (km - step) < step / 4) break;
+			km = toKm;
+		}
+		const at = place(km);
+		const a = place(Math.max(fromKm, km - step / 4));
+		const b = place(Math.min(toKm, km + step / 4));
+		const due = timeAt(km);
+		if (!at || !a || !b || due === null) break;
+		t = Math.max(t, due);
+		out.push({
+			km,
+			m: from.m + (km - fromKm) * 1000,
+			t,
+			lon: at[0],
+			lat: at[1],
+			h: bearingDeg(a[1], a[0], b[1], b[0])
+		});
+		if (km >= toKm) break;
+	}
+	return out;
+}
+
+/** When a member passed the last driven anchor, epoch ms. */
+const leftAt = (trav: Traversal) => trav.start + trav.el[trav.el.length - 1]! * 1000;
+
+/** How long past the last driven anchor a member is followed, seconds: as one step over the whole way. */
+function aheadLimitS(anchors: readonly Anchor[], ahead: readonly Anchor[]): number {
+	const due = (ahead[ahead.length - 1].t - anchors[anchors.length - 1].t) / 1000;
+	return Math.max(STEP_FACTOR * due, STEP_MIN_S);
+}
+
+/** The stretch of the record each followed member needs, epoch ms, a line's length beyond both ends. */
+export function aheadWindows(
+	anchors: readonly Anchor[],
+	ahead: readonly Anchor[],
+	members: readonly Traversal[]
+): [number, number][] {
+	if (!ahead.length) return [];
+	const pad = MAX_SEG_S * 1000;
+	const limit = aheadLimitS(anchors, ahead) * 1000;
+	return members.slice(-MAX_AHEAD_MEMBERS).map((t) => [leftAt(t) - pad, leftAt(t) + limit + pad]);
+}
+
+/**
+ * The groove at the anchors ahead. Each member goes on from the last driven
+ * anchor step by step, as traversals do; missing more than AHEAD_MISSES in a row
+ * where the record has no gap, it has ended or turned off and takes no further
+ * part. The profile ends at the first anchor fewer than MIN_GROOVE_N reach.
+ * `record` ascends and holds every fix of aheadWindows.
+ */
+export function aheadProfile(
+	anchors: readonly Anchor[],
+	ahead: readonly Anchor[],
+	members: readonly Traversal[],
+	centreS: number,
+	record: readonly RecordFix[]
+): AheadPoint[] {
+	if (!anchors.length || !ahead.length) return [];
+	const way = [anchors[anchors.length - 1], ...ahead];
+	const windows = aheadWindows(anchors, ahead, members);
+	const vals: number[][] = ahead.map(() => []);
+	members.slice(-MAX_AHEAD_MEMBERS).forEach((m, k) => {
+		const [lo, hi] = windows[k];
+		const own = record.slice(above(record, lo, fixT), above(record, hi, fixT));
+		const times = passTimes(passRows(ahead, own), ahead.length);
+		const off = circDiff(secOfHour(m.start), centreS);
+		let cur = leftAt(m);
+		let lastI = 0;
+		for (let i = 1; i < way.length; i++) {
+			const lst = times[i - 1];
+			const j = above(lst, cur, itself);
+			if (j >= lst.length || (lst[j] - cur) / 1000 > stepLimitS(way, lastI, i)) continue;
+			if (i - lastI - 1 > AHEAD_MISSES && !gapBetween(own, cur, lst[j])) break;
+			cur = lst[j];
+			lastI = i;
+			vals[i - 1].push(off + (cur - m.start) / 1000);
+		}
+	});
+	const out: AheadPoint[] = [];
+	for (let i = 0; i < ahead.length; i++) {
+		if (vals[i].length < MIN_GROOVE_N) break;
+		const [q1S, medS, q3S] = quartiles(vals[i]);
+		out.push({ m: ahead[i].m, q1S, medS, q3S, vals: vals[i].map(Math.round) });
+	}
+	return out;
 }
 
 /** Narrowest kernel the spectrum smooths member clocks with, seconds. */

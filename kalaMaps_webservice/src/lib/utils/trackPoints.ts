@@ -12,8 +12,9 @@ import { formatISO, isValid } from 'date-fns';
 import { cacheableRange } from '$lib/utils/cacheRange';
 import { turboColor } from '$lib/utils/colormap';
 import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
-import { deviceRgb } from '$lib/utils/deviceColor';
+import { deviceRgb, ownColorsStamp } from '$lib/utils/deviceColor';
 import { PointOrderExtension } from '$lib/utils/pointOrder';
+import type { BinaryPoints } from '$lib/utils/tileTrail';
 import { FadeMVTLayer, TileFadeExtension } from '$lib/utils/tileFade';
 import { trackTile, unpackingTile } from '$lib/utils/trackTiles';
 
@@ -27,6 +28,9 @@ export interface DeviceRef {
 	deviceId: number;
 }
 
+/** By bucket: a tile asks for its thousands of points at once. */
+const speedColors: [number, number, number, number][] = [];
+
 // MVT feature speed is KNOTS (D-CONV). 4-knot buckets, knots -> km/h at x1.85
 // (not the shared KNOTS_TO_KMH 1.852), normalized over 0..200 km/h.
 export function getColorForSpeed(
@@ -34,7 +38,7 @@ export function getColorForSpeed(
 ): [number, number, number, number] {
 	if (speed === undefined || speed === null) return [0, 124, 191, 204];
 	const bucket = Math.min(Math.max(0, Math.floor(speed / 4)), 50);
-	return turboColor((bucket * 4 * 1.85) / 200, 204);
+	return (speedColors[bucket] ??= turboColor((bucket * 4 * 1.85) / 200, 204));
 }
 
 /** True when a feature's (server_id, deviceid) is in the current selection. */
@@ -63,12 +67,20 @@ export function pointRouteTarget(
 	return { deviceId, serverId: String(p?.server_id ?? ''), ts };
 }
 
+/**
+ * In the tile's address. Count it up when the server picks a tile's points differently: the
+ * browser keeps tiles for an hour, and ones picked by two rules do not nest.
+ */
+const TILE_RULE = 2;
+
 export function trackPointsUrl(
 	baseUrl: string,
 	devices: DeviceRef[],
 	tStart: Date,
 	tEnd: Date,
-	densityFactor: number
+	densityFactor: number,
+	/** tileRevision: another address for the same view once more of it is there. */
+	revision = 0
 ): string {
 	if (!baseUrl || devices.length === 0 || !isValid(tStart) || !isValid(tEnd)) return '';
 	[tStart, tEnd] = cacheableRange(tStart, tEnd);
@@ -76,7 +88,9 @@ export function trackPointsUrl(
 		`device_ids=${encodeDeviceRefs(devices)}`,
 		`t_start=${encodeURIComponent(formatISO(tStart))}`,
 		`t_end=${encodeURIComponent(formatISO(tEnd))}`,
-		`density_factor=${densityFactor}`
+		`density_factor=${densityFactor}`,
+		`rule=${TILE_RULE}`,
+		...(revision ? [`rev=${revision}`] : [])
 	].join('&');
 	return `${baseUrl}/api/v1/mvt/{z}/{x}/{y}.mvt?${q}`;
 }
@@ -126,6 +140,49 @@ interface DeviceStyle {
 }
 const HIDDEN: [number, number, number, number] = [0, 0, 0, 0];
 
+/**
+ * Each tile's content with the arrays deck draws from, and the selection and colour
+ * mode they are filled for; they go with the tile.
+ */
+const styledTiles = new WeakMap<object, { style: string; data: object }>();
+
+/**
+ * The points' colour (fill and line) and filter value, filled in one loop from the
+ * columns. Left to the accessors, deck.gl makes an object with a copy of all
+ * properties per point and per attribute, which stalls the map as tiles arrive.
+ */
+function pointArrays(
+	points: BinaryPoints,
+	colorOf: (f: MvtFeature) => [number, number, number, number],
+	filterOf: (f: MvtFeature) => number
+) {
+	const { positions, featureIds, numericProps, properties } = points;
+	const n = positions.value.length / positions.size;
+	const ids = numericProps.deviceid?.value;
+	const speeds = numericProps.speed?.value;
+	// The array type deck.gl makes for a unorm8 colour itself; it warns at any other.
+	const colors = new Uint8ClampedArray(4 * n);
+	const filter = new Float32Array(n);
+	const p: NonNullable<MvtFeature['properties']> = {};
+	const feature: MvtFeature = { properties: p };
+	for (let i = 0; i < n; i++) {
+		// As deck.gl builds a feature: a numeric column wins over the feature's own properties.
+		const own = properties[featureIds.value[i]] as MvtFeature['properties'];
+		p.server_id = own?.server_id;
+		p.deviceid = ids ? ids[i] : own?.deviceid;
+		p.speed = speeds ? speeds[i] : own?.speed;
+		const rgba = colorOf(feature);
+		for (let c = 0; c < 4; c++) colors[4 * i + c] = rgba[c];
+		filter[i] = filterOf(feature);
+	}
+	const color = { value: colors, size: 4 };
+	return {
+		getFillColor: color,
+		getLineColor: color,
+		getFilterValue: { value: filter, size: 1 }
+	};
+}
+
 export function buildTrackPointsConfig(opts: {
 	url: string;
 	keys: Set<string>;
@@ -169,6 +226,21 @@ export function buildTrackPointsConfig(opts: {
 		if (!st.on) return HIDDEN;
 		return color === 'speed' ? getColorForSpeed(f?.properties?.speed) : st.rgba;
 	};
+	const filterOf = (f: MvtFeature) => (styleOf(f).on ? 1 : 0);
+	const own = color === 'device' ? ownColorsStamp() : '';
+	const style = `${color} ${[...keys].join()} ${own}`;
+	// deck.gl takes ready arrays in a binary tile's `attributes` and then calls no accessor.
+	// New content is new data to the sublayer, so another selection reaches it.
+	const styleTile = (content: { points?: BinaryPoints } | null) => {
+		if (!content?.points) return content;
+		let tile = styledTiles.get(content);
+		if (tile?.style !== style) {
+			const attributes = pointArrays(content.points, colorOf, filterOf);
+			tile = { style, data: { ...content, points: { ...content.points, attributes } } };
+			styledTiles.set(content, tile);
+		}
+		return tile.data;
+	};
 	return {
 		id: 'device-tracks-mvt',
 		type: 'MVTLayer',
@@ -187,6 +259,7 @@ export function buildTrackPointsConfig(opts: {
 			// fog does, which waits for those they have asked for.
 			maxRequests: 32,
 			binary: true,
+			styleTile,
 			pointType: 'circle',
 			filled: true,
 			getFillColor: colorOf,
@@ -194,13 +267,14 @@ export function buildTrackPointsConfig(opts: {
 			// A constant: unselected points are filtered out and transparent.
 			getLineWidth: 3,
 			lineWidthMinPixels: 1,
-			getFilterValue: (f: MvtFeature) => (styleOf(f).on ? 1 : 0),
+			getFilterValue: filterOf,
 			filterRange: [1, 1],
 			pointRadiusMinPixels: 2
 		},
 		extensions: [
 			new DataFilterExtension({ filterSize: 1 }),
-			new TileFadeExtension(),
+			// By size where the points have a depth of their own, by alpha under extruded layers.
+			new TileFadeExtension(under3d ? undefined : { bySize: true }),
 			// After the fade: it reads the drawn alpha.
 			...(under3d ? [] : [new PointOrderExtension()])
 		],

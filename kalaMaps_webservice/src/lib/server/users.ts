@@ -1,11 +1,12 @@
 import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
-import { importDevicesForUser } from './devices';
+import { importDevicesForUser, type TraccarDevice } from './devices';
 import { setUserPrefs } from './userPrefs';
 import { prefsFromTraccarUser } from '$lib/userPrefs';
 import type { SessionUser } from '$lib/types';
 import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 import { endSharesWithoutRight } from '$lib/server/security/shareToken';
 import { publishShareChange } from '$lib/shared/shareBus';
+import { publishListChange } from '$lib/shared/pushBus';
 
 // The admin user list is identity + access only; UI prefs are the user's own
 // business (read via the session, written from /settings/preferences).
@@ -209,7 +210,7 @@ export async function updateUser(
 		);
 		// A password change, disabling the account or setting its expiry in the past must
 		// not leave sessions (stolen ones included) alive to come back when the account is
-		// enabled again: delete all of the user's sessions. validateSession already refuses
+		// enabled again: delete all of the user's sessions. findSession already refuses
 		// them meanwhile; this ends them for good. Every disable path goes through here.
 		// An account that was already disabled or past its expiry before this write (it
 		// lapsed on its own, or was disabled elsewhere, and nothing deleted its sessions)
@@ -236,6 +237,8 @@ export async function updateUser(
 	});
 	// Also ends those of an administrator who no longer is one.
 	await endSharesWithoutRight(id);
+	// An administrator sees every device.
+	publishListChange();
 }
 
 export async function deleteUser(id: number): Promise<void> {
@@ -301,7 +304,7 @@ export async function upsertOidcUser(
 	return {
 		id: parseInt(row.id),
 		disabled: row.disabled,
-		// `<=` matches validateSession's `expires_at > now()`
+		// `<=` matches findSession's `expires_at > now()`
 		expired: row.expires_at != null && row.expires_at.getTime() <= Date.now(),
 		created: row.created
 	};
@@ -431,20 +434,10 @@ export async function syncServerUsers(
 		try {
 			const dResp = await fetch(`${base}/devices?userId=${traccarId}`, { headers });
 			if (!dResp.ok) throw new Error(`${dResp.status} ${dResp.statusText}`);
-			const dBody = (await dResp.json()) as {
-				id?: number;
-				name?: string;
-				uniqueId?: string;
-				lastUpdate?: string | null;
-			}[];
-			const devices = (Array.isArray(dBody) ? dBody : [])
-				.filter((d) => d && typeof d.id === 'number')
-				.map((d) => ({
-					id: d.id as number,
-					name: d.name ?? `Device ${d.id}`,
-					uniqueId: d.uniqueId,
-					lastUpdate: d.lastUpdate ?? null
-				}));
+			const dBody = (await dResp.json()) as TraccarDevice[];
+			const devices = (Array.isArray(dBody) ? dBody : []).filter(
+				(d) => d && typeof d.id === 'number'
+			);
 			await importDevicesForUser(serverId, kmUserId, devices);
 			result.grants += devices.length;
 		} catch {

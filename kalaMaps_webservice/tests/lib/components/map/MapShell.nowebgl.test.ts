@@ -4,13 +4,12 @@ import { tick } from 'svelte';
 
 // As MapLibre does where the browser gives no WebGL context.
 vi.mock('maplibre-gl', () => ({
-	default: {
-		Map: class {
+	setWorkerUrl: () => {},
+	Map: class {
 			constructor() {
 				throw new Error('Failed to initialize WebGL');
 			}
-		}
-	}
+		},
 }));
 
 import MapShell from '$lib/components/map/MapShell.svelte';

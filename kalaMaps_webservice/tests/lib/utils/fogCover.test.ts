@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { cells, followed, localMatrix, mountCover, radiusAt, turns } from '$lib/utils/fogCover';
 import { FOG_DEFAULTS } from '$lib/utils/fogLayer';
 
@@ -57,6 +57,9 @@ describe('cells', () => {
 		}
 	});
 });
+
+/** What MapLibre hands a custom layer, as far as the fog reads it. */
+const args = (mainMatrix: number[]) => ({ defaultProjectionData: { mainMatrix } }) as never;
 
 describe('localMatrix', () => {
 	/** A column-major 4 x 4 times a point. */
@@ -162,7 +165,7 @@ describe('the eased opening', () => {
 		};
 		const gl = new Proxy(known, {
 			get: (t, k) => t[k as string] ?? (() => ({}))
-		}) as unknown as WebGLRenderingContext;
+		}) as unknown as WebGL2RenderingContext;
 		let layer: maplibregl.CustomLayerInterface | null = null;
 		let filled = true;
 		const events = new Map<string, (e?: unknown) => void>();
@@ -175,7 +178,11 @@ describe('the eased opening', () => {
 			getLayer: (id: string) =>
 				id === 'fog-cover'
 					? (layer ?? undefined)
-					: { heatmapFbo: filled ? { colorAttachment: { get: () => ({}) } } : undefined },
+					: {
+							heatmapFbos: new Map(
+								filled ? [['big-fb', { colorAttachment: { get: () => ({}) } }]] : []
+							)
+						},
 			removeLayer: () => {
 				layer!.onRemove!(map as never, gl);
 				layer = null;
@@ -199,8 +206,8 @@ describe('the eased opening', () => {
 		const picture = (ms: number, matrix = new Array(16).fill(0)) => {
 			vi.advanceTimersByTime(ms);
 			map.triggerRepaint.mockClear();
-			layer!.prerender!(gl, matrix as never);
-			layer!.render(gl, matrix as never);
+			layer!.prerender!(gl, args(matrix));
+			layer!.render(gl, args(matrix));
 		};
 		const fill = (v: boolean) => (filled = v);
 		return { map, cover, canvas, events, ks, eased, made, gone, picture, fill };
@@ -286,7 +293,9 @@ describe('mountCover', () => {
 		const gl = new Proxy(
 			{ getShaderParameter: () => true },
 			{ get: (t, k) => (t as Record<string | symbol, unknown>)[k] ?? (() => ({})) }
-		) as unknown as WebGLRenderingContext;
+		) as unknown as WebGL2RenderingContext;
+		/** MapLibre's own render, under the cover's watch. */
+		const rendered = vi.fn();
 		const map = {
 			addLayer: (l: maplibregl.CustomLayerInterface) => {
 				layer = l;
@@ -306,14 +315,20 @@ describe('mountCover', () => {
 			fire: vi.fn(),
 			on: vi.fn(),
 			off: vi.fn(),
-			painter: painter ? { options: {}, render: vi.fn() } : undefined
+			painter: painter ? { render: rendered } : undefined
 		};
 		const cover = mountCover(map as never, 'fog-cover', {
 			look: FOG_DEFAULTS,
 			ground: { onDark: true },
 			atOnce: true
 		});
-		const draw = () => layer!.render(gl, new Array(16).fill(0) as never);
+		/** One picture of MapLibre's own, which draws the layer. */
+		const draw = () => {
+			map.painter?.render('style', 'camera');
+			// From here on only the drift's calls count.
+			rendered.mockClear();
+			layer!.render(gl, args(new Array(16).fill(0)));
+		};
 		const hide = (hidden: boolean) => {
 			vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
 			document.dispatchEvent(new Event('visibilitychange'));
@@ -322,14 +337,15 @@ describe('mountCover', () => {
 			motion.matches = on;
 			motion.dispatchEvent(new Event('change'));
 		};
-		return { map, cover, draw, hide, reduce };
+		return { map, cover, rendered, draw, hide, reduce };
 	}
 
 	it('drifts by drawing the map once more, without MapLibre loop', () => {
-		const { map, draw } = mount();
+		const { map, rendered, draw } = mount();
 		draw();
 		vi.advanceTimersByTime(66);
-		expect(map.painter!.render).toHaveBeenCalledOnce();
+		// With what MapLibre handed its painter the last time.
+		expect(rendered).toHaveBeenCalledExactlyOnceWith('style', 'camera');
 		expect(map.triggerRepaint).not.toHaveBeenCalled();
 	});
 
@@ -357,17 +373,17 @@ describe('mountCover', () => {
 	});
 
 	it('draws nothing while the page is hidden and goes on when it is visible', () => {
-		const { map, draw, hide } = mount();
+		const { map, rendered, draw, hide } = mount();
 		draw();
 		hide(true);
 		vi.advanceTimersByTime(1000);
-		expect(map.painter!.render).not.toHaveBeenCalled();
+		expect(rendered).not.toHaveBeenCalled();
 		expect(map.triggerRepaint).not.toHaveBeenCalled();
 		hide(false);
 		expect(map.triggerRepaint).toHaveBeenCalledOnce();
 		draw();
 		vi.advanceTimersByTime(66);
-		expect(map.painter!.render).toHaveBeenCalledOnce();
+		expect(rendered).toHaveBeenCalledOnce();
 	});
 
 	it('runs a fade at full speed and stops drifting once it has lifted', () => {

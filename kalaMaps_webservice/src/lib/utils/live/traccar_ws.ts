@@ -1,5 +1,11 @@
 // Imports
-import { LiveData, followDevice, websocket_connection_lost } from '$lib/stores/shared';
+import {
+	LiveData,
+	deviceListHint,
+	followDevice,
+	websocket_connection_lost
+} from '$lib/stores/shared';
+import { goneDevices } from '$lib/stores/devices';
 import type { TraccarDevice, TraccarPosition } from '$lib/stores/shared';
 import { deviceRefKey } from '$lib/deviceRef';
 import { get } from 'svelte/store';
@@ -9,6 +15,8 @@ interface TraccarWSData {
 	serverId?: string;
 	devices?: TraccarDevice[];
 	positions?: TraccarPosition[];
+	/** The relay's hint, with no device data: ask for the list again. */
+	devicesChanged?: boolean;
 }
 
 // Variables
@@ -17,6 +25,8 @@ let firstAttemptTime: Date | null = null;
 let gaveUp = false; // reconnect loop exhausted its 30-min window
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let wakeWired = false;
+let wanted = false; // a page asked for the socket
+let suspended = false; // the session is reported gone
 
 // Function to construct WebSocket URL - Use SvelteKit backend endpoint
 function getWebSocketUrl(): string {
@@ -26,6 +36,7 @@ function getWebSocketUrl(): string {
 
 // Functions
 export function openTRCWebSocket(): void {
+	wanted = true;
 	if (!wakeWired) {
 		wakeWired = true;
 		document.addEventListener('visibilitychange', () => {
@@ -39,6 +50,7 @@ export function openTRCWebSocket(): void {
 			else sendFollow(key);
 		});
 	}
+	if (suspended) return;
 	if (socket === null || socket.readyState === WebSocket.CLOSED) {
 		gaveUp = false;
 		// An open now supersedes a reconnect still waiting out its backoff.
@@ -50,6 +62,46 @@ export function openTRCWebSocket(): void {
 		socket.onerror = onWebSocketError;
 		socket.onclose = onWebSocketClose;
 	}
+}
+
+/**
+ * Opens the socket anew, so that the relay sends every device's newest fix again. The old one
+ * is let go unheard: its close is no lost connection, and the new one waits out no backoff.
+ */
+export function resyncTRCWebSocket(): void {
+	if (!socket) return;
+	dropSocket();
+	openTRCWebSocket();
+}
+
+function dropSocket(): void {
+	if (!socket) return;
+	socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+	socket.close();
+	socket = null;
+}
+
+/**
+ * Closes the socket while the session is reported gone: the relay ends it only at its
+ * next re-check, and a page saying so must not go on moving. Nothing opens it until
+ * resumeTRCWebSocket.
+ */
+export function suspendTRCWebSocket(): void {
+	if (suspended) return;
+	suspended = true;
+	if (retryTimer !== null) clearTimeout(retryTimer);
+	retryTimer = null;
+	if (!socket) return;
+	dropSocket();
+	websocket_connection_lost.set(true);
+}
+
+/** Opens the socket again after suspendTRCWebSocket, when a page had asked for one. */
+export function resumeTRCWebSocket(): void {
+	if (!suspended) return;
+	suspended = false;
+	firstAttemptTime = null;
+	if (wanted) openTRCWebSocket();
 }
 
 /**
@@ -111,9 +163,15 @@ function onWebSocketMessage(event: MessageEvent): void {
 
 // Helper function to process the parsed data
 function processParsedData(data: TraccarWSData): void {
+	if (data.devicesChanged) {
+		deviceListHint.update((n) => n + 1);
+		return;
+	}
 	// Without the server a device id cannot be keyed.
 	const { serverId } = data;
 	if (!serverId) return;
+	// The upstream goes on sending a device that is deleted or withdrawn here.
+	const gone = get(goneDevices);
 	try {
 		LiveData.update((currentData) => {
 			const currentDevices = currentData?.devices ?? {};
@@ -125,21 +183,36 @@ function processParsedData(data: TraccarWSData): void {
 			if (data.devices) {
 				data.devices.forEach((device) => {
 					const key = deviceRefKey({ serverId, deviceId: device.id });
+					if (gone.has(key)) return;
 					updatedDevices[key] = { ...(updatedDevices[key] || {}), ...device, serverId };
 				});
 			}
 
 			if (data.positions) {
-				data.positions.forEach((newPosition) => {
-					// Key by the device's ref, overwriting previous entry for this device
-					const key = deviceRefKey({ serverId, deviceId: newPosition.deviceId });
-					updatedPositions[key] = { ...newPosition, serverId };
+				// A tracker can send several fixes at once: the newest is the device's
+				// position, the others ride along for the trail and the follow.
+				const byDevice = new Map<string, TraccarPosition[]>();
+				for (const position of data.positions) {
+					const key = deviceRefKey({ serverId, deviceId: position.deviceId });
+					if (gone.has(key)) continue;
+					const list = byDevice.get(key);
+					if (list) list.push({ ...position, serverId });
+					else byDevice.set(key, [{ ...position, serverId }]);
+				}
+				for (const [key, fixes] of byDevice) {
+					fixes.sort((a, b) => Date.parse(a.fixTime ?? '') - Date.parse(b.fixTime ?? ''));
+					const newest = fixes[fixes.length - 1];
+					const held = updatedPositions[key];
+					// A live position always takes the place of a stored one, never the other way
+					// round. No fix times are compared: a tracker's clock can be hours off.
+					if (newest.stored && held && !held.stored) continue;
+					updatedPositions[key] = fixes.length > 1 ? { ...newest, fixes } : newest;
 
 					// Update positionId on the corresponding device (if it exists)
 					if (updatedDevices[key]) {
-						updatedDevices[key].positionId = newPosition.id;
+						updatedDevices[key].positionId = newest.id;
 					}
-				});
+				}
 			}
 			// --- End Update positions logic ---
 

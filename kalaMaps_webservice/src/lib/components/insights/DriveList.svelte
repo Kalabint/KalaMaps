@@ -56,6 +56,8 @@
 
 <script lang="ts">
 	import { tick, untrack, type Snippet } from 'svelte';
+	import { get } from 'svelte/store';
+	import { goneDevices } from '$lib/stores/devices';
 	import { browser } from '$app/environment';
 	import DriveRows from '$lib/components/insights/DriveRows.svelte';
 	import DriveTimeline from '$lib/components/insights/DriveTimeline.svelte';
@@ -192,6 +194,8 @@
 	// The range changed: start the list again from its newest end.
 	$effect(() => {
 		if (!timeline || lo === null || hi === null || !device) return;
+		// A device that is gone keeps the rows it has.
+		if (get(goneDevices).has(device)) return;
 		gen++;
 		drives = [];
 		if (untrack(() => open) !== null || untrack(() => missed) !== null) onopen?.(null);
@@ -208,7 +212,8 @@
 	 * day the timeline shows activity on, so an idle month costs no requests.
 	 */
 	async function loadMore(): Promise<void> {
-		if (loading || done || !device || !timeline || lo === null) return;
+		if (loading || done || !device || !timeline || lo === null || get(goneDevices).has(device))
+			return;
 		const my = ++gen;
 		loading = true;
 		const start = lo;

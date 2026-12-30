@@ -13,6 +13,14 @@ describe('filterFrame', () => {
 		expect(filterFrame(raw, null)).toBe(raw);
 	});
 
+	it('takes name and details out of a frame: they come from the device list', () => {
+		const raw = frame({
+			devices: [{ id: 1, name: 'Another name', category: 'car', model: 'm', status: 'online' }]
+		});
+		for (const allowed of [null, new Set([1])])
+			expect(JSON.parse(filterFrame(raw, allowed)!).devices).toEqual([{ id: 1, status: 'online' }]);
+	});
+
 	it('keeps only positions whose deviceId is in the allowed set', () => {
 		const raw = frame({ positions: [{ deviceId: 1, x: 1 }, { deviceId: 2 }, { deviceId: 3 }] });
 		const out = JSON.parse(filterFrame(raw, new Set([1, 3]))!);
