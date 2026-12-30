@@ -34,6 +34,7 @@
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { driveGoesOn } from '$lib/shared/trips';
 	import { shareTime } from '$lib/share/labels';
+	import { knownHeights } from '$lib/shared/height';
 	import Banner from '$lib/notices/Banner.svelte';
 	import { clearNotice, raiseNotice } from '$lib/notices/store';
 	import type { PageData } from './$types';
@@ -382,8 +383,9 @@
 			xs[i] = cum;
 		}
 		const totalKm = cum;
+		const alts = knownHeights(basePositions.map((p) => p.alt));
 		const useDist = totalKm > 0.05; // ~stationary track → index the x-axis instead
-		return { n, xs, totalKm, useDist, domainMax: useDist ? totalKm : n - 1 };
+		return { n, xs, alts, totalKm, useDist, domainMax: useDist ? totalKm : n - 1 };
 	});
 
 	// Fixed 320×120 viewBox; the panel stretches it to width via preserveAspectRatio.
@@ -394,7 +396,7 @@
 	const graphData = $derived.by(() => {
 		const base = graphBase;
 		if (!base) return null;
-		const { n, xs, totalKm, useDist, domainMax } = base;
+		const { n, xs, alts, totalKm, useDist, domainMax } = base;
 		const dxOf = (i: number) => (useDist ? xs[i] : i);
 		// Effective visible window, clamped to the domain with a floored minimum span
 		// (caps zoom at ~200×) so it can never invert or collapse to a point.
@@ -426,9 +428,9 @@
 		let maxAlt = -Infinity;
 		let maxSp = 0;
 		for (let i = iLo; i <= iHi; i++) {
-			const a = basePositions[i].alt;
-			if (a < minAlt) minAlt = a;
-			if (a > maxAlt) maxAlt = a;
+			const a = alts[i];
+			if (a !== null && a < minAlt) minAlt = a;
+			if (a !== null && a > maxAlt) maxAlt = a;
 			if (basePositions[i].speed > maxSp) maxSp = basePositions[i].speed;
 		}
 		if (!Number.isFinite(minAlt)) {
@@ -446,7 +448,8 @@
 		let spLine = '';
 		for (let i = iLo; i <= iHi; i++) {
 			const sep = i > iLo ? ' ' : '';
-			altLine += `${sep}${xAt(i).toFixed(1)},${yAlt(basePositions[i].alt).toFixed(1)}`;
+			const a = alts[i];
+			if (a !== null) altLine += ` ${xAt(i).toFixed(1)},${yAlt(a).toFixed(1)}`;
 			spLine += `${sep}${xAt(i).toFixed(1)},${ySp(basePositions[i].speed).toFixed(1)}`;
 		}
 		return {
