@@ -242,6 +242,20 @@ def test_check_writes_nothing_and_counts(km):
     assert found["jumps"] == 0 and found["tracks"] == 1
 
 
+def test_a_marked_fix_the_device_has_is_not_added_again(km):
+    """A KalaMaps export holds the GPS errors too; a second copy of one would pass as clean."""
+    t = at(10, 450)  # in the device's silence, far from any other fix
+    traccar_rows(km, 5000, [(t, 47.9, 8.5)])
+    rows(km, "UPDATE km_positions SET is_spike=true WHERE id=5000")
+    same = store(km, gpx([(t, 47.9, 8.5)]))
+    found = work(km, "checked")
+    assert (found["present"], found["added"]) == (1, 0), same
+    # another place at that time is not the marked fix: a good position is not lost
+    store(km, gpx([(t, 47.0, 8.0)]))
+    found = work(km, "checked")
+    assert (found["present"], found["added"]) == (0, 1)
+
+
 def test_import_and_take_out(km):
     own_rows = rows(
         km, "SELECT id, fixtime, is_spike FROM km_positions WHERE deviceid = 7 ORDER BY id"

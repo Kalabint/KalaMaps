@@ -215,10 +215,11 @@ def archived_before(km, server_id, device, file_id):
     return None if row is None or row[0] is None else float(row[0])
 
 
-def _neighbours(km, server_id, device, file_id, times):
-    """For each time the device's fix at or before it and the first one after it, as
-    (ms, lat, lon) or None. Not this file's own rows: a check after an unfinished load sees
-    what the first one saw."""
+def _neighbours(km, server_id, device, file_id, fixes):
+    """For each fix the device's fix at or before its time and the first one after it, as
+    (ms, lat, lon) or None, and whether the device has this very fix marked as a GPS error:
+    a KalaMaps export holds those, and a second copy of one would pass the despiker. Not
+    this file's own rows: a check after an unfinished load sees what the first one saw."""
     side = """LEFT JOIN LATERAL (SELECT extract(epoch FROM fixtime) * 1000 AS ms, lat, lon
                 FROM km_positions WHERE server_id = %(s)s AND deviceid = %(d)s
                  AND fixtime {cmp} v.t AND is_spike IS NOT TRUE
@@ -226,8 +227,12 @@ def _neighbours(km, server_id, device, file_id, times):
                 ORDER BY fixtime {order} LIMIT 1)"""
     with km.cursor() as cur:
         cur.execute(
-            "SELECT b.ms, b.lat, b.lon, a.ms, a.lat, a.lon "
-            "FROM unnest(%(t)s::timestamp[]) WITH ORDINALITY v(t, i) "
+            "SELECT b.ms, b.lat, b.lon, a.ms, a.lat, a.lon, "
+            "EXISTS (SELECT 1 FROM km_positions WHERE server_id = %(s)s AND deviceid = %(d)s "
+            "AND fixtime >= v.t - %(w)s AND fixtime <= v.t + %(w)s AND is_spike "
+            "AND lat = v.lat AND lon = v.lon AND coalesce(attributes, '') NOT LIKE %(m)s) "
+            "FROM unnest(%(t)s::timestamp[], %(lat)s::float8[], %(lon)s::float8[]) "
+            "WITH ORDINALITY v(t, lat, lon, i) "
             + side.format(cmp="<=", order="DESC")
             + " b ON true "
             + side.format(cmp=">", order="ASC")
@@ -236,13 +241,16 @@ def _neighbours(km, server_id, device, file_id, times):
                 "s": server_id,
                 "d": device,
                 "m": mark(file_id),
-                "t": [_naive(t) for t in times],
+                "w": timedelta(milliseconds=SAME_FIX_MS),
+                "t": [_naive(f[0]) for f in fixes],
+                "lat": [f[1] for f in fixes],
+                "lon": [f[2] for f in fixes],
             },
         )
         rows = cur.fetchall()
     km.commit()
     near = lambda ms, lat, lon: None if ms is None else (float(ms), lat, lon)  # noqa: E731
-    return [(near(*r[:3]), near(*r[3:])) for r in rows]
+    return [(near(*r[:3]), near(*r[3:6]), r[6]) for r in rows]
 
 
 def compare(km, server_id, device, file_id, track, counted=True):
@@ -267,9 +275,9 @@ def compare(km, server_id, device, file_id, track, counted=True):
 
     for start in range(0, len(track), BATCH):
         fixes = track.fixes(start, start + BATCH)
-        near = _neighbours(km, server_id, device, file_id, [f[0] for f in fixes])
-        for i, (fix, (before, after)) in enumerate(zip(fixes, near), start):
-            if any(n and abs(n[0] - fix[0]) <= SAME_FIX_MS for n in (before, after)):
+        near = _neighbours(km, server_id, device, file_id, fixes)
+        for i, (fix, (before, after, marked)) in enumerate(zip(fixes, near), start):
+            if marked or any(n and abs(n[0] - fix[0]) <= SAME_FIX_MS for n in (before, after)):
                 out["present"] += 1
             elif floor is not None and fix[0] < floor:
                 out["archived"] += 1
