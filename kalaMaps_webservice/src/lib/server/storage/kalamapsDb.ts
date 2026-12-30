@@ -145,6 +145,33 @@ CREATE TABLE IF NOT EXISTS km_dismissed_places (
 );
 CREATE INDEX IF NOT EXISTS km_dismissed_places_user_idx ON km_dismissed_places (user_id);
 
+-- Comments administrators write on a page of the app (storage/comments.ts),
+-- read by the developer through scripts/comments.py.
+CREATE TABLE IF NOT EXISTS km_comments (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
+	text text NOT NULL DEFAULT '' CHECK (char_length(text) <= 2000),
+	-- paint: lines of [x, y] points as fractions of the picture
+	strokes jsonb NOT NULL DEFAULT '[]',
+	-- the screen at the moment of the tap; NULL = it could not be drawn
+	shot bytea,
+	shot_type text,
+	shot_w integer,
+	shot_h integer,
+	page text NOT NULL,
+	app_version text NOT NULL DEFAULT '',
+	view_w integer NOT NULL,
+	view_h integer NOT NULL,
+	dpr real NOT NULL,
+	browser text NOT NULL DEFAULT '',
+	theme text NOT NULL,
+	-- the last console errors, warnings and failed requests of that page load
+	log jsonb NOT NULL DEFAULT '[]',
+	state text NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done')),
+	answer text NOT NULL DEFAULT ''
+);
+
 -- Device registry, keyed (server_id, device_id). server_id is the km_connections
 -- slug — the multi-server key.
 CREATE TABLE IF NOT EXISTS km_devices (

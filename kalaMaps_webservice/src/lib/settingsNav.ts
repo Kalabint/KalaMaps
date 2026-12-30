@@ -32,6 +32,8 @@ export interface SettingsNavGroup {
 
 export interface SettingsNavInput {
 	isAdmin: boolean;
+	/** The setting webservice.comments_enabled. */
+	comments?: boolean;
 }
 
 const SERVICES = ['loader', 'pruner', 'fuposta'] as const;
@@ -53,13 +55,16 @@ export function workerLabel(name: string): string {
 	return name === 'fuposta' || name.startsWith('fuposta-') ? SERVICE_LABELS.fuposta : name;
 }
 
-export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGroup[] {
+export function buildSettingsNav({ isAdmin, comments }: SettingsNavInput): SettingsNavGroup[] {
 	// System is status-only and visible to everyone (its editor is admin-gated on the page);
 	// Devices, Preferences and Access keys (the viewer's own) are everyone's.
 	// Users / Connections / Services are admin-only. Connections sits with the pages a
 	// new admin needs first: nothing else has content before a Traccar is connected.
 	const main: SettingsNavItem[] = [
 		{ href: '/settings/system', label: 'System', icon: 'dvr', badge: 'deadWorkers' },
+		...(isAdmin && comments
+			? [{ href: '/settings/comments', label: 'Comments', icon: 'rate_review' }]
+			: []),
 		{ href: '/settings/devices', label: 'Devices', icon: 'dns' },
 		...(isAdmin ? [{ href: '/settings/connections', label: 'Connections', icon: 'hub' }] : []),
 		{ href: '/settings/preferences', label: 'Preferences', icon: 'tune', own: true },

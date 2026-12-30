@@ -14,5 +14,7 @@ This product:
   - carries, for the demo stack, simulated positions (demo/people/) on roads and
     places from OpenStreetMap data (c) OpenStreetMap contributors, Open Database
     License 1.0.
+  - carries modern-screenshot (MIT, (c) wxm), its licence beside it in
+    kalaMaps_webservice/src/lib/vendor/modern-screenshot/.
   - bundles the Material Icons font (Apache License 2.0, via the material-icons
     package) into the web client at build time.
