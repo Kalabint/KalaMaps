@@ -773,7 +773,12 @@ export function whenAt(
 
 /** A time of day, to the second. */
 export const clock = (ms: number) =>
-	new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+	new Date(ms).toLocaleTimeString([], {
+		hour: '2-digit',
+		minute: '2-digit',
+		second: '2-digit',
+		hourCycle: 'h23'
+	});
 /** Seconds → "m:ss", without a sign. */
 export const mmss = (s: number) => {
 	const a = Math.round(Math.abs(s));

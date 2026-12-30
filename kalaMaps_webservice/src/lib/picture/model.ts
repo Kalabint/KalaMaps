@@ -612,14 +612,18 @@ function frame(
 /** Both ends, or the one when they read the same. */
 const once = ([a, b]: readonly string[]) => (a === b ? [a] : [a, b]);
 
-const clockFormat: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
+const clockFormat: Intl.DateTimeFormatOptions = {
+	hour: '2-digit',
+	minute: '2-digit',
+	hourCycle: 'h23'
+};
 
-/** When the drive ran, in the browser's own format; an end on another day names it. */
+/** When the drive ran; an end on another day names it. */
 function span(from: number, to: number): string {
 	const a = new Date(from);
 	const b = new Date(to);
 	const times = new Intl.DateTimeFormat(undefined, clockFormat);
-	// formatRange says AM or PM once, and one time where both read the same.
+	// formatRange says one time where both read the same.
 	if (a.toDateString() === b.toDateString()) return times.formatRange(a, b);
 	const day = b.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 	return `${times.format(a)} – ${day}, ${times.format(b)}`;
