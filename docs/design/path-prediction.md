@@ -171,6 +171,21 @@ that is 1.8 questions per km against 15.3 for one every 50 m, and the car was mo
 shown at 0.5 % of the fixes. Drives of the last trip gap (15 min) are left out: the running one, and
 any car beside it, have no "after" yet.
 
+**The way at hand and the line drawn differ.** While /map shows the route strip (1 km ahead), 2 km
+of way are held: the page asks for 3 km (`reach`), and again once less than 2 km are left (a way
+that ends before that, once half of it is behind). `reach` is in metres because a stand, a platform
+or a red light, uses up seconds and no road. The way near the car is chosen over the horizon
+alone, so asking for more turns nothing. A later answer that runs within 30 m of the held one keeps
+the held geometry and only adds to the far end: another of the earlier drives lies a few metres
+off, and the line would shift with every question. The map draws 90 s of what is held, about the
+middle of what a 120 s answer asked at half time left on screen.
+
+Over 30 min of recorded drives at 54 km/h and 30 min at 110 km/h, the strip's data ended before the
+strip did at 36 and 2.4 % of the fixes without `reach`, at 6.0 and 0.9 % with it (most of the rest:
+the known way ends). Questions per minute 1.8 and 1.6 without, 1.8 and 1.8 with; a driven answer
+took 83 / 119 and 94 / 158 ms without (median / p95, statement and walk), 79 / 111 and 106 / 166
+with.
+
 A standing car gets no forecast. Under 3 km/h with the ignition off it goes at once, and a new
 start of the engine begins anew. A device that reports no ignition is asked nothing until it moves;
 with the ignition on the forecast stays through a red light. It also goes once a device not parked

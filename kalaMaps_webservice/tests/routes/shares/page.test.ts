@@ -49,4 +49,10 @@ describe('Settings > Share links', () => {
 		render(SharesPage, { data: data as never, form: null });
 		expect(screen.getAllByText('password')).toHaveLength(1);
 	});
+
+	it('offers Edit on a link that runs, and on no other', () => {
+		const shares = [share({ tokenHash: 'a' }), share({ tokenHash: 'b', revoked: true })];
+		render(SharesPage, { data: { ...data, shares } as never, form: null });
+		expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(1);
+	});
 });

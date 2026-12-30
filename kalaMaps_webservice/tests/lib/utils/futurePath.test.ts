@@ -3,7 +3,13 @@ import { get } from 'svelte/store';
 import { MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';
 import { KNOTS_TO_KMH } from '$lib/shared/units';
 import { futurePathData, futurePathForecast } from '$lib/stores/shared';
-import { asksAgain, clearFuturePath, updateFuturePath } from '$lib/utils/future_path.js';
+import {
+	asksAgain,
+	clearFuturePath,
+	joined,
+	mapLine,
+	updateFuturePath
+} from '$lib/utils/future_path.js';
 
 const KY = 111320;
 const KX = KY * Math.cos((47 * Math.PI) / 180);
@@ -238,5 +244,83 @@ describe('updateFuturePath', () => {
 			// The one call a subscription makes itself.
 			expect(writes).toBe(1);
 		});
+	});
+});
+
+describe('a way held for a chart that shows it', () => {
+	/** Hops of 25 m north from `from`, `e` metres beside the first line, `n` of them. */
+	const way = (from: number, n: number, e = 0, kmh = 45) =>
+		Array.from({ length: n }, (_, i) => ({
+			path: [at(e, from + i * 25), at(e, from + (i + 1) * 25)],
+			speed_kmh: kmh,
+			share: 1
+		}));
+	const path = (hops: ReturnType<typeof way>, over = {}) => ({
+		source: 'driven' as const,
+		hops,
+		eta_s: new Array(hops.length).fill(2),
+		branches: [],
+		reachM: 3000,
+		...over
+	});
+
+	it('asks for more once less than what is to be held lies ahead, however much time', () => {
+		const held = path(way(0, 120), { eta_s: new Array(120).fill(10) });
+		expect(asksAgain(held, at(0, 900), 900, 2000)).toBe(false);
+		expect(asksAgain(held, at(0, 1100), 1100, 2000)).toBe(true);
+		// Without a chart the distance does not count.
+		expect(asksAgain(held, at(0, 1100), 1100)).toBe(false);
+	});
+	it('asks a way that ends short again only once half of it is behind', () => {
+		const held = path(way(0, 40), { eta_s: new Array(40).fill(2) });
+		expect(asksAgain(held, at(0, 300), 300, 2000)).toBe(false);
+		expect(asksAgain(held, at(0, 600), 600, 2000)).toBe(true);
+	});
+	it('asks at once for an answer that was asked without it', () => {
+		expect(asksAgain(path(way(0, 120), { reachM: 0 }), at(0, 60), 60, 2000)).toBe(true);
+	});
+
+	it('keeps the shown line and adds to its far end when a later answer runs beside it', () => {
+		const held = path(way(0, 60));
+		const next = path(way(500, 100, 12, 60), {
+			branches: [{ at: 70, hops: way(2250, 3, 40) }]
+		});
+		const out = joined(held, 20, next);
+		// The held geometry from the car's hop to its end, in the new speeds.
+		for (let i = 0; i < 40; i++) expect(out.hops[i].path).toEqual(held.hops[20 + i].path);
+		expect(out.hops[0].speed_kmh).toBe(60);
+		// Then on to the new end without a step back or a gap.
+		expect(out.hops.at(-1)!.path[1]).toEqual(next.hops.at(-1)!.path[1]);
+		for (let i = 1; i < out.hops.length; i++) {
+			expect(out.hops[i].path[0]).toEqual(out.hops[i - 1].path[1]);
+			expect(out.hops[i].path[1][1]).toBeGreaterThan(out.hops[i].path[0][1]);
+		}
+		expect(out.eta_s).toHaveLength(out.hops.length);
+		// The fork stays at its place.
+		expect(out.hops[out.branches[0].at].path[0][1]).toBeCloseTo(next.hops[70].path[0][1], 3);
+	});
+
+	it('takes the new way from where the two part, and whole for another source', () => {
+		const held = path(way(0, 60));
+		const turns = path([...way(0, 20), ...way(500, 30, 200)]);
+		const out = joined(held, 0, turns);
+		expect(out.hops[10].path).toEqual(held.hops[10].path);
+		expect(out.hops.at(-1)!.path[1]).toEqual(turns.hops.at(-1)!.path[1]);
+		expect(out.hops.every((h) => h.path[1][1] <= turns.hops.at(-1)!.path[1][1])).toBe(true);
+		expect(joined(held, 0, path(way(0, 10), { source: 'statistics' })).hops).toHaveLength(10);
+	});
+
+	it('ends where the later answer ends', () => {
+		const out = joined(path(way(0, 100)), 0, path(way(0, 30, 5)));
+		expect(out.hops.length).toBeLessThanOrEqual(32);
+	});
+
+	it('draws 90 s of it on the map, other ways within the same time', () => {
+		// 45 km/h: 2 s a hop.
+		const line = mapLine(way(0, 120), [way(250, 80, 40), way(2000, 10, 40)]);
+		expect(line.hops.length).toBeGreaterThanOrEqual(44);
+		expect(line.hops.length).toBeLessThanOrEqual(45);
+		expect(line.branches).toHaveLength(1);
+		expect(line.branches[0].length).toBeLessThan(37);
 	});
 });

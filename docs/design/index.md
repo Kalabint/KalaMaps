@@ -31,5 +31,6 @@ says what comes next; these say how and why.
 - [Review](review.html): a month or a year of one device: which figures, what the period before must cover, time at places, the reads, counted ways, its picture
 - [Traffic flow](traffic-flow.html): the Traffic map's flow: what counts as traffic, particles walking the direction modes, strokes kept on the graphics card
 - [Track direction](track-direction.html): the chevrons and end marks of a drawn drive: spacing, stability under pans and patches, where there are none
+- [Live position](live-position.html): the icon of a live device shows now, not some seconds ago: how it runs on between fixes, what bounds that, and what was measured against a delayed, interpolating clock
 - [Map look](map-look.html): the dark base map made from the one style, what follows the mode, the casings and the tools' darkening on it
 - [Device looks](device-looks.html): a user's own colour, icon and first tick of a device, on the device's settings page behind the gear of the map's device card, per user; no data actions there

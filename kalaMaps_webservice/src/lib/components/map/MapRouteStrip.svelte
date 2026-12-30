@@ -6,7 +6,8 @@
 	import { pointRouteStats } from '$lib/stores/pointRoute';
 	import { deviceHref } from '$lib/utils/urlState';
 	import { createLiveFeed, sharedFlyBy } from '$lib/utils/liveFollow';
-	import { lagSeconds, stripAt, stripStats } from '$lib/utils/mapRouteStrip';
+	import { AHEAD_KM, lagSeconds, stripAt, stripStats } from '$lib/utils/mapRouteStrip';
+	import { setFuturePathReach } from '$lib/utils/future_path.js';
 	import { INSIGHTS_TOOLS } from '$lib/components/insights/tools';
 	import RouteStrip from './RouteStrip.svelte';
 
@@ -46,11 +47,14 @@
 	let stopFeed = () => {};
 	let clock: ReturnType<typeof setInterval> | undefined;
 	onMount(() => {
+		// Twice the strip's length ahead is held, so that its far end is never seen to load.
+		setFuturePathReach(2 * AHEAD_KM * 1000);
 		stopFeed = feed.start();
 		nowMs = Date.now();
 		clock = setInterval(() => (nowMs = Date.now()), 1000);
 	});
 	onDestroy(() => {
+		setFuturePathReach(0);
 		stopFeed();
 		clearInterval(clock);
 	});

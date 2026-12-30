@@ -11,6 +11,9 @@ import { logger } from '$lib/logger';
 const DEFAULT_HORIZON_S = 120;
 const MIN_HORIZON_S = 10;
 const MAX_HORIZON_S = 300;
+const MAX_REACH_M = 5000;
+/** The pace at which the tracks are read far enough for `reach`, stops included, m/s. */
+const REACH_MPS = 6;
 /** Drives read, newest first, and how far beside the car they may have passed. */
 const MAX_DRIVES = 80;
 const PASS_RADIUS_M = 25;
@@ -19,12 +22,13 @@ const DRIVEN_LIMIT_MS = 1000;
 const MAX_TRAIL = 40;
 
 /**
- * GET /api/predict-path?lat=&lon=&course=&speed=&horizon=&trail=&device=
+ * GET /api/predict-path?lat=&lon=&course=&speed=&horizon=&reach=&trail=&device=
  *
  * The way ahead of a car. First read off the drives of the caller's devices that came
  * past here in this direction (drivenWay.ts); without any, or when that takes too
  * long, the walk through the H3 statistics (bp_predict_path.py). speed in km/h;
- * horizon in seconds, default 120, max 300; trail is the car's own way so far,
+ * horizon in seconds, default 120, max 300; reach in metres, max 5000: the way goes at
+ * least this far where earlier drives do, past the horizon (the statistics go by time); trail is the car's own way so far,
  * "lon,lat" joined by ";", newest first; device ("serverId:deviceId") is the car,
  * whose own drives count more. It opens nothing: which drives are read is decided by
  * the caller's grants alone.
@@ -76,6 +80,8 @@ function horizon(url: URL): number {
 	return Math.max(MIN_HORIZON_S, Math.min(MAX_HORIZON_S, h));
 }
 
+const reach = (url: URL) => Math.max(0, Math.min(MAX_REACH_M, num(url, 'reach') ?? 0));
+
 function trailOf(url: URL): [number, number][] {
 	const raw = url.searchParams.get('trail');
 	if (!raw) return [];
@@ -109,7 +115,11 @@ async function driven(
 			{ lng, lat, heading },
 			// The drive under way and any car beside it have no "after" yet.
 			new Date(now - TRIP_GAP_S * 1000),
-			{ radiusM: PASS_RADIUS_M, limit: MAX_DRIVES, onwardS: 2 * horizonS },
+			{
+				radiusM: PASS_RADIUS_M,
+				limit: MAX_DRIVES,
+				onwardS: Math.ceil(Math.max(2 * horizonS, reach(url) / REACH_MPS))
+			},
 			AbortSignal.any([gone, AbortSignal.timeout(DRIVEN_LIMIT_MS)])
 		);
 		return drivenWay(
@@ -119,6 +129,7 @@ async function driven(
 				lat,
 				kmh: num(url, 'speed'),
 				horizonS,
+				reachM: reach(url),
 				at: now / 1000,
 				device: parseDeviceRefKey(url.searchParams.get('device') ?? '')
 			},

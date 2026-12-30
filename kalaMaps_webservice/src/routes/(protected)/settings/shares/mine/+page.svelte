@@ -1,7 +1,7 @@
-<!-- The share links this account made: copy a working one, end it, remove an old one. -->
+<!-- The share links this account made: copy or change a working one, end it, remove an old one. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { endShare, loadOwnShares, ownShares } from '$lib/share/open';
+	import { endShare, loadOwnShares, openShare, ownShares } from '$lib/share/open';
 	import { shareHref, shareTime } from '$lib/share/labels';
 	import type { OwnShare } from '$lib/shared/shareRequest';
 
@@ -29,6 +29,15 @@
 			window.prompt('Copy the link', shareHref(s.url));
 		}
 	}
+
+	const edit = (s: OwnShare) =>
+		openShare({
+			serverId: s.serverId,
+			deviceId: s.deviceId,
+			name: s.deviceName ?? undefined,
+			share: s,
+			edit: true
+		});
 
 	async function end(s: OwnShare): Promise<void> {
 		err = (await endShare(s.id)) ? '' : 'That did not work. Try again.';
@@ -60,6 +69,9 @@
 					{#if !s.over}
 						<button type="button" aria-label="Copy link" title="Copy link" onclick={() => copy(s)}>
 							<span class="material-icons">{copied === s.id ? 'check' : 'content_copy'}</span>
+						</button>
+						<button type="button" aria-label="Edit link" title="Edit link" onclick={() => edit(s)}>
+							<span class="material-icons">edit</span>
 						</button>
 					{/if}
 					<button type="button" class="end" onclick={() => void end(s)}>
