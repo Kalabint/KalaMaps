@@ -19,10 +19,10 @@ docker compose up -d
 
 ## Ports
 
-| Service | External Port | Internal Port |
-|---------|--------------|---------------|
-| `kalamaps_webservice` | 27155 | 3000 |
-| `kalamaps_postgis` | 127.0.0.1:5446 | 5432 |
+| Service               | External Port  | Internal Port |
+| --------------------- | -------------- | ------------- |
+| `kalamaps_webservice` | 27155          | 3000          |
+| `kalamaps_postgis`    | 127.0.0.1:5446 | 5432          |
 
 PostGIS is published on the loopback interface only; the other services reach it as `kalamaps_postgis:5432` on the compose network.
 
@@ -36,6 +36,23 @@ Gotcha: fuposta's `:5000` has no authentication (it holds no token and checks no
 
 Traccar runs as a separate stack (its own compose); KalaMaps connects to it over the
 network via the connections registered in `km_connections`.
+
+## What leaves your network
+
+The app calls two outside hosts. The browser calls them, not the server, and both addresses are fixed in the code: no setting points them elsewhere or switches them off.
+
+| Host                                           | Called                                                                                                                  | What it gets                                                                                                                                               |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tiles.openfreemap.org` (base map)             | Whenever a map is shown, share pages included; for pictures and videos with a map; for place names and name suggestions | The tiles asked for, which is the area looked at: mostly where your devices are. Name lookups ask for the tiles around a place or the two ends of a drive. |
+| `nominatim.openstreetmap.org` (address search) | While someone types in the map's search box: from 3 characters, after a 0.5 s pause                                     | The text typed. Its use is subject to the [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/).                              |
+
+Both also see the browser's IP address and the origin of the page (scheme, host name, port), for the viewers of a share link too. Neither is sent positions, device names or share tokens: the webservice answers with `Referrer-Policy: strict-origin-when-cross-origin`, so the path and query of a page stay behind. What someone types into the search box is sent as typed.
+
+The addresses are `MAP_STYLE_URL` in `kalaMaps_webservice/src/lib/publicConfig.ts` and `NOMINATIM_SEARCH` in `kalaMaps_webservice/src/lib/utils/addressSearch.ts`; using others, such as servers of your own, means changing them there and rebuilding.
+
+Other outside traffic goes to addresses you set: the browser asks the OSRM server of `PUBLIC_OSRM_BASE_URL`, when set, for routes between the points concerned; the server talks to your Traccar connections and OIDC issuer.
+
+Building the images downloads from Docker Hub, the Debian and PostgreSQL package servers, GitHub (the `tdigest` source), PyPI, the npm registry and the Alpine package servers.
 
 ## HTTPS / Reverse Proxy
 
@@ -52,11 +69,11 @@ unchanged needs no configuration for HTTPS.
 
 Where that assumption does not hold and every request arrives the same way, set one of these. With direct plain http beside a proxy, leave `ORIGIN` and `PROTOCOL_HEADER` unset ([below](#request-identity-behind-a-proxy)).
 
-| Case | Setting |
-|------|---------|
-| Proxy rewrites `Host` to the internal name | `HOST_HEADER=x-forwarded-host` |
-| Serving over plain HTTP | `PROTOCOL_HEADER=x-forwarded-proto`, or `ORIGIN=http://host` |
-| You want the origin pinned regardless of headers | `ORIGIN=https://maps.example.org` |
+| Case                                             | Setting                                                      |
+| ------------------------------------------------ | ------------------------------------------------------------ |
+| Proxy rewrites `Host` to the internal name       | `HOST_HEADER=x-forwarded-host`                               |
+| Serving over plain HTTP                          | `PROTOCOL_HEADER=x-forwarded-proto`, or `ORIGIN=http://host` |
+| You want the origin pinned regardless of headers | `ORIGIN=https://maps.example.org`                            |
 
 Share links made in the browser need none of this: the server answers a path and
 the browser adds the address it uses. A link a phone mints through
@@ -73,7 +90,9 @@ it. It does not affect anything else the server emits.
   to the login page until the cookie expires or is cleared over https.
 - The proxy must not send `Referrer-Policy: no-referrer`. A plain (non-JavaScript)
   form post then carries `Origin: null`, which the CSRF guard refuses with 403;
-  enhanced forms and fetches are unaffected. `strict-origin-when-cross-origin` is fine.
+  enhanced forms and fetches are unaffected. Leave the app's
+  `strict-origin-when-cross-origin` as it is: a looser policy hands outside hosts
+  [page addresses](#what-leaves-your-network) with coordinates and share tokens.
 - Share tokens are bearer secrets carried in URLs. A proxy or CDN access log records
   them in the path of `/tripshare/<token>` (also `/track` and `/__data.json`) and of
   `/api/share-tokens/<token>`, in the `/ws/traccar?token=` query, and in the `Referer`
@@ -88,8 +107,8 @@ https, so no fixed `ORIGIN`, `PROTOCOL_HEADER` or `ADDRESS_HEADER` can serve bot
 last one also throws when the header is absent). Leave all three unset. The app reads
 the forwarded headers itself, and only from a peer listed in `KM_TRUSTED_PROXIES`.
 
-| Variable | Effect |
-|----------|--------|
+| Variable             | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `KM_TRUSTED_PROXIES` | Comma list of IPs/CIDRs of your reverse proxy (e.g. `192.0.2.5`). Default empty: nothing is trusted. List the proxy's own address, not a Docker bridge range: the range holds its gateway `x.x.0.1`, which is the source of every connection docker-proxy relays to the published port (IPv6 clients, clients on the Docker host), and those could then forge the forwarded headers. A malformed entry is skipped with a logged warning, never widened. A request from a listed peer is taken to be https when `X-Forwarded-Proto` says so (without that header, or from an unlisted peer, a TLS socket from `USE_HTTPS=true` counts), has its client address from the right-most `X-Forwarded-For` entry that is not itself listed, and its host from `X-Forwarded-Host`. |
 
 Without it every proxied client shares the proxy's address in login and share-link
@@ -190,4 +209,3 @@ docker compose ps        # All services should show "healthy"
 docker compose logs -f kalamaps_webservice
 docker compose logs -f kalamaps_fuposta
 ```
-
