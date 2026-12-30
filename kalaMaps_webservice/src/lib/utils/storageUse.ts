@@ -189,7 +189,7 @@ export function summariseStorage(g: StorageGroups): StorageSummary {
 	};
 }
 
-/** Used share of the host disk from which it counts as nearly full. */
+/** Used share of the database's disk from which it counts as nearly full. */
 export const DISK_WARN_PCT = 90;
 
 export const diskNearlyFull = (d: DiskUse) => d.usedPct >= DISK_WARN_PCT;

@@ -199,14 +199,14 @@
 
 	<!-- Tables and storage. Admins always see it: size and share of the database tables
 	     (/api/storage is admin-only) beside each table's live rows and freshness, and the
-	     host disk. Others see only the live columns, under "Show internal names", as the
+	     disk the database lies on. Others see only the live columns, under "Show internal names", as the
 	     Tables block that this replaces showed them. -->
 	<div class="blk" class:internal={!data.isAdmin} data-testid="storage-use">
 		<div class="blk-head">
 			<div class="lhs">
 				<h4>{data.isAdmin ? 'Tables and storage' : 'Tables'}</h4>
 				<span class="src"
-					>status/tables{data.isAdmin ? ' · pg_class sizes · statfs of the host disk' : ''}</span
+					>status/tables{data.isAdmin ? ' · pg_class sizes · df in the data directory' : ''}</span
 				>
 			</div>
 			{#if data.isAdmin}
@@ -386,7 +386,7 @@
 			</div>
 		{/if}
 		{#if data.isAdmin && disk}
-			<!-- The host disk is a different whole from the shares above: its own meter. -->
+			<!-- The disk is a different whole from the shares above: its own meter. -->
 			<div
 				class="st-disk"
 				class:full={diskFull}
@@ -395,8 +395,8 @@
 					: undefined}
 				data-testid="storage-disk"
 			>
-				<div class="st-disk-head">System disk</div>
-				<div class="st-meter" role="img" aria-label="System disk {disk.usedPct}% used">
+				<div class="st-disk-head">Database disk</div>
+				<div class="st-meter" role="img" aria-label="Database disk {disk.usedPct}% used">
 					<span style="width:{Math.min(100, disk.usedPct)}%"></span>
 				</div>
 				<div class="st-disk-line">
@@ -646,7 +646,7 @@
 	.st-table td.num {
 		white-space: nowrap;
 	}
-	/* System disk meter: grey, or Turbo red with a tinted track from DISK_WARN_PCT. */
+	/* Database disk meter: grey, or Turbo red with a tinted track from DISK_WARN_PCT. */
 	.st-disk {
 		--st-disk: var(--km-text-muted);
 		--st-disk-track: var(--km-surface-sunk);
