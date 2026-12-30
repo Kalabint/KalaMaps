@@ -1,44 +1,19 @@
-name: Something does not work
-description: A fault in KalaMaps
+name: Bug report
+description: Something is broken
 body:
-  - type: markdown
-    attributes:
-      value: |
-        **Issues are public.** Please leave out tracks, coordinates, addresses, share links and access keys, also in pictures and logs.
-        A security hole goes to [a private report](https://github.com/Kalabint/KalaMaps/security/advisories/new).
   - type: textarea
     id: what
     attributes:
-      label: What happens, and what did you expect?
-      placeholder: On the map, after ... the ... stays empty. I expected ...
+      label: What happened?
+      description: Issues are public. No real positions, share links or access keys, please.
     validations:
       required: true
-  - type: textarea
-    id: steps
-    attributes:
-      label: Steps that show it
   - type: input
     id: version
     attributes:
-      label: KalaMaps version
-      description: At the bottom of the login page
-      placeholder: v3.4.0
-    validations:
-      required: true
-  - type: dropdown
-    id: source
-    attributes:
-      label: Where do the positions come from?
-      multiple: true
-      options: [Traccar, A phone, Imported files, The demo]
+      label: Version
+      description: Bottom of the login page
   - type: input
     id: browser
     attributes:
-      label: Browser and device
-      placeholder: Firefox on Android
-  - type: textarea
-    id: log
-    attributes:
-      label: Log lines, if there are any
-      description: docker compose logs, without positions
-      render: text
+      label: Browser
