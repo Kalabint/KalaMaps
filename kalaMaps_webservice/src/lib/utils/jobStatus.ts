@@ -1,3 +1,4 @@
+import { dateText } from '$lib/utils/dateLabels';
 /**
  * What the Services page says about jobs: which are automatic, what a job is for, where
  * a queued job stands, and how a finished job's `km_jobs.result` reads.
@@ -49,10 +50,6 @@ export function jobsAhead<T extends JobLike>(job: JobLike, active: T[]): T[] {
 		.sort((a, b) => a.id - b.id);
 }
 
-function dayOf(d: Date): string {
-	return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
-}
-
 function instant(v: unknown): Date | null {
 	if (typeof v === 'string' || isNum(v)) {
 		const d = new Date(typeof v === 'number' ? v * 1000 : v);
@@ -86,9 +83,9 @@ export function jobSubject(job: JobLike, names: Record<number, string> = {}): st
 		const from = instant(p.from ?? p.from_fixtime);
 		const toRaw = instant(p.to);
 		const to = toRaw && new Date(toRaw.getTime() - 1);
-		if (from && to) parts.push(`${dayOf(from)} to ${dayOf(to)}`);
-		else if (from) parts.push(`from ${dayOf(from)}`);
-		else if (to) parts.push(`until ${dayOf(to)}`);
+		if (from && to) parts.push(`${dateText(from)} to ${dateText(to)}`);
+		else if (from) parts.push(`from ${dateText(from)}`);
+		else if (to) parts.push(`until ${dateText(to)}`);
 	}
 	return parts.join(', ');
 }

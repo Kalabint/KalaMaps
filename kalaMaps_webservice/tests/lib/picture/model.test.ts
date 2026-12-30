@@ -1,3 +1,4 @@
+import { clockAt, weekdayDate } from '$lib/utils/dateLabels';
 import { describe, it, expect } from 'vitest';
 import { drawPicture, fitted, type Ink } from '$lib/picture/draw';
 import { FULL_CREDIT, MAP_CREDIT } from '$lib/picture/basemap';
@@ -234,25 +235,26 @@ describe('what the switches add', () => {
 
 describe('when the drive ran', () => {
 	const at = (...d: [number, number, number, number]) => new Date(2026, ...d).getTime();
-	const clock = (t: number) =>
-		new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 	const line = (from: number, to: number) =>
 		buildPicture(north(20, 100), STATS, from, to, choices()).captions[1].parts[0];
 
-	it('names start and end, AM or PM once', () => {
-		expect(line(FROM, TO)).toMatch(/0?7:12\s*–\s*0?7:31/);
-		expect(line(FROM, TO).match(/[AP]M/g)?.length ?? 0).toBeLessThan(2);
+	it('names start and end', () => {
+		expect(line(FROM, TO)).toBe(`${clockAt(FROM)}–${clockAt(TO)}`);
 	});
 
 	it('names the day of an end past midnight', () => {
 		const from = at(11, 28, 23, 40);
 		const to = at(11, 29, 0, 15);
-		const day = new Date(to).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-		expect(line(from, to)).toBe(`2026 · ${clock(from)} – ${day}, ${clock(to)}`);
+		expect(line(from, to)).toBe(`${clockAt(from)} – 29.12. ${clockAt(to)}`);
 	});
 
 	it('says one time for a drive within a minute', () => {
-		expect(line(FROM, FROM + 40_000)).toBe(`2026 · ${clock(FROM)}`);
+		expect(line(FROM, FROM + 40_000)).toBe(clockAt(FROM));
+	});
+
+	it('heads it with the date, the weekday in English', () => {
+		const m = buildPicture(north(20, 100), STATS, FROM, TO, choices());
+		expect(m.captions[0].parts[0]).toBe(weekdayDate(FROM));
 	});
 
 	it.each(['story', 'square', 'sticker'] as const)(
@@ -287,8 +289,8 @@ describe('when the drive ran', () => {
 			});
 			drawPicture(ctx, m, {} as Ink, 'sans', null);
 			const when = written.find((t) => t.text.includes('·'))!;
-			expect(when.text).toContain(`${clock(from)} – `);
-			expect(when.text.endsWith(clock(from + 35 * 60_000))).toBe(true);
+			expect(when.text).toContain(`${clockAt(from)} – `);
+			expect(when.text.endsWith(clockAt(from + 35 * 60_000))).toBe(true);
 			expect(when.x).toBeGreaterThanOrEqual(0);
 			expect(when.x + when.w).toBeLessThanOrEqual(m.width);
 			const mark = written.find((t) => t.text === 'KalaMaps')!;

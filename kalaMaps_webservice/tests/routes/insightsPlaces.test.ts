@@ -119,10 +119,10 @@ describe('the devices and the range asked for', () => {
 			await fireEvent.input(input, { target: { value } });
 			await new Promise((r) => setTimeout(r));
 		};
-		await type(end, '2011-03-01 00:00');
-		expect(end.value).toBe('2011-03-01 00:00');
+		await type(end, '01.03.2011 00:00');
+		expect(end.value).toBe('01.03.2011 00:00');
 		expect(asked(fetchMock)).toHaveLength(2);
-		await type(start, '2011-02-01 00:00');
+		await type(start, '01.02.2011 00:00');
 		await vi.waitFor(() => expect(asked(fetchMock)).toHaveLength(3));
 		// The field keeps the seconds it held, so only the day is compared.
 		const { from, to } = asked(fetchMock)[2];

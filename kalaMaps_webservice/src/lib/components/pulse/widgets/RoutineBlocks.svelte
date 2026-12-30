@@ -16,7 +16,7 @@
 	import '../widgets.css';
 	import { pct } from '../helpers';
 	import { turboHex } from '$lib/utils/colormap';
-	import { dayLabel } from '$lib/utils/dateLabels';
+	import { dayLabel, shortDay } from '$lib/utils/dateLabels';
 	import type { PulseWidgetCtx } from '../types';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
@@ -26,7 +26,6 @@
 	const SWATCH = `linear-gradient(to right, ${Array.from({ length: 9 }, (_, i) => turboHex(1 - i / 8)).join(', ')})`;
 
 	const hh = (h: number) => String(h).padStart(2, '0');
-	const shortDate = (d: string) => `${d.slice(8)}.${d.slice(5, 7)}.`;
 	const pctText = (v: number) => pct(v).replace('%', ' %');
 	/** Logged, but with no usual to score against: neutral, so it is not read off the scale. */
 	const UNSCORED = 'var(--km-border-loud)';
@@ -43,10 +42,10 @@
 	function dayText(i: number): string {
 		const d = days[i];
 		if (!dense) return dayLabel(d);
-		if (i === selIdx) return shortDate(d);
+		if (i === selIdx) return shortDay(d);
 		const tick = (days.length - 1 - i) % 7 === 0;
 		// A label is ~1.5 rows tall at 7 px rows: keep ticks clear of the selected one.
-		return tick && (selIdx < 0 || Math.abs(i - selIdx) > 2) ? shortDate(d) : '';
+		return tick && (selIdx < 0 || Math.abs(i - selIdx) > 2) ? shortDay(d) : '';
 	}
 </script>
 

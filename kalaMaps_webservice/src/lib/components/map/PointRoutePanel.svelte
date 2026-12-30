@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { minuteStamp } from '$lib/utils/dateLabels';
 	import { browser } from '$app/environment';
 	import { fade } from 'svelte/transition';
 	import { FADE } from '$lib/utils/fade';
@@ -47,13 +48,6 @@
 		return h > 0
 			? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
 			: `${m}:${String(r).padStart(2, '0')}`;
-	}
-
-	/** dd.mm.yyyy HH:MM, local time, 24 h. */
-	function clock(ms: number): string {
-		const d = new Date(ms);
-		const p = (n: number) => String(n).padStart(2, '0');
-		return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 	}
 
 	/** What the loading shell lays out: the loaded card's structure, values hidden. */
@@ -118,7 +112,7 @@
 			{:else if folded && stats}
 				<button class="pr-title pr-open" on:click={toggle}>
 					{deviceName}<span class="pr-sum"
-						>&nbsp;· {clock(stats.from)} · {stats.distanceKm.toFixed(1)} km</span
+						>&nbsp;· {minuteStamp(stats.from)} · {stats.distanceKm.toFixed(1)} km</span
 					>
 				</button>
 			{:else}
@@ -163,14 +157,16 @@
 			{/if}
 			{#if short}
 				<div class="pr-line" class:sk={shell}>
-					{clock(view.from)} · {view.distanceKm.toFixed(1)} km · {hms(view.durationS)} · max
+					{minuteStamp(view.from)} · {view.distanceKm.toFixed(1)} km · {hms(view.durationS)} · max
 					{view.maxKmh.toFixed(0)} km/h
 					{#if folds && !shell}
 						· <button class="pr-more" on:click={() => (detail = true)}>Details</button>
 					{/if}
 				</div>
 			{:else}
-				<div class="pr-when" class:sk={shell}>{clock(view.from)} → {clock(view.to)}</div>
+				<div class="pr-when" class:sk={shell}>
+					{minuteStamp(view.from)} → {minuteStamp(view.to)}
+				</div>
 				<div class="pr-grid">
 					<div>
 						<span>Distance</span><strong class:sk={shell}>{view.distanceKm.toFixed(1)} km</strong>

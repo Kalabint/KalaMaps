@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { FOG_DEFAULTS, fogPaint, loadFogTile, mountFog, tilesAhead } from '$lib/utils/fogLayer';
 import type { Box } from '$lib/utils/fogLayer';
-import { dayLabel } from '$lib/utils/dayLabel';
 import { fakeMap } from './fakeMap';
 import { fogDraws } from '$lib/utils/trackTiles';
 
@@ -22,12 +21,6 @@ describe('fogPaint', () => {
 	it('interpolates the radius stops exponentially by zoom', () => {
 		const r = fogPaint({ ...FOG_DEFAULTS, radius: [[4, 3], [16, 30]] })['heatmap-radius'];
 		expect(r).toEqual(['interpolate', ['exponential', 2], ['zoom'], 4, 3, 16, 30]);
-	});
-});
-
-describe('dayLabel', () => {
-	it('is dd.mm.yyyy in local time', () => {
-		expect(dayLabel(new Date(2026, 8, 3, 23, 59))).toBe('03.09.2026');
 	});
 });
 

@@ -3,6 +3,7 @@
 	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
 	import type { PipelineStatus } from '$lib/utils/pipelineFlow';
 	import { plainValue } from '$lib/utils/workerDetail';
+	import { stamp } from '$lib/utils/dateLabels';
 	import { parseSpeedMarks } from '$lib/shared/speedMarks';
 	import {
 		MAP_CENTRE_KEYS,
@@ -375,7 +376,7 @@
 										{t && t.rows !== null ? t.rows.toLocaleString('en-CH') : '—'}
 									</td>
 									<td class="mono nowrap" style="font-size:12px">
-										{t?.latestFixtime ? new Date(t.latestFixtime).toLocaleString() : '—'}
+										{t?.latestFixtime ? stamp(new Date(t.latestFixtime)) : '—'}
 									</td>
 								{/if}
 							</tr>

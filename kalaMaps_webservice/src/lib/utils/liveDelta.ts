@@ -20,6 +20,7 @@
  * so a live 1 Hz sample, itself a time sample, lands on its own percentile; the
  * time below MOVING_KMH is reported apart as the cell's stop share.
  */
+import { clockSecAt } from '$lib/utils/dateLabels';
 import type { SpeedPositionRow } from '$lib/components/insights/routeChart';
 import { M_PER_CELL } from '$lib/utils/routeStatsChunked';
 import { haversineM, mergeByTime } from '$lib/utils/flybyCorridor';
@@ -772,8 +773,7 @@ export function whenAt(
 }
 
 /** A time of day, to the second. */
-export const clock = (ms: number) =>
-	new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+export const clock = (ms: number) => clockSecAt(ms);
 /** Seconds → "m:ss", without a sign. */
 export const mmss = (s: number) => {
 	const a = Math.round(Math.abs(s));

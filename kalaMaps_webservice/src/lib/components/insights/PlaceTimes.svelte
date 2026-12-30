@@ -3,6 +3,7 @@
   standing time, opening to the usual times and the single stays.
 -->
 <script lang="ts">
+	import { dateText, shortDate, shortWeekdayDate, zoneClock } from '$lib/utils/dateLabels';
 	import { placeSheet, places } from '$lib/stores/places';
 	import { PLACE_ICONS } from '$lib/utils/places';
 	import {
@@ -55,21 +56,9 @@
 		r.place ? PLACE_ICONS[r.place.icon] : r.kind === 'other' ? 'more_horiz' : 'location_searching';
 	const nameIt = (r: PlaceStays) => placeSheet.set({ lat: r.at[1], lon: r.at[0] });
 
-	const day = (ms: number) =>
-		new Date(ms).toLocaleDateString(undefined, {
-			weekday: 'short',
-			day: 'numeric',
-			month: 'short',
-			timeZone: period.tz
-		});
-	const shortDay = (ms: number) =>
-		new Date(ms).toLocaleDateString(undefined, {
-			day: 'numeric',
-			month: 'short',
-			timeZone: period.tz
-		});
-	const time = (ms: number, timeZone = period.tz) =>
-		new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', timeZone });
+	const day = (ms: number) => shortWeekdayDate(ms, period.tz);
+	const shortDay = (ms: number) => shortDate(ms, period.tz);
+	const time = (ms: number, timeZone = period.tz) => zoneClock(ms, timeZone);
 	const clock = (minutes: number | null) =>
 		minutes === null ? '–' : time(minutes * 60_000, 'UTC');
 	const calendarDay = (ms: number) =>
@@ -79,12 +68,8 @@
 		const last = s.until ?? s.arrived!;
 		const today = calendarDay(Date.now());
 		if (calendarDay(last) >= today) return null;
-		return new Date(last).toLocaleDateString(undefined, {
-			day: 'numeric',
-			month: 'short',
-			...(calendarDay(last).slice(0, 4) !== today.slice(0, 4) && { year: 'numeric' }),
-			timeZone: period.tz
-		});
+		const otherYear = calendarDay(last).slice(0, 4) !== today.slice(0, 4);
+		return otherYear ? dateText(last, period.tz) : shortDate(last, period.tz);
 	}
 	/** The time of leaving, with its date where that is not the day of arriving. */
 	const leftAt = (s: Stay) =>

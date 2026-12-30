@@ -37,7 +37,7 @@ const map = (keys: string[], p: CardSource['position'] = pos, info: DeviceDetail
 describe('buildCardRows', () => {
 	it('formats the known keys in metric', () => {
 		const r = map(KNOWN_POSITION_ITEMS.map((k) => k.key));
-		expect(r.fixTime).toBe('11 Dec 2026, 12:03:00 | 2m ago');
+		expect(r.fixTime).toBe('11.12.2026 12:03:00 | 2m ago');
 		expect(r.address).toBe('Bern');
 		expect(r.speed).toBe('7.4 km/h');
 		expect(r.totalDistance).toBe('12.3 km');
@@ -84,7 +84,7 @@ describe('buildCardRows', () => {
 		} as DeviceDetail;
 		const r = map(['status', 'lastUpdate', 'batteryLevel', 'power', 'ignition'], { attributes: {} }, info);
 		expect(r.status).toBe('1 hour ago');
-		expect(r.lastUpdate).toBe('11 Dec 2026, 11:05:00 | 1h ago');
+		expect(r.lastUpdate).toBe('11.12.2026 11:05:00 | 1h ago');
 		expect(r.batteryLevel).toBe('40 %');
 		expect(r.power).toBe('13.8 V');
 		expect(r.ignition).toBe('On');
@@ -117,13 +117,13 @@ describe('fixTime without satellites', () => {
 		).fixTime;
 
 	it('shows the newest fix with satellites, or says that there are none', () => {
-		expect(at(0, NOW - 900_000)).toBe('11 Dec 2026, 11:50:00 | 15m ago');
+		expect(at(0, NOW - 900_000)).toBe('11.12.2026 11:50:00 | 15m ago');
 		expect(at(0)).toBe('No satellites');
 	});
 
 	it('keeps the fix time of a tracker with satellites or without the count', () => {
-		expect(at(9, NOW - 900_000)).toBe('11 Dec 2026, 12:03:00 | 2m ago');
-		expect(at(undefined, NOW - 900_000)).toBe('11 Dec 2026, 12:03:00 | 2m ago');
+		expect(at(9, NOW - 900_000)).toBe('11.12.2026 12:03:00 | 2m ago');
+		expect(at(undefined, NOW - 900_000)).toBe('11.12.2026 12:03:00 | 2m ago');
 	});
 });
 

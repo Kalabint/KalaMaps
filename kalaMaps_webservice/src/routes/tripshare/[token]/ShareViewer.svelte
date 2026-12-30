@@ -35,6 +35,7 @@
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { driveGoesOn } from '$lib/shared/trips';
 	import { shareTime } from '$lib/share/labels';
+	import { stamp } from '$lib/utils/dateLabels';
 	import { knownHeights } from '$lib/shared/height';
 	import { noticeClear } from '$lib/notices/place';
 	import Banner from '$lib/notices/Banner.svelte';
@@ -239,7 +240,7 @@
 			? data.endsAt === null
 				? 'live'
 				: `live, ends ${shareTime(data.endsAt, now)}`
-			: `${fmtStamp(new Date(data.viewFrom).getTime())} – ${fmtStamp(new Date(data.viewTo!).getTime())}`
+			: `${stamp(new Date(data.viewFrom).getTime())} – ${stamp(new Date(data.viewTo!).getTime())}`
 	);
 	const aheadLabel = $derived(
 		!ahead
@@ -1293,17 +1294,6 @@
 		if (m > 0) return `${m} min`;
 		return `${s} s`;
 	}
-
-	/** y-m-d h:m:s, local time. Built by hand rather than via toLocaleString: the format is
-	 *  fixed and sortable, and no locale can reorder the fields or drop the seconds. */
-	function fmtStamp(ts: number): string {
-		const d = new Date(ts);
-		const p = (n: number) => String(n).padStart(2, '0');
-		return (
-			`${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
-			`${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
-		);
-	}
 </script>
 
 <svelte:head>
@@ -1499,10 +1489,10 @@
 					></div>
 				</div>
 				<div class="tl-labels">
-					<span>{fmtStamp(domainStart)}</span>
+					<span>{stamp(domainStart)}</span>
 					<span class="tl-now"
 						>{isScrubbing && selectedPos
-							? `${fmtStamp(selectedPos.ts)}${data.speed ? ` · ${Math.round(selectedPos.speed)} km/h` : ''}`
+							? `${stamp(selectedPos.ts)}${data.speed ? ` · ${Math.round(selectedPos.speed)} km/h` : ''}`
 							: ''}</span
 					>
 					<!-- Grouped so the whole control row can wrap below the stamps on a phone
@@ -1571,7 +1561,7 @@
 			<div class="lead-label">{data.name ?? 'Last seen'}</div>
 			<div class="lead-value">
 				<span class="dot" class:live={isLive}></span>
-				<span class="stamp">{latest ? fmtStamp(latest.ts) : '–'}</span>
+				<span class="stamp">{latest ? stamp(latest.ts) : '–'}</span>
 				<span class="age" class:live={isLive}>{ageLabel}</span>
 			</div>
 		</div>

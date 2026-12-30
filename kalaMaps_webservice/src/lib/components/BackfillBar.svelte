@@ -4,6 +4,7 @@
 	// historical front. Pruned ≤ loaded ≤ full by construction. Under it one line in
 	// two halves, the loader's and the pruner's share and count.
 	import type { pointsLabel } from '$lib/utils/pointCount';
+	import { fullDate } from '$lib/utils/dateLabels';
 
 	export let loadedFrac = 0;
 	export let prunedFrac = 0;
@@ -17,7 +18,7 @@
 	export let counts: ReturnType<typeof pointsLabel> = null;
 
 	const pct = (f: number) => `${Math.round(f * 100)}%`;
-	const day = (s: string | null) => (s ? s.slice(0, 10) : '?');
+	const day = (s: string | null) => (s ? fullDate(s.slice(0, 10)) : '?');
 
 	// the icons of the System page's Loader and Pruner stations
 	$: halves = [

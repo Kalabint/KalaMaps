@@ -98,7 +98,7 @@ export function periodBounds(p: ReviewPeriod): { first: string; next: string } {
 }
 
 /** "December 2026" or "2026". */
-export function periodTitle(p: ReviewPeriod, locale?: string): string {
+export function periodTitle(p: ReviewPeriod, locale = 'en-GB'): string {
 	if (p.kind === 'year') return String(p.year);
 	return new Date(Date.UTC(p.year, p.month - 1, 15)).toLocaleDateString(locale, {
 		month: 'long',

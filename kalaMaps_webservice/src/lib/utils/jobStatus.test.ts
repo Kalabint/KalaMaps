@@ -80,9 +80,9 @@ describe('jobSubject', () => {
 			name
 		);
 		expect(s).toContain('Phone 1, Phone 2');
-		expect(s).toContain('1 May 2026');
-		expect(s).toContain('3 June 2026');
-		expect(s).not.toContain('4 June');
+		expect(s).toContain('01.05.2026');
+		expect(s).toContain('03.06.2026');
+		expect(s).not.toContain('04.06.2026');
 	});
 	it('says all devices and whole history when nothing is chosen', () => {
 		const s = jobSubject(job({ id: 1, params: { full_history: true } }), name);
@@ -103,7 +103,7 @@ describe('jobSubject', () => {
 			}),
 			name
 		);
-		expect(s).toContain('2 January 2026');
+		expect(s).toContain('02.01.2026');
 	});
 });
 
