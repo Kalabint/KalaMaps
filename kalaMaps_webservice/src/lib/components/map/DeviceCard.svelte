@@ -26,6 +26,10 @@
   the user's own preferences) with the link to Settings > Devices. It stands
   above the button row: the card hangs from its foot, so it grows upwards and
   the gear stays under the finger. The rows give way first.
+
+  The first picture is the last shape: what an answer fills in has its place
+  from the start (parked since, the naming button, the place's name in the
+  head), own shares are read before a card asks, and every line stays one line.
 -->
 <script lang="ts">
 	import { tick } from 'svelte';
@@ -105,13 +109,16 @@
 	let info = $derived(id === null ? null : ($deviceInfo.byDevice[id] ?? null));
 
 	// Since when it stands (ParkedWatch: asked as the card opens and as the device
-	// comes to rest, not per fix).
-	let parked = $state.raw<Parked | null>(null);
+	// comes to rest, not per fix). An answer is read only under its own device.
+	let answer = $state.raw<{ key: string; parked: Parked | null; moving: boolean } | null>(null);
+	let stand = $derived(answer && answer.key === id ? answer : null);
+	let parked = $derived(stand?.parked ?? null);
 	let watch: ParkedWatch | null = null;
 	$effect(() => {
-		parked = null;
+		answer = null;
 		if (!open || id === null) return;
-		const w = (watch = new ParkedWatch(id, (p) => (parked = p)));
+		const key = id;
+		const w = (watch = new ParkedWatch(key, (p, moving) => (answer = { key, parked: p, moving })));
 		w.ask();
 		return () => {
 			w.stop();
@@ -130,11 +137,13 @@
 	// A report without satellites carries a fresh time on a held position. A boolean,
 	// so that the time is asked once per loss and not at every fix.
 	let noSat = $derived(open && position?.attributes?.sat === 0);
-	let satAt = $state.raw<number | null>(null);
+	let satAnswer = $state.raw<{ key: string; at: number } | null>(null);
+	let satAt = $derived(satAnswer && satAnswer.key === id ? satAnswer.at : null);
 	$effect(() => {
-		satAt = null;
+		satAnswer = null;
 		const ref = noSat && id !== null ? parseDeviceRefKey(id) : null;
 		if (!ref) return;
+		const key = deviceRefKey(ref);
 		const abort = new AbortController();
 		void (async () => {
 			try {
@@ -144,7 +153,7 @@
 				);
 				if (!res.ok) return;
 				const { fix } = (await res.json()) as { fix: { satTs: number | null } | null };
-				if (!abort.signal.aborted) satAt = fix?.satTs ?? null;
+				if (!abort.signal.aborted && fix?.satTs != null) satAnswer = { key, at: fix.satTs };
 			} catch {
 				// No answer: the row says "No satellites".
 			}
@@ -152,9 +161,12 @@
 		return () => abort.abort();
 	});
 
-	// The caller's links, read as the card opens and as the sheet closes.
+	// The caller's links, one list for all devices: read with the map, again as the
+	// card opens and as the sheet closes, not per device. So the first picture of a
+	// card knows whether there is one.
 	$effect(() => {
-		if (open && id !== null && !$shareTarget) void loadOwnShares();
+		void open;
+		if (!$shareTarget) void loadOwnShares();
 	});
 	let target = $derived(id === null ? null : parseDeviceRefKey(id));
 	// Links to where this device is now; `now` ticks, so an ended one leaves.
@@ -258,14 +270,37 @@
 		if (over > 0) off = { x: off.x, y: off.y + over };
 	}
 
-	let rows = $derived(
-		buildCardRows(parsePositionItems(prefs.positionItems), {
-			position,
-			info,
-			now,
-			parkedSince: parked?.since,
-			satAt
-		})
+	/** Rows this device has shown: a fix without the reading does not take one away. */
+	let held = $derived.by(() => {
+		void id;
+		return new Set<string>();
+	});
+	let rows = $derived.by(() => {
+		const built = buildCardRows(
+			parsePositionItems(prefs.positionItems),
+			{
+				position,
+				info,
+				now,
+				parked: parked ? parked.since : stand ? (stand.moving ? 'driving' : null) : undefined,
+				satAt
+			},
+			held
+		);
+		for (const r of built) held.add(r.key);
+		return built;
+	});
+	/** The naming button's title; without a place it says what it waits for. */
+	let spotTitle = $derived(
+		parked
+			? here
+				? 'Edit place'
+				: 'Name this place'
+			: !stand
+				? 'Name this place: looking it up'
+				: stand.moving
+					? 'Name this place: once it is parked'
+					: 'Name this place: no parking place known'
 	);
 	// The follow is already a deviceRefKey, the form the pages take as ?device=.
 	let ref = $derived(id);
@@ -422,7 +457,15 @@
 				onpointercancel={drop}
 			>
 				{#if dot}<span class="dc-dot" style:background={dot}></span>{/if}
-				<span class="dc-name" title={name}>{name}</span>
+				<span class="dc-title">
+					<span class="dc-name" title={name}>{name}</span>
+					{#if here}
+						<span class="dc-here" title="At {here.name}">
+							<span class="material-icons">{PLACE_ICONS[here.icon]}</span>
+							<span class="dc-cut">{here.name}</span>
+						</span>
+					{/if}
+				</span>
 				<button
 					type="button"
 					class="dc-close"
@@ -443,18 +486,13 @@
 				</button>
 			</div>
 			<div class="dc-mid km-scroll">
-				{#if here}
-					<p class="dc-here">
-						<span class="material-icons">{PLACE_ICONS[here.icon]}</span>At {here.name}
-					</p>
-				{/if}
 				{#if rows.length}
 					<table>
 						<tbody>
 							{#each rows as r (r.key)}
 								<tr data-row={r.key}>
 									<th scope="row"><div class="dc-label">{r.label}</div></th>
-									<td class:dc-time={r.age}
+									<td class:dc-time={r.age} title={r.age ? `${r.value} (${r.age})` : r.value}
 										>{r.age ? `${r.value} ` : r.value}{#if r.age}<span class="dc-age"
 												>({r.age})</span
 											>{/if}</td
@@ -469,20 +507,20 @@
 				{#if target}
 					<div class="dc-share">
 						{#if last}
+							{@const until =
+								last.to === null
+									? 'Shared until you stop'
+									: `Shared until ${shareTime(last.to, now)}`}
 							<div class="dc-shared">
 								<button
 									type="button"
 									class="dc-link"
-									title="Show the link"
+									title="{until}: show the link"
 									data-share="show"
 									onclick={() => target && openShare({ ...target, name, share: last })}
 								>
 									<span class="material-icons">sensors</span>
-									<span
-										>{last.to === null
-											? 'Shared until you stop'
-											: `Shared until ${shareTime(last.to, now)}`}</span
-									>
+									<span class="dc-cut">{until}</span>
 								</button>
 								<button
 									type="button"
@@ -569,18 +607,17 @@
 				>
 					<span class="material-icons">settings</span>
 				</button>
-				{#if parked}
-					<button
-						type="button"
-						class="dc-place"
-						title={here ? 'Edit place' : 'Name this place'}
-						aria-label={here ? 'Edit place' : 'Name this place'}
-						data-action="Name this place"
-						onclick={() => parked && void nameSpot(parked.lat, parked.lon)}
-					>
-						<span class="material-icons">{here ? 'edit_location_alt' : 'add_location_alt'}</span>
-					</button>
-				{/if}
+				<button
+					type="button"
+					class="dc-place"
+					title={spotTitle}
+					aria-label={spotTitle}
+					data-action="Name this place"
+					disabled={!parked}
+					onclick={() => parked && void nameSpot(parked.lat, parked.lon)}
+				>
+					<span class="material-icons">{here ? 'edit_location_alt' : 'add_location_alt'}</span>
+				</button>
 			</div>
 		</div>
 	</div>
@@ -635,8 +672,15 @@
 	.dc-head:active {
 		cursor: grabbing;
 	}
-	.dc-name {
+	.dc-title {
+		display: flex;
 		flex: 1;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+	}
+	.dc-name {
+		flex: 0 1 auto;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -644,19 +688,25 @@
 		font-size: 14px;
 		font-weight: 600;
 	}
+	/* Gives way long before the device's name does. */
 	.dc-here {
 		display: flex;
+		flex: 0 100000 auto;
 		align-items: center;
-		gap: 6px;
-		margin: 0;
-		padding: 4px 12px;
-		font-size: 13px;
-		font-weight: 600;
-		overflow-wrap: anywhere;
+		gap: 4px;
+		min-width: 0;
+		overflow: hidden;
+		font-size: 12px;
+		color: var(--km-text-muted);
+	}
+	.dc-cut {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.dc-here .material-icons {
-		font-size: 16px;
-		color: var(--km-text-muted);
+		font-size: 14px;
 	}
 	.dc-share {
 		display: flex;
@@ -686,16 +736,22 @@
 	.dc-share .dc-do {
 		flex: 1;
 	}
+	/* Beside an own share it takes its words' width: the end time needs the rest. */
+	.dc-share .dc-shared + .dc-do {
+		flex: none;
+	}
 	/* One frame, two targets: the text shows the link, only Stop ends it. */
 	.dc-shared {
 		display: flex;
-		flex: 3;
+		flex: 1;
 		min-width: 0;
 		border: 1px solid var(--km-accent);
 		border-radius: 6px;
 		overflow: hidden;
 	}
+	/* Less the frame's two pixels: as high as Share. */
 	.dc-share .dc-shared button {
+		min-height: 34px;
 		border: 0;
 		border-radius: 0;
 	}
@@ -703,12 +759,14 @@
 		flex: 1;
 		justify-content: flex-start;
 		min-width: 0;
+		padding: 0 6px;
 		text-align: left;
 	}
 	.dc-share .dc-stop {
 		flex: none;
 		justify-content: center;
-		min-width: 56px;
+		padding: 0 8px;
+		min-width: 48px;
 		border-left: 1px solid var(--km-divider);
 		color: var(--km-danger);
 	}
@@ -731,8 +789,12 @@
 	.dc-foot .dc-place {
 		margin-left: auto;
 	}
+	.dc-foot button:disabled {
+		opacity: 0.4;
+		cursor: default;
+	}
 	.dc-close:hover,
-	.dc-foot button:hover,
+	.dc-foot button:enabled:hover,
 	.dc-foot a:hover {
 		background: var(--km-tint-10);
 		color: var(--km-text-strong);
@@ -916,14 +978,19 @@
 		max-width: 8em;
 		overflow-wrap: anywhere;
 	}
+	/* One line whatever the value: max-width 0 lets the cell cut instead of widen. */
 	td {
-		overflow-wrap: anywhere;
+		width: 99%;
+		max-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.dc-time {
 		font-variant-numeric: tabular-nums;
 	}
 	/* The age counts every second: it holds the width of the longest one, unseen
-	   behind it, so the row breaks the same way and the card keeps its height. */
+	   behind it, so the cut stays where it is. */
 	.dc-age {
 		display: inline-block;
 		white-space: nowrap;

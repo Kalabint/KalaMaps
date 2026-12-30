@@ -4,13 +4,16 @@
  * app shows everywhere else (km/h from knots, km from metres).
  *
  * A row exists only for a value that exists: a missing reading is left out,
- * never shown as 0.
+ * never shown as 0. The card must not change height while it is up, so the
+ * ALWAYS keys and the rows already shown (`held`) stay, with "–".
  */
 import { stamp } from '$lib/utils/dateLabels';
+import { STOP_S } from '$lib/shared/trips';
 import { KNOTS_TO_KMH } from '$lib/shared/units';
 import type { TraccarPosition } from '$lib/stores/shared';
 import type { DeviceDetail } from '$lib/types';
 import { statusText } from '$lib/utils/deviceStatus';
+import { LIVE_MOVING_KMH } from '$lib/utils/pulseLive';
 import { agoSeconds } from '$lib/utils/settingsPage';
 
 export interface CardRow {
@@ -25,8 +28,11 @@ export interface CardRow {
 export interface CardSource {
 	position?: Pick<TraccarPosition, 'attributes'> & Partial<TraccarPosition>;
 	info?: DeviceDetail | null;
-	/** Epoch ms since the device has stood where it is (parked.ts); unset while it moves. */
-	parkedSince?: number | null;
+	/**
+	 * What /parked says: epoch ms of the arrival, 'driving', or null for nothing
+	 * known. Unset while the answer is out.
+	 */
+	parked?: number | 'driving' | null;
 	/** Epoch ms of the newest fix with satellites, asked for while the live one has none. */
 	satAt?: number | null;
 	/** Date.now(), as an argument so a clock tick re-renders the relative times. */
@@ -60,6 +66,16 @@ function timeWithAge(iso: string, s: CardSource): Reading | null {
 	return { value: abs, age: agoSeconds((s.now - t.getTime()) / 1000) };
 }
 
+/** A fix at speed, fresh enough to say so: a tracker may fall silent at speed. */
+function underWay(f: (k: string) => Value, now: number): boolean {
+	const kn = num(f('speed'));
+	const at = Date.parse(text(f('fixTime')) ?? '');
+	return kn !== null && kn * KNOTS_TO_KMH >= LIVE_MOVING_KMH && now - at <= STOP_S * 1000;
+}
+
+/** Keys that depend on an answer, or that a moving device sends only at times. */
+const ALWAYS = new Set(['address', 'parkedSince', 'status', 'lastUpdate']);
+
 interface KnownItem {
 	label: string;
 	/** The value as shown, or null when the device has no such reading. */
@@ -89,8 +105,12 @@ const KNOWN: Record<string, KnownItem> = {
 	},
 	parkedSince: {
 		label: 'Parked since',
-		read: (_f, s) =>
-			s.parkedSince == null ? null : timeWithAge(new Date(s.parkedSince).toISOString(), s)
+		// The answered place wins over a reported speed: a phone lying still drifts.
+		read: (f, s) => {
+			if (typeof s.parked === 'number') return timeWithAge(new Date(s.parked).toISOString(), s);
+			if (underWay(f, s.now)) return 'driving';
+			return s.parked === undefined ? '' : s.parked;
+		}
 	},
 	totalDistance: {
 		label: 'Total distance',
@@ -193,10 +213,14 @@ function rawValue(v: Value): string | null {
 
 /**
  * `keys` (parsePositionItems) -> the rows to draw, in that order. A key the
- * device has no value for is skipped; a key this build has no name for shows
- * its raw name and raw value.
+ * device has no value for is skipped unless ALWAYS or `held`; a key this build
+ * has no name for shows its raw name and raw value.
  */
-export function buildCardRows(keys: readonly string[], s: CardSource): CardRow[] {
+export function buildCardRows(
+	keys: readonly string[],
+	s: CardSource,
+	held: ReadonlySet<string> = new Set()
+): CardRow[] {
 	const pos = (s.position ?? {}) as Record<string, Value>;
 	const attrs = (pos.attributes ?? {}) as Record<string, Value>;
 	// Field first, attribute second, as Traccar's StatusCard reads them.
@@ -208,8 +232,8 @@ export function buildCardRows(keys: readonly string[], s: CardSource): CardRow[]
 	for (const key of keys) {
 		const known = Object.hasOwn(KNOWN, key) ? KNOWN[key] : undefined;
 		const value = known ? known.read(field, s) : rawValue(field(key));
-		if (value === null) continue;
-		const shown = typeof value === 'string' ? { value } : value;
+		if (value === null && !ALWAYS.has(key) && !held.has(key)) continue;
+		const shown = typeof value === 'string' ? { value } : (value ?? { value: '–' });
 		rows.push({ key, label: known?.label ?? key, ...shown });
 	}
 	return rows;
