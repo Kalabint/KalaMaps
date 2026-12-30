@@ -494,6 +494,10 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 **Response:** `{serverId, positions, categories}`. `positions` = flat list across devices, ascending `fixTime`: `{serverId?, deviceId, latitude, longitude, fixTime, speed, altitude}`, `serverId` present only when it is not the answer's `serverId` (the client reads `position.serverId ?? serverId`), `fixTime` and `altitude` as Traccar sends them (`altitude` absent when Traccar omits it), `speed` in **knots**; a position without `speed` is returned as `0`. `categories` = `{deviceId: category}` from Traccar `/devices` for the viewer's devices that carry one, including devices with no fix in the window; it feeds the live marker icons. A per-device or `/devices` upstream failure drops that device's positions or the categories, and the route still answers 200. If one source (Traccar or push) fails as a whole, the other's positions are still sent; with none to send, the request fails. No `Cache-Control`.
 
+### Device list changes
+
+Open pages ask `GET /api/devices` again when the tab shows, when the live socket is back and on the relay's frame `{"devicesChanged":true}` (every session socket, no device data), at most once every 5 s (`src/lib/utils/live/deviceList.ts`). The layout data is reloaded only when the list differs. A page without a live socket hears of a change only when its tab shows. Changes made outside the web service (loader) send no frame.
+
 ### Device Details
 
 **Path:** `GET /api/devices/details`, no parameters. Load-time snapshot of the live state the map sidebar shows beside the name. The WebSocket relay carries only changes, so a device silent for the whole session would otherwise stay blank; the client store merges this snapshot with the WebSocket patches.

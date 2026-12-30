@@ -48,7 +48,7 @@
 	import MergedDrives from '$lib/components/insights/MergedDrives.svelte';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 	import { deviceCss } from '$lib/utils/deviceColor';
-	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
+	import { goneDevices, selectedDevices, selectStartDevice } from '$lib/stores/devices';
 	import { clockAt, dateText, isoLocal, stamp, whenLabel } from '$lib/utils/dateLabels';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { frameTracks } from '$lib/stores/pointRoute';
@@ -239,6 +239,9 @@
 		layerConfig: data.layerConfig,
 		fetchWindow: (from, to, zoom, signal, bbox) => {
 			if (!loaded) return Promise.reject(new Error('No trip loaded'));
+			// The loaded track stays as it is; an AbortError is not shown.
+			if ($goneDevices.has(deviceRefKey(loaded)))
+				return Promise.reject(new DOMException('Device gone', 'AbortError'));
 			// Between marked drives nothing is loaded: the track there is a drive not marked.
 			return fetchTrack(loaded, from, to, zoom, signal, bbox).then((r) =>
 				playWindows.length > 1 ? { ...r, positions: r.positions.filter((p) => inPlay(p.ts)) } : r
@@ -368,9 +371,12 @@
 		}
 	}
 
-	/** Takes `next` as the marks: the last one is loaded (with the rest drawn and framed), or the camera refits. */
-	function commitMarks(next: Mark[]) {
-		marks = next;
+	/** Without the drives of gone devices, whose tracks are not asked for. */
+	const stillThere = (list: Mark[]) => list.filter((m) => !$goneDevices.has(deviceRefKey(m.ref)));
+
+	/** Takes `picked` as the marks: the last one is loaded (with the rest drawn and framed), or the camera refits. */
+	function commitMarks(picked: Mark[]) {
+		const next = (marks = stillThere(picked));
 		const last = next[next.length - 1];
 		if (!last) return;
 		if (sigOf(next) !== loadedSig) pickDrive(last.ref, last.d);
@@ -380,6 +386,7 @@
 	/** A tap: a modifier key or several marks toggle the row; otherwise it is the plain pick of one drive. */
 	function tapDrive(ref: DeviceRef, d: Drive, e: MouseEvent) {
 		const m = { key: markKey(ref, d), ref, d };
+		marks = stillThere(marks);
 		if (!(e.ctrlKey || e.metaKey || e.shiftKey || marks.length > 1)) {
 			marks = [m];
 			return pickDrive(ref, d);

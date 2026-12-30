@@ -40,6 +40,8 @@
 		return { delta: cumAt(selCurve, h) - cumAt(typical, h), typ: cumAt(typical, h) };
 	});
 
+	const dayText = $derived(ctx.isToday ? 'today' : longDay(ctx.day));
+
 	const stale = $derived(ctx.isToday && (ctx.lastFixMs ?? 0) < ctx.nowMs - 48 * 3_600_000);
 	const liveTodayM = $derived(
 		ctx.todayLabel
@@ -52,8 +54,12 @@
 	<div class="hero-top">
 		<div>
 			<div class="eyebrow">
-				{ctx.isToday ? 'today' : longDay(ctx.day)}
-				{#if ctx.lastFixMs}· last fix {whenLabel(ctx.lastFixMs, ctx.todayLabel)}{/if}
+				<!-- Before the first answer there is no day; the line keeps its height. -->
+				{dayText || (ctx.lastFixMs ? '' : '\u00a0')}
+				{#if ctx.lastFixMs}{dayText ? '· ' : ''}last fix {whenLabel(
+						ctx.lastFixMs,
+						ctx.todayLabel
+					)}{/if}
 			</div>
 			{#if stale || (!selCell && !(ctx.isToday && liveTodayM > 0))}
 				<!-- No rows that day, or the read failed (the header names it): no figure, not 0. -->
