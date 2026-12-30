@@ -142,6 +142,8 @@ describe('LiveDeviceMarkers', () => {
 		const group = document.querySelector('.ldm-group');
 		expect(group?.textContent).toBe('2');
 		expect(group?.getAttribute('title')).toBe('B\nA');
+		// MapLibre names a marker without a label of its own "Map marker".
+		expect(group?.getAttribute('aria-label')).toBe('B\nA');
 		expect(names()).toEqual([]);
 	});
 

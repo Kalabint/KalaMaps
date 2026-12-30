@@ -11,11 +11,19 @@ import {
 
 // MapLibre's own classes, so an upgrade that moves what the hold wraps fails here. A computed
 // path, or the type check follows it into MapLibre.
-const SOURCE = '../../../../node_modules/maplibre-gl/src/source';
-const { SourceCache } = await import(/* @vite-ignore */ `${SOURCE}/source_cache.ts`);
-const { TileCache } = await import(/* @vite-ignore */ `${SOURCE}/tile_cache.ts`);
-const { Tile } = await import(/* @vite-ignore */ `${SOURCE}/tile.ts`);
-const { OverscaledTileID } = await import(/* @vite-ignore */ `${SOURCE}/tile_id.ts`);
+const TILE_SOURCE = '../../../../node_modules/maplibre-gl/src/tile';
+const { TileManager } = await import(/* @vite-ignore */ `${TILE_SOURCE}/tile_manager.ts`);
+const { InViewTiles } = await import(/* @vite-ignore */ `${TILE_SOURCE}/tile_manager_in_view_tiles.ts`);
+const { TileCache } = await import(/* @vite-ignore */ `${TILE_SOURCE}/tile_cache.ts`);
+const { Tile } = await import(/* @vite-ignore */ `${TILE_SOURCE}/tile.ts`);
+const { OverscaledTileID } = await import(/* @vite-ignore */ `${TILE_SOURCE}/tile_id.ts`);
+
+// Which tiles a view takes is the test's to say, not the camera maths'.
+vi.mock('maplibre-gl/src/geo/projection/covering_tiles', async (original) => ({
+	...(await original<object>()),
+	coveringTiles: (t: { view: () => unknown[] }) => t.view(),
+	coveringZoomLevel: () => 15
+}));
 
 interface Id {
 	key: string;
@@ -30,12 +38,12 @@ const name = (id: Id) => `${id.canonical.z}/${id.canonical.x}/${id.canonical.y}`
 const coarse = (x: number, y = 1440) => `12/${x}/${y}`;
 
 describe('holdCoarse', () => {
-	/** MapLibre's SourceCache with a source whose requests the test answers. */
+	/** MapLibre's TileManager with a source whose requests the test answers. */
 	const setup = () => {
-		type Asked = { tile: { tileID: Id; state: string }; done: (err?: Error | null) => void };
-		const asked: Asked[] = [];
+		type Loading = { tileID: Id; state: string };
+		const asked: { tile: Loading; done: () => void; fail: (err: Error) => void }[] = [];
 		const upload = vi.spyOn(Tile.prototype, 'upload').mockImplementation(() => {});
-		const cache = Object.create(SourceCache.prototype);
+		const cache = Object.create(TileManager.prototype);
 		Object.assign(cache, {
 			_source: {
 				type: 'vector',
@@ -44,49 +52,53 @@ describe('holdCoarse', () => {
 				maxzoom: 14,
 				reparseOverscaled: true,
 				fire: () => {},
-				loadTile: (tile: Asked['tile'], done: Asked['done']) => asked.push({ tile, done }),
+				loadTile: (tile: Loading) =>
+					new Promise<void>((done, fail) => asked.push({ tile, done, fail })),
 				abortTile: () => {},
 				unloadTile: () => {}
 			},
 			_sourceLoaded: true,
-			_tiles: {},
+			_inViewTiles: new InViewTiles(),
 			_timers: {},
-			_cacheTimers: {},
-			_coveredTiles: {},
-			_loadedParentTiles: {},
 			_state: { initializeTileState: () => {}, coalesceChanges: () => {} },
+			_maxTileCacheSize: null,
+			_maxTileCacheZoomLevels: 5,
 			used: true,
-			map: { _fadeDuration: 0, style: {} }
+			map: { _fadeDuration: 0, cancelPendingTileRequestsWhileZooming: true, style: {} }
 		});
-		cache._cache = new TileCache(0, cache._unloadTile.bind(cache));
+		cache._outOfViewCache = new TileCache(0, cache._unloadTile.bind(cache));
 
 		let view: Id[] = [];
-		const transform = {
-			center: { lng: 8 },
-			width: 412,
-			height: 890,
-			coveringTiles: () => view,
-			coveringZoomLevel: () => 15
-		};
+		const transform = { center: { lng: 8 }, width: 412, height: 890, view: () => view };
+		/** The request's answer has gone through the manager once this settles. */
+		const settle = () => new Promise((r) => setTimeout(r));
 		/** One MapLibre update with this view. */
 		const look = (...ids: Id[]) => {
 			view = ids;
 			cache.update(transform);
 		};
 		const sent = () => asked.map((a) => name(a.tile.tileID));
-		const answer = (which: string, err?: Error) => {
-			const { tile, done } = asked.find((a) => name(a.tile.tileID) === which)!;
-			if (!err) tile.state = 'loaded';
-			done(err);
+		const answer = async (which: string, err?: Error) => {
+			const { tile, done, fail } = asked.find((a) => name(a.tile.tileID) === which)!;
+			if (err) fail(err);
+			else {
+				tile.state = 'loaded';
+				done();
+			}
+			await settle();
 		};
-		const drawn = () => cache.getRenderableIds().map((key: string) => name(cache._tiles[key].tileID));
+		const drawn = () =>
+			cache
+				.getRenderableIds()
+				.map((key: string) => name(cache._inViewTiles.getTileById(key).tileID));
+		const held = () => (cache._inViewTiles.getAllTiles() as { tileID: Id }[]).map((t) => t.tileID);
 		let ahead: TileXY[] = [];
 		const hold = () => holdCoarse(cache as TileHolder, 12, () => ahead);
 		const setAhead = (...tiles: TileXY[]) => (ahead = tiles);
-		return { cache, look, sent, answer, drawn, hold, setAhead, upload };
+		return { cache, look, sent, answer, drawn, held, hold, setAhead, upload };
 	};
 
-	it('asks for coarse tiles first, two at a time, then a few fine ones', () => {
+	it('asks for coarse tiles first, two at a time, then a few fine ones', async () => {
 		const { look, sent, answer, hold, setAhead } = setup();
 		setAhead([2131, 1440], [2132, 1440]);
 		hold();
@@ -94,26 +106,26 @@ describe('holdCoarse', () => {
 		look(...view);
 		// The view's own ancestors, then the way ahead.
 		expect(sent()).toEqual([coarse(2130), coarse(2131)]);
-		answer(coarse(2130));
+		await answer(coarse(2130));
 		expect(sent()).toEqual([coarse(2130), coarse(2131), coarse(2132)]);
-		answer(coarse(2131));
-		answer(coarse(2132));
+		await answer(coarse(2131));
+		await answer(coarse(2132));
 		expect(sent().slice(3)).toEqual(['14/8520/5760', '14/8521/5760', '14/8522/5760', '14/8523/5760']);
-		answer('14/8520/5760');
+		await answer('14/8520/5760');
 		expect(sent().slice(7)).toEqual(['14/8524/5760']);
 	});
 
-	it('keeps a tile of the way ahead undrawn and not uploaded until the view lacks its fine ones', () => {
+	it('keeps a tile of the way ahead undrawn and not uploaded until the view lacks its fine ones', async () => {
 		const { cache, look, answer, drawn, hold, setAhead, upload } = setup();
 		setAhead([2131, 1440]);
 		hold();
 		look(fine(8520));
-		answer(coarse(2130));
-		answer(coarse(2131));
+		await answer(coarse(2130));
+		await answer(coarse(2131));
 		look(fine(8520));
 		expect(drawn()).toEqual([coarse(2130)]);
 		upload.mockClear();
-		for (const tile of Object.values(cache._tiles) as { upload(c: unknown): void }[])
+		for (const tile of cache._inViewTiles.getAllTiles() as { upload(c: unknown): void }[])
 			tile.upload({});
 		// The view's coarse and fine tile, not the one ahead.
 		expect(upload).toHaveBeenCalledTimes(2);
@@ -122,55 +134,55 @@ describe('holdCoarse', () => {
 		expect(drawn()).toEqual([coarse(2131)]);
 	});
 
-	it('asks for no new fine tile while the view lacks a coarse one', () => {
+	it('asks for no new fine tile while the view lacks a coarse one', async () => {
 		const { look, sent, answer, hold } = setup();
 		hold();
 		const view = [8520, 8521, 8522, 8523, 8524].map((x) => fine(x));
 		look(...view);
-		answer(coarse(2130));
-		answer(coarse(2131));
+		await answer(coarse(2130));
+		await answer(coarse(2131));
 		// The view moves on to where its z12 tile is not in yet.
 		look(...view, fine(8528));
 		const before = sent().length;
-		answer('14/8520/5760');
+		await answer('14/8520/5760');
 		expect(sent()).toHaveLength(before);
-		answer(coarse(2132));
+		await answer(coarse(2132));
 		expect(sent().slice(before)).toEqual(['14/8524/5760']);
 	});
 
-	it('does not hold the fine tiles back for a coarse one further ahead', () => {
+	it('does not hold the fine tiles back for a coarse one further ahead', async () => {
 		const { look, sent, answer, hold, setAhead } = setup();
 		hold();
 		const view = [8520, 8521, 8522, 8523, 8524].map((x) => fine(x));
 		look(...view);
-		answer(coarse(2130));
-		answer(coarse(2131));
+		await answer(coarse(2130));
+		await answer(coarse(2131));
 		setAhead([2140, 1440]);
 		look(...view);
 		const before = sent().length;
-		answer('14/8520/5760');
+		await answer('14/8520/5760');
 		expect(sent().slice(before)).toEqual(['14/8524/5760']);
 	});
 
-	it('goes on with the fine tiles when a coarse one errors', () => {
+	it('goes on with the fine tiles when a coarse one errors', async () => {
 		const { look, sent, answer, hold } = setup();
 		hold();
 		look(fine(8520));
-		answer(coarse(2130), new Error('offline'));
+		await answer(coarse(2130), new Error('offline'));
 		expect(sent()).toEqual([coarse(2130), '14/8520/5760']);
 	});
 
-	it('never asks for a tile the camera left while it waited', () => {
+	it('never asks for a tile the camera left while it waited', async () => {
 		const { look, sent, answer, hold } = setup();
 		hold();
 		look(fine(8520));
 		look(fine(8540));
-		answer(coarse(2135));
+		await answer(coarse(2135));
 		expect(sent()).toEqual([coarse(2130), coarse(2135), '14/8540/5760']);
 	});
 
-	it('sends what waits and drops the way ahead on release', () => {
-		const { cache, look, sent, hold, setAhead } = setup();
+	it('sends what waits and drops the way ahead on release', async () => {
+		const { cache, look, sent, held, hold, setAhead } = setup();
 		setAhead([2150, 1440]);
 		const release = hold()!;
 		look(fine(8520));
@@ -178,13 +190,13 @@ describe('holdCoarse', () => {
 		expect(sent()).toContain('14/8520/5760');
 		look(fine(8520), fine(8524));
 		expect(sent().at(-1)).toBe('14/8524/5760');
-		const held = Object.values(cache._tiles) as { tileID: Id }[];
-		expect(held.map((t) => name(t.tileID)).sort()).toEqual(['14/8520/5760', '14/8524/5760']);
+		expect(held().map(name).sort()).toEqual(['14/8520/5760', '14/8524/5760']);
 		expect(Object.hasOwn(cache, '_loadTile')).toBe(false);
 		expect(Object.hasOwn(cache, 'update')).toBe(false);
+		expect(Object.hasOwn(cache._inViewTiles, 'isIdRenderable')).toBe(false);
 	});
 
-	it('leaves a MapLibre without the methods alone', () => {
+	it('leaves a MapLibre without the methods alone', async () => {
 		expect(holdCoarse(undefined, 12, () => [])).toBeNull();
 		expect(holdCoarse({} as TileHolder, 12, () => [])).toBeNull();
 	});
@@ -265,16 +277,15 @@ describe('tilesAhead', () => {
 
 describe('CoarseHold', () => {
 	const setup = (tiles = 'https://tiles.example/{z}/{x}/{y}.pbf', maxzoom = 14) => {
-		// The methods sit on a prototype, as SourceCache's do.
+		// The methods sit on a prototype, as TileManager's do.
 		const cache = Object.assign(
 			Object.create({
 				update: vi.fn(),
 				_addTile: () => {},
 				_updateRetainedTiles: () => ({}),
-				_loadTile: () => {},
-				_tileLoaded: () => {}
+				_loadTile: () => {}
 			}),
-			{ _tiles: {}, _coveredTiles: {} }
+			{ _inViewTiles: { isIdRenderable: () => true, getAllTiles: () => [] } }
 		);
 		const view = { zoom: 15 };
 		const map = {
@@ -283,7 +294,7 @@ describe('CoarseHold', () => {
 			getContainer: () => ({ clientWidth: 412, clientHeight: 890 }),
 			getStyle: () => ({ sources: { base: { type: 'vector' } } }),
 			getSource: () => ({ tiles: [tiles], maxzoom }),
-			style: { sourceCaches: { base: cache } } as unknown,
+			style: { tileManagers: { base: cache } } as unknown,
 			triggerRepaint: () => {}
 		};
 		const hold = new CoarseHold(map as unknown as maplibregl.Map);

@@ -42,6 +42,7 @@ export function quietStyle(
 ): StyleSpecification {
 	return {
 		...style,
+		projection: { type: 'mercator' },
 		layers: style.layers.flatMap<StyleSpecification['layers'][number]>((l) => {
 			if (l.type === 'raster') return [];
 			if (l.type !== 'symbol') return [l];
@@ -99,7 +100,7 @@ export async function renderBasemap(
 			pixelRatio: MAP_RATIO,
 			interactive: false,
 			attributionControl: false,
-			preserveDrawingBuffer: true,
+			canvasContextAttributes: { preserveDrawingBuffer: true },
 			fadeDuration: 0,
 			trackResize: false
 		});

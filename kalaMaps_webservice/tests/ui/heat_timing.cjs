@@ -73,14 +73,16 @@ function instrument() {
 	}, 10);
 }
 
-/** In the page: the heat tiles the view wants at its own zoom (MapLibre's covering tiles). */
+/** In the page: the heat tiles the view holds at its own zoom, on a flat view. */
 function idealTiles() {
 	const m = window.__kalaMap;
-	const src = m.style.sourceCaches.trackheat?.getSource();
-	if (!src) return [];
-	return m.transform
-		.coveringTiles({ tileSize: src.tileSize, minzoom: src.minzoom, maxzoom: src.maxzoom, roundZoom: true })
-		.map((id) => [id.overscaledZ, id.key]);
+	const manager = m.style.tileManagers.trackheat;
+	if (!manager) return [];
+	const z = Math.min(Math.round(m.getZoom()), manager.getSource().maxzoom);
+	return manager._inViewTiles
+		.getAllTiles()
+		.filter((t) => t.tileID.overscaledZ === z)
+		.map((t) => [z, t.tileID.key]);
 }
 
 /** In the page: the heat source is on its full tiles and all of them are in. */
