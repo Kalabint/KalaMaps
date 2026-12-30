@@ -216,6 +216,21 @@ describe('LiveDeviceMarkers', () => {
 		]);
 	});
 
+	it('ends the follow on a tap on a group, before the camera is asked for the group', async () => {
+		const fitBounds = vi.fn();
+		render(LiveDeviceMarkers, { map: movable(1, 5) as never, viewport: { fitBounds } as never });
+		iconLayer_data.set([entry('trc', 'A', 1), entry('osm', 'B', 2), entry('osm2', 'C', 500)]);
+		followDevice.set('osm2:1');
+		await tick();
+		const asked: (string | null)[] = [];
+		const stop = followDevice.subscribe((v) => asked.push(v));
+		fitBounds.mockImplementation(() => void asked.push('fit'));
+		document.querySelector<HTMLElement>('.ldm-group')!.click();
+		stop();
+		expect(asked).toEqual(['osm2:1', null, 'fit']);
+		expect(fitBounds).toHaveBeenCalledOnce();
+	});
+
 	it('takes a removed device off the map', async () => {
 		render(LiveDeviceMarkers, { map: map as never });
 		iconLayer_data.set([entry('trc', 'A', 1), entry('osm', 'B', 2)]);
