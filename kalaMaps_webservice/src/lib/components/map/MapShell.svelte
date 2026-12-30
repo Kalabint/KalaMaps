@@ -87,9 +87,9 @@
 		// state through this handle; nothing in the app itself uses it.
 		(window as unknown as Record<string, unknown>).__kalaMap = m;
 		// A GPU process crash (a phone's browser in the background) loses the WebGL
-		// context. MapLibre 3.6.2 rebuilds its painter on the restore but not the
-		// tiles' buffers, and deck.gl not at all: the map stayed blank. The map is
-		// made again where it was, and every page sets itself up on it as on a load.
+		// context. MapLibre restores its style but not the custom layers (deck.gl,
+		// fog, flow): the map is made again where it was, and every page sets itself
+		// up on it as on a load.
 		m.on('webglcontextrestored', () => void revive(m));
 		const result = onmapready?.(m, mapContainer);
 		if (typeof result === 'function') mapReadyCleanup = result;

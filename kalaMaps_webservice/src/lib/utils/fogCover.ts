@@ -267,7 +267,7 @@ export interface Cover {
 }
 
 type Uniform = WebGLUniformLocation | null;
-/** MapLibre's own, not in its types (3.6.2). */
+/** MapLibre's own, not in its types. */
 interface Painter {
 	options?: unknown;
 	render?(style: unknown, options: unknown): void;

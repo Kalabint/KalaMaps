@@ -16,7 +16,7 @@ function fakeMap() {
 	};
 	const map = {
 		addSource: (id: string) => sources.set(id, { roundZoom: false }),
-		// MapLibre 3.6 fires sourcedata from inside removeSource.
+		// MapLibre fires sourcedata from inside removeSource.
 		removeSource: (id: string) => {
 			sources.delete(id);
 			loaded.delete(id);
