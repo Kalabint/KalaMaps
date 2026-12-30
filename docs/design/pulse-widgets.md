@@ -6,7 +6,7 @@ nav_order: 13
 
 # Pulse widgets
 
-The Device tab of `/statistics` is a list of widgets the user can add, remove and reorder. The All devices tab is not part of this. Code is the authority; this records the decisions.
+The Device tab of `/insights` is a list of widgets the user can add, remove and reorder. The All devices tab is not part of this. Code is the authority; this records the decisions.
 
 ## What a widget is
 
@@ -33,7 +33,7 @@ There is no area: the page is one list, and the columns are computed in script (
 
 ## Registry
 
-`pulse/registry.ts` collects `./widgets/*.svelte` with `import.meta.glob(..., { eager: true })`: a new widget type is a new file, nothing else. `validateWidgetDefs` (`pulse/layout.ts`) throws at import on a duplicate or malformed id, an unknown need, or a missing title or description. The build does not evaluate the registry, so a bad definition surfaces as `/statistics` failing at request time; `tests/lib/pulse/widgets.test.ts` imports the registry and is the guard that catches it before then.
+`pulse/registry.ts` collects `./widgets/*.svelte` with `import.meta.glob(..., { eager: true })`: a new widget type is a new file, nothing else. `validateWidgetDefs` (`pulse/layout.ts`) throws at import on a duplicate or malformed id, an unknown need, or a missing title or description. The build does not evaluate the registry, so a bad definition surfaces as `/insights` failing at request time; `tests/lib/pulse/widgets.test.ts` imports the registry and is the guard that catches it before then.
 
 ## Layout model
 

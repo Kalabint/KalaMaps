@@ -1,5 +1,5 @@
 /**
- * Drives — the trip list behind /statistics/drives. Trips are Pulse's
+ * Drives — the trip list behind /insights/drives. Trips are Pulse's
  * (keptTrips.ts: gap-split, movement-gated runs over km_pruned at full
  * detail); this module adds the long-range day timeline that picks the window,
  * and the engine figures an OBD tracker reports alongside.

@@ -25,7 +25,7 @@
  * with a late start and hide it.
  */
 import { haversineM } from '$lib/utils/flybyCorridor';
-import { bearingDeg } from '$lib/components/stats/cellInspector';
+import { bearingDeg } from '$lib/components/insights/cellInspector';
 
 /** Anchor spacing along the drive, metres. */
 export const ANCHOR_M = 200;

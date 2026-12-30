@@ -1,5 +1,5 @@
 /**
- * Vehicle: the OBD figures behind /statistics/vehicle. A Teltonika FMC unit on
+ * Vehicle: the OBD figures behind Pulse's vehicle widgets. A Teltonika FMC unit on
  * the car's CAN bus sends the car's own readings as raw attributes of the fix
  * (power, ignition, io<N>); one read turns a window of km_pruned into per-day
  * figures, the refuels in it, and the car's latest known state.

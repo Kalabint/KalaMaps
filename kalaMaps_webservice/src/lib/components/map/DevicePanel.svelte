@@ -37,8 +37,8 @@
 	import { page } from '$app/stores';
 	import { searchDevices } from '$lib/utils/deviceSearch';
 	import DeviceSearchRow from '$lib/components/DeviceSearchRow.svelte';
-	import TrackRange from '$lib/components/stats/TrackRange.svelte';
-	import FoldLine from '$lib/components/stats/FoldLine.svelte';
+	import TrackRange from '$lib/components/insights/TrackRange.svelte';
+	import FoldLine from '$lib/components/insights/FoldLine.svelte';
 	import { deviceCss } from '$lib/utils/deviceColor';
 	import { followDevice } from '$lib/stores/shared';
 	import { selectDevice } from '$lib/stores/cardDismissed';

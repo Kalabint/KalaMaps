@@ -14,7 +14,7 @@
 </script>
 
 <script lang="ts">
-	import VehiclePanel from '$lib/components/stats/VehiclePanel.svelte';
+	import VehiclePanel from '$lib/components/insights/VehiclePanel.svelte';
 	import type { PulseWidgetCtx } from '../types';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();

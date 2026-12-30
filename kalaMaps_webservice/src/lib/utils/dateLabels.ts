@@ -1,6 +1,6 @@
 /**
  * Day/clock display formatters for a local YYYY-MM-DD label or an epoch-ms
- * instant. Extracted from the Pulse page (statistics/+page.svelte), which had
+ * instant. Extracted from the Pulse page (insights/+page.svelte), which had
  * four private copies (clockAt/isoLocal/dayLabel/longDay) — no other stats
  * page needed day labels yet, so this is the first owner, not a refactor of
  * an existing shared module (a date util is extracted once a SECOND page

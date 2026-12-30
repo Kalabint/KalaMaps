@@ -57,8 +57,8 @@ const MARKERS = {
 	'lib/components/map/DatePanel.svelte': '.date-panel',
 	'lib/components/map/DevicePanel.svelte': '.device-panel',
 	'lib/components/map/MapShell.svelte': '.map-container',
-	'lib/components/stats/StatsMenuSheet.svelte': '.menu-sheet .menu-head',
-	'lib/components/stats/DeviceTag.svelte': '.tag .dot',
+	'lib/components/insights/InsightsMenuSheet.svelte': '.menu-sheet .menu-head',
+	'lib/components/insights/DeviceTag.svelte': '.tag .dot',
 	'lib/components/pulse/widgets/Vehicle.svelte': '.vp',
 	'routes/(protected)/settings/CardRow.svelte': 'tr.km-card-row',
 	'routes/(protected)/settings/+layout.svelte': '.settings-shell',
@@ -413,13 +413,13 @@ state('map-session-expired', '/map', {
 	steps: (s) => s.wait('.notice-banner')
 });
 
-// Statistics: dashboard
-const pulse = (c) => `/statistics${car(c)}`;
-both('stats', pulse, { tall: true, ready: '.widgets .slot' });
-state('stats-range-long', pulse, { tall: true, ready: '.widgets .slot', steps: (s) => s.last('.range-seg button') });
-state('stats-hover', pulse, { ready: '.widgets .slot', steps: (s) => s.hover('.bars .bar-col:nth-last-child(3)') });
-state('stats-edit', pulse, { tall: true, ready: '.widgets .slot', steps: seq(click('.edit-btn'), (s) => s.wait('.edit-panel')) });
-state('stats-all-widgets', pulse, {
+// Insights: dashboard
+const pulse = (c) => `/insights${car(c)}`;
+both('insights', pulse, { tall: true, ready: '.widgets .slot' });
+state('insights-range-long', pulse, { tall: true, ready: '.widgets .slot', steps: (s) => s.last('.range-seg button') });
+state('insights-hover', pulse, { ready: '.widgets .slot', steps: (s) => s.hover('.bars .bar-col:nth-last-child(3)') });
+state('insights-edit', pulse, { tall: true, ready: '.widgets .slot', steps: seq(click('.edit-btn'), (s) => s.wait('.edit-panel')) });
+state('insights-all-widgets', pulse, {
 	tall: true,
 	ready: '.widgets .slot',
 	steps: seq(
@@ -431,7 +431,7 @@ state('stats-all-widgets', pulse, {
 	)
 });
 for (const tab of ['Fuel', 'Battery', 'Engine'])
-	state(`stats-vehicle-${tab.toLowerCase()}`, pulse, {
+	state(`insights-vehicle-${tab.toLowerCase()}`, pulse, {
 		tall: true,
 		ready: '.widgets .slot',
 		steps: seq(
@@ -443,7 +443,7 @@ for (const tab of ['Fuel', 'Battery', 'Engine'])
 			(s) => s.hover('.vp .cw')
 		)
 	});
-state('stats-places-full', pulse, {
+state('insights-places-full', pulse, {
 	ready: '.widgets .slot',
 	steps: seq(
 		click('.edit-btn'),
@@ -455,21 +455,21 @@ state('stats-places-full', pulse, {
 	),
 	optional: true
 });
-both('stats-fleet', pulse, {
+both('insights-fleet', pulse, {
 	tall: true,
 	ready: '.widgets .slot',
 	steps: (s) => s.text('.seg button', 'All devices')
 });
-state('stats-error', pulse, { mocks: [answer('/api/pulse', { message: 'Statistics could not be read' }, 500)] });
-state('stats-loading', pulse, { noIdle: true, mocks: [hang('/api/pulse')] });
-state('phone-stats-menu', pulse, {
+state('insights-error', pulse, { mocks: [answer('/api/pulse', { message: 'Insights could not be read' }, 500)] });
+state('insights-loading', pulse, { noIdle: true, mocks: [hang('/api/pulse')] });
+state('phone-insights-menu', pulse, {
 	vp: PHONE,
 	ready: '.widgets .slot',
-	steps: seq(click('.menu-item[aria-label="Statistics"]'), (s) => s.wait('.menu-sheet'))
+	steps: seq(click('.menu-item[aria-label="Insights"]'), (s) => s.wait('.menu-sheet'))
 });
 
-// Statistics: drives
-const drives = (c) => `/statistics/drives${car(c)}`;
+// Insights: drives
+const drives = (c) => `/insights/drives${car(c)}`;
 both('drives', drives, { ready: '.drive-list .rows .row' });
 both('drives-open', drives, {
 	tall: true,
@@ -486,9 +486,9 @@ state('drives-dates', drives, {
 });
 state('drives-empty', drives, { mocks: [answer('/api/drives?', { drives: [], next: null })] });
 
-// Statistics: route analysis
-const analysis = (c) => `/statistics/route-analysis${trip(c)}`;
-both('analysis-empty', '/statistics/route-analysis');
+// Insights: route analysis
+const analysis = (c) => `/insights/route-analysis${trip(c)}`;
+both('analysis-empty', '/insights/route-analysis');
 both('analysis', analysis, { ready: '.dock-bar', steps: (s) => s.pause(2500) });
 for (const [label, name] of [['Speed', 'speed'], ['Week', 'week'], ['24h', 'day']])
 	state(`analysis-${name}`, analysis, {
@@ -496,18 +496,18 @@ for (const [label, name] of [['Speed', 'speed'], ['Week', 'week'], ['24h', 'day'
 		steps: seq((s) => s.wait('.dock-status .status-ok'), (s) => s.text('.dock-bar button', label), (s) => s.pause(2000), (s) => s.hover('.flyby, .chart-wrap')),
 		optional: label !== 'Speed'
 	});
-state('analysis-route', '/statistics/route-analysis?src=route', {
+state('analysis-route', '/insights/route-analysis?src=route', {
 	ready: '.dock-bar, .fhint',
 	steps: seq((s) => s.jump(13), (s) => s.mapClick(-150, -60), (s) => s.pause(400), (s) => s.mapClick(150, 60), (s) => s.wait('.route-panel'), (s) => s.pause(2500))
 });
-state('analysis-live', (c) => `/statistics/route-analysis${car(c)}`, {
+state('analysis-live', (c) => `/insights/route-analysis${car(c)}`, {
 	live: true,
 	ready: '.device-item',
 	steps: seq((s) => s.follow(), (s) => s.feed(), (s) => s.pause(3000))
 });
 
-// Statistics: live delta
-const delta = (c) => `/statistics/live-delta${car(c)}`;
+// Insights: live delta
+const delta = (c) => `/insights/live-delta${car(c)}`;
 both('live-delta-waiting', delta, { live: true, ready: '.ld' });
 both('live-delta', delta, {
 	live: true,

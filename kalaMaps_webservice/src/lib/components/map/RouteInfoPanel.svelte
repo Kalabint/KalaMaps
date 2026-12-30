@@ -16,7 +16,7 @@
 		{ id: 'foot', label: 'Walk', icon: 'directions_walk' }
 	];
 
-	/** In a container's flow (the statistics panel): no drag, no minimise, no floating chrome. */
+	/** In a container's flow (the insights panel): no drag, no minimise, no floating chrome. */
 	export let inline = false;
 
 	// theme-lint: data colour (alternative routes on the map)

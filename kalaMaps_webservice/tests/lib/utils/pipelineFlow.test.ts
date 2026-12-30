@@ -125,7 +125,7 @@ describe('buildFlow', () => {
 		expect(flow[2].feeds).toBe('Map, Replay, Share links');
 		expect(row(flow[3].rows, 'H3 database')).toBe(n(4825));
 		expect(row(flow[3].rows, 'Detail')).toBe('light');
-		expect(flow[3]).toMatchObject({ word: 'on schedule', feeds: 'Statistics' });
+		expect(flow[3]).toMatchObject({ word: 'on schedule', feeds: 'Insights' });
 	});
 
 	it('shows the rate and marks the station as flowing', () => {

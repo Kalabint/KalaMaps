@@ -6,7 +6,7 @@
 	import { deviceHref } from '$lib/utils/urlState';
 	import { createLiveFeed, sharedFlyBy } from '$lib/utils/liveFollow';
 	import { lagSeconds, stripStats } from '$lib/utils/mapRouteStrip';
-	import { STATS_TOOLS } from '$lib/components/stats/tools';
+	import { INSIGHTS_TOOLS } from '$lib/components/insights/tools';
 	import RouteStrip from './RouteStrip.svelte';
 
 	// The same engine as Route analysis and Live delta: on the map nothing else feeds
@@ -14,8 +14,8 @@
 	const fly = sharedFlyBy();
 	const feed = createLiveFeed(fly, { statsBody: stripStats });
 	// Route analysis first, Live delta right of it: the strip's two ways on.
-	const tools = ['/statistics/route-analysis', '/statistics/live-delta'].map(
-		(href) => STATS_TOOLS.find((t) => t.href === href)!
+	const tools = ['/insights/route-analysis', '/insights/live-delta'].map(
+		(href) => INSIGHTS_TOOLS.find((t) => t.href === href)!
 	);
 	$: links = tools.map((tool) => ({
 		name: tool.name,
@@ -24,7 +24,7 @@
 			tool.href,
 			$followDevice ?? '',
 			// Live delta has no drive to show: it is live only.
-			tool.href === '/statistics/route-analysis' ? $pointRouteStats : null
+			tool.href === '/insights/route-analysis' ? $pointRouteStats : null
 		)
 	}));
 

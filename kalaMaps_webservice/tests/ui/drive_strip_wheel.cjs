@@ -7,7 +7,7 @@ const ui = require('./harness.cjs');
 
 ui.run(
 	async ({ page, check, base }) => {
-		await page.goto(`${base}/statistics/drives`, { waitUntil: 'networkidle2' });
+		await page.goto(`${base}/insights/drives`, { waitUntil: 'networkidle2' });
 		await page.waitForSelector('.tl-scroll svg', { timeout: 30000 });
 		const st = () =>
 			page.evaluate(() => {

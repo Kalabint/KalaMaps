@@ -54,24 +54,24 @@ describe('linkedFollow: the device a live page follows on arrival', () => {
 	const devices = [...DEVICES, { serverId: 'c3d4', id: 1 }];
 
 	it('follows the URL device of the live server, as its ref key', () => {
-		expect(linkedFollow(at('/statistics/live-delta?device=a1b2:30'), devices, 'a1b2')).toBe('a1b2:30');
+		expect(linkedFollow(at('/insights/live-delta?device=a1b2:30'), devices, 'a1b2')).toBe('a1b2:30');
 	});
 
 	it('follows nobody for a device of another server without live data', () => {
-		expect(linkedFollow(at('/statistics/live-delta?device=c3d4:1'), devices, 'a1b2')).toBeNull();
+		expect(linkedFollow(at('/insights/live-delta?device=c3d4:1'), devices, 'a1b2')).toBeNull();
 	});
 
 	it('follows a device of another server once it has live data, keeping its own server', () => {
 		const live = { 'c3d4:1': {} };
-		expect(linkedFollow(at('/statistics/live-delta?device=c3d4:1'), devices, 'a1b2', live)).toBe(
+		expect(linkedFollow(at('/insights/live-delta?device=c3d4:1'), devices, 'a1b2', live)).toBe(
 			'c3d4:1'
 		);
-		expect(linkedFollow(at('/statistics/live-delta?device=a1b2:1'), devices, 'x', live)).toBeNull();
+		expect(linkedFollow(at('/insights/live-delta?device=a1b2:1'), devices, 'x', live)).toBeNull();
 	});
 
 	it('follows nobody without a device, or with one the viewer is not authorised for', () => {
-		expect(linkedFollow(at('/statistics/live-delta'), devices, 'a1b2')).toBeNull();
-		expect(linkedFollow(at('/statistics/live-delta?device=a1b2:99'), devices, 'a1b2')).toBeNull();
+		expect(linkedFollow(at('/insights/live-delta'), devices, 'a1b2')).toBeNull();
+		expect(linkedFollow(at('/insights/live-delta?device=a1b2:99'), devices, 'a1b2')).toBeNull();
 	});
 });
 
@@ -84,7 +84,7 @@ describe('rowAt: the row holding a linked window midpoint', () => {
 		{ startedAt: h(7, 0), endedAt: h(7, 50) }
 	];
 	const mid = (from: number, to: number) =>
-		linkedTrip(at(tripHref('/statistics/drives', { serverId: 'a1b2', deviceId: 30, from, to })), DEVICES)!
+		linkedTrip(at(tripHref('/insights/drives', { serverId: 'a1b2', deviceId: 30, from, to })), DEVICES)!
 			.window!.at;
 
 	it('a window inside one drive returns that drive', () => {

@@ -69,7 +69,7 @@ NODE_PATH=<dir holding puppeteer-core> KM_CHROME=<chrome binary> \
   node kalaMaps_webservice/tests/ui/smoke.cjs [base-url]
 ```
 
-It opens the map, Replay, Statistics and the device settings with a session minted in the database, selects every device, switches each overlay on and off, and fails on a console error, a failed request, or a host contacted besides the app and its base map. The unit tests, the type check and the build do not load the map; this does. The other scripts in `tests/ui/` check single behaviours the same way.
+It opens the map, Replay, Insights and the device settings with a session minted in the database, selects every device, switches each overlay on and off, and fails on a console error, a failed request, or a host contacted besides the app and its base map. The unit tests, the type check and the build do not load the map; this does. The other scripts in `tests/ui/` check single behaviours the same way.
 
 ### Shell integration tests (from repo root)
 
@@ -87,7 +87,7 @@ Under `kalaMaps_webservice/src/`:
 | Path                                           | Holds                                                                                                                                    |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `routes/`                                      | the public pages: login, `auth/` (OIDC), `tripshare/`, `api/` (health, OsmAnd receiver, share tokens)                                    |
-| `routes/(protected)/`                          | what needs a session: `map/`, `statistics/`, `trip-replay/`, `settings/` and `api/`                                                      |
+| `routes/(protected)/`                          | what needs a session: `map/`, `insights/`, `trip-replay/`, `settings/` and `api/`                                                      |
 | `lib/server/`                                  | server only: `security/`, `storage/` (the shared pool, queries), `config/` (settings keys), `api/` (access keys and MCP), domain modules |
 | `lib/shared/`                                  | used by both client and server                                                                                                           |
 | `lib/components/`, `lib/stores/`, `lib/utils/` | interface; the camera's state machine is `utils/viewport/ViewportManager.ts`, follow is `utils/follow/`                                  |

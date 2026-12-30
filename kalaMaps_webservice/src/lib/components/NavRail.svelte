@@ -1,6 +1,6 @@
 <!--
   The navigation rail of the design system kit (nav-rail.css): a head with the
-  map exit, the title and the icons-only toggle, then grouped items. Statistics
+  map exit, the title and the icons-only toggle, then grouped items. Insights
   and settings use it; a menu sheet uses the list alone (head false).
 -->
 <script lang="ts" module>

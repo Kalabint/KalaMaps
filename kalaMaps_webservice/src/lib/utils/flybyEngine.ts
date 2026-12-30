@@ -39,7 +39,7 @@ import {
 	type Fix,
 	type FlyByState
 } from '$lib/utils/flybyCorridor';
-import { DEFAULT_COL_M } from '$lib/components/stats/flyby';
+import { DEFAULT_COL_M } from '$lib/components/insights/flyby';
 import {
 	counterOf,
 	pickSource,

@@ -24,9 +24,9 @@ const TRIP = {
 };
 const PAGES: [string, string, string, string][] = [
 	['/map', 'Map', 'map', 'Open on the map'],
-	['/statistics/drives', 'Drives', 'directions_car', 'Open in Drives'],
+	['/insights/drives', 'Drives', 'directions_car', 'Open in Drives'],
 	['/trip-replay', 'Replay', 'play_circle', 'Replay this drive'],
-	['/statistics/route-analysis', 'Route analysis', 'route', 'Route analysis for this drive']
+	['/insights/route-analysis', 'Route analysis', 'route', 'Route analysis for this drive']
 ];
 
 describe('TripLinks', () => {
@@ -60,7 +60,7 @@ describe('TripLinks', () => {
 			data: { user: { isAdmin: false }, authorizedDevices: [] }
 		});
 		const { container } = render(TripLinks, { trip: TRIP });
-		const e = container.querySelector('[data-view="/statistics/route-analysis"]')!;
+		const e = container.querySelector('[data-view="/insights/route-analysis"]')!;
 		expect(e.tagName).toBe('SPAN');
 		expect(e.classList.contains('off')).toBe(true);
 		expect(e.getAttribute('href')).toBeNull();
