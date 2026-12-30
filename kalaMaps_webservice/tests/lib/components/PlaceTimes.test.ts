@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/svelte';
 
-import PlaceTimes from '$lib/components/stats/PlaceTimes.svelte';
+import PlaceTimes from '$lib/components/insights/PlaceTimes.svelte';
 import type { Stay } from '$lib/shared/stays';
 
 vi.stubGlobal(

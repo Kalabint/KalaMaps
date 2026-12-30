@@ -5,9 +5,9 @@
   the Layers panel's own padding, so the rows do not bleed to the edge.
 -->
 <script lang="ts">
-	import DriveRows from '$lib/components/stats/DriveRows.svelte';
-	import LoadSentinel from '$lib/components/stats/LoadSentinel.svelte';
-	import DeviceTag from '$lib/components/stats/DeviceTag.svelte';
+	import DriveRows from '$lib/components/insights/DriveRows.svelte';
+	import LoadSentinel from '$lib/components/insights/LoadSentinel.svelte';
+	import DeviceTag from '$lib/components/insights/DeviceTag.svelte';
 	import { RADIUS_MAX_M, type PassesController } from './passes.svelte';
 
 	let { ctrl, compact = false }: { ctrl: PassesController; compact?: boolean } = $props();

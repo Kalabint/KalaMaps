@@ -6,7 +6,7 @@
 	import { deviceHref } from '$lib/utils/urlState';
 	import { createLiveFeed, sharedFlyBy } from '$lib/utils/liveFollow';
 	import { lagSeconds, stripStats } from '$lib/utils/mapRouteStrip';
-	import { STATS_TOOLS } from '$lib/components/stats/tools';
+	import { STATS_TOOLS } from '$lib/components/insights/tools';
 	import RouteStrip from './RouteStrip.svelte';
 
 	// The same engine as Route analysis and Live delta: on the map nothing else feeds

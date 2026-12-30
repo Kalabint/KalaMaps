@@ -5,7 +5,7 @@
  */
 import { ageParts } from '$lib/utils/settingsPage';
 import type { FlyByState } from '$lib/utils/flybyCorridor';
-import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
+import type { SpeedPositionRow } from '$lib/components/insights/routeChart';
 import {
 	cellIndexAt,
 	MIN_PIECE_COVER,

@@ -32,7 +32,11 @@ import {
 	type TrafficShow
 } from '$lib/stores/h3HeatmapStore';
 import { mountFlow, type Flow, type FlowMap, type FlowState } from '$lib/utils/flow/flowLayer';
-import { dirResolution, type CellScalars, type DirBin } from '$lib/components/stats/cellInspector';
+import {
+	dirResolution,
+	type CellScalars,
+	type DirBin
+} from '$lib/components/insights/cellInspector';
 
 /** The layer's id in the deck overlay. */
 export const TRAFFIC_LAYER = 'h3-heatmap';

@@ -1,8 +1,8 @@
 import { render, fireEvent } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it } from 'vitest';
-import TrafficControls from '$lib/components/stats/TrafficControls.svelte';
-import TrafficOverlay from '$lib/components/stats/TrafficOverlay.svelte';
+import TrafficControls from '$lib/components/insights/TrafficControls.svelte';
+import TrafficOverlay from '$lib/components/insights/TrafficOverlay.svelte';
 import { collapseMode, trafficShow } from '$lib/stores/h3HeatmapStore';
 import type { TrafficState } from '$lib/utils/trafficLayer';
 

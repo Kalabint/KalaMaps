@@ -1,7 +1,7 @@
 // The statistics pages' device picker: the menu's order, the arrows, the star.
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, cleanup, fireEvent } from '@testing-library/svelte';
-import DevicePicker from '../../../src/lib/components/stats/DevicePicker.svelte';
+import DevicePicker from '../../../src/lib/components/insights/DevicePicker.svelte';
 import { startDevice } from '../../../src/lib/utils/deviceGroups';
 
 vi.mock('$app/navigation', () => ({ invalidateAll: vi.fn(() => Promise.resolve()) }));

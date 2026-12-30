@@ -112,10 +112,10 @@
 	import TopBar from '$lib/components/TopBar.svelte';
 	import SidebarLayout, { sidebarCover } from '$lib/components/SidebarLayout.svelte';
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
-	import TrackRange from '$lib/components/stats/TrackRange.svelte';
+	import TrackRange from '$lib/components/insights/TrackRange.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
-	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
-	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
+	import StatsMenuSheet from '$lib/components/insights/InsightsMenuSheet.svelte';
+	import StatsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';

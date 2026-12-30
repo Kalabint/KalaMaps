@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { hasStatsAccess } from '../../../src/lib/shared/statsAccess';
-import { visibleStatsTools, STATS_TOOLS } from '../../../src/lib/components/stats/tools';
+import { visibleStatsTools, STATS_TOOLS } from '../../../src/lib/components/insights/tools';
 
 describe('hasStatsAccess', () => {
 	it('admins always, others only with at least one authorised device', () => {

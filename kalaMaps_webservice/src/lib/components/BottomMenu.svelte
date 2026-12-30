@@ -9,7 +9,7 @@
 	import { afterNavigate, goto } from '$app/navigation';
 	import { createEventDispatcher } from 'svelte';
 	import { fade } from 'svelte/transition';
-	import { statsMenuRequest } from '$lib/components/stats/tools';
+	import { statsMenuRequest } from '$lib/components/insights/tools';
 	import { settingsMenuRequest } from '$lib/stores/ui';
 	import { ownPages } from '$lib/settingsNav';
 	import ThemeSwitch from '$lib/components/ThemeSwitch.svelte';

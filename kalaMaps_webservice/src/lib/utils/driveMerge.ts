@@ -4,7 +4,7 @@
  * load could hold a newer one: rows older than the oldest loaded row of any
  * unfinished device wait until that device has paged further back.
  */
-import type { Drive } from '$lib/components/stats/DriveList.svelte';
+import type { Drive } from '$lib/components/insights/DriveList.svelte';
 
 export interface MergeFeed {
 	key: string;

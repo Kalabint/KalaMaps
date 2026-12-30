@@ -36,7 +36,7 @@
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { nameSpot, places } from '$lib/stores/places';
 	import { PLACE_ICONS, placeAt } from '$lib/utils/places';
-	import { STATS_TOOLS } from '$lib/components/stats/tools';
+	import { STATS_TOOLS } from '$lib/components/insights/tools';
 	import { endShare, loadOwnShares, openShare, ownShares, shareTarget } from '$lib/share/open';
 	import { shareTime } from '$lib/share/labels';
 

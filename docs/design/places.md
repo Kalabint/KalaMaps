@@ -21,7 +21,7 @@ Time and stays per place: [Review](review.html). Left out: address lookup from o
 
 ## The places page
 
-`/statistics/places`. Code: `shared/foundPlaces.ts` (spots, figures, home and work), `utils/placeSuggest.ts` and `utils/placeNaming.ts` (names), `server/storage/placeStays.ts`, `components/stats/PlacesOverview.svelte` (map).
+`/statistics/places`. Code: `shared/foundPlaces.ts` (spots, figures, home and work), `utils/placeSuggest.ts` and `utils/placeNaming.ts` (names), `server/storage/placeStays.ts`, `components/insights/PlacesOverview.svelte` (map).
 
 - **Pulse's places map follows the same rule** ([Pulse widgets](pulse-widgets.html), "Places map"): these spots, names, Home and Work and the dismissed ones, over a year of one device's stays; its circles go by drives, not by the 1 % list, which would drop the places often driven to for a short while. With several devices selected the page clusters them together, so a spot shared by devices can sit a few metres apart there, and Home or Work carry a device's name only there.
 - **Devices and time are picked as elsewhere** (`DevicePanel` with `TrackRange`, the selection shared with the map); the page starts with the last year. List, words and the 1 % rule are of the selected devices and the range. The head is inert while a tap is saved, since "Save all" names from the list it started with.
