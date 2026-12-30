@@ -87,6 +87,26 @@ describe('mountHeat', () => {
 		expect(f.listeners()).toBe(0);
 	});
 
+	const tileOf = (tiles: string, x: number) =>
+		tiles.replace('{z}', '12').replace('{x}', String(x)).replace('{y}', '1436');
+	type Load = (p: { url: string }, cb: (e?: unknown, d?: unknown) => void) => unknown;
+
+	it('fetches every preview asked for at once before any other block', async () => {
+		const f = fakeMap(true);
+		const heat = mountHeat(f.map, TIERS, HEAT_TUNING);
+		heat.set(DEVICES, FROM, TO);
+		const load = protocols.get('trackheat') as Load;
+		const tiles = f.sources.get('trackheat')!.tiles[0];
+		const xs = [2140, 2141, 2142, 2143];
+		for (const x of xs) load({ url: tileOf(tiles, x) }, () => {});
+		await new Promise((r) => setTimeout(r, 0));
+		const first = fetches.slice(0, xs.length).map((r) => new URL(r.url, 'http://x').searchParams);
+		expect(first.map((q) => [Number(q.get('x0')) / 512, q.get('w')])).toEqual(
+			xs.map((x) => [x, '512'])
+		);
+		heat.destroy();
+	});
+
 	it('waits for the style, then applies the range and tuning set meanwhile', () => {
 		const f = fakeMap(false);
 		const heat = mountHeat(f.map, TIERS, HEAT_TUNING);

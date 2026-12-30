@@ -430,7 +430,10 @@ export function mountHeat(
 			};
 			fetches.set(key, f);
 			enqueue(f);
-			pumpFetches();
+			// After the map has asked for all its tiles, in one task: started here, the
+			// first tile's window and scale blocks took every slot before the other
+			// tiles' previews were in the queue.
+			queueMicrotask(pumpFetches);
 		} else if (!f.started && prio < f.prio) {
 			// A colour-scale block a preview now waits for moves up.
 			fetchQueue = fetchQueue.filter((x) => x !== f);
