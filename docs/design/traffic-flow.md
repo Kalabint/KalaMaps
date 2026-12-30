@@ -17,6 +17,9 @@ to the next for the first time (`utils/sameSizeRefinement.ts`).
 particles, no map), `engine.ts` (tiles, clock-free; what `flow.worker.ts` runs), `strokes.ts` (the
 drawing), `flowLayer.ts` (the map side: view, clock).
 
+Flow starts at map zoom 10. From zoom 12 it reads the res-12 cells, of the chosen hour; below
+that res 10, all hours.
+
 ## What counts as traffic
 
 Every bin is in the field, also one seen once (`min_n` 1): the walk asks for three contributions
@@ -31,8 +34,7 @@ of the day could show roads and report no traffic.
 ## The walk
 
 Each particle is let loose on a driven road and walks on by itself, with a heading and a speed of
-its own. This is the [predictor](path-prediction.html)'s walk as the flow demos draw it: a fan of
-60 degrees either side, 25 m ahead (lengths scale with the cells); in each cell there all modes within 60 degrees of the bearing
+its own. This is the [predictor](path-prediction.html)'s walk: a fan of 60 degrees either side, 25 m ahead (lengths scale with the cells); in each cell there all modes within 60 degrees of the bearing
 are summed, so that a road on the border of two bins keeps its evidence; the bearing wins by
 agreement, count, little turn and a speed like the particle's. Three contributions make a road;
 where no bearing has them, a fan of 90 degrees takes one. The heading moves 0.45 of the way to the
@@ -79,8 +81,7 @@ The view is the ground polygon of the screen, grown by a fifth. A tilted view's 
 where a pixel across it covers more than 60 m (or twice what it does mid-screen, far out): its
 bounding box reaches far past what is seen, and most particles walked off screen. Particles start
 inside the polygon only and are let go outside it, 30 to 500 (phone 220): one per 110 starting
-places at res 12 and one per 38 at res 10, which lights the map about alike either side of zoom
-12. While tiles of the view are missing the number is not known and the swarm is not made smaller;
+places at res 12 and one per 38 at res 10, which lights the map about alike either side of zoom 12. While tiles of the view are missing the number is not known and the swarm is not made smaller;
 after that it comes down as particles end, none is cut off. Ground a view newly shows gets its
 share at once: as many starts are drawn as particles walk, and those outside the view before
 move particles there; across a change of hour or tile zoom this waits for the new tiles. Tiles are those the polygon touches, at most 48.
@@ -88,15 +89,16 @@ move particles there; across a change of hour or tile zoom this waits for the ne
 Each tile counts as soon as it arrives, and takes its share of the particles at once: the server
 takes a quarter to a whole second a tile, and waiting for the slowest one left a view empty. They
 are asked for from the middle outwards, 6 at a time (HTTP/1.1), then the ring around the view; the
-worker keeps 120. The view is looked at during a drag too. After a change of hour or tile zoom the
-particles walk the field before until the new one has all of the view's tiles.
+worker keeps 120. The view is looked at during a drag too. After a change of hour or tile zoom,
+and until the new field has all of the view's tiles, particles walk the field before wherever the
+new one has no tile yet.
 
 ## Drawing
 
 A minute of driving passes each second, true to scale on the ground; slower under 0.8 m a pixel,
 where that would race, and faster over 13 m, where it would stand. Every step is one instance in a
 ring buffer in a custom MapLibre layer. It shows as the particle passes along it and goes out by
-6 % a picture, so a picture uploads only the new steps, and panning and zooming keep the strokes.
+6 % every sixtieth of a second, so a picture uploads only the new steps, and panning and zooming keep the strokes.
 They run while Flow is on, with no button to stop them, and stop while the page is hidden; under
 `prefers-reduced-motion` one moment stands and no frame is asked for. The map under them is the
 dark palette, whatever the map preference says ([Map look](map-look.html)), with no wash over it:

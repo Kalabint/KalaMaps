@@ -5,17 +5,17 @@ parent: Design
 
 # Track LOD viewport patches (trip-replay / tripshare)
 
-Decision record for `LodTrackLoader` (`lib/utils/follow/trackLod.ts`): a coarse
-skeleton plus bbox-keyed fine patches. Target: the viewport shows the most detail
-the budget allows inside the current bbox, previously-refined regions stay
-refined until evicted, and client memory stays bounded.
+Decision record for `LodTrackLoader` (`lib/utils/follow/trackLod.ts`), used by Replay, the
+shared trip page, passes and a drive's line: a coarse skeleton plus bbox-keyed
+fine patches. Target: the viewport shows the most detail the budget allows inside
+the current bbox, previously-refined regions stay refined until evicted, and
+client memory stays bounded.
 
 ## Why a time window cannot be the fetch unit
 
-1. **Coarse-displacement blindness**: judging visibility on the coarsest
-   skeleton (then 8192 m tolerance) misses stretches: at z14 the viewport
-   half-height is ~5 km, so a visible stretch's coarse approximation can lie
-   entirely outside the bbox and is never requested.
+1. **Coarse-displacement blindness**: judged on the coarse skeleton, whose
+   tolerance is kilometres, a stretch that is in view can lie entirely outside
+   the bbox and is never requested.
 2. **Span collapse vs corridors**: collapsing all bbox crossings into one
    `[min,max]` span fails on a much-travelled area. A 4×4.5 km bbox over a dense
    city area intersects **434 disjoint visits** (55,498 fine points); the span is
@@ -39,7 +39,7 @@ range.
 
 ## Server contract
 
-`queryLodTrack` gains an optional bbox; both endpoints
+`queryLodTrack` takes an optional bbox; both endpoints
 (`/api/trip-replay/[deviceId]`, `/tripshare/[token]/track`) accept
 `bbox=west,south,east,north` (lng/lat degrees, MapLibre-unwrapped; west/east
 may exceed ±180 on antimeridian-spanning views).
@@ -52,7 +52,8 @@ may exceed ±180 on antimeridian-spanning views).
   `LIMIT cap+1` (cap 60,000). Overflow → drop two tier levels (towards
   the coarsest `km_tiers` row) and retry; past the coarsest the rows are truncated. The response's `detail` reports the achieved tier. One query in the
   common case; bounded worst case. This also caps a pathological
-  zoom=19-over-the-world request.
+  zoom=19-over-the-world request. A window request (no bbox) steps down the
+  same way, at 10,000 rows.
 - Bbox mode skips the first/last-fix inclusion (those anchor overview/playhead
   loads; a bbox crossing has no meaningful trip endpoints) and skips the
   three-leg live tail (the live edge belongs to overview/playhead/topUpTail).
@@ -116,25 +117,6 @@ keeps for both pages.
 - A window served coarser than the skeleton adds its points and replaces none.
 - At a live edge the window is renewed once the edge has moved by half the reach,
   not on every answer.
-
-## Rejected
-
-- **Client-side visibility inflation** (test the skeleton against the bbox
-  inflated by 8192 m): conservative-correct but on a corridor the inflated
-  bbox spans the whole history, degenerates to cause 2. The server's exact
-  geometry test costs one indexed query and has no such failure mode.
-- **Reusing the MVT path**: `mvt.ts` dedups on snapped geometry, destroys
-  time-ordering; the scrubber needs the ordered polyline.
-- **Precomputed static chunks**: dynamic bbox queries against the existing
-  GiST indexes are exact and already fast; a chunk table adds surface for no
-  measured gain.
-
-Prior art (LOCALIS EuroVis'20, Dou et al. 2024): both confirm the
-screen-space-error selection rule the `km_tiers` zoom ladder already
-implements, and both assume resident data; neither addresses streaming
-eviction, which is the entire problem here. Their feature-aware-importance
-lesson is already embodied in the pruner's velocity/dwell-aware `d_log2`;
-the client never re-simplifies.
 
 ## Window mode also keeps the points that hold the timing
 
