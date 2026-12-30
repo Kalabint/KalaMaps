@@ -24,6 +24,8 @@ export class PrefetchManager {
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private warmController: AbortController | null = null;
 	public pending = 0;
+	private spare: AbortController | null = null;
+	private spareKey = '';
 	private onPendingChange: ((n: number) => void) | null;
 	private onBinLoaded: ((bin: number) => void) | null;
 
@@ -48,6 +50,28 @@ export class PrefetchManager {
 		this.warmController = null;
 		this.pending = 0;
 		this.notify();
+	}
+
+	/**
+	 * Takes tiles into stock behind everything else, in place of the ones asked for before:
+	 * those no longer among them are withdrawn. cancel() leaves them; they follow the view alone.
+	 */
+	stock(urls: string[]) {
+		const key = urls.join(' ');
+		if (key === this.spareKey) return;
+		const ctrl = new AbortController();
+		// The new ones first, so that a tile in both keeps its request.
+		for (const u of urls) void loadTile(u, ctrl.signal, false, true);
+		this.spare?.abort();
+		this.spare = ctrl;
+		this.spareKey = key;
+	}
+
+	/** Withdraws what stock() asked for. */
+	dropStock() {
+		this.spare?.abort();
+		this.spare = null;
+		this.spareKey = '';
 	}
 
 	/**
@@ -145,6 +169,23 @@ export class PrefetchManager {
 			this._fetchBatch(urls, signal, bin, false);
 		}
 	}
+}
+
+/** The tiles one step around these, of the same zoom, without them: across the date line, not past a pole. */
+export function ringOf(tiles: TileIndex[]): TileIndex[] {
+	const key = ({ z, x, y }: TileIndex) => `${z}/${x}/${y}`;
+	const own = new Set(tiles.map(key));
+	const ring = new Map<string, TileIndex>();
+	for (const { z, x, y } of tiles) {
+		const side = 2 ** z;
+		for (const dx of [-1, 0, 1]) {
+			for (const dy of [-1, 0, 1]) {
+				const t = { z, x: (((x + dx) % side) + side) % side, y: y + dy };
+				if (t.y >= 0 && t.y < side && !own.has(key(t))) ring.set(key(t), t);
+			}
+		}
+	}
+	return [...ring.values()];
 }
 
 /**

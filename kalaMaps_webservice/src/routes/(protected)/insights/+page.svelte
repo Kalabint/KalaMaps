@@ -43,13 +43,21 @@
 	} from '$lib/components/insights/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { LiveData } from '$lib/stores/shared';
+	import { goneDevices } from '$lib/stores/devices';
+	import { stillListed } from '$lib/utils/live/deviceList';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { extendSeries, liveSeries, mergeSeries, type LiveFix } from '$lib/utils/pulseLive';
 	import { fmtDistance } from '$lib/utils/route_eta.js';
 	import { ago } from '$lib/utils/settingsPage';
 	import { urlSlice } from '$lib/utils/urlState';
-	import { defaultPulseDevice, fleetFigures, fleetLoadWanted } from '$lib/utils/pulseWindow';
+	import {
+		defaultPulseDevice,
+		fleetFigures,
+		fleetLoadWanted,
+		openingDay
+	} from '$lib/utils/pulseWindow';
+	import { startDevice } from '$lib/utils/deviceGroups';
 	import { fmtKm } from '$lib/utils/pulseCurves';
 	import type { FrontendDevice } from '../layout-helpers';
 
@@ -59,7 +67,10 @@
 		data: {
 			serverNames?: Record<string, string>;
 			authorizedDevices?: FrontendDevice[];
-			user?: { prefs?: { mainDevice?: string | null; pulseWidgets?: string[] | null } };
+			user?: {
+				isAdmin?: boolean;
+				prefs?: { mainDevice?: string | null; pulseWidgets?: string[] | null };
+			};
 		};
 	} = $props();
 
@@ -94,13 +105,25 @@
 	// A link that names a device opens it; otherwise the fleet, to pick from by activity.
 	let tab = $state<'personal' | 'general'>(linked ? 'personal' : 'general');
 	let range = $state(7);
-	let devices = $state(
+	/** The picker's devices as read; `devices` is what of them is still listed. */
+	let known = $state(
 		new Map<
 			string,
 			{ name: string; serverId: string; serverName: string; lastFixMs: number | null }
 		>()
 	);
 	let selected = $state<string | null>(null);
+	const devices = $derived(
+		new Map(
+			stillListed(
+				[...known].map(([key, d]) => ({ key, ...d })),
+				data.authorizedDevices,
+				$goneDevices
+			).map((d) => [d.key, d])
+		)
+	);
+	/** The page's device is deleted or withdrawn: what is up stays, nothing more is asked. */
+	const gone = $derived(!!selected && $goneDevices.has(selected));
 	let mainDevice = $state<string | null>(null);
 
 	let fleetLoading = $state(true);
@@ -183,7 +206,7 @@
 	let routineKey: string | null = null;
 	async function loadRoutine(key: string, days: number) {
 		const rk = `${key}|${days}`;
-		if (routineKey === rk) return;
+		if (routineKey === rk || gone) return;
 		routineKey = rk;
 		routine = null;
 		const req = ++routineReq;
@@ -204,7 +227,7 @@
 	}
 	async function loadDevice() {
 		const key = selected;
-		if (!key) return;
+		if (!key || gone) return;
 		const req = ++devReq;
 		devLoading = true;
 		liveExtra = [];
@@ -225,7 +248,10 @@
 			liveExtra = liveSeries(tail);
 			liveLast = tail[tail.length - 1] ?? null;
 			nowMs = Date.now();
-			if (!day || !devDays.includes(day)) day = todayLabel;
+			if (!day || !devDays.includes(day)) {
+				const last = Math.max(devRow?.lastFixMs ?? 0, liveLast?.t ?? 0) || null;
+				day = openingDay(devRow?.byDay ?? [], todayLabel, last, nowMs);
+			}
 		} catch (e) {
 			if (req === devReq) devError = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -235,7 +261,7 @@
 
 	/** The picker's devices, from the page's own load or from a fresh read. */
 	function takeDevices(list: readonly FrontendDevice[]) {
-		devices = new Map(
+		known = new Map(
 			list
 				.filter((d) => !d.disabled)
 				.map((d) => [
@@ -249,6 +275,8 @@
 				])
 		);
 	}
+
+	const pickerDevices = $derived([...devices.values()]);
 
 	/** The link's device, else the user's own main one, if the list has it. */
 	const namedDevice = () =>
@@ -291,11 +319,24 @@
 		// a selected device does not pay for it (fleetLoadWanted).
 		if (!named) {
 			await (fleetRead ?? loadFleet());
-			selected = defaultPulseDevice(ranked)?.key ?? null;
+			// A device the user picked while the fleet was read stays.
+			if (selected && devices.has(selected)) return;
+			selected = defaultPulseDevice(ranked)?.key ?? startDevice(pickerDevices, linked, mainDevice);
 			if (selected) void loadDevice();
 		} else if (fleetLoadWanted(selected, tab === 'general', fleetLoaded)) {
 			void loadFleet();
 		}
+	});
+
+	// Requests under way for a device that goes are dropped, not shown as errors.
+	$effect(() => {
+		if (!gone) return;
+		untrack(() => {
+			devReq++;
+			routineReq++;
+			devLoading = false;
+			routineBusy = false;
+		});
 	});
 
 	/** Tab switch: opening All devices reads the fleet list once, if it is not read yet. */
@@ -349,7 +390,7 @@
 	function pickDevice(key: string) {
 		selected = key;
 		tab = 'personal';
-		day = todayLabel;
+		day = null;
 		detail = null;
 		devRow = null;
 		void loadDevice();
@@ -398,7 +439,10 @@
 	const ctx = $derived<PulseWidgetCtx | null>(
 		selected
 			? {
-					device: { key: selected, name: devices.get(selected)?.name ?? selected },
+					device: {
+						key: selected,
+						name: (devices.get(selected) ?? known.get(selected))?.name ?? selected
+					},
 					tz,
 					range,
 					days: devDays,
@@ -413,7 +457,9 @@
 					series,
 					liveExtra,
 					hoverTrip,
-					selectDay: (d: string) => (day = d),
+					selectDay: (d: string) => {
+						if (!gone) day = d;
+					},
 					setHoverTrip: (t: Trip | null) => (hoverTrip = t)
 				}
 			: null
@@ -794,15 +840,11 @@
 			{#if tab === 'personal'}
 				<div class="seg range-seg" role="group" aria-label="Range">
 					{#each RANGES as n (n)}
-						<button class:on={range === n} onclick={() => setRange(n)}>{n} d</button>
+						<button class:on={range === n} disabled={gone} onclick={() => setRange(n)}>{n} d</button
+						>
 					{/each}
 				</div>
-				<DevicePicker
-					devices={[...devices].map(([key, d]) => ({ key, ...d }))}
-					{selected}
-					onpick={pickDevice}
-					bind:mainDevice
-				/>
+				<DevicePicker devices={pickerDevices} {selected} onpick={pickDevice} bind:mainDevice />
 			{/if}
 			{#if tab === 'personal' && selected}
 				<div class="seg edit-seg">
@@ -829,9 +871,14 @@
 		{#if tab === 'personal'}
 			{#if !selected}
 				<p class="hint wide">
-					{fleetLoading
-						? 'Reading your devices…'
-						: 'No device reported in the last 24 h. Pick one above.'}
+					{#if fleetLoading || !deviceChecked}
+						Reading your devices…
+					{:else}
+						No devices yet.
+						{#if data.user?.isAdmin}
+							Add one under <a class="link" href="/settings/connections">Connections</a>.
+						{/if}
+					{/if}
 				</p>
 			{:else}
 				{#if editing}

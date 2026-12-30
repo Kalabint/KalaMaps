@@ -10,10 +10,11 @@ export interface FrontendDevice {
 	lastFixtime?: string | null;
 }
 
+/** null when the list could not be read, which is not the same as no devices. */
 export async function fetchAuthorizedDevices(
 	fetch: typeof globalThis.fetch,
 	reqId: string
-): Promise<FrontendDevice[]> {
+): Promise<FrontendDevice[] | null> {
 	logger.debug(`LAYOUT LOAD [${reqId}]: Fetching authorized device objects from internal API...`);
 
 	try {
@@ -27,7 +28,7 @@ export async function fetchAuthorizedDevices(
 				status: response.status,
 				statusText: response.statusText
 			});
-			return [];
+			return null;
 		}
 
 		const devicesData = await response.json();
@@ -47,7 +48,7 @@ export async function fetchAuthorizedDevices(
 				`LAYOUT LOAD [${reqId}]: Invalid format received from /api/devices. Expected array of {serverId, id, name, disabled}`,
 				{ response: devicesData }
 			);
-			return [];
+			return null;
 		}
 
 		logger.debug(`LAYOUT LOAD [${reqId}]: Successfully fetched devices`, {
@@ -60,6 +61,6 @@ export async function fetchAuthorizedDevices(
 			message: err instanceof Error ? err.message : String(err),
 			stack: err instanceof Error ? err.stack : undefined
 		});
-		return [];
+		return null;
 	}
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { fleetFigures, fleetLoadWanted } from '$lib/utils/pulseWindow';
+import { fleetFigures, fleetLoadWanted, openingDay } from '$lib/utils/pulseWindow';
 
 const days = ['2026-09-25', '2026-09-26', '2026-09-27'];
 const all = new Set(['s:1', 's:2']);
@@ -70,5 +70,23 @@ describe('fleetLoadWanted', () => {
 	it('never reads it a second time once it has landed', () => {
 		expect(fleetLoadWanted('s:1', true, true)).toBe(false);
 		expect(fleetLoadWanted(null, false, true)).toBe(false);
+	});
+});
+
+describe('openingDay', () => {
+	const now = Date.parse('2026-09-27T12:00:00Z');
+	const hoursAgo = (h: number) => now - h * 3_600_000;
+	const byDay = [{ day: '2026-09-24' }, { day: '2026-09-25' }];
+
+	it('is today for a device heard within a day, rows today or not', () => {
+		expect(openingDay(byDay, '2026-09-27', hoursAgo(20), now)).toBe('2026-09-27');
+	});
+
+	it('is the last day with data for a silent device', () => {
+		expect(openingDay(byDay, '2026-09-27', hoursAgo(48), now)).toBe('2026-09-25');
+	});
+
+	it('names no day when the window holds none', () => {
+		expect(openingDay([], '2026-09-27', null, now)).toBeNull();
 	});
 });

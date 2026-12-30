@@ -243,6 +243,15 @@ async function readWindow(
 	// lat in 1e-7 degrees (1.1 cm, under the 0.1 m finest pixel). One bytea per
 	// device and part, unordered; the time order is restored below on a numeric key.
 	// d_log2 inlined as a literal so the partial GiST indexes can match (mvt.ts).
+	// The devices must not be a join: the planner then walks the box once per device
+	// (6 devices, 417k rows: 516k buffers against 264k). Several are a filter on
+	// one walk, the pairs as keys (two servers share device ids). One alone is an
+	// equality, which the index searches by (30k of those rows: 66k against 264k).
+	const one = refs.length === 1;
+	const devices = one
+		? 'p.server_id = $1 AND p.deviceid = $2'
+		: `p.deviceid = ANY($2::bigint[])
+			  AND p.server_id || ':' || p.deviceid = ANY($1::text[])`;
 	const sql = `
 			SELECT p.server_id AS s, p.deviceid AS d, ${part} AS part,
 			       string_agg(
@@ -250,8 +259,7 @@ async function readWindow(
 			         || int4send((ST_X(p.geom) * 1e7)::int4)
 			         || int4send((ST_Y(p.geom) * 1e7)::int4), ''::bytea) AS packed
 			FROM km_pruned p
-			WHERE (p.server_id, p.deviceid) IN (
-			        SELECT s, d FROM unnest($1::text[], $2::bigint[]) AS pairs(s, d))
+			WHERE ${devices}
 			  AND p.fixtime BETWEEN $3 AND $4
 			  AND p.d_log2 >= ${q.tier.log2M}
 			  AND NOT (ST_X(p.geom) = 0 AND ST_Y(p.geom) = 0)
@@ -259,8 +267,8 @@ async function readWindow(
 			GROUP BY p.server_id, p.deviceid, 3
 		`;
 	const params = [
-		refs.map((r) => r.serverId),
-		refs.map((r) => r.deviceId),
+		one ? refs[0].serverId : refs.map(deviceRefKey),
+		one ? refs[0].deviceId : refs.map((r) => r.deviceId),
 		new Date(t0).toISOString(),
 		new Date(t1).toISOString(),
 		...parts.slice(1).map((p) => new Date(p.from).toISOString())

@@ -24,7 +24,7 @@ import {
 } from './lib/shared/relayDb.js';
 import { recheckSocket, CLOSE_UNAUTHORISED } from './lib/shared/relayRecheck.js';
 import { filterFrame, filterShareFrame, tagFrame } from './lib/shared/relayFilter.js';
-import { subscribePush } from './lib/shared/pushBus.js';
+import { subscribeListChange, subscribePush } from './lib/shared/pushBus.js';
 import { createPushRelay, PUSH_FOLLOW_MAX_BYTES } from './lib/shared/pushRelay.js';
 import { createSharePush } from './lib/shared/shareFeed.js';
 import { guardShareSocket, shareView } from './lib/shared/shareGuard.js';
@@ -391,6 +391,11 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			view: () => ({})
 		});
 		clientWs.on('close', () => push.dispose());
+		// A hint only, no device data: the client asks /api/devices, which authorises.
+		const unlistenList = subscribeListChange(() => {
+			if (clientWs.readyState === WebSocket.OPEN) clientWs.send('{"devicesChanged":true}');
+		});
+		clientWs.on('close', unlistenList);
 		// The browser's one client frame: which device it follows (sets the push feed
 		// rate only). Handled here and never forwarded to the Traccar backend socket,
 		// which no client frame ever reaches. Binary frames are not follow messages.

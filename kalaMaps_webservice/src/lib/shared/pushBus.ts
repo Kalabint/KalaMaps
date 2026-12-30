@@ -65,3 +65,18 @@ export function subscribePush(listener: (ev: PushEvent) => void): () => void {
 		b.off(EVENT, listener);
 	};
 }
+
+const LIST_EVENT = 'list';
+
+/** Devices or the rights to them changed: open session sockets hint at it. */
+export function publishListChange(): void {
+	bus().emit(LIST_EVENT);
+}
+
+/** Returns the unsubscribe function. */
+export function subscribeListChange(listener: () => void): () => void {
+	bus().on(LIST_EVENT, listener);
+	return () => {
+		bus().off(LIST_EVENT, listener);
+	};
+}

@@ -51,6 +51,64 @@ describe('buildTrackPointsConfig', () => {
 	});
 });
 
+describe('a tile\'s ready arrays', () => {
+	// Two devices on s1, one on s2; speeds in knots. A column the features do not all
+	// carry holds 0 for those without, as the loader leaves it.
+	const rows = [
+		['s1', 7, 20],
+		['s1', 8, 90],
+		['s2', 7, 0],
+		['s1', 7, 400],
+		['s1', 9, 33]
+	] as const;
+	const content = (speed: boolean) => ({
+		byteLength: 100,
+		points: {
+			positions: { value: new Float32Array(2 * rows.length), size: 2 },
+			featureIds: { value: Uint16Array.from(rows, (_, i) => i), size: 1 },
+			properties: rows.map(([server_id]) => ({ server_id })),
+			numericProps: {
+				deviceid: { value: Float32Array.from(rows, (r) => r[1]), size: 1 },
+				...(speed ? { speed: { value: Float32Array.from(rows, (r) => r[2]), size: 1 } } : {})
+			}
+		}
+	});
+	const config = (keys: string[], color?: 'speed' | 'device') =>
+		buildTrackPointsConfig({ url: 'u', keys: new Set(keys), visible: true, color }).props;
+
+	it.each([
+		['speed', true],
+		['speed', false],
+		['device', true]
+	] as const)('match the accessors, coloured by %s, speed column %s', (color, speed) => {
+		const props = config(['s1:7', 's1:8'], color);
+		const { attributes } = props.styleTile(content(speed)).points;
+		expect(attributes.getLineColor).toBe(attributes.getFillColor);
+		expect(attributes.getFillColor.value).toBeInstanceOf(Uint8ClampedArray);
+		rows.forEach(([server_id, deviceid, knots], i) => {
+			const f = { properties: { server_id, deviceid, ...(speed ? { speed: knots } : {}) } };
+			expect([...attributes.getFillColor.value.slice(4 * i, 4 * i + 4)]).toEqual(
+				props.getFillColor(f)
+			);
+			expect(attributes.getFilterValue.value[i]).toBe(props.getFilterValue(f));
+		});
+		expect([...attributes.getFilterValue.value]).toEqual([1, 1, 0, 1, 0]);
+	});
+
+	it('are filled anew for another selection or colour, and kept for the same', () => {
+		const tile = content(true);
+		const first = config(['s1:7']).styleTile(tile);
+		expect(config(['s1:7']).styleTile(tile)).toBe(first);
+		const other = config(['s2:7']).styleTile(tile);
+		expect([...other.points.attributes.getFilterValue.value]).toEqual([0, 0, 1, 0, 0]);
+		const byDevice = config(['s2:7'], 'device').styleTile(tile);
+		expect(byDevice).not.toBe(other);
+		expect(byDevice.byteLength).toBe(100);
+		expect(byDevice.points.positions).toBe(tile.points.positions);
+		expect(tile.points).not.toHaveProperty('attributes');
+	});
+});
+
 describe('the points fetch', () => {
 	afterEach(() => vi.unstubAllGlobals());
 

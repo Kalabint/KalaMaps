@@ -244,10 +244,8 @@ export interface PulseCandidate {
  * properties that make the page answerable at all:
  *
  *   0. GATE — only devices that reported within FRESH_H. A stale device cannot
- *      answer "how is today going". If EVERY device is stale this returns null
- *      and the page says so, rather than promoting the least-stale of a set of
- *      trackers that are all off. The silence is the finding; do not pick a
- *      substitute for it.
+ *      answer "how is today going". If EVERY device is stale this returns null,
+ *      and the page takes the one that reported last (startDevice).
  *   1. CONSISTENCY — the fraction of the window's days on which it covered
  *      ground. This is what separates a daily driver from an occasional trip,
  *      and it is scale-free: it does not reward a vehicle for being a bus.
@@ -269,6 +267,21 @@ export function defaultPulseDevice<T extends PulseCandidate>(rows: T[]): T | nul
 	return [...live].sort(
 		(a, b) => consistency(b) - consistency(a) || a.ageH - b.ageH || b.km - a.km
 	)[0];
+}
+
+/**
+ * The day a device opens on. One silent beyond FRESH_H has nothing to show for
+ * today, so it opens on its last day with data. `byDay` is oldest first; null
+ * when the window holds no day of a silent device.
+ */
+export function openingDay(
+	byDay: readonly { day: string }[],
+	today: string | null,
+	lastFixMs: number | null,
+	nowMs: number
+): string | null {
+	if (lastFixMs !== null && nowMs - lastFixMs <= FRESH_H * 3_600_000) return today;
+	return byDay.at(-1)?.day ?? null;
 }
 
 /**

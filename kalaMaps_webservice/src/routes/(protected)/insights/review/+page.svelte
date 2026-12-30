@@ -48,6 +48,8 @@
 	import { fmtKm } from '$lib/utils/pulseCurves';
 	import { fmtDuration } from '$lib/utils/route_eta.js';
 	import type { FrontendDevice } from '../../layout-helpers';
+	import { goneDevices } from '$lib/stores/devices';
+	import { stillListed } from '$lib/utils/live/deviceList';
 	import { tripHref, urlSlice } from '$lib/utils/urlState';
 
 	let {
@@ -81,8 +83,11 @@
 		}
 	});
 
-	let devices = $state<PickerDevice[]>([]);
+	let known = $state<PickerDevice[]>([]);
 	let selected = $state<string | null>(null);
+	const devices = $derived(stillListed(known, data.authorizedDevices, $goneDevices));
+	/** The page's device is deleted or withdrawn: its review stays, nothing more is asked. */
+	const gone = $derived(!!selected && $goneDevices.has(selected));
 	let mainDevice = $state(untrack(() => data.user?.prefs?.mainDevice ?? null));
 	let noDevices = $state(false);
 	let period = $state(parseReviewPeriod(periodUrl.read($page.url).period) ?? thisMonth);
@@ -106,7 +111,7 @@
 		const rows = list
 			.map((d) => ({ ...d, key: deviceRefKey({ serverId: d.serverId, deviceId: d.id }) }))
 			.filter((d) => !d.disabled || d.key === linked);
-		devices = rows.map(({ key, name, serverId, lastFixtime }) => ({
+		known = rows.map(({ key, name, serverId, lastFixtime }) => ({
 			key,
 			name,
 			serverId,
@@ -132,7 +137,7 @@
 	$effect(() => {
 		const device = selected;
 		const key = periodKey(period);
-		if (!device) return;
+		if (!device || gone) return;
 		untrack(() => {
 			tripUrl.write({ device, from: null, to: null });
 			periodUrl.write({ period: key });
@@ -406,11 +411,13 @@
 					<button
 						type="button"
 						aria-pressed={period.kind === 'month'}
+						disabled={gone}
 						onclick={() => setKind('month')}>Month</button
 					>
 					<button
 						type="button"
 						aria-pressed={period.kind === 'year'}
+						disabled={gone}
 						onclick={() => setKind('year')}>Year</button
 					>
 				</div>
@@ -420,7 +427,7 @@
 					<button
 						type="button"
 						aria-label="The {period.kind} before"
-						disabled={isFirst}
+						disabled={gone || isFirst}
 						onclick={() => (period = shiftPeriod(period, -1))}
 					>
 						<span class="material-icons">chevron_left</span>
@@ -431,7 +438,7 @@
 					<button
 						type="button"
 						aria-label="The {period.kind} after"
-						disabled={isLast}
+						disabled={gone || isLast}
 						onclick={() => (period = shiftPeriod(period, 1))}
 					>
 						<span class="material-icons">chevron_right</span>

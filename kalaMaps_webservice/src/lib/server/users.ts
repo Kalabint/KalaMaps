@@ -6,6 +6,7 @@ import type { SessionUser } from '$lib/types';
 import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 import { endSharesWithoutRight } from '$lib/server/security/shareToken';
 import { publishShareChange } from '$lib/shared/shareBus';
+import { publishListChange } from '$lib/shared/pushBus';
 
 // The admin user list is identity + access only; UI prefs are the user's own
 // business (read via the session, written from /settings/preferences).
@@ -236,6 +237,8 @@ export async function updateUser(
 	});
 	// Also ends those of an administrator who no longer is one.
 	await endSharesWithoutRight(id);
+	// An administrator sees every device.
+	publishListChange();
 }
 
 export async function deleteUser(id: number): Promise<void> {

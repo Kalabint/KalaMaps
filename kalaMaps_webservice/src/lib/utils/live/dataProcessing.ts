@@ -24,10 +24,21 @@ interface TrailPoint {
 	size: number;
 	color: number[];
 	timestamp: string | undefined;
+	key?: string;
 }
 
-function toTrailPoint(p: { longitude: number; latitude: number; fixTime?: string }): TrailPoint {
+function toTrailPoint(p: {
+	deviceId?: number;
+	serverId?: string;
+	longitude: number;
+	latitude: number;
+	fixTime?: string;
+}): TrailPoint {
 	return {
+		key:
+			p.deviceId != null && p.serverId
+				? deviceRefKey({ serverId: p.serverId, deviceId: p.deviceId })
+				: undefined,
 		position: [p.longitude, p.latitude],
 		size: 5, // Constant size
 		color: [255, 0, 0, 255], // Constant color
@@ -122,6 +133,19 @@ function flushTrail() {
 	});
 }
 
+/** Takes these devices' points off the trail and forgets what is known of them. */
+export function dropTrail(keys: ReadonlySet<string>): void {
+	const stays = (p: { key?: string }) => !p.key || !keys.has(p.key);
+	_pendingTrail = _pendingTrail.filter(stays);
+	pendingTrail_data.set([..._pendingTrail]);
+	scatterplot_data.update((data) => data.filter(stays));
+	for (const key of keys) {
+		_onTrail.delete(key);
+		_lastMoved.delete(key);
+		delete _lastAppended[key];
+	}
+}
+
 /**
  * Seed the trail from an /api/live-bridge batch (liveBackfill.ts): the window
  * on load between the pruned/MVT layer and the first live WS frame, or the fixes
@@ -181,7 +205,7 @@ function updateScatterplotData() {
 		noteMovement(key, p);
 	}
 	const fresh = changed.filter(([key, p]) => markOnTrail(key, p.fixTime!));
-	if (fresh.length) appendTrailPoints(fresh.map(([, p]) => toTrailPoint(p)));
+	if (fresh.length) appendTrailPoints(fresh.map(([key, p]) => ({ ...toTrailPoint(p), key })));
 }
 
 function extractLatLonPerDevice() {
