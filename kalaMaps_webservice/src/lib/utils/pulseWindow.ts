@@ -20,12 +20,13 @@ export function dayDelta(from: string, to: string): number {
 
 /**
  * Window length: default 7, hard cap 31. A 31-day scan is ~3.5 s against
- * km_pruned, so the cap is a cost bound rather than a display preference.
+ * km_pruned, so the cap is a cost bound rather than a display preference. A read of the
+ * kept figures goes in pieces and takes any window (`max`).
  */
-export function clampDays(raw: string | null): number {
+export function clampDays(raw: string | null, max = 31): number {
 	const n = raw === null ? 7 : Number(raw);
 	if (!Number.isFinite(n)) return 7;
-	return Math.max(1, Math.min(31, Math.floor(n)));
+	return Math.max(1, Math.min(max, Math.floor(n)));
 }
 
 /**

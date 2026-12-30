@@ -306,7 +306,7 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 
 ### Drives list
 
-**Path:** `GET /api/drives?device=&from=&to=[&tz=]`, the drives that **start** in `[from, to)`, newest first: `{drives}`. Auth: `requireDeviceParam`. `from`/`to` are ISO 8601, `from < to`, at most 31 days apart, else 400. What a drive is: [Drives](design/drives.html).
+**Path:** `GET /api/drives?device=&from=&to=[&tz=]`, the drives that **start** in `[from, to)`, newest first: `{drives}`. Auth: `requireDeviceParam`. `from`/`to` are ISO 8601, `from < to`, else 400; any range, the kept figures being read in pieces. What a drive is: [Drives](design/drives.html).
 
 ### Passes
 
@@ -374,6 +374,14 @@ All three take `device=serverId:deviceId` and authorise with `requireDeviceParam
 
 ---
 
+## Stored observations
+
+**Path:** `GET /api/observations?device=[&from=&to=&table=&reconstructed=1&every=&limit=&after=]`, NDJSON, every stored observation of one device as stored (`lib/server/observations.ts`). Auth: `requireDeviceParam`. Parameters, records, paging and a key's limits: [API and MCP](api.html).
+
+- **Walk.** `timeWindows` (`lib/server/positionWindows.ts`, shared with the GPX exports): windows of about 2,000 rows per table, one statement each, no connection held between them. A window is read when the client has taken the one before.
+- **One line or two.** A `km_pruned` row joins its raw row (same id) into one line only where time, place and every stored value agree; otherwise each table has its own line.
+- PostgreSQL writes each line, so no value passes through a JavaScript number. `attributes` is the stored text; only line breaks between its tokens become spaces.
+
 ## Other Endpoints
 
 Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session (or access key, see [Access keys](#access-keys)) gets `401 {"error":"session_expired"}`, except `/api/health`, `/api/osmand` and `/api/share-tokens*` (own authentication). Beyond that, each entry names its own authorisation. The same file gzips JSON and protobuf responses over 1 KiB when the client accepts it; `application/octet-stream` (Heat) is left as is.
@@ -420,7 +428,7 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 | `tz`     | server's own zone | IANA zone the day buckets are cut on; the client sends the browser's zone. An unknown name falls back to `UTC` silently                                                                                                                                                                                                                                                                                                              |
 | `server` | all               | Restrict scope to one `server_id`                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `device` | all in scope      | `serverId:deviceId`, or a bare id (matches that id on every in-scope server). Present → `detail` is filled, for the first match only                                                                                                                                                                                                                                                                                                 |
-| `days`   | 7                 | Local days ending today, clamped 1–31 (a cost bound, not a display preference); non-numeric → 7                                                                                                                                                                                                                                                                                                                                      |
+| `days`   | 7                 | Local days ending today, from 1, back to 1970 at most; non-numeric → 7. The page asks for at most 31                                                                                                                                                                                                                                                                                                                                 |
 | `parts`  | both              | Comma list of the optional `detail` parts to read: `speedBands`, `cellDiscovery`. Absent = both; present and empty = neither; an unknown name → 400. A part not asked for is `null` in `detail`, as a failed one is, and its query does not run. Only meaningful with `device`; `trips`, `series` and `tail` always load. The Pulse page sends the union of what its shown widgets need ([Pulse widgets](design/pulse-widgets.html)) |
 
 **Window:** `from` = local midnight of (today − (`days` − 1)), `to` = local midnight of tomorrow, exclusive, so today is whole. Neither bound is a "now" instant.
@@ -457,7 +465,7 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 ### Pulse routine
 
-**Path:** `GET /api/pulse/routine?device=&tz=&server=&days=`, the four "about you" cards on `/insights` (routine, by time of day, trips vs usual, usual places). Its own request, sent only while a shown widget needs `routine`: the multi-week trip query must not hold up `/api/pulse`. `days` is the page's chosen range, parsed and clamped exactly as `/api/pulse`'s (default 7, capped at 31).
+**Path:** `GET /api/pulse/routine?device=&tz=&server=&days=`, the four "about you" cards on `/insights` (routine, by time of day, trips vs usual, usual places). Its own request, sent only while a shown widget needs `routine`: the multi-week trip query must not hold up `/api/pulse`. `days` is the page's chosen range, the default 7, capped at 31.
 
 **Auth:** same scope rule as `/api/pulse`. `device` is required (400); outside the scope, or an empty scope, → 403 (not the empty 200 of `/api/pulse`). A query error → 500.
 

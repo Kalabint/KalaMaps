@@ -166,6 +166,7 @@ A program sends `Authorization: Bearer kmk_...`; the hooks then use the key and 
 - **Making one needs a standing session**, rechecked under the account row lock; a key cannot manage keys.
 - **No write means** in answers: a phone's `uniqueId` is its credential at `/api/osmand`, so keys get the device list without it.
 - **The MCP tools call the endpoints** with the caller's header, so scope and rules are in one place.
+- **Reads of stored observations count apart**, 20 a minute and one open answer per key, and nothing caps rows or time: the data is the owner's to take whole, and the server has others to serve.
 
 ## Traccar patterns: adopted and rejected
 

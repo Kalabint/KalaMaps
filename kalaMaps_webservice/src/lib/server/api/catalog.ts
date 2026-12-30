@@ -40,6 +40,7 @@ export interface Endpoint {
 }
 
 export const MCP_ROUTE = '/(protected)/api/mcp';
+export const OBSERVATIONS_ROUTE = '/(protected)/api/observations';
 
 const p = (name: string, type: Param['type'], description: string): Param => ({
 	name,
@@ -56,6 +57,7 @@ const FROM = req('from', 'string', 'Start, ISO 8601 with offset');
 const TO = req('to', 'string', 'End, ISO 8601 with offset');
 const TZ = p('tz', 'string', 'IANA time zone for local days; default the server zone');
 const DAYS = p('days', 'integer', 'Window of local days ending today, 1..31, default 7');
+const ALL_DAYS = p('days', 'integer', 'Window of local days ending today, from 1, default 7');
 const SERVER = p('server', 'string', 'serverId, when several servers carry the device id');
 const DEVICE_IDS = p('device_ids', 'string', 'Comma list of serverId:deviceId');
 const LAT = req('lat', 'number', 'Latitude, degrees');
@@ -158,6 +160,25 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	},
 	{
 		method: 'GET',
+		route: OBSERVATIONS_ROUTE,
+		summary:
+			'Every stored observation of a device as stored, streamed or in pages; a key: 20 a minute, one answer at a time',
+		query: [
+			DEVICE,
+			p('from', 'string', 'Start, ISO 8601 with offset, included; omitted: the first'),
+			p('to', 'string', 'End, ISO 8601 with offset, included; omitted: the last'),
+			p('table', 'string', '"raw" (km_positions) or "pruned" (km_pruned) alone; omitted: both'),
+			p('reconstructed', 'integer', '1: also the archive value notes, as records of their own'),
+			p('every', 'integer', 'Sampling, only when given: every n-th observation'),
+			p('limit', 'integer', 'Observations of one page, any number; omitted: all'),
+			p('after', 'string', 'Cursor of the last record of the page before')
+		],
+		media: 'application/x-ndjson',
+		answer:
+			'NDJSON, one record a line: position (server_id, deviceid, id, stored_in, fixtime, lon, lat, altitude, accuracy, course, speed_kn, attributes or attributes_text, of km_positions gps_error and ingested_at, of km_pruned d_log2, t_log2 and skipped_points), reconstructed, and last end (more, after)'
+	},
+	{
+		method: 'GET',
 		route: '/(protected)/api/places',
 		summary: 'Places the key owner has named',
 		answer: {
@@ -194,14 +215,15 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	{
 		method: 'GET',
 		route: '/(protected)/api/drives',
-		summary: 'Drives of one device that start in [from, to), at most 31 days, newest first',
+		summary: 'Drives of one device that start in [from, to), newest first',
 		query: [DEVICE, FROM, TO, TZ],
 		answer: { drives: [DRIVE] }
 	},
 	{
 		method: 'GET',
 		route: '/(protected)/api/drives/series',
-		summary: 'Columns of one drive, at most 24 h: speed, height, body and engine values',
+		summary:
+			'Columns of one drive for its chart, at most 24 h, one row per instant (rows at one time are combined): speed, height, body and engine values',
 		query: [DEVICE, FROM, TO, p('more', 'integer', '1: also the columns of `others`')],
 		answer: {
 			t: 'Epoch ms per row',
@@ -307,7 +329,7 @@ export const ENDPOINTS: readonly Endpoint[] = [
 			TZ,
 			p('server', 'string', 'serverId to narrow to'),
 			p('device', 'string', 'serverId:deviceId; omitted: every device'),
-			DAYS,
+			ALL_DAYS,
 			p('parts', 'string', 'speedBands,cellDiscovery; empty: neither')
 		],
 		answer: {
@@ -380,7 +402,8 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	{
 		method: 'GET',
 		route: '/(protected)/api/trip-replay/[deviceId]',
-		summary: 'Track of a device in a window, thinned by zoom',
+		summary:
+			'Track of a device in a window for drawing, thinned by zoom; every fix: /api/observations',
 		path: [req('deviceId', 'integer', 'Device id')],
 		query: [
 			SERVER,
