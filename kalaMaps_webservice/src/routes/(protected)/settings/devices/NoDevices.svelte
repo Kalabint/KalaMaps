@@ -12,7 +12,7 @@
 		{#if isAdmin}
 			<a href="/settings/connections?guide=1">Connect Traccar</a>, run Sync under
 			<a href="/settings/connections">Connections</a>, or
-			<a href="/settings/connections?guide=phone">add a phone</a>.
+			<a href="/settings/devices?add=1">add a phone</a>.
 		{:else}
 			An administrator has to connect Traccar or add a phone.
 		{/if}

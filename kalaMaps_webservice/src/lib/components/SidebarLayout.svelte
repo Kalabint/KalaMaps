@@ -128,6 +128,12 @@
 	@media (min-width: 1024px) {
 		:global(.page-container:has(> .sidebar)) {
 			--km-column: 440px;
+			/* The scale's width and its gaps: a centred card stays right of it. */
+			--km-scale-room: 120px;
+		}
+		/* With no panel open the middle of the free map is half a column further left. */
+		:global(.page-container:has(> .sidebar:not(.panel-open))) {
+			--km-panel-gone: 220px;
 		}
 	}
 	/* A low window: the column takes the margins too. */

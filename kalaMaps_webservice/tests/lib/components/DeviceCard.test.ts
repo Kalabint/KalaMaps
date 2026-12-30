@@ -418,4 +418,27 @@ describe('DeviceCard', () => {
 			'Bern'
 		);
 	});
+
+	// Its home moves with the gauges (by CSS): a dragged card holds the one it was dragged from.
+	it('holds its place once dragged, until the next card', async () => {
+		const { getByTestId } = render(DeviceCard, { devices, prefs });
+		pick('a1b2:7');
+		await tick();
+		const card = getByTestId('device-card');
+		card.style.marginLeft = '120px';
+		const head = card.querySelector<HTMLElement>('.dc-head')!;
+		head.setPointerCapture = () => {};
+		const at = (type: string, clientX: number) =>
+			fireEvent(head, new MouseEvent(type, { bubbles: true, button: 0, clientX }));
+		await at('pointerdown', 10);
+		expect(card.classList.contains('pinned')).toBe(false);
+		await at('pointermove', 40);
+		await at('pointerup', 40);
+		expect(card.classList.contains('pinned')).toBe(true);
+		expect(card.style.marginLeft).toBe('120px');
+
+		pick('osm:7');
+		await tick();
+		expect(getByTestId('device-card').classList.contains('pinned')).toBe(false);
+	});
 });

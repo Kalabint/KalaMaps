@@ -1,68 +1,33 @@
 <!--
-  The Phones block of Connections: the card to add one (PhoneCard) and the QR settings, the
-  auto-register switch and the generic addresses for a manual setup. The phones themselves
-  are listed, edited and set up on Devices.
+  The Phones block of Connections: the QR settings (PhoneCard), the auto-register switch and
+  the generic addresses for a manual setup. Phones are added, listed, edited and set up on
+  Devices.
 -->
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
-	import { afterNavigate } from '$app/navigation';
+	import { untrack } from 'svelte';
 	import { DEFAULT_QR_PARAMS, type QrParams } from '$lib/shared/phoneQr';
 	import { phoneSetup, errorOf } from './phoneSetup';
-	import PhoneCard, { focusCard, type CardState } from '../PhoneCard.svelte';
-	import { reveal } from '../reveal';
+	import PhoneCard, { type CardState } from '../PhoneCard.svelte';
 	import CopyField from './CopyField.svelte';
 
 	let {
 		origin,
 		autoRegister = false,
 		phoneCount = 0,
-		qrParams = DEFAULT_QR_PARAMS,
-		startAdding = false,
-		onadded
+		qrParams = DEFAULT_QR_PARAMS
 	}: {
 		origin: string;
 		autoRegister?: boolean;
 		phoneCount?: number;
 		/** The saved osmand.qr_params every QR is built from. */
 		qrParams?: QrParams;
-		/** Open the add panel at once (?guide=phone). */
-		startAdding?: boolean;
-		/** After a phone is added: reload the page data, so the count follows. */
-		onadded?: () => void;
 	} = $props();
 
 	let setup = $derived(phoneSetup(origin));
 
-	// One card at a time.
-	let panel = $state<CardState | null>(untrack(() => (startAdding ? { kind: 'add' } : null)));
+	let panel = $state<CardState | null>(null);
 	// Saved QR settings stay for the next card.
 	let params = $state<QrParams>(untrack(() => qrParams));
-	/** A save is on its way: the buttons wait for it. */
-	let adding = $state(false);
-
-	// Arriving by ?guide=phone. The router resets focus and scrolls from a timer after this
-	// has mounted, and a full load can scroll as late as `load`: the card is placed again
-	// after each of those.
-	let block: HTMLElement | undefined = $state();
-	let arriving = untrack(() => startAdding);
-	function arrive() {
-		const card = block?.querySelector<HTMLElement>('[data-card]');
-		if (!card) return;
-		focusCard(card);
-		reveal(card);
-	}
-	afterNavigate(() => {
-		if (!arriving) return;
-		arriving = false;
-		setTimeout(arrive);
-	});
-	onMount(() => {
-		if (!arriving) return;
-		if (document.readyState === 'complete') return;
-		const onload = () => setTimeout(arrive);
-		window.addEventListener('load', onload, { once: true });
-		return () => window.removeEventListener('load', onload);
-	});
 
 	let toggleError = $state('');
 	async function setAutoRegister(box: HTMLInputElement) {
@@ -81,7 +46,7 @@
 	}
 </script>
 
-<div class="blk" id="phone" bind:this={block}>
+<div class="blk" id="phone">
 	<div class="blk-head">
 		<div class="lhs">
 			<h4>Phones</h4>
@@ -106,31 +71,20 @@
 			onchange={(from, to) => {
 				if (panel === from) panel = to;
 			}}
-			onsaved={() => onadded?.()}
-			onbusy={(busy) => (adding = busy)}
 			onqrsaved={(p) => (params = p)}
 		/>
 	{/if}
 
-	{#if !panel || panel.kind === 'qr'}
-		<div class="acts starts">
-			<button
-				type="button"
-				class="btn btn-accent"
-				data-testid="phone-open"
-				disabled={adding}
-				onclick={() => (panel = { kind: 'add' })}>Add a phone</button
+	<div class="acts starts">
+		<a class="btn btn-accent" data-testid="phone-add-link" href="/settings/devices?add=1"
+			>Add device</a
+		>
+		{#if !panel}
+			<button type="button" class="btn btn-ghost" onclick={() => (panel = { kind: 'qr' })}
+				>QR settings</button
 			>
-			{#if !panel}
-				<button
-					type="button"
-					class="btn btn-ghost"
-					disabled={adding}
-					onclick={() => (panel = { kind: 'qr' })}>QR settings</button
-				>
-			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 
 	<div class="set-row autoreg">
 		<div class="set-info">
@@ -181,6 +135,9 @@
 	}
 	.starts {
 		margin-top: 14px;
+	}
+	.starts a {
+		text-decoration: none;
 	}
 	.autoreg {
 		margin-top: 18px;

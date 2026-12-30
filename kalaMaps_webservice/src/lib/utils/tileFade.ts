@@ -3,8 +3,9 @@
  * in over what it replaces, and once it is opaque what it replaces fades out. One after the
  * other, so a point in both is covered throughout and a point only in the old content does
  * not vanish in one frame.
- *  - TileFadeExtension: fragment alpha = (now - the frame after the load's first draw) / ms,
+ *  - TileFadeExtension: progress = (now - the frame after the load's first draw) / ms,
  *    times (gone - now) / ms for content that is leaving; one uniform per sublayer draw.
+ *    It is the fragment alpha, or with `bySize` the size of the points (pointOrder.ts).
  *  - fadeOnTileLoad (MVTLayer onTileLoad): stamps every load, keeps what the tile replaces drawn
  *    underneath until the newest content is opaque, then for its fade-out:
  *      zoom   -> visible placeholder tiles (ancestors / descendants) get heldUntil
@@ -24,12 +25,24 @@ import { fogDraws, fogToShow, tileUrl } from '$lib/utils/trackTiles';
 /** Keep requesting frames this long after alpha hits 1, so the underlay's removal is drawn. */
 const TAIL_MS = 50;
 
+// A field per line: luma.gl reads the block line by line to check it against uniformTypes.
+const tileFadeBlock = `layout(std140) uniform tileFadeUniforms {
+	float alpha;
+	float size;
+} tileFade;`;
+
 const tileFadeModule = {
 	name: 'tileFade',
-	fs: `layout(std140) uniform tileFadeUniforms { float alpha; } tileFade;`,
-	uniformTypes: { alpha: 'f32' }
+	vs: tileFadeBlock,
+	fs: tileFadeBlock,
+	uniformTypes: { alpha: 'f32', size: 'f32' }
 };
 
+/**
+ * `bySize`: for points drawn by depth. A see-through one has to lie behind every opaque one,
+ * so a fade by alpha ends in all of a tile's points moving to the front in one frame; a disc
+ * that grows or shrinks stays opaque and keeps its depth.
+ */
 export class TileFadeExtension extends LayerExtension {
 	static override extensionName = 'TileFadeExtension';
 	static override defaultProps = { tileFade: { type: 'object', value: null, compare: false } };
@@ -37,38 +50,49 @@ export class TileFadeExtension extends LayerExtension {
 	override getShaders(): any {
 		return {
 			modules: [tileFadeModule],
-			inject: { 'fs:DECKGL_FILTER_COLOR': 'color.a *= tileFade.alpha;' }
+			inject: {
+				// The quad of a point, after its smallest size in pixels.
+				'vs:DECKGL_FILTER_SIZE': 'size *= tileFade.size;',
+				'fs:DECKGL_FILTER_COLOR': 'color.a *= tileFade.alpha;'
+			}
 		};
 	}
 	// tileFade is a GeoJsonLayer prop (set in renderSubLayers); the base class forwards it to the points.
 	// The fade starts after the load's first draw, not at the load: tiles can arrive well before the first
 	// frame that shows them (style still loading), and that first frame is the long one (buffer upload),
-	// so the fade starts on the frame after it. Until then the tile draws at alpha 0.
-	override draw(this: any): void {
+	// so the fade starts on the frame after it. Until then the tile draws nothing.
+	override draw(this: any, _params?: unknown, extension?: any): void {
 		const fade: Fade | null = this.props.tileFade;
+		const bySize = !!extension?.opts?.bySize;
+		const show = (progress: number) =>
+			this.setShaderModuleProps({
+				tileFade: bySize ? { alpha: 1, size: progress } : { alpha: progress, size: 1 }
+			});
 		// Waiting for the rest of its view: nothing to redraw until that is in.
 		if (fade && !fade.start && fade.wait?.()) {
-			this.setShaderModuleProps({ tileFade: { alpha: 0 } });
+			show(0);
 			return;
 		}
-		let alpha = 1;
+		let progress = 1;
 		if (fade) fade.begin();
 		// This runs before every draw: once the fade is over and nothing is leaving,
-		// alpha stays 1 without reading the clock, which is slow on some machines.
+		// it stays 1 without reading the clock, which is slow on some machines.
 		if (fade && (!fade.settled || fade.gone)) {
 			const now = performance.now();
 			const age = fade.start ? now - fade.start : 0;
 			let moving = !fade.start || age < FADE.ms + TAIL_MS;
-			alpha = stackedAlpha(fadeAlpha(age));
+			// A disc's area goes with its size squared: the size is as steep as stackedAlpha as it is.
+			const ramp = (a: number) => (bySize ? a : stackedAlpha(a));
+			progress = ramp(fadeAlpha(age));
 			fade.settled = !moving;
 			if (fade.gone) {
 				// Leaving: full until FADE.ms before `gone`, then down to 0 at it.
-				alpha *= stackedAlpha(fadeAlpha(fade.gone - now));
+				progress *= ramp(fadeAlpha(fade.gone - now));
 				moving ||= now > fade.gone - FADE.ms - TAIL_MS && now < fade.gone + TAIL_MS;
 			}
 			if (moving) this.setNeedsRedraw();
 		}
-		this.setShaderModuleProps({ tileFade: { alpha } });
+		show(progress);
 	}
 }
 
