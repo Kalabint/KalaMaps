@@ -215,7 +215,10 @@
 
 	/** A write is a change to the page even when the text stays the same. */
 	function write(el: HTMLElement, what: 'textContent' | 'title', text: string): void {
-		if (el[what] !== text) el[what] = text;
+		if (el[what] === text) return;
+		el[what] = text;
+		// Else MapLibre names the marker "Map marker" to a screen reader.
+		if (what === 'title') el.setAttribute('aria-label', text);
 	}
 
 	// A pan brings other devices into view; the rest changes screen distances.

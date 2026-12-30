@@ -1033,7 +1033,7 @@ export class ViewportManager {
 	}
 
 	/**
-	 * A mouse release, wherever it lands. MapLibre 3.6.2 ends a mouse drag only on a
+	 * A mouse release, wherever it lands. MapLibre ends a mouse drag only on a
 	 * mouseup over the map container (its drag handlers have no mouseupWindow): released
 	 * over the device list or a side panel, the drag stays active until the next mouse
 	 * move, and until then no dragend commits the camera. The camera is final at the

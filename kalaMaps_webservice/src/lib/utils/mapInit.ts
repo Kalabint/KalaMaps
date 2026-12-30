@@ -45,7 +45,9 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 			zoom: vs.zoom,
 			pitch: vs.pitch ?? 0,
 			bearing: vs.bearing ?? 0,
-			attributionControl: false
+			attributionControl: false,
+			// A drag to the side turns the map the same way wherever the pointer is.
+			aroundCenter: false
 			// The style comes from mountMapPalette, which changes it for a dark map on the way.
 		} as maplibregl.MapOptions);
 	} catch (e) {

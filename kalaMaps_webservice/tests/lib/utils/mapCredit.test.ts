@@ -9,8 +9,9 @@ const HOSTILE = vi.hoisted(() => '<img src=x onerror=alert(1)>');
 // What the map host's TileJSON answers, in place of the request the library makes.
 vi.mock('maplibre-gl/src/util/ajax', async (original) => ({
 	...(await original<object>()),
-	getJSON: (_: unknown, done: (err: null, json: object) => void) =>
-		done(null, { tiles: ['https://tiles.invalid/t'], attribution: HOSTILE })
+	getJSON: async () => ({
+		data: { tiles: ['https://tiles.invalid/t'], attribution: HOSTILE }
+	})
 }));
 
 // The library's own file, by a path the type check does not follow into it.
@@ -19,8 +20,8 @@ const [load] = Object.values(
 		loadTileJson: (
 			source: object,
 			requests: object,
-			done: (err: Error | null, tileJson?: { attribution?: string }) => void
-		) => void;
+			abort: AbortController
+		) => Promise<{ attribution?: string }>;
 	}>('/node_modules/maplibre-gl/src/source/load_tilejson.ts')
 );
 
@@ -74,14 +75,14 @@ describe('the credit of the map', () => {
 	it('keeps ours over what a TileJSON says, by the library rule', async () => {
 		const { loadTileJson } = await load();
 		const { sources } = mounted();
-		const shown = (id: string) =>
-			new Promise((resolve, reject) => {
-				loadTileJson(
+		const shown = async (id: string) =>
+			(
+				await loadTileJson(
 					sources[id],
 					{ transformRequest: (url: string) => ({ url }) },
-					(err, tileJson) => (err ? reject(err) : resolve(tileJson!.attribution))
-				);
-			});
+					new AbortController()
+				)
+			).attribution;
 
 		expect(await shown('openmaptiles')).toBe(MAP_ATTRIBUTION);
 		expect(await shown('terrain')).toBe('');

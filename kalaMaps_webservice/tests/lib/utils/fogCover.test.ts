@@ -58,6 +58,9 @@ describe('cells', () => {
 	});
 });
 
+/** What MapLibre hands a custom layer, as far as the fog reads it. */
+const args = (mainMatrix: number[]) => ({ defaultProjectionData: { mainMatrix } }) as never;
+
 describe('localMatrix', () => {
 	/** A column-major 4 x 4 times a point. */
 	const apply = (m: ArrayLike<number>, [x, y]: number[]) =>
@@ -175,7 +178,11 @@ describe('the eased opening', () => {
 			getLayer: (id: string) =>
 				id === 'fog-cover'
 					? (layer ?? undefined)
-					: { heatmapFbo: filled ? { colorAttachment: { get: () => ({}) } } : undefined },
+					: {
+							heatmapFbos: new Map(
+								filled ? [['big-fb', { colorAttachment: { get: () => ({}) } }]] : []
+							)
+						},
 			removeLayer: () => {
 				layer!.onRemove!(map as never, gl);
 				layer = null;
@@ -199,8 +206,8 @@ describe('the eased opening', () => {
 		const picture = (ms: number, matrix = new Array(16).fill(0)) => {
 			vi.advanceTimersByTime(ms);
 			map.triggerRepaint.mockClear();
-			layer!.prerender!(gl, matrix as never);
-			layer!.render(gl, matrix as never);
+			layer!.prerender!(gl, args(matrix));
+			layer!.render(gl, args(matrix));
 		};
 		const fill = (v: boolean) => (filled = v);
 		return { map, cover, canvas, events, ks, eased, made, gone, picture, fill };
@@ -313,7 +320,7 @@ describe('mountCover', () => {
 			ground: { onDark: true },
 			atOnce: true
 		});
-		const draw = () => layer!.render(gl, new Array(16).fill(0) as never);
+		const draw = () => layer!.render(gl, args(new Array(16).fill(0)));
 		const hide = (hidden: boolean) => {
 			vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
 			document.dispatchEvent(new Event('visibilitychange'));

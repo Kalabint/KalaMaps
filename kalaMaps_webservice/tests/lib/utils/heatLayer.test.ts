@@ -71,12 +71,21 @@ describe('mountHeat', () => {
 		// A tile asked for through the protocol fetches its blocks from /api/heat.
 		const load = protocols.get('trackheat') as (
 			p: { url: string },
-			cb: () => void
-		) => { cancel: () => void };
-		load({ url: tiles[0].replace('{z}', '12').replace('{x}', '2140').replace('{y}', '1436') }, () => {});
+			abort: AbortController
+		) => Promise<unknown>;
+		const at = (x: string) => ({
+			url: tiles[0].replace('{z}', '12').replace('{x}', x).replace('{y}', '1436')
+		});
+		load(at('2140'), new AbortController()).catch(() => {});
 		await new Promise((r) => setTimeout(r, 0));
 		expect(fetches.length).toBeGreaterThan(0);
 		expect(fetches.every((x) => x.url.startsWith('/api/heat?'))).toBe(true);
+
+		// MapLibre frees a request slot only once the promise settles.
+		const abort = new AbortController();
+		const cancelled = load(at('2150'), abort);
+		abort.abort();
+		await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
 
 		heat.destroy();
 		expect(f.layers.size).toBe(0);
@@ -89,7 +98,7 @@ describe('mountHeat', () => {
 
 	const tileOf = (tiles: string, x: number) =>
 		tiles.replace('{z}', '12').replace('{x}', String(x)).replace('{y}', '1436');
-	type Load = (p: { url: string }, cb: (e?: unknown, d?: unknown) => void) => unknown;
+	type Load = (p: { url: string }, abort: AbortController) => Promise<{ data: unknown }>;
 
 	it('fetches every preview asked for at once before any other block', async () => {
 		const f = fakeMap(true);
@@ -98,7 +107,7 @@ describe('mountHeat', () => {
 		const load = protocols.get('trackheat') as Load;
 		const tiles = f.sources.get('trackheat')!.tiles[0];
 		const xs = [2140, 2141, 2142, 2143];
-		for (const x of xs) load({ url: tileOf(tiles, x) }, () => {});
+		for (const x of xs) load({ url: tileOf(tiles, x) }, new AbortController()).catch(() => {});
 		await new Promise((r) => setTimeout(r, 0));
 		const first = fetches.slice(0, xs.length).map((r) => new URL(r.url, 'http://x').searchParams);
 		expect(first.map((q) => [Number(q.get('x0')) / 512, q.get('w')])).toEqual(
@@ -122,19 +131,14 @@ describe('mountHeat', () => {
 			const reload = vi.spyOn(src, 'setTiles');
 			const load = protocols.get('trackheat') as Load;
 			const url = tileOf(src.tiles[0], 2140);
-			const answer = async () => {
-				const cb = vi.fn();
-				load({ url }, cb);
-				await vi.waitFor(() => expect(cb).toHaveBeenCalled());
-				return cb.mock.calls[0]?.[0];
-			};
+			const answer = () => load({ url }, new AbortController());
 			for (let go = 1; go <= 2; go++) {
 				// Empty, not an error: the map's reload skips errored tiles.
-				expect(await answer()).toBeNull();
+				await expect(answer()).resolves.toMatchObject({ data: expect.any(ArrayBuffer) });
 				await vi.advanceTimersByTimeAsync(20_000);
 				expect(reload).toHaveBeenCalledTimes(go);
 			}
-			expect(await answer()).toBeInstanceOf(Error);
+			await expect(answer()).rejects.toBeInstanceOf(Error);
 			await vi.advanceTimersByTimeAsync(60_000);
 			expect(reload).toHaveBeenCalledTimes(2);
 			heat.destroy();

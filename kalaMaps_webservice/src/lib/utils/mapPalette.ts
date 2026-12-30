@@ -268,7 +268,8 @@ export function mountMapPalette(map: Map, styleUrl: string): void {
 		transformStyle: (_previous, next) => {
 			base = next.layers;
 			painted = dark;
-			const own = ownCredit(next);
+			// The host's style does not get to make a globe of the map.
+			const own = { ...ownCredit(next), projection: { type: 'mercator' as const } };
 			return dark ? darkStyle(own) : own;
 		}
 	});

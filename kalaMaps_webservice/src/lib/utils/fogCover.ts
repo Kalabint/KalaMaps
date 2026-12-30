@@ -4,7 +4,7 @@
  *
  * A MapLibre custom layer. It lies on the ground (pan, zoom, turn and tilt move it
  * with the map), and reads the heatmap's own density picture, which MapLibre keeps
- * on the layer (HeatmapStyleLayer.heatmapFbo) and draws before any visible layer.
+ * on the layer (HeatmapStyleLayer.heatmapFbos) and draws before any visible layer.
  *
  * The opening does not follow that picture at once: tiles of a new zoom level arrive late and replace
  * their parent all together. A second picture of the same size follows it over TAU_MS, carried from
@@ -267,7 +267,7 @@ export interface Cover {
 }
 
 type Uniform = WebGLUniformLocation | null;
-/** MapLibre's own, not in its types (3.6.2). */
+/** MapLibre's own, not in its types. */
 interface Painter {
 	options?: unknown;
 	render?(style: unknown, options: unknown): void;
@@ -420,8 +420,11 @@ export function mountCover(
 
 	/** The density of the heatmap's last pass. */
 	const density = (): WebGLTexture | null => {
+		// MapLibre keeps one picture for the whole view under this key.
 		const fbo = heat
-			? (map.getLayer(heat) as unknown as { heatmapFbo?: Density } | undefined)?.heatmapFbo
+			? (
+					map.getLayer(heat) as unknown as { heatmapFbos?: Map<string, Density> } | undefined
+				)?.heatmapFbos?.get('big-fb')
 			: undefined;
 		return fbo?.colorAttachment?.get() ?? null;
 	};
@@ -448,7 +451,7 @@ export function mountCover(
 	 * One step of the eased picture, the size of MapLibre's density picture. Run in the offscreen pass,
 	 * after the heatmap's, as the heatmap lies before the cover.
 	 */
-	function follow(matrix: unknown): void {
+	function follow(matrix: ArrayLike<number>): void {
 		if (!gl || !easing || !format || !heat || still.matches) {
 			was = null;
 			return;
@@ -471,7 +474,7 @@ export function mountCover(
 			size = [w, h];
 		}
 		const now = performance.now();
-		const m = Array.from(matrix as number[]);
+		const m = Array.from(matrix);
 		if (!was || was.some((v, i) => v !== m[i])) changed = now;
 		const { middle, world } = view();
 
@@ -552,10 +555,10 @@ export function mountCover(
 			at.clear();
 			gl = program = easing = quad = null;
 		},
-		prerender(_gl: WebGLRenderingContext, matrix: unknown) {
-			follow(matrix);
+		prerender(_gl: WebGLRenderingContext, args: maplibregl.CustomRenderMethodInput) {
+			follow(args.defaultProjectionData.mainMatrix);
 		},
-		render(_gl: WebGLRenderingContext, matrix: unknown) {
+		render(_gl: WebGLRenderingContext, args: maplibregl.CustomRenderMethodInput) {
 			if (!gl || !program) return;
 			const now = performance.now();
 			const zoom = map.getZoom();
@@ -565,7 +568,7 @@ export function mountCover(
 			for (const k of [0, 1]) for (const i of [0, 1]) drifted[k][i] += (DRIFT[k][i] * dt) / world;
 
 			const { middle } = view();
-			const local = localMatrix(matrix as number[], middle, world);
+			const local = localMatrix(Array.from(args.defaultProjectionData.mainMatrix), middle, world);
 
 			const canvas = map.getCanvas();
 			const ratio = canvas.width / canvas.clientWidth;

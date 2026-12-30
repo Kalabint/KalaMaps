@@ -56,12 +56,11 @@ interface Slot {
 }
 
 /**
- * A vector tile layer whose URL changes, double-buffered. setTiles clears every
- * tile at once (VectorTileSource.load -> clearTiles, maplibre 3.6), so the layer
- * draws nothing until the new tiles arrive. Here each URL loads under a hidden
- * layer, which replaces the shown one at once when its source has loaded, or after
- * VIEW_CAP_MS. With none shown there is nothing to keep: the layer shows at once
- * and fills tile by tile.
+ * A vector tile layer whose URL changes, double-buffered. setTiles reloads the
+ * tiles one by one, so the layer would draw the old URL and the new one side by
+ * side. Here each URL loads under a hidden layer, which replaces the shown one at
+ * once when its source has loaded, or after VIEW_CAP_MS. With none shown there is
+ * nothing to keep: the layer shows at once and fills tile by tile.
  */
 export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap {
 	let n = 0;

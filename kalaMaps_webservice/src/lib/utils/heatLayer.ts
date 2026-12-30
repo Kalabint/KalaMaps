@@ -674,14 +674,14 @@ export function mountHeat(
 	const tileJobs = new Set<TileJob>();
 
 	/**
-	 * The map's tile loader for trackheat://z/x/y?r=<render>. Every request the map
-	 * does not cancel itself gets an answer: MapLibre holds one of its 16 image
-	 * request slots until then, and with all 16 held no tile loads any more.
+	 * The map's tile loader for trackheat://z/x/y?r=<render>. Every promise settles,
+	 * a cancelled one by rejecting: MapLibre holds one of its 16 image request slots
+	 * until then, and with all 16 held no tile loads any more.
 	 */
 	function loadTile(
 		params: maplibregl.RequestParameters,
-		callback: maplibregl.ResponseCallback<Picture>
-	): maplibregl.Cancelable {
+		abort: AbortController
+	): Promise<maplibregl.GetResourceResponse<Picture>> {
 		const job: TileJob = {
 			url: params.url,
 			rid: /[?&]r=(\w+)/.exec(params.url)?.[1] ?? '',
@@ -691,13 +691,15 @@ export function mountHeat(
 		tileJobs.add(job);
 		const pre = ahead.get(params.url);
 		ahead.delete(params.url);
-		settle(job, pre?.pic ?? renderTile(params.url, job.ctrl.signal), callback);
-		return {
-			cancel: () => {
+		return new Promise((resolve, reject) => {
+			abort.signal.addEventListener('abort', () => {
 				job.cancelled = true;
 				job.ctrl.abort();
-			}
-		};
+				reject(abort.signal.reason);
+			});
+			const pic = pre?.pic ?? renderTile(params.url, job.ctrl.signal);
+			settle(job, pic, (data) => resolve({ data }), reject);
+		});
 	}
 
 	/**
@@ -709,7 +711,8 @@ export function mountHeat(
 	function settle(
 		job: TileJob,
 		pic: Promise<Picture>,
-		callback: maplibregl.ResponseCallback<Picture>
+		done: (picture: Picture) => void,
+		fail: (error: Error) => void
 	): void {
 		pic
 			.catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))))
@@ -720,20 +723,20 @@ export function mountHeat(
 					job.url = want;
 					job.rid = currentRid;
 					startAhead(want);
-					return settle(job, ahead.get(want)!.pic, callback);
+					return settle(job, ahead.get(want)!.pic, done, fail);
 				}
 				tileJobs.delete(job);
-				if (!(res instanceof Error)) return callback(null, res, null, null);
-				if (isAbort(res) || !askAgain()) return callback(res);
-				emptyTile().then((empty) => callback(null, empty, null, null), callback);
+				if (!(res instanceof Error)) return done(res);
+				if (isAbort(res) || !askAgain()) return fail(res);
+				emptyTile().then(done, fail);
 			});
 	}
 
 	/**
 	 * Asks again for failed tiles after a while, ASK_AGAIN times per render: a read
 	 * cut off by the database's timeout has warmed its pages and may get through.
-	 * False with no goes left. The source's reload skips errored tiles, so until
-	 * then a failed one answers as empty; blocks that came are in the cache.
+	 * False with no goes left. Until then a failed one answers as empty; blocks
+	 * that came are in the cache.
 	 */
 	let again: ReturnType<typeof setTimeout> | null = null;
 	let asked = { rid: '', times: 0 };
