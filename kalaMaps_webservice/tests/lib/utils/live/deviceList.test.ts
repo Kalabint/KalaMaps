@@ -92,6 +92,15 @@ describe('takeList', () => {
 		expect(get(shared.followDevice)).toBe('s:1');
 	});
 
+	it('opens the socket anew for a device that joins, for no other change', async () => {
+		const ws = await import('$lib/utils/live/traccar_ws');
+		const resync = vi.spyOn(ws, 'resyncTRCWebSocket');
+		mod.takeList([dev(1, 'Other'), dev(2)]);
+		expect(resync).not.toHaveBeenCalled();
+		mod.takeList([dev(1), dev(2), dev(4)]);
+		expect(resync).toHaveBeenCalledTimes(1);
+	});
+
 	it('lets a device that is listed again be selected', () => {
 		mod.takeList([dev(2), dev(3)]);
 		mod.takeList([dev(1), dev(2), dev(3)]);

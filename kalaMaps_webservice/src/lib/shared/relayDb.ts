@@ -9,7 +9,7 @@
 //   - resolveTraccarRelay()  the enabled Traccar data source: ws URL + service token
 //   - resolveShareRelay()    the upstream of a share link (its own connection, or the sole one)
 //   - allowedDeviceIds(...)  the km-side device authz set used to filter the feed
-//   - latestPushPositions()  newest fix of every enabled push device (initial live state)
+//   - latestStoredPositions() newest stored fix of every device (initial live state)
 //   - fetchPushedWindow()    push devices' fixes in a bounded window (/api/live-bridge)
 
 import { createHash } from 'node:crypto';
@@ -273,27 +273,39 @@ const PUSH_DEVICE_SQL = `NOT d.disabled AND d.source <> 'traccar'
 const isoSql = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 /**
- * The newest clean fix of every enabled push device, or with `only` of that one
- * device whatever its source (a share link without a connection). One index probe
- * per device on km_positions (server_id, deviceid, fixtime); no Traccar call. Spike-flagged rows are skipped; pending (NULL) ones count, a
- * fresh fix is not yet despiked. Rows come back in Traccar's position shape.
+ * The newest clean stored fix of every device, or with `only` of that one: from
+ * km_positions, and for a device whose rows have rolled out of it from km_pruned
+ * (the rule of $lib/server/storage/lastFix). One index probe per device and table;
+ * no Traccar call. Spike-flagged rows and (0,0) are skipped; pending (NULL) ones
+ * count, a fresh fix is not yet despiked. Rows come back in Traccar's position
+ * shape. A deleted device has no km_devices row.
  */
-export async function latestPushPositions(only?: {
+export async function latestStoredPositions(only?: {
 	serverId: string;
 	deviceId: number;
 }): Promise<PushLatestRow[]> {
 	const r = await pool().query(
-		`SELECT d.server_id, d.device_id, d.name, d.source,
+		`SELECT d.server_id, d.device_id, d.name, d.source, (${PUSH_DEVICE_SQL}) AS push,
 		        p.id, ${isoSql('p.fixtime')} AS fix_time,
 		        ${isoSql("p.ingested_at AT TIME ZONE 'UTC'")} AS server_time,
 		        p.lat, p.lon, p.speed, p.course, p.altitude, p.accuracy, p.attributes
 		   FROM km_devices d
 		   LEFT JOIN LATERAL (
-		        SELECT * FROM km_positions q
-		         WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
-		           AND q.is_spike IS NOT TRUE
-		         ORDER BY q.fixtime DESC LIMIT 1) p ON true
-		  WHERE ${only ? 'd.server_id = $1 AND d.device_id = $2' : PUSH_DEVICE_SQL}
+		        (SELECT q.id, q.fixtime, q.ingested_at, q.lat, q.lon,
+		                q.speed, q.course, q.altitude, q.accuracy, q.attributes
+		           FROM km_positions q
+		          WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
+		            AND q.is_spike IS NOT TRUE AND NOT (q.lat = 0 AND q.lon = 0)
+		          ORDER BY q.fixtime DESC LIMIT 1)
+		        UNION ALL
+		        (SELECT a.id, a.fixtime, NULL, ST_Y(a.geom), ST_X(a.geom),
+		                a.speed, a.course, a.altitude, a.accuracy, a.attributes
+		           FROM km_pruned a
+		          WHERE a.server_id = d.server_id AND a.deviceid = d.device_id
+		            AND NOT (ST_X(a.geom) = 0 AND ST_Y(a.geom) = 0)
+		          ORDER BY a.fixtime DESC LIMIT 1)
+		        LIMIT 1) p ON true
+		  ${only ? 'WHERE d.server_id = $1 AND d.device_id = $2' : ''}
 		  ORDER BY d.server_id, d.device_id`,
 		only ? [only.serverId, only.deviceId] : []
 	);
@@ -316,7 +328,7 @@ export async function latestPushPositions(only?: {
 				deviceId,
 				fixTime: row.fix_time,
 				deviceTime: row.fix_time,
-				serverTime: row.server_time,
+				...(row.server_time ? { serverTime: row.server_time } : {}),
 				latitude: Number(row.lat),
 				longitude: Number(row.lon),
 				speed: num(row.speed),
@@ -324,7 +336,9 @@ export async function latestPushPositions(only?: {
 				altitude: num(row.altitude),
 				accuracy: num(row.accuracy),
 				attributes,
-				valid: true
+				valid: true,
+				// Read from the archive: nothing that is coming in.
+				...(row.push === false || row.source === 'import' ? { stored: true } : {})
 			};
 		}
 		return {
@@ -332,6 +346,7 @@ export async function latestPushPositions(only?: {
 			deviceId,
 			name: String(row.name),
 			...(row.source === 'import' ? { imported: true } : {}),
+			...(row.push === false ? { positionOnly: true } : {}),
 			position
 		};
 	});

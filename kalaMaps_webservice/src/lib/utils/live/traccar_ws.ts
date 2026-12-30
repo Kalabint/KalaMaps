@@ -161,6 +161,16 @@ function onWebSocketMessage(event: MessageEvent): void {
 	}
 }
 
+/**
+ * The one rule between two positions of a device, stored or live: the newer fix
+ * wins; of one fix time, the live one.
+ */
+function outdated(p: TraccarPosition, held: TraccarPosition): boolean {
+	const t = Date.parse(p.fixTime ?? '');
+	const was = Date.parse(held.fixTime ?? '');
+	return t < was || (t === was && !!p.stored && !held.stored);
+}
+
 // Helper function to process the parsed data
 function processParsedData(data: TraccarWSData): void {
 	if (data.devicesChanged) {
@@ -202,6 +212,8 @@ function processParsedData(data: TraccarWSData): void {
 				for (const [key, fixes] of byDevice) {
 					fixes.sort((a, b) => Date.parse(a.fixTime ?? '') - Date.parse(b.fixTime ?? ''));
 					const newest = fixes[fixes.length - 1];
+					const held = updatedPositions[key];
+					if (held && outdated(newest, held)) continue;
 					updatedPositions[key] = fixes.length > 1 ? { ...newest, fixes } : newest;
 
 					// Update positionId on the corresponding device (if it exists)

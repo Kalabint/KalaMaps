@@ -262,6 +262,37 @@ describe('initial state', () => {
 	});
 });
 
+describe('initial state of a device that is not push', () => {
+	const now = Date.parse('2025-01-01T00:10:00.000Z');
+	const rows: PushLatestRow[] = [
+		{
+			serverId: 'alpha',
+			deviceId: 1,
+			name: 'Silent',
+			positionOnly: true,
+			position: { ...pos(1, '2024-03-01T00:00:00.000Z'), stored: true }
+		},
+		{ serverId: 'alpha', deviceId: 2, name: 'Never', positionOnly: true, position: null }
+	];
+
+	it('sends its stored place and says nothing of its state; without a fix nothing', () => {
+		const [frame, ...more] = pushInitialFrames(rows, () => null, now).map((f) => JSON.parse(f));
+		expect(more).toEqual([]);
+		expect(frame.devices).toEqual([]);
+		expect(frame.positions).toMatchObject([{ deviceId: 1, stored: true }]);
+		expect(pushInitialFrames([rows[1]], () => null, now)).toEqual([]);
+	});
+
+	it('keeps to the grants and to view_from', () => {
+		expect(pushInitialFrames(rows, () => new Set([2]), now)).toEqual([]);
+		expect(
+			pushInitialFrames(rows, () => null, now, {
+				viewFromMs: Date.parse('2024-06-01T00:00:00.000Z')
+			})
+		).toEqual([]);
+	});
+});
+
 describe('push device status', () => {
 	const T0 = Date.parse('2025-01-01T00:00:00.000Z');
 

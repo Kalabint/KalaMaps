@@ -1,5 +1,5 @@
 import { derived, writable } from 'svelte/store';
-import { LiveData } from '$lib/stores/shared';
+import { followDevice, LiveData } from '$lib/stores/shared';
 import { deviceRefKey } from '$lib/deviceRef';
 import type { DeviceDetail } from '$lib/types';
 
@@ -113,4 +113,15 @@ export const deviceInfo = derived([snapshot, LiveData], ([$snap, $live]) => {
 	}
 
 	return { serverId: $snap.serverId, byDevice };
+});
+
+/**
+ * Whether the followed device's fixes come in: it has a position that is not the
+ * stored one, and nothing says it is silent.
+ */
+export const followedLive = derived([followDevice, LiveData, snapshot], ([$key, $live, $snap]) => {
+	const p = $key === null ? undefined : $live.positions?.[$key];
+	if ($key === null || !p || p.stored) return false;
+	const status = $live.devices?.[$key]?.status ?? $snap.byDevice[$key]?.status;
+	return status !== 'offline' && status !== 'unknown';
 });

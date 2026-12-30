@@ -139,4 +139,15 @@ describe('a followed vehicle, against the clock of its feed', () => {
 		expect(crossed).toBeGreaterThanOrEqual(1);
 		expect(crossed).toBeLessThanOrEqual(2);
 	});
+
+	it('plays no way from a place days old to the first live fix', () => {
+		const engine = new FollowEngine();
+		const stored = { ts: T0 - 3 * 86_400_000, lat: 46, lng: 7 };
+		engine.push(stored, T0);
+		expect(engine.step(T0)!.sample.latitude).toBe(46);
+		engine.push(fix(2, 0), T0 + 2000);
+		const step = engine.step(T0 + 2000 + FRAME)!;
+		expect(step.sample.latitude).toBe(fix(2, 0).lat);
+		expect(step.crossed).toBe(0);
+	});
 });

@@ -16,7 +16,8 @@ export interface PushPosition {
 	deviceId: number;
 	fixTime: string;
 	deviceTime: string;
-	serverTime: string;
+	/** When it was received; absent on a fix from the archive. */
+	serverTime?: string;
 	latitude: number;
 	longitude: number;
 	speed: number | null;
@@ -25,6 +26,8 @@ export interface PushPosition {
 	accuracy: number | null;
 	attributes: Record<string, unknown>;
 	valid: boolean;
+	/** The last known place of a device this feed does not come from. */
+	stored?: boolean;
 }
 
 /** One committed request: every fix it stored for one device. */

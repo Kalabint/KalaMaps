@@ -189,6 +189,51 @@ describe('traccar_ws and a batch', () => {
 	});
 });
 
+describe('stored and live positions of one device', () => {
+	const at = (id: number, time: string, stored?: boolean) => ({
+		...pos(1, id),
+		fixTime: time,
+		...(stored ? { stored } : {})
+	});
+	const held = () => get(stores.LiveData).positions['trc:1'];
+	const send = (p: object) => deliver({ serverId: 'trc', positions: [p] });
+	const OLD = '2030-01-01T00:00:00Z';
+	const NEW = '2030-01-08T00:00:00Z';
+
+	it('places a device without a live feed, and a newer live fix takes over', () => {
+		send(at(1, OLD, true));
+		expect(held()).toMatchObject({ id: 1, stored: true });
+		send(at(2, NEW));
+		expect(held().id).toBe(2);
+		expect(held().stored).toBeUndefined();
+	});
+
+	it('keeps the stored fix over an older live one', () => {
+		send(at(1, NEW, true));
+		send(at(2, OLD));
+		expect(held().id).toBe(1);
+	});
+
+	it('takes the live one of the same fix time, in either order', () => {
+		send(at(1, OLD, true));
+		send(at(2, OLD));
+		send(at(3, OLD, true));
+		expect(held().id).toBe(2);
+	});
+
+	it('has the followed device live only with a fix that comes in from it', async () => {
+		const live = () => get(info.followedLive);
+		stores.followDevice.set('trc:1');
+		expect(live()).toBe(false);
+		send(at(1, OLD, true));
+		expect(live()).toBe(false);
+		send(at(2, NEW));
+		expect(live()).toBe(true);
+		deliver({ serverId: 'trc', devices: [{ id: 1, status: 'offline' }] });
+		expect(live()).toBe(false);
+	});
+});
+
 describe('traccar_ws while the session is reported gone', () => {
 	it('closes the socket, delivers nothing and opens none until resumed', () => {
 		ws.suspendTRCWebSocket();

@@ -29,4 +29,13 @@ describe('RouteStrip', () => {
 		expect(container.querySelector('.lag')!.textContent).toBe('30 s old');
 		expect(container.querySelector('a')!.getAttribute('href')).toBe('/a');
 	});
+
+	it('says since when a device is silent, and waits only where there is no fix', () => {
+		const silentSince = new Date(2026, 11, 28, 13, 13).getTime();
+		const { container } = render(RouteStrip, { fly, silentSince });
+		expect(container.querySelector('.muted')!.textContent).toBe('last fix 28.12.2026 13:13');
+		expect(container.querySelector('svg')).toBeNull();
+		const none = render(RouteStrip, { fly: { ...fly, trail: [] } });
+		expect(none.container.querySelector('.muted')!.textContent).toBe('waiting for the first fix');
+	});
 });

@@ -17,7 +17,7 @@ import {
 	resolveSoleTraccarRelay,
 	resolveShareRelay,
 	allowedDeviceIds,
-	latestPushPositions,
+	latestStoredPositions,
 	shareTokenDevice,
 	type RelayTarget
 } from './lib/shared/relayDb.js';
@@ -220,7 +220,7 @@ async function upgradeShare(
 				serverId: serverId!,
 				deviceId,
 				subscribe: subscribePush,
-				loadLatest: () => latestPushPositions({ serverId: serverId!, deviceId }),
+				loadLatest: () => latestStoredPositions({ serverId: serverId!, deviceId }),
 				send,
 				view: () => view
 			});
@@ -383,13 +383,14 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		// link can end while the socket is open.
 		let scope = initial;
 		const target = initial.target;
-		// Push devices (OsmAnd receiver) have no upstream: their fixes arrive over the
+		// Its first frames place every device at its newest stored fix, with or without an
+		// upstream. Push devices (OsmAnd receiver) have none: their fixes arrive over the
 		// in-process bus, authorised per event against km_device_access. This runs with or
 		// without a Traccar upstream, so a socket that idles on Traccar still gets them.
 		const push = createPushRelay({
 			subscribe: subscribePush,
 			loadAllowed: (serverId) => allowedDeviceIds(serverId, scope.userId, scope.isAdmin),
-			loadLatest: latestPushPositions,
+			loadLatest: latestStoredPositions,
 			send: (frame) => {
 				if (clientWs.readyState === WebSocket.OPEN) clientWs.send(frame);
 			},
@@ -412,7 +413,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			.sendInitial()
 			.catch((err) =>
 				console.error(
-					`WSS: push initial state failed (client: ${clientIp}):`,
+					`WSS: initial state failed (client: ${clientIp}):`,
 					err instanceof Error ? err.message : String(err)
 				)
 			);

@@ -17,6 +17,7 @@
 	import maplibregl from 'maplibre-gl';
 	import { groupPoints } from '$lib/utils/markerGroups';
 	import { deviceRefKey } from '$lib/deviceRef';
+	import { deviceInfo } from '$lib/stores/deviceInfo';
 	import { categoryIcon, type DeviceLooks } from '$lib/utils/deviceLooks';
 	import {
 		deviceCategories,
@@ -308,7 +309,8 @@
 			const category = status?.[key]?.category ?? categories[key] ?? e.category;
 			const glyph = looks[key]?.icon ?? categoryIcon(category);
 			write(s.icon, 'textContent', glyph);
-			const color = STATUS[status?.[key]?.status ?? ''] ?? NEUTRAL;
+			// The socket sends a state only when it changes: a silent device has the snapshot's.
+			const color = STATUS[$deviceInfo.byDevice[key]?.status ?? ''] ?? NEUTRAL;
 			if (s.color !== color) s.icon.style.color = s.color = color;
 			s.root.classList.toggle('followed', followed === key);
 			write(

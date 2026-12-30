@@ -34,6 +34,8 @@ export interface TraccarPosition {
 	address?: string | null;
 	valid?: boolean;
 	attributes?: Record<string, unknown>;
+	/** The last known place, read from the database: no live fix. */
+	stored?: boolean;
 	/** Where the update that brought this one held several of the device: all of them,
 	 *  oldest first, this one last. */
 	fixes?: TraccarPosition[];
