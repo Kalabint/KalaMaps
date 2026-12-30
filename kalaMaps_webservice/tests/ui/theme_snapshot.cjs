@@ -601,7 +601,7 @@ state('settings-connections-guide-2', '/settings/connections?guide=1', { ready: 
 const guide3 = seq(guide2, click('.guide .acts .btn-accent'), (s) => s.type('.guide input:not([type="hidden"])', 'token'), click('.guide .acts .btn-accent'), (s) => s.wait('.token-result'));
 state('settings-connections-guide-3', '/settings/connections?guide=1', { ready: '.guide', action: guideOk, steps: guide3 });
 state('settings-connections-guide-4', '/settings/connections?guide=1', { ready: '.guide', action: guideOk, steps: seq(guide3, click('.guide .acts .btn-accent'), (s) => s.pause(500)) });
-both('settings-phone-add', '/settings/connections?guide=phone', { tall: true, ready: '.phone-card' });
+both('settings-phone-add', '/settings/devices?add=1', { tall: true, ready: '.phone-card' });
 state('settings-qr', '/settings/connections', {
 	tall: true,
 	ready: '#phone',

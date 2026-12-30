@@ -2,7 +2,7 @@
   The card of one phone: the add form, the edit form, the setup (QR and values) and the QR
   settings. It holds the fields, their validation and the requests; a host says which phone
   and which state (CardState) and hears when it was saved, changed state or closed. Used by
-  Settings > Connections (PhoneGuide) and Settings > Devices. Its looks: the styles below
+  Settings > Devices, and by Connections (PhoneGuide) for the QR settings. Its looks: the styles below
   and connections.css (.phone-card), nothing of the host page's.
 -->
 <script module lang="ts">
@@ -28,7 +28,7 @@
 	const shown = new WeakSet<CardState>();
 
 	/** The name field of a form, else the card itself. */
-	export function focusCard(el: HTMLElement) {
+	function focusCard(el: HTMLElement) {
 		(el.querySelector<HTMLElement>('[data-focus]') ?? el).focus({ preventScroll: true });
 	}
 </script>
@@ -231,14 +231,9 @@
 <div class="phone-card">
 	{#if card.kind === 'add' || card.kind === 'edit'}
 		{@const editing = card.kind === 'edit'}
-		<section
-			class="card"
-			aria-label={editing ? 'Edit a phone' : 'Add a phone'}
-			data-card
-			use:opened
-		>
+		<section class="card" aria-label={editing ? 'Edit a phone' : 'Add device'} data-card use:opened>
 			<div class="card-head">
-				<h2>{editing ? 'Edit phone' : 'Add a phone'}</h2>
+				<h2>{editing ? 'Edit phone' : 'Add device'}</h2>
 				<button type="button" class="card-x" onclick={close} aria-label="Close the form">✕</button>
 			</div>
 			{#if !editing}<DemoData kind="add" />{/if}

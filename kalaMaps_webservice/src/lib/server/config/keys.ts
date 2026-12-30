@@ -291,7 +291,7 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 	{
 		key: 'osmand.auto_register',
 		label: 'Let unknown phones register',
-		help: 'Off: phones are added by an administrator under Connections. On: an unknown phone id appears as a pending device under Devices until you enable it.',
+		help: 'Off: phones are added by an administrator under Devices. On: an unknown phone id appears as a pending device under Devices until you enable it.',
 		type: 'boolean',
 		default: false,
 		description:
