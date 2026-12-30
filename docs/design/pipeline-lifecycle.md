@@ -67,7 +67,8 @@ from raw rows that are not there, and drop their beads. What reads a stretch of 
 gets that one alone: the live trail and the arrival prediction of a share.
 
 The file holds times on the local clock since a Monday, so any week can be its last.
-The loader writes it newest week first and commits each, so tracks show at once, then
+The loader commits the people's newest week first, so tracks show at once, then the taxis'
+days, then the people's older weeks, newest first and a commit for each. After the last it
 switches the speed statistics on, which walk forward only.
 
 The people are parked most of the time and, loaded this way, never move again. Two taxis

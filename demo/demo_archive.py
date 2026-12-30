@@ -94,6 +94,16 @@ def clock(monday):
     return epoch
 
 
+def sizes(path=FILE):
+    """(key, week, rows) of each block, without reading its columns."""
+    with lzma.open(path, "rt", newline="\n") as f:
+        for head in f:
+            key, week, rows = head.rstrip("\n").split("\t")
+            for _ in COLUMNS:
+                f.readline()
+            yield key, int(week), int(rows)
+
+
 def laid(columns, epoch, now_ms, days=DAYS_KEPT):
     """(row number, epoch ms) of a block's rows, those of the `days` days up to `now_ms`."""
     since = now_ms - days * 86_400_000
@@ -104,12 +114,13 @@ def laid(columns, epoch, now_ms, days=DAYS_KEPT):
 
 
 def laid_daily(columns, now_ms, shift_min=0):
-    """(row number, epoch ms) of the taxis' block, laid on each day up to `now_ms`, every row
-    `shift_min` later than the block says."""
+    """The taxis' block laid on each day up to `now_ms`, every row `shift_min` later than the
+    block says: for each day, today first, the (row number, epoch ms) of its rows. A day
+    with none of them in the window is an empty list."""
     today = datetime.fromtimestamp(now_ms / 1000, TZ).date()
     columns = {"t": [t + shift_min * 60_000 for t in columns["t"]]}
     # one day more than asked: the block's day may run past midnight
-    for back in reversed(range(TAXI_DAYS + 2)):
+    for back in range(TAXI_DAYS + 2):
         day = today - timedelta(days=back)
         epoch = clock(datetime(day.year, day.month, day.day))
-        yield from laid(columns, epoch, now_ms, TAXI_DAYS)
+        yield list(laid(columns, epoch, now_ms, TAXI_DAYS))

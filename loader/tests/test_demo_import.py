@@ -1,5 +1,6 @@
 """The demo data's job (demo_import.py) and its archive (demo/demo_archive.py)."""
 
+import functools
 import io
 import json
 import os
@@ -75,14 +76,18 @@ def test_the_taxis_day_is_laid_on_each_of_the_last_seven_days_by_its_shift():
     now = zurich_ms(2026, 12, 30, 12)
     # one day from 03:00 to 03:00: a fix at its start, at noon and just before its end
     t = [3 * archive.HOUR_MS, 12 * archive.HOUR_MS, 26 * archive.HOUR_MS]
-    got = [ms for _, ms in archive.laid_daily({"t": t}, now)]
+    days = list(archive.laid_daily({"t": t}, now))
+    # today first
+    assert days[0][0][1] > days[1][-1][1]
+    got = [ms for day in reversed(days) for _, ms in day]
     assert got == sorted(got)
     # 02:00 is the end of the turn of the day before; 12:00 today is now itself
     assert got[-3:] == [zurich_ms(2026, 12, 30, h) for h in (2, 3, 12)]
     # both ends of the seven days are in
     assert got[0] == now - 7 * 86_400_000 and len(got) == 3 * 7 + 1
     # 26:00 and 03:00 of the block's clock, 200 minutes on
-    shifted = [ms for _, ms in archive.laid_daily({"t": t}, now, 200)]
+    days = archive.laid_daily({"t": t}, now, 200)
+    shifted = [ms for day in reversed(list(days)) for _, ms in day]
     assert shifted[-2:] == [zurich_ms(2026, 12, 30, h, 20) for h in (5, 6)]
 
 
@@ -144,10 +149,12 @@ def test_only_a_demo_device_takes_places_and_jobs_along():
 
 
 class Loading:
-    """A cursor for a whole load: the devices there are, and what is written and added."""
+    """A cursor for a whole load: the devices there are, what each commit holds, and the
+    places added."""
 
     def __init__(self, devices):
-        self.devices, self.written, self.places, self.sql = devices, [], [], ""
+        self.devices, self.places, self.sql = devices, [], ""
+        self.commits, self.open, self.percent = [], [], []
 
     def cursor(self):
         return self
@@ -163,7 +170,9 @@ class Loading:
         if sql.startswith("INSERT INTO km_user_places"):
             self.places.append(params[1])
         elif sql.startswith("DELETE FROM km_pruned"):
-            self.written.append(params[1])
+            self.open.append((params[1], params[2]))
+        elif sql.startswith("UPDATE km_jobs SET progress"):
+            self.percent.append(json.loads(params[0])["pct"])
 
     def copy_expert(self, sql, out):
         pass
@@ -175,17 +184,56 @@ class Loading:
         return list(self.devices.items()) if self.sql.startswith("SELECT substr") else []
 
     def commit(self):
-        pass
+        if self.open:
+            self.commits.append(self.open)
+            self.open = []
 
 
-def test_both_taxis_get_the_one_day_and_no_places(monkeypatch):
-    day = block(t=[0], lon=[1], lat=[1])
-    monkeypatch.setattr(archive, "read", lambda: iter([(people.TAXI_DAY, 10, day)]))
+READ, SIZES = archive.read, archive.sizes
+
+
+def a_load(monkeypatch, tmp_path, stop=lambda: False):
+    """A load of an invented archive: a row in each of two weeks of one person, and the
+    taxis' day of one row at noon."""
+    now = zurich_ms(2026, 12, 30, 18)
+    this, last = ((10 * archive.WEEK_MS), (9 * archive.WEEK_MS))
+    one = {"lon": ["1"], "lat": ["1"]}
+    path = tmp_path / "a.xz"
+    archive.write(
+        path,
+        [
+            (people.TAXI_DAY, 10, block(t=[str(12 * archive.HOUR_MS)], **one)),
+            ("retired", 10, block(t=[str(this)], **one)),
+            ("retired", 9, block(t=[str(last)], **one)),
+        ],
+    )
+    monkeypatch.setattr(archive, "read", functools.partial(READ, path))
+    monkeypatch.setattr(archive, "sizes", functools.partial(SIZES, path))
     km = Loading({"retired": 4, "taxi1": 5, "taxi2": 6})
-    params = {"server_id": "osmand", "demo_devices": [4, 5, 6], "now": zurich_ms(2026, 12, 30, 12)}
-    status, _ = demo_import.load(km, 1, params, 7, lambda: False, lambda: None)
-    assert status == "done" and km.written == [5, 6]
-    assert km.places == ["Home · Retired"]
+    params = {"server_id": "osmand", "demo_devices": [4, 5, 6], "now": now}
+    return km, demo_import.load(km, 1, params, 7, stop, lambda: None)
+
+
+def test_the_newest_week_then_the_taxis_day_by_day_then_the_older_weeks(monkeypatch, tmp_path):
+    km, (status, result) = a_load(monkeypatch, tmp_path)
+    assert status == "done"
+    devices = [[device for device, _span in commit] for commit in km.commits]
+    # today's noon: the second taxi, 200 minutes later, is there too
+    assert devices == [[4], *[[5, 6]] * 7, [4]]
+    days = [commit[0][1] for commit in km.commits[1:-1]]
+    assert days == sorted(days, reverse=True)
+    # 2 rows of the person and 7 days of one row for each taxi
+    assert km.percent == [round(100 * n / 16) for n in (1, 3, 5, 7, 9, 11, 13, 15, 16)]
+    assert km.places == ["Home · Retired"] and result == {"kept": 16}
+
+
+def test_a_stopped_load_leaves_whole_steps_and_writes_them_again(monkeypatch, tmp_path):
+    calls = iter([False, False, False, True])
+    km, ended = a_load(monkeypatch, tmp_path, lambda: next(calls))
+    assert ended is None and len(km.commits) == 3
+    whole, _ = a_load(monkeypatch, tmp_path)
+    # the next run begins again, each step in place of the same span of the same device
+    assert whole.commits[:3] == km.commits
 
 
 def test_the_newest_fix_is_a_raw_row_the_pruner_stays_short_of():

@@ -3,7 +3,7 @@ for its four simulated people and two taxis.
 
 The webservice adds their devices (the people with source 'import', the taxis as phones,
 for they go on sending) and a 'loader.demo' job. The job writes
-the ready archive (demo/demo_archive.py) into km_pruned, newest week first; nothing is
+the ready archive (demo/demo_archive.py) into km_pruned, the newest first; nothing is
 parsed or pruned. km_positions gets each device's newest fix alone, for the live layer.
 """
 
@@ -92,14 +92,55 @@ def _devices(cur, server_id, ids):
     return dict(cur.fetchall())
 
 
+def _steps(people, archive, now):
+    """What each commit writes, newest first: the people's newest week, the taxis' days (both
+    together), the people's older weeks. A step is a list of (key, columns, rows, span,
+    sign, weight): span is what the rows are written in place of, weight what they count
+    for in the percentage."""
+    epoch = archive.clock(archive.monday_of(now))
+    for week, blocks in groupby(archive.read(), key=itemgetter(1)):
+        step, day = [], None
+        span = [epoch(w * archive.WEEK_MS) for w in (week, week + 1)]
+        for key, _week, columns in blocks:
+            if key == people.TAXI_DAY:
+                day = columns  # in the file with the newest week
+            else:
+                rows = archive.laid(columns, epoch, now)
+                step.append((key, columns, rows, span, -1, len(columns["t"])))
+        yield step
+        if day is None:
+            continue
+        turns = [archive.laid_daily(day, now, taxi.shift_min) for taxi in people.TAXIS]
+        for of_day in zip(*turns):
+            # ids and claims as of fixes that were sent
+            step = [
+                (taxi.key, day, rows, (rows[0][1], rows[-1][1] + 1), 1, len(rows))
+                for taxi, rows in zip(people.TAXIS, of_day)
+                if rows
+            ]
+            if step:
+                yield step
+
+
+def _weight(people, archive, devices):
+    """The weights of all steps for these devices: the people's rows as the file holds them,
+    the taxis' day as often as each of them gets it."""
+    taxis = sum(taxi.key in devices for taxi in people.TAXIS)
+    return sum(
+        rows * taxis * archive.TAXI_DAYS if key == people.TAXI_DAY else rows * (key in devices)
+        for key, _week, rows in archive.sizes()
+    )
+
+
 def load(km, job_id, params, user_id, stop, beat):
     """(status, result) of the job, or None when stopped."""
     people, archive = _demo()
     server_id, ids, now = params["server_id"], params["demo_devices"], params["now"]
-    monday = archive.monday_of(now)
-    epoch = archive.clock(monday)
-    written = 0
-    for week, blocks in groupby(archive.read(), key=itemgetter(1)):
+    with km.cursor() as cur:
+        total = _weight(people, archive, _devices(cur, server_id, ids))
+    km.commit()
+    written = done = 0
+    for step in _steps(people, archive, now):
         if stop():
             return None
         with km.cursor() as cur:
@@ -107,23 +148,13 @@ def load(km, job_id, params, user_id, stop, beat):
             if not devices:
                 km.commit()
                 return "cancelled", {"kept": written}
-            for key, _week, columns in blocks:
-                if key == people.TAXI_DAY:
-                    # with the newest week: ids and claims as of fixes that were sent
-                    span = (now - (archive.TAXI_DAYS + 1) * people.DAY_MS, now + 1)
-                    for taxi in people.TAXIS:
-                        if taxi.key in devices:
-                            rows = archive.laid_daily(columns, now, taxi.shift_min)
-                            device = devices[taxi.key]
-                            written += _write(cur, server_id, device, columns, rows, span, 1)
-                elif key in devices:
-                    rows = archive.laid(columns, epoch, now)
-                    span = (epoch(w * archive.WEEK_MS) for w in (week, week + 1))
-                    written += _write(cur, server_id, devices[key], columns, rows, span, -1)
-            pct = round(100 * (archive.WEEKS - week) / archive.WEEKS)
+            for key, columns, rows, span, sign, weight in step:
+                if key in devices:
+                    written += _write(cur, server_id, devices[key], columns, rows, span, sign)
+                    done += weight
             cur.execute(
                 "UPDATE km_jobs SET progress = %s::jsonb WHERE id = %s",
-                (json.dumps({"pct": pct}), job_id),
+                (json.dumps({"pct": min(100, round(100 * done / max(total, 1)))}), job_id),
             )
         km.commit()
         beat()
