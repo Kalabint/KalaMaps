@@ -51,7 +51,7 @@ cp .env.template .env    # set KM_ADMIN_PASSWORD and POSTGRES_PASSWORD
 docker compose up -d
 ```
 
-Open `http://<your-host>:27155`, log in as the seeded admin, and add your Traccar server or a phone under **Settings → Connections**. Plain HTTP works as is; behind an HTTPS proxy set `KM_TRUSTED_PROXIES` (see [Deployment](docs/deployment.md)).
+Open `http://<your-host>:27155`, log in as the seeded admin, and add your Traccar server under **Settings → Connections** or a phone under **Settings → Devices**. Plain HTTP works as is; behind an HTTPS proxy set `KM_TRUSTED_PROXIES` (see [Deployment](docs/deployment.md)).
 
 Directions on the map, and Route analysis along them, need your own OSRM server: set `PUBLIC_OSRM_BASE_URL` in `.env` to the address that serves `/routed-car`, `/routed-bike` and `/routed-foot`.
 

@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { invalidateAll } from '$app/navigation';
+	import { afterNavigate, invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import { searchDevices } from '$lib/utils/deviceSearch';
 	import { serverSections, severalServers } from '$lib/utils/deviceSections';
@@ -52,22 +52,30 @@
 
 	let unsaved = 0;
 	let saving = Promise.resolve();
-	/** One write at a time, in the order tapped. */
-	function setAtStart(d: Dev, on: boolean) {
-		const next = withLook(looks, keyOf(d), { atStart: on ? undefined : false });
+	/** One write however many are ticked at once, and one at a time in the order tapped. */
+	function setAtStart(list: Dev[], on: boolean) {
+		const next = list.reduce(
+			(all, d) => withLook(all, keyOf(d), { atStart: on ? undefined : false }),
+			looks
+		);
 		draft = next;
 		unsaved++;
 		saving = saving.then(async () => {
 			try {
 				await api('PUT', '/api/user/prefs', { deviceLooks: next });
 			} catch {
-				// Not stored: the switch goes back to what is.
+				// Not stored: the ticks go back to what is.
 				errorMsg = 'Could not reach the server.';
 				busy = false;
 			}
 			if (--unsaved === 0) draft = null;
 		});
 	}
+
+	// The tick in the search row: every device shown that has one to set.
+	$: tickable = shown.filter((d) => !pending(d));
+	$: ticked = tickable.filter((d) => looks[keyOf(d)]?.atStart !== false).length;
+	$: allTicked = tickable.length > 0 && ticked === tickable.length;
 
 	// ── Online, or since when silent ──
 	let now = Date.now();
@@ -99,8 +107,22 @@
 	let card: CardState | null = null;
 	let cardBusy = false;
 	let qrParams = data.qrParams;
+	/** A phone just added has no id yet: its identifier finds its line. */
 	const isRow = (c: CardState | null, d: Dev) =>
-		!!c && 'id' in c && c.id === d.id && c.serverId === d.serverId;
+		c?.kind === 'setup' && c.id === undefined
+			? d.source === 'osmand' && d.uniqueId === c.uniqueId
+			: !!c && 'id' in c && c.id === d.id && c.serverId === d.serverId;
+	// The add form, and any card whose line the list does not show, stands above the list.
+	$: loose = card && !shown.some((d) => isRow(card, d)) ? card : null;
+	const changeCard = (from: CardState, to: CardState | null) => {
+		if (card === from) card = to;
+	};
+	const add = () => (card = { kind: 'add' });
+	// ?add=1: the links elsewhere that lead to adding a device. The router takes the focus
+	// after this, so the form opens a turn later.
+	afterNavigate((nav) => {
+		if (data.isAdmin && nav.to?.url.searchParams.has('add')) setTimeout(add);
+	});
 	function openCard(kind: 'edit' | 'setup', d: Dev) {
 		card =
 			card?.kind === kind && isRow(card, d)
@@ -122,6 +144,11 @@
 <div class="settings-content">
 	<div class="ch">
 		<h3>Devices</h3>
+		{#if data.isAdmin}
+			<button type="button" class="btn btn-accent add" disabled={cardBusy} on:click={add}>
+				<span class="material-icons">add</span>Add device
+			</button>
+		{/if}
 	</div>
 	<p class="ch-sub">Tap a device to open its settings.</p>
 
@@ -131,18 +158,35 @@
 		</div>
 	{/if}
 
-	<DeviceFrame bind:query search={data.devices.length > 0}>
+	{#if loose}
+		<div class="loose">
+			<PhoneCard
+				card={loose}
+				origin={window.location.origin}
+				{qrParams}
+				onchange={changeCard}
+				onsaved={() => invalidateAll()}
+				onbusy={(b) => (cardBusy = b)}
+				onqrsaved={(p) => (qrParams = p)}
+			/>
+		</div>
+	{/if}
+
+	<DeviceFrame
+		bind:query
+		search={data.devices.length > 0}
+		checked={allTicked}
+		indeterminate={ticked > 0 && !allTicked}
+		disabled={tickable.length === 0}
+		ontoggle={() => setAtStart(tickable, !allTicked)}
+	>
 		{#if data.devices.length === 0}
 			<NoDevices isAdmin={data.isAdmin} />
 		{:else}
 			<table class="dtable">
 				<thead>
 					<tr>
-						<th
-							><div class="heads">
-								<span>Device</span><span>Show tracks when the map opens</span>
-							</div></th
-						>
+						<th>Show tracks when the map opens</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -157,6 +201,17 @@
 							<tr class="dev-line" class:km-open={isRow(card, d)}>
 								<td>
 									<div class="line">
+										<label class="tick">
+											<input
+												type="checkbox"
+												class="form-checkbox h-5 w-5 shrink-0 rounded border-[color:var(--km-text-2)]"
+												aria-label={`Show tracks of ${d.name} when the map opens`}
+												title="Show tracks when the map opens"
+												disabled={pending(d)}
+												checked={!pending(d) && looks[key]?.atStart !== false}
+												on:change={(e) => setAtStart([d], e.currentTarget.checked)}
+											/>
+										</label>
 										<a class="lead" href={`/settings/devices/${key}`}>
 											<span
 												class="material-icons icon"
@@ -194,40 +249,29 @@
 												on:click={() => dismiss(d)}
 												><span class="material-icons">phonelink_erase</span></button
 											>
-										{:else}
-											{#if data.isAdmin && d.source === 'osmand'}
-												{#if d.uniqueId}
-													<button
-														type="button"
-														class="act"
-														disabled={cardBusy}
-														aria-expanded={card?.kind === 'setup' && isRow(card, d)}
-														title="Set up this phone: QR code and addresses"
-														aria-label={`Set up ${d.name}`}
-														on:click={() => openCard('setup', d)}
-														><span class="material-icons">qr_code_2</span></button
-													>
-												{/if}
+										{:else if data.isAdmin && d.source === 'osmand'}
+											{#if d.uniqueId}
 												<button
 													type="button"
 													class="act"
 													disabled={cardBusy}
-													aria-expanded={card?.kind === 'edit' && isRow(card, d)}
-													title="Edit name and identifier"
-													aria-label={`Edit ${d.name}`}
-													on:click={() => openCard('edit', d)}
-													><span class="material-icons">edit</span></button
+													aria-expanded={card?.kind === 'setup' && isRow(card, d)}
+													title="Set up this phone: QR code and addresses"
+													aria-label={`Set up ${d.name}`}
+													on:click={() => openCard('setup', d)}
+													><span class="material-icons">qr_code_2</span></button
 												>
 											{/if}
-											<label class="toggle" title="Show tracks when the map opens">
-												<input
-													type="checkbox"
-													aria-label={`Show tracks of ${d.name} when the map opens`}
-													checked={looks[key]?.atStart !== false}
-													on:change={(e) => setAtStart(d, e.currentTarget.checked)}
-												/>
-												<span class="track"></span><span class="thumb"></span>
-											</label>
+											<button
+												type="button"
+												class="act"
+												disabled={cardBusy}
+												aria-expanded={card?.kind === 'edit' && isRow(card, d)}
+												title="Edit name and identifier"
+												aria-label={`Edit ${d.name}`}
+												on:click={() => openCard('edit', d)}
+												><span class="material-icons">edit</span></button
+											>
 										{/if}
 										<span class="material-icons chevron" aria-hidden="true">chevron_right</span>
 									</div>
@@ -239,9 +283,7 @@
 										{card}
 										origin={window.location.origin}
 										{qrParams}
-										onchange={(from, to) => {
-											if (card === from) card = to;
-										}}
+										onchange={changeCard}
 										onsaved={() => invalidateAll()}
 										onbusy={(b) => (cardBusy = b)}
 										onqrsaved={(p) => (qrParams = p)}
@@ -260,15 +302,11 @@
 </div>
 
 <style>
-	.heads {
-		display: flex;
-		justify-content: space-between;
-		gap: 12px;
+	.add {
+		margin-left: auto;
 	}
-	/* the switch ends before the chevron and its gap */
-	.heads span:last-child {
-		margin-right: 28px;
-		text-align: right;
+	.loose {
+		margin-bottom: 16px;
 	}
 	.dtable :is(th, td) {
 		padding-inline: 12px;
@@ -279,8 +317,15 @@
 	.line {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: 12px;
 		min-height: 40px;
+	}
+	/* where the search row's tick stands, with the same target */
+	.tick {
+		display: flex;
+		margin: -5px;
+		padding: 5px;
+		cursor: pointer;
 	}
 	.lead {
 		display: flex;
@@ -291,7 +336,7 @@
 		color: inherit;
 		text-decoration: none;
 	}
-	/* the whole line is the link; the buttons and the switch lie over it */
+	/* the whole line is the link; the tick and the buttons lie over it */
 	.lead::after {
 		content: '';
 		position: absolute;
@@ -362,5 +407,11 @@
 	}
 	.none {
 		color: var(--km-text-muted);
+	}
+	@media (max-width: 1023px) {
+		.tick {
+			margin: -12px;
+			padding: 12px;
+		}
 	}
 </style>

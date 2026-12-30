@@ -2,9 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, fireEvent, waitFor } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import { openQuestion } from '$lib/confirm/store';
-import { invalidateAll } from '$app/navigation';
+import { afterNavigate, invalidateAll } from '$app/navigation';
 
-vi.mock('$app/navigation', () => ({ invalidateAll: vi.fn() }));
+vi.mock('$app/navigation', () => ({ invalidateAll: vi.fn(), afterNavigate: vi.fn() }));
 vi.stubGlobal('fetch', vi.fn());
 
 import DevicesPage from '../../../src/routes/(protected)/settings/devices/+page.svelte';
@@ -107,7 +107,9 @@ describe('Devices page: the list', () => {
 	it('has no control of what is stored', () => {
 		const { container } = draw([dev({ serverId: 'tc', source: 'traccar' })]);
 		expect(container.querySelectorAll('.seg-btn, .dev-delete, .import-open')).toHaveLength(0);
-		expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
+		// the line's tick and the search row's
+		expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+		expect(container.querySelector('.toggle')).toBeNull();
 	});
 
 	it('without a device says how one gets in', () => {
@@ -118,15 +120,17 @@ describe('Devices page: the list', () => {
 });
 
 describe('Devices page: show tracks when the map opens', () => {
-	const box = (r: ReturnType<typeof draw>, name: string) =>
+	type Drawn = ReturnType<typeof draw>;
+	const box = (r: Drawn, name: string) =>
 		r.getByRole('checkbox', {
 			name: `Show tracks of ${name} when the map opens`
 		}) as HTMLInputElement;
+	const head = (r: Drawn) =>
+		r.getByRole('checkbox', { name: 'Tick or untick all devices shown' }) as HTMLInputElement;
+	const TWO = [dev(), dev({ id: 2, name: 'Second' })];
 
 	it('saves as the device card does, a second tap on top of the first', async () => {
-		const r = draw([dev(), dev({ id: 2, name: 'Second' })], {
-			looks: { 'osmand:2': { icon: 'pets' } }
-		});
+		const r = draw(TWO, { looks: { 'osmand:2': { icon: 'pets' } } });
 		expect(box(r, 'Kala phone').checked).toBe(true);
 		await fireEvent.click(box(r, 'Kala phone'));
 		await fireEvent.click(box(r, 'Second'));
@@ -143,6 +147,26 @@ describe('Devices page: show tracks when the map opens', () => {
 		]);
 	});
 
+	it('the head ticks all shown in one write, with a half state between', async () => {
+		const r = draw(TWO, { looks: { 'osmand:2': { atStart: false } } });
+		expect(head(r)).toMatchObject({ checked: false, indeterminate: true });
+		await fireEvent.click(head(r));
+		await waitFor(() => expect(sent()).toHaveLength(1));
+		expect(sent()[0][2]).toEqual({ deviceLooks: {} });
+	});
+
+	it('the head leaves what the search hides, and a pending phone', async () => {
+		const r = draw([...TWO, dev({ id: 3, name: 'Second new', dismissable: true })]);
+		expect(box(r, 'Second new')).toMatchObject({ disabled: true, checked: false });
+		await fireEvent.input(r.getByRole('searchbox'), { target: { value: 'second' } });
+		await fireEvent.click(head(r));
+		await waitFor(() =>
+			expect(sent().map((c) => c[2])).toEqual([
+				{ deviceLooks: { 'osmand:2': { atStart: false } } }
+			])
+		);
+	});
+
 	it('goes back to what is stored when the server refuses', async () => {
 		const r = draw([dev()]);
 		vi.mocked(fetch).mockImplementation(
@@ -154,13 +178,46 @@ describe('Devices page: show tracks when the map opens', () => {
 	});
 });
 
+describe('Devices page: add a device', () => {
+	const button = (r: ReturnType<typeof draw>) => r.queryByRole('button', { name: /Add device/ });
+
+	it('opens above the list and then stands under the line of what it added', async () => {
+		const r = draw([dev()]);
+		await fireEvent.click(button(r)!);
+		const uid = (r.getByTestId('phone-uid') as HTMLInputElement).value;
+		expect(r.container.querySelector('.loose')).toContainElement(r.getByTestId('phone-name'));
+		vi.mocked(fetch).mockResolvedValueOnce(new Response('{}', { status: 201 }));
+		await fireEvent.input(r.getByTestId('phone-name'), { target: { value: 'Fresh' } });
+		await fireEvent.click(r.getByTestId('phone-add'));
+		await waitFor(() => expect(r.getByTestId('phone-qr')).toBeInTheDocument());
+		await r.rerender({ data: page([dev(), dev({ id: 2, name: 'Fresh', uniqueId: uid })]) });
+		expect(r.container.querySelector('.loose')).toBeNull();
+		const rows = r.container.querySelectorAll('.dtable > tbody > tr');
+		expect(rows[2]).toContainElement(r.getByTestId('phone-qr'));
+	});
+
+	it.each([
+		['?add=1', true, true],
+		['', true, false],
+		['?add=1', false, false]
+	])('arriving with "%s" as admin %s opens the form: %s', async (query, isAdmin, open) => {
+		vi.mocked(afterNavigate).mockClear();
+		const r = draw([], { isAdmin });
+		for (const [done] of vi.mocked(afterNavigate).mock.calls)
+			done({ to: { url: new URL(`http://h/settings/devices${query}`) } } as never);
+		await new Promise((res) => setTimeout(res));
+		expect(r.queryByTestId('phone-name') !== null).toBe(open);
+		expect(button(r) !== null).toBe(isAdmin);
+	});
+});
+
 describe('Devices page: phones', () => {
 	const PENDING = dev({ dismissable: true });
 
 	it('a pending phone is accepted with the default history, or dismissed after a question', async () => {
 		const r = draw([PENDING]);
 		expect(r.container).toHaveTextContent('Waiting to be accepted');
-		expect(r.queryByRole('checkbox')).toBeNull();
+		expect(r.getByRole('checkbox', { name: /^Show tracks of/ })).toBeDisabled();
 		await fireEvent.click(r.getByRole('button', { name: 'Accept' }));
 		await waitFor(() =>
 			expect(sent()).toEqual([

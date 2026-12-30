@@ -420,7 +420,7 @@
 					{#if $page.data.user?.isAdmin}
 						<div class="actions">
 							<a href="/settings/connections?guide=1">Connect Traccar</a>
-							<a href="/settings/connections?guide=phone">Add a phone</a>
+							<a href="/settings/devices?add=1">Add a phone</a>
 						</div>
 						<DemoData kind="offer" />
 					{:else}

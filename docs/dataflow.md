@@ -660,7 +660,7 @@ With a key: 401 `invalid_key` (unknown, deleted, expired, account disabled), 403
 
 ### Devices, jobs and settings
 
-**Two device pages.** Settings → Devices (`/settings/devices`) lists the devices the caller sees: icon of the category, colour, state, the `deviceLooks.atStart` switch, and for admins a phone's card, Accept (coverage `window`) and Dismiss; each line leads to `/settings/devices/[ref]` (`deviceRefKey`). Its load carries no coverage, statistics or point counts. Settings → Stored data (`/settings/data`) holds history, progress, statistics, import, export and deletion; admins find it under Services, others at the end of the list.
+**Two device pages.** Settings → Devices (`/settings/devices`) lists the devices the caller sees: icon of the category, colour, state, the `deviceLooks.atStart` tick (the search row's tick writes all shown at once), and for admins "Add device" (also `?add=1`), a phone's card, Accept (coverage `window`) and Dismiss; each line leads to `/settings/devices/[ref]` (`deviceRefKey`). Its load carries no coverage, statistics or point counts. Settings → Stored data (`/settings/data`) holds history, progress, statistics, import, export and deletion; admins find it under Services, others at the end of the list.
 
 Session only, admin unless said otherwise. A device is named by `{id}` (the Traccar device id) plus `serverId`.
 

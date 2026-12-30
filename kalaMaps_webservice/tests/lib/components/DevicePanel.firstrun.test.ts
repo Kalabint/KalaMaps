@@ -28,7 +28,7 @@ describe('DevicePanel first run', () => {
 		const { getByText } = render(DevicePanel, props);
 		expect(getByText('No devices yet.')).toBeInTheDocument();
 		expect(getByText('Connect Traccar')).toHaveAttribute('href', '/settings/connections?guide=1');
-		expect(getByText('Add a phone')).toHaveAttribute('href', '/settings/connections?guide=phone');
+		expect(getByText('Add a phone')).toHaveAttribute('href', '/settings/devices?add=1');
 	});
 
 	it('non-admin gets the administrator text and no links', () => {
