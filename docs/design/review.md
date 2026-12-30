@@ -6,15 +6,21 @@ nav_order: 18
 
 # Review
 
-`/insights/review?device=&period=YYYY-MM|YYYY`: a month or a year of one device. Code: `server/storage/review.ts` (reads and figures), `shared/review.ts` (periods, answers), `shared/stays.ts` with `PlaceTimes.svelte` (time at places), `picture/reviewTrack.ts` (geometry of the ways), the page with `ReviewMap.svelte`.
+`/insights/review?device=&period=YYYY-MM|YYYY|all`: a month, a year or the whole record of one device. Code: `server/storage/review.ts` (reads and figures), `shared/review.ts` (periods, answers), `shared/stays.ts` with `PlaceTimes.svelte` (time at places), `picture/reviewTrack.ts` (geometry of the ways), the page with `ReviewMap.svelte`.
 
 ## Figures
 
-- **Drives are Pulse's** (`PULSE_TRIPS_SQL`), so distance, drives, time and days are those of the Drives list. Time at the wheel is the sum of the drives' durations.
+- **Drives are Pulse's** (`PULSE_TRIPS_SQL`), so distance, drives, time and days are those of the Drives list. Time on the move is the sum of the drives' durations.
 - **Hours** are time on the move per local hour (3 km/h and more, silences of a trip gap left out), shown as an average day of the kind, so five weekdays and two weekend days compare.
 - **The period before** is given only where the device's first record lies before it, and only that: a gap inside it is not detected. A running period is set against as many days of the one before, up to the same time of day; where that one is shorter, against nothing.
 - **New ground** is `km_device_hour_cells`, as on Pulse's "Explored" (cells of UTC hours): missing for a device without statistics and where the records begin inside the period.
 - **Usual place:** the most frequent spot drives start and end at (ends within 300 m are one). "Furthest away" is measured from it over the 512 m tier; the period before from the same spot.
+
+## The whole record
+
+- One more kind of period, from the first fix to today, through the same reads and figures. No period before, and no new ground: every cell would be new.
+- Drives, distance, time and hours are still Pulse's kept days, whose check of the stamps reads every fix time of the device from the index; days never computed are read once, in pieces, and kept. The track starts at the 1 km tier.
+- Days become a row per year with a cell per month, on a Turbo scale with a knee of 100 km; a cell opens its month, the year its year. The picture carries the same rows, the video goes by months.
 
 ## Time at places
 
@@ -37,7 +43,7 @@ nav_order: 18
 
 - **Counted per place, not stacked translucent:** both were drawn over the same data. Translucent lines saturate after a few passes, so a commute and a daily errand look alike; a count per grid cell on a log scale keeps four steps apart, on both grounds, and draws a stretch driven fifty times once.
 - Brighter (on a bright ground deeper) and wider is more often. Speed colours are not used: this is not a speed.
-- The camera fits where the device mostly was (4 % of the way's length left out on each side); "All" appears only where the whole track is noticeably larger.
+- **Main area:** the page's map, the picture and the video fit where the device was on most of its days (`framesOf`): each side reaches as far as all but a tenth of the driven days stayed within, and the usual place is inside. Days count, not length, so one trip of 900 km does not turn a year into half a continent, two regions lived in both show, and with fewer than 10 driven days nothing is left out. "Everything" (a button on the page, a switch in the sheet) is there only where the whole track is noticeably larger; the figures count the far trips either way.
 - **One calm change per period:** what is shown stays, dimmed, until its successor is there, lines and figures each on their own; blanking them moved the foot and fitted the map twice. "All" and "Picture" wait for both, so a picture is never a mixture. The camera moves on new bounds and on a resize, not on the page's padding alone.
 - Days are Turbo by distance, straight up to about 10 km and a logarithm above (`picture/calendar.ts`), so the many short days stay apart beside the few long ones. Empty outline: no data; quiet fill: on record, no drive.
 
@@ -48,6 +54,8 @@ The drive picture's sheet, layouts and drawing (see [Drive picture](drive-pictur
 - Device name, names of places and map are the drive picture's switches, on at first.
 - With "Names of my places" on it reads "From A as far as B" through `lookupPlaces`; both spots are points of the drawn ways. The user's own names come first and are looked up at the usual place itself and the far end. The page names the usual place the same way.
 - The page's map is dark or bright by the Map preference (`mapDark`), like every base map.
+
+- **The sheet of picture and video offers the period** (`PeriodControl`, the page's own). The page holds it: a pick there changes the page and its address. Until the figures and ways of the new period are both there the former picture stays, dimmed, without "Share" and "Save", and a video under way is begun anew.
 
 ## Video
 

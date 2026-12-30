@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	boundsOf,
+	framesOf,
 	countWays,
 	countWaysBy,
 	waysByDay,
@@ -8,18 +9,20 @@ import {
 	LEVELS,
 	decodeTrack,
 	namedSpots,
-	reachesFurther,
 	type Way
 } from '$lib/picture/reviewTrack';
-import { dayShare } from '$lib/picture/calendar';
+import { dayShare, monthsOf } from '$lib/picture/calendar';
 import { buildReview, onView } from '$lib/picture/model';
 import { dayAt, dayTimeline, GROW_S } from '$lib/picture/timeline';
 import {
 	dayAfter,
 	daysBetween,
 	parseReviewPeriod,
+	periodBounds,
 	periodKey,
+	periodTitle,
 	shiftPeriod,
+	withKind,
 	type ReviewData
 } from '$lib/shared/review';
 import { LAT_M } from './fixes';
@@ -44,6 +47,77 @@ describe('a period', () => {
 	it('steps over the year', () => {
 		expect(periodKey(shiftPeriod(parseReviewPeriod('2026-01')!, -1))).toBe('2025-12');
 		expect(daysBetween('2028-02-28', dayAfter('2028-02-29'))).toEqual(['2028-02-28', '2028-02-29']);
+	});
+});
+
+describe('the whole record as a period', () => {
+	const all = parseReviewPeriod('all')!;
+
+	it('has nothing before or after it, and the record’s days', () => {
+		expect(periodKey(all)).toBe('all');
+		expect(shiftPeriod(all, -1)).toBe(all);
+		expect(periodBounds(all, { first: '2020-05-03', last: '2026-12-31' })).toEqual({
+			first: '2020-05-03',
+			next: '2027-01-01'
+		});
+	});
+
+	it.each([
+		['2017-10-01', '2026-12-30', '2017 to 2026'],
+		['2026-03-09', '2026-12-30', 'Mar to Dec 2026'],
+		['2026-03-09', '2026-03-30', 'March 2026']
+	])('is named by its span from %s to %s', (first, last, title) => {
+		expect(periodTitle(all, { first, last })).toBe(title);
+	});
+
+	it('goes back to the month it was left from, else to the newest', () => {
+		const now = new Date(2026, 4, 15);
+		const to = (raw: string, ...kinds: ('month' | 'year' | 'all')[]) =>
+			periodKey(kinds.reduce((p, k) => withKind(p, k, now), parseReviewPeriod(raw)!));
+		expect(to('2025-03', 'all', 'month')).toBe('2025-03');
+		expect(to('2025', 'all', 'month')).toBe('2025-12');
+		expect(to('2026', 'month')).toBe('2026-05');
+		expect(to('all', 'month')).toBe('2026-05');
+		expect(to('all', 'year')).toBe('2026');
+	});
+
+	const record: ReviewData = {
+		...data,
+		period: 'all',
+		from: '2025-11-20',
+		to: '2026-02-10',
+		days: [
+			['2025-11-20', 400_000, drive],
+			['2025-11-21', 100_000, drive],
+			['2026-01-05', 0, null]
+		]
+	};
+
+	it('sums the days per month, in whole years', () => {
+		const months = monthsOf(record.days, record.from, record.to);
+		expect(months).toHaveLength(24);
+		expect(months[10]).toEqual({ month: '2025-11', m: 500_000, rec: true, drove: true });
+		expect(months[12]).toEqual({ month: '2026-01', m: 0, rec: true, drove: false });
+		expect(months[0].rec).toBe(false);
+	});
+
+	it('draws a row per year and a cell per month', () => {
+		const m = buildReview({ ...picture, data: record }, off);
+		expect(m.calendar).toHaveLength(24);
+		expect(m.calendar![12].x).toBe(m.calendar![0].x);
+		expect(m.calendar![12].y).toBeGreaterThan(m.calendar![0].y);
+		expect(m.calendar![11].y).toBe(m.calendar![0].y);
+		expect(m.calendar![10].t).toBe(1);
+		expect(m.calendar![12].t).toBeNull();
+		expect(m.calendar![0].t).toBeUndefined();
+		expect(said(m)).toContain('2025 to 2026');
+	});
+
+	it('gives a way to the month it starts in', () => {
+		const s = (iso: string) => Date.parse(iso) / 1000;
+		const [a, b] = [line(0, 100), line(100, 200)];
+		const starts = [s('2026-01-31T23:50:00'), s('2026-02-01T00:10:00')];
+		expect(waysByDay([a, b], starts, ['2026-01', '2026-02'])).toEqual([[a], [b]]);
 	});
 });
 
@@ -123,12 +197,50 @@ describe('the ways of a review', () => {
 		});
 	});
 
-	it('fits to where the device mostly was, and knows when the rest is far off', () => {
-		const ways = [...Array.from({ length: 100 }, () => line(0, 2000)), line(2000, 9000)];
-		const mostly = boundsOf(ways, 0.04)!;
-		expect(mostly[1][0]).toBeLessThan(p(2500, 0)[0]);
-		expect(reachesFurther(mostly, boundsOf(ways)!)).toBe(true);
+	it('knows the bounds of everything', () => {
+		expect(boundsOf([line(0, 2000), line(2000, 9000)])![1][0]).toBeCloseTo(p(9000, 0)[0]);
 		expect(boundsOf([])).toBeNull();
+	});
+});
+
+describe('the main area', () => {
+	/** A way per day, noon by noon, from the first of January. */
+	const noon = (day: number) => new Date(2026, 0, day, 12).getTime() / 1000;
+	const daily = (ways: Way[], usual: [number, number] | null = null) =>
+		framesOf(
+			ways,
+			ways.map((_, i) => noon(1 + i)),
+			usual
+		)!;
+	const east = (b: NonNullable<ReturnType<typeof boundsOf>>) => metres(p(0, 0), [b[1][0], 47]);
+	const times = (n: number, way: Way) => Array.from({ length: n }, () => way);
+	const near = line(0, 20_000);
+	const far = line(0, 800_000, 10_000);
+
+	it('leaves out a far trip of a few days, however long it is', () => {
+		const f = daily([...times(100, near), ...times(5, far)]);
+		expect(east(f.main!)).toBeCloseTo(20_000, -3);
+		expect(f.all).toEqual(boundsOf([near, far]));
+	});
+
+	it('shows both of two regions, and has nothing else to offer then', () => {
+		const ways = [...times(15, line(0, 5000)), ...times(15, line(200_000, 205_000))];
+		expect(daily(ways)).toEqual({ all: boundsOf(ways), main: null });
+	});
+
+	it('shows a single long journey whole, and one day alone', () => {
+		const legs = Array.from({ length: 10 }, (_, i) => line(i * 100_000, (i + 1) * 100_000, 10_000));
+		expect(daily(legs).main).toBeNull();
+		expect(daily([line(0, 3000)])).toEqual({ all: boundsOf([line(0, 3000)]), main: null });
+		expect(framesOf([], [], null)).toBeNull();
+	});
+
+	it('counts the ways of one day as one day, and holds the usual place', () => {
+		const ways = [...times(40, line(0, 2000)), ...times(10, line(0, 90_000, 1000))];
+		// Ten runs on one day of forty-one are one rare day.
+		const starts = ways.map((_, i) => noon(i < 40 ? 1 + i : 41));
+		expect(east(framesOf(ways, starts, null)!.main!)).toBeCloseTo(2000, -2);
+		expect(east(framesOf(ways, starts, p(7000, 0))!.main!)).toBeCloseTo(7000, -2);
 	});
 });
 

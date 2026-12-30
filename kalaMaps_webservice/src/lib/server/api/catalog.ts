@@ -287,8 +287,8 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	{
 		method: 'GET',
 		route: '/(protected)/api/review',
-		summary: 'A month or a year of one device: totals, the period before, days and hours',
-		query: [DEVICE, req('period', 'string', 'YYYY-MM or YYYY'), TZ],
+		summary: 'A month, a year or all of one device: totals, the period before, days and hours',
+		query: [DEVICE, req('period', 'string', 'YYYY-MM, YYYY or all (the whole record)'), TZ],
 		answer: {
 			from: 'First local day',
 			to: 'Last local day',
@@ -305,7 +305,7 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				busiest: { day: 'Local day', distanceM: 'Metres', drives: 'Count' }
 			},
 			before:
-				'The period before as figures, to the same day and time while running; null unless recorded whole',
+				'The period before as figures, to the same day and time while running; null for all and unless recorded whole',
 			days: '[day, metres, first drive or null] per day with data',
 			hours: 'weekday and weekend: days, and seconds moving per local hour',
 			usualPlace: '[lon, lat] where drives start and end most often; null without drives',
@@ -324,8 +324,8 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	{
 		method: 'GET',
 		route: '/(protected)/api/review/track',
-		summary: 'The ways of a month or a year, from a coarse tier',
-		query: [DEVICE, req('period', 'string', 'YYYY-MM or YYYY'), TZ],
+		summary: 'The ways of a month, a year or all, from a coarse tier',
+		query: [DEVICE, req('period', 'string', 'YYYY-MM, YYYY or all (the whole record)'), TZ],
 		answer: {
 			runs: 'Per unbroken run lon, lat in 1e-5 degrees, each pair after the first as a step',
 			starts: 'Per run the epoch second of its first fix',

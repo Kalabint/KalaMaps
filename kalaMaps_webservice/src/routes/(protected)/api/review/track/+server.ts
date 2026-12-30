@@ -8,7 +8,7 @@ import { sanitiseZone } from '$lib/utils/pulseWindow';
 export async function GET(event: RequestEvent) {
 	const { serverId, deviceId } = await requireDeviceParam(event);
 	const period = parseReviewPeriod(event.url.searchParams.get('period'));
-	if (!period) throw error(400, 'period must be YYYY-MM or YYYY');
+	if (!period) throw error(400, 'period must be YYYY-MM, YYYY or all');
 	const tz = sanitiseZone(event.url.searchParams.get('tz'));
 	return json(await queryReviewTrack(tz, serverId, deviceId, period));
 }

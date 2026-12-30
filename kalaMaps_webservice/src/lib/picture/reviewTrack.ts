@@ -1,6 +1,6 @@
 /**
  * The geometry of a review's ways, for the map on the page and for the picture:
- * how often each place was driven and where the device mostly was. Pure functions.
+ * how often each place was driven and where the device was on most days. Pure functions.
  */
 import type { ReviewTrack } from '$lib/shared/review';
 import { isoLocal } from '$lib/utils/dateLabels';
@@ -27,60 +27,94 @@ const mLon = (lat: number) => 111_320 * Math.cos((lat * Math.PI) / 180);
 
 export type Bounds = [[number, number], [number, number]];
 
-/** Around the ways, leaving out `trim` of the way's length on each of the four sides. */
-export function boundsOf(ways: readonly Way[], trim = 0): Bounds | null {
-	const lon: [number, number][] = [];
-	const lat: [number, number][] = [];
-	let total = 0;
-	for (const way of ways)
-		for (let i = 1; i < way.length; i++) {
-			const [a, b] = [way[i - 1], way[i]];
-			const len = Math.hypot((b[0] - a[0]) * mLon(a[1]), (b[1] - a[1]) * M_LAT);
-			total += len;
-			lon.push([a[0], len / 2], [b[0], len / 2]);
-			lat.push([a[1], len / 2], [b[1], len / 2]);
-		}
-	if (!lon.length) return null;
-	const span = (v: [number, number][]) => {
-		v.sort((a, b) => a[0] - b[0]);
-		const at = (share: number) => {
-			let sum = 0;
-			for (const [x, w] of v) {
-				sum += w;
-				if (sum >= share * total) return x;
-			}
-			return v[v.length - 1][0];
-		};
-		return trim ? [at(trim), at(1 - trim)] : [v[0][0], v[v.length - 1][0]];
-	};
-	const [w, e] = span(lon);
-	const [s, n] = span(lat);
+function extend(box: Bounds | null, [lon, lat]: readonly [number, number]): Bounds {
+	if (!box)
+		return [
+			[lon, lat],
+			[lon, lat]
+		];
+	const [[w, s], [e, n]] = box;
 	return [
-		[w, s],
-		[e, n]
+		[Math.min(w, lon), Math.min(s, lat)],
+		[Math.max(e, lon), Math.max(n, lat)]
 	];
 }
 
-/** The share of the way left out on each side of "where the device mostly was". */
-export const MOSTLY_TRIM = 0.04;
+/** Around all of the ways. */
+export function boundsOf(ways: readonly Way[]): Bounds | null {
+	let box: Bounds | null = null;
+	for (const way of ways) for (const p of way) box = extend(box, p);
+	return box;
+}
 
-/** Whether the whole track reaches much further than where the device mostly was. */
-export function reachesFurther(mostly: Bounds, all: Bounds): boolean {
+/** The share of the driven days the main area may leave out on each side. */
+export const RARE_DAYS = 0.1;
+
+/**
+ * Where the device was on most of its days: each side reaches as far as all but
+ * RARE_DAYS of the driven days stayed within, and the usual place is inside. Days
+ * count, not length, so one long trip does not widen the frame and a place driven
+ * to on many days does not get cut.
+ */
+function mainBounds(
+	ways: readonly Way[],
+	starts: readonly number[],
+	usual: [number, number] | null
+): Bounds | null {
+	const days = new Map<string, Bounds>();
+	ways.forEach((way, i) => {
+		const day = isoLocal(new Date(starts[i] * 1000));
+		let box = days.get(day) ?? null;
+		for (const p of way) box = extend(box, p);
+		if (box) days.set(day, box);
+	});
+	if (!days.size) return null;
+	const left = Math.floor(days.size * RARE_DAYS);
+	/** The edge of `corner` (0 south west, 1 north east) on `axis` over the days. */
+	const edge = (corner: 0 | 1, axis: 0 | 1) => {
+		const v = [...days.values()].map((b) => b[corner][axis]).sort((a, b) => a - b);
+		return v[corner ? v.length - 1 - left : left];
+	};
+	const box: Bounds = [
+		[edge(0, 0), edge(0, 1)],
+		[edge(1, 0), edge(1, 1)]
+	];
+	return usual ? extend(box, usual) : box;
+}
+
+/**
+ * What a review's ways can be fitted to: everything, and the main area where
+ * everything reaches clearly further; null without ways.
+ */
+export function framesOf(
+	ways: readonly Way[],
+	starts: readonly number[],
+	usual: [number, number] | null
+): { all: Bounds; main: Bounds | null } | null {
+	const all = boundsOf(ways);
+	const main = mainBounds(ways, starts, usual);
+	if (!all || !main) return null;
 	const size = (b: Bounds) => Math.max((b[1][0] - b[0][0]) * 0.7, b[1][1] - b[0][1]);
-	return size(all) > 1.3 * size(mostly);
+	return { all, main: size(all) > 1.3 * size(main) ? main : null };
 }
 
 /** The classes of "how often", from once to most. */
 export const LEVELS = 4;
 
-/** Per day of `days` the ways that start on it, in the browser's zone, as the track was asked for. */
+/**
+ * Per day of `days`, or per month ("YYYY-MM"), the ways that start on it, in the
+ * browser's zone, as the track was asked for.
+ */
 export function waysByDay(
 	ways: readonly Way[],
 	starts: readonly number[],
 	days: readonly string[]
 ): Way[][] {
 	const own = new Map<string, Way[]>(days.map((d) => [d, []]));
-	ways.forEach((way, i) => own.get(isoLocal(new Date(starts[i] * 1000)))?.push(way));
+	const length = days[0]?.length;
+	ways.forEach((way, i) =>
+		own.get(isoLocal(new Date(starts[i] * 1000)).slice(0, length))?.push(way)
+	);
 	return [...own.values()];
 }
 

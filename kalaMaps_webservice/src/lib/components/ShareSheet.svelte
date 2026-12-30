@@ -7,10 +7,11 @@
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { writable } from 'svelte/store';
+	import { readable, writable } from 'svelte/store';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { renderSVG } from 'uqr';
 	import Sheet from './Sheet.svelte';
+	import PeriodControl from './insights/PeriodControl.svelte';
 	import ShareShows from './ShareShows.svelte';
 	import ShareEdit from './ShareEdit.svelte';
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
@@ -71,10 +72,14 @@
 	);
 	const tab = $derived(ways.find(([t]) => t === wanted)?.[0] ?? ways[0]?.[0]);
 	const drawable = $derived(ways.some(([t]) => t === 'picture'));
+	const unpaged = readable(null);
+	/** A review's period, as the page behind the sheet holds it. */
+	const paged = $derived(target?.pages?.state ?? unpaged);
 	const subject = $derived(
 		!target
 			? null
-			: (target.period ??
+			: ($paged?.subject ??
+					target.period ??
 					(target.drive
 						? { serverId: target.serverId, deviceId: target.deviceId, ...target.drive }
 						: null))
@@ -254,6 +259,16 @@
 >
 	{#if target}
 		{@const many = ways.length > 1}
+		{#snippet pager()}
+			{#if $paged && target?.pages}
+				<PeriodControl
+					period={$paged.period}
+					title={$paged.title}
+					since={$paged.since}
+					onpick={target.pages.pick}
+				/>
+			{/if}
+		{/snippet}
 		<div class="frame" class:drawn={drawable}>
 			<header>
 				<div class="title" class:unseen={many}>
@@ -399,6 +414,9 @@
 						only={tab === 'link'}
 						{choices}
 						{choose}
+						pager={target.pages ? pager : undefined}
+						stale={!!$paged && !$paged.current}
+						failed={!!$paged?.failed}
 					/>
 				</div>
 			{/if}

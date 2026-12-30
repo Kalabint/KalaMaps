@@ -1,15 +1,23 @@
 /**
  * A review's period and answer, shared by the page, the picture and the server.
- * A period is a month ("2026-12") or a year ("2026"); its days are the viewer's.
+ * A period is a month ("2026-12"), a year ("2026") or a device's whole record
+ * ("all"); its days are the viewer's.
  */
 
 import type { Stay } from './stays';
 
 export interface ReviewPeriod {
-	kind: 'month' | 'year';
+	kind: 'month' | 'year' | 'all';
+	/** 0 where the address said "all" and no month or year was open before. */
 	year: number;
-	/** 1..12; 1 for a year. */
+	/** 1..12; 1 for a year. "all" keeps the month to go back to. */
 	month: number;
+}
+
+/** First and last local day. */
+export interface DaySpan {
+	first: string;
+	last: string;
 }
 
 export interface ReviewDrive {
@@ -73,6 +81,7 @@ export interface ReviewTrack {
 const pad = (n: number) => String(n).padStart(2, '0');
 
 export function parseReviewPeriod(raw: string | null | undefined): ReviewPeriod | null {
+	if (raw === 'all') return { kind: 'all', year: 0, month: 0 };
 	const m = /^(\d{4})(?:-(\d{2}))?$/.exec(raw ?? '');
 	if (!m) return null;
 	const year = Number(m[1]);
@@ -82,29 +91,59 @@ export function parseReviewPeriod(raw: string | null | undefined): ReviewPeriod 
 }
 
 export function periodKey(p: ReviewPeriod): string {
+	if (p.kind === 'all') return 'all';
 	return p.kind === 'year' ? String(p.year) : `${p.year}-${pad(p.month)}`;
 }
 
+/** There is nothing before or after the whole record. */
 export function shiftPeriod(p: ReviewPeriod, by: number): ReviewPeriod {
+	if (p.kind === 'all') return p;
 	if (p.kind === 'year') return { ...p, year: p.year + by };
 	const n = p.year * 12 + p.month - 1 + by;
 	return { kind: 'month', year: Math.floor(n / 12), month: (((n % 12) + 12) % 12) + 1 };
 }
 
-/** The first local day of the period and of the one after it. */
-export function periodBounds(p: ReviewPeriod): { first: string; next: string } {
+/**
+ * `p` as another kind. A year opens on its newest month that is not in the future;
+ * the whole record keeps the month it was left from.
+ */
+export function withKind(p: ReviewPeriod, kind: ReviewPeriod['kind'], now: Date): ReviewPeriod {
+	if (kind === p.kind) return p;
+	const year = p.year || now.getFullYear();
+	const newest = year >= now.getFullYear() ? now.getMonth() + 1 : 12;
+	const month = p.kind === 'year' || !p.month ? newest : p.month;
+	return { kind, year, month: kind === 'year' ? 1 : month };
+}
+
+/**
+ * The first local day of the period and of the one after it. Those of "all" are
+ * the record's, which the caller has to say.
+ */
+export function periodBounds(p: ReviewPeriod, record?: DaySpan): { first: string; next: string } {
+	if (p.kind === 'all') return { first: record!.first, next: dayAfter(record!.last) };
 	const next = shiftPeriod(p, 1);
 	return { first: `${p.year}-${pad(p.month)}-01`, next: `${next.year}-${pad(next.month)}-01` };
 }
 
-/** "December 2026" or "2026". */
-export function periodTitle(p: ReviewPeriod, locale = 'en-GB'): string {
-	if (p.kind === 'year') return String(p.year);
-	return new Date(Date.UTC(p.year, p.month - 1, 15)).toLocaleDateString(locale, {
-		month: 'long',
-		year: 'numeric',
+const monthName = (day: string, month: 'long' | 'short', year?: 'numeric') =>
+	new Date(`${day.slice(0, 7)}-15T00:00:00Z`).toLocaleDateString('en-GB', {
+		month,
+		year,
 		timeZone: 'UTC'
 	});
+
+/**
+ * "December 2026" or "2026". The whole record is named by its span: "2017 to
+ * 2026", within one year by its months; "All" while the span is not known.
+ */
+export function periodTitle(p: ReviewPeriod, span?: DaySpan): string {
+	if (p.kind === 'year') return String(p.year);
+	if (p.kind === 'month') return monthName(`${p.year}-${pad(p.month)}`, 'long', 'numeric');
+	if (!span) return 'All';
+	const { first, last } = span;
+	if (first.slice(0, 4) !== last.slice(0, 4)) return `${first.slice(0, 4)} to ${last.slice(0, 4)}`;
+	if (first.slice(0, 7) === last.slice(0, 7)) return monthName(first, 'long', 'numeric');
+	return `${monthName(first, 'short')} to ${monthName(last, 'short', 'numeric')}`;
 }
 
 export const dayAfter = (day: string) =>

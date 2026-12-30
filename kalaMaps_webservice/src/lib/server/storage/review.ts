@@ -1,5 +1,5 @@
 /**
- * A month or a year of one device (/api/review). Drives and driving time are
+ * A month, a year or the whole record of one device (/api/review). Drives and driving time are
  * Pulse's (keptTrips.ts), so the figures are those of the Drives list and of
  * Pulse. New ground comes from km_device_hour_cells, as on Pulse's "Explored";
  * the track comes from a coarse tier. Stays are the time between the drives
@@ -260,21 +260,27 @@ export async function queryReview(
 	period: ReviewPeriod,
 	now: Date = new Date()
 ): Promise<ReviewData> {
-	const { first, next } = periodBounds(period);
-	const from = zonedMidnight(tz, first)!;
-	const end = zonedMidnight(tz, next)!;
+	const whole = period.kind === 'all';
 	const today = isoDate(tz, now);
-	const running = first <= today && today < next;
 	const [since, seen] = await Promise.all([
 		firstFix(serverId, deviceId),
 		lastFix(serverId, deviceId)
 	]);
 	const sinceDay = since ? isoDate(tz, since) : null;
+	// The whole record runs from the first fix to today.
+	const { first, next } = periodBounds(period, {
+		first: sinceDay && sinceDay < today ? sinceDay : today,
+		last: today
+	});
+	const from = zonedMidnight(tz, first)!;
+	const end = zonedMidnight(tz, next)!;
+	const running = first <= today && today < next;
 
 	const all = daysBetween(first, next);
 	const days = all.filter((d) => d <= today);
+	// The whole record has no period before: it is its own, and covered by nothing.
 	const prevPeriod = shiftPeriod(period, -1);
-	const prev = periodBounds(prevPeriod);
+	const prev = whole ? { first, next } : periodBounds(prevPeriod);
 	const prevFrom = zonedMidnight(tz, prev.first)!;
 	const prevDays = daysBetween(prev.first, prev.next);
 	// A running period is set against as many days of the one before, up to the
@@ -287,8 +293,8 @@ export async function queryReview(
 
 	// The stays at both edges need the drives on either side of the period: the
 	// period before or its last month, and the month after.
-	const lead = covered ? prevFrom : monthStart(tz, first, -1);
-	const tail = monthStart(tz, next, 1);
+	const lead = covered ? prevFrom : whole ? from : monthStart(tz, first, -1);
+	const tail = whole ? end : monthStart(tz, next, 1);
 	const read =
 		since && tail > since && lead <= now
 			? await queryDrivesAndQuarters(
@@ -321,7 +327,8 @@ export async function queryReview(
 	const [far, prevFar, cells] = await Promise.all([
 		farthest(serverId, deviceId, from, end, usual),
 		covered ? farthest(serverId, deviceId, prevFrom, new Date(prevCut), usual) : null,
-		since && days.length
+		// Over the whole record every cell is new.
+		since && days.length && !whole
 			? newCells(serverId, deviceId, from, new Date(cut), prevFrom, new Date(prevCut))
 			: null
 	]);
@@ -394,8 +401,8 @@ export async function queryReview(
 
 /** Points a track may have before the next coarser tier is taken. */
 export const TRACK_MAX = 60_000;
-/** The finest tier asked for: 128 m for a month, 256 m for a year. */
-const TRACK_TIER = { month: 7, year: 8 } as const;
+/** The finest tier asked for: 128 m for a month, 256 m for a year, 1 km for all. */
+const TRACK_TIER = { month: 7, year: 8, all: 10 } as const;
 const COARSEST_TIER = 12;
 /** Fixes (epoch s, lon, lat) as delta-coded runs, broken between drives. */
 export function encodeTrack(
@@ -435,9 +442,11 @@ export async function queryReviewTrack(
 	tz: string,
 	serverId: string,
 	deviceId: number,
-	period: ReviewPeriod
+	period: ReviewPeriod,
+	now: Date = new Date()
 ): Promise<ReviewTrack> {
-	const { first, next } = periodBounds(period);
+	// Of the whole record the track starts wherever the fixes do.
+	const { first, next } = periodBounds(period, { first: '2000-01-01', last: isoDate(tz, now) });
 	const from = zonedMidnight(tz, first)!;
 	const to = zonedMidnight(tz, next)!;
 	for (let tier: number = TRACK_TIER[period.kind]; ; tier++) {

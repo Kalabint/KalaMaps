@@ -135,6 +135,34 @@ describe('queryReview', () => {
 	});
 });
 
+describe('the review of the whole record', () => {
+	it('runs from the first fix to today, with nothing before and no new ground', async () => {
+		const r = await review('all', '2026-12-04T12:00:00Z');
+		expect([r.period, r.from, r.to, r.running]).toEqual(['all', '2026-09-15', '2026-12-04', true]);
+		expect(r.figures).toMatchObject({ drives: 6, distanceM: 230_000, newCells: null });
+		expect(r.before).toBeNull();
+		expect(long.mock.calls.some(([sql]) => sql.includes('km_device_hour_cells'))).toBe(false);
+		// Read once, from the first day to today, and no drive looked for beyond it.
+		expect(filled).toHaveBeenCalledTimes(1);
+		expect(drives).not.toHaveBeenCalled();
+	});
+
+	it('takes its track from the 1 km tier, over all the years', async () => {
+		long.mockResolvedValue({ rows: [] });
+		const r = await queryReviewTrack(
+			'UTC',
+			'srv',
+			1,
+			parseReviewPeriod('all')!,
+			new Date('2026-12-04T12:00:00Z')
+		);
+		expect(r.tier).toBe(10);
+		const [sql, params] = long.mock.calls[0];
+		expect(sql).toContain("d_log2 = ANY('{10,");
+		expect(params.slice(2)).toEqual(['2000-01-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z']);
+	});
+});
+
 describe('the stays of a review', () => {
 	it('walks past empty months for the drive before and the one after', async () => {
 		trips = [
