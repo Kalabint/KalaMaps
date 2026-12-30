@@ -2,6 +2,7 @@
  * The drive picture as drawing data: what goes where, in output pixels. Track,
  * totals and choices in; draw.ts paints the result and adds nothing of its own.
  */
+import { knownHeights } from '$lib/shared/height';
 import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
 import { fmtKm } from '$lib/utils/pulseCurves';
 import { dayAfter, daysBetween, periodTitle, parseReviewPeriod, weekday } from '$lib/shared/review';
@@ -354,7 +355,9 @@ function ribbonOf(runs: WayPoint[][], stops: WayPoint[], box: Box): Ribbon | nul
 	const speed = means.map((run) =>
 		run.map((p) => ({ x: x(p.way), y: box.y + box.h * (1 - p.kmh / ceil), kmh: p.kmh }))
 	);
-	const alts = all.flatMap((p) => (p.alt ? [p.alt] : []));
+	const known = knownHeights(all.map((p) => p.alt ?? null));
+	const heightAt = new Map(all.map((p, i) => [p, known[i]]));
+	const alts = known.filter((a) => a !== null);
 	let height: Dot[][] = [];
 	const lo = alts.reduce((m, a) => Math.min(m, a), Infinity);
 	const hi = alts.reduce((m, a) => Math.max(m, a), -Infinity);
@@ -362,18 +365,13 @@ function ribbonOf(runs: WayPoint[][], stops: WayPoint[], box: Box): Ribbon | nul
 		const range = Math.max(hi - lo, MIN_RELIEF_M);
 		height = runs.map((run) =>
 			thin(
-				run.flatMap((p) =>
-					p.alt
-						? [
-								{
-									x: x(p.way),
-									// Under the speed line for the most part, so the two read apart.
-									y: box.y + box.h * (1 - 0.1 - ((p.alt - lo) / range) * 0.55),
-									kmh: p.alt
-								}
-							]
-						: []
-				),
+				run.flatMap((p) => {
+					const alt = heightAt.get(p) ?? null;
+					if (alt === null) return [];
+					// Under the speed line for the most part, so the two read apart.
+					const y = box.y + box.h * (1 - 0.1 - ((alt - lo) / range) * 0.55);
+					return [{ x: x(p.way), y, kmh: alt }];
+				}),
 				2
 			)
 		);

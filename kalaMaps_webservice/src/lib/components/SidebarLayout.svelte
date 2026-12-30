@@ -9,6 +9,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import BottomDock from '$lib/components/BottomDock.svelte';
+	import { noticeClear } from '$lib/notices/place';
 
 	let {
 		panelOpen = false,
@@ -42,6 +43,7 @@
 
 <div
 	bind:this={el}
+	use:noticeClear={panelOpen ? 'side' : null}
 	class="sidebar ui-container"
 	class:panel-open={panelOpen}
 	style="--bar-max: 500px"
@@ -68,7 +70,7 @@
 	{/if}
 
 	{#if bottom || dock || band}
-		<div class="bottom-slot">
+		<div class="bottom-slot" use:noticeClear>
 			{@render band?.()}
 			{#if dock}<BottomDock>{@render dock()}</BottomDock>{/if}
 			{@render bottom?.()}

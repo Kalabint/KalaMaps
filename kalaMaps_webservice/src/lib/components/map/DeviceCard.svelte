@@ -23,6 +23,7 @@
   Dragged by its header with plain pointer events, kept inside that wrapper.
 -->
 <script lang="ts">
+	import { noticeClear } from '$lib/notices/place';
 	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { cardNode, cardOpen, stripNode } from '$lib/stores/cardDismissed';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
@@ -318,6 +319,7 @@
 			role="dialog"
 			aria-label="{name} details"
 			bind:this={cardEl}
+			use:noticeClear
 			style:transform="translate({off.x}px, {off.y}px)"
 			style:max-height="calc(100% - {FOLLOW_BAND_PX}px)"
 		>

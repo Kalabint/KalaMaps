@@ -1,8 +1,10 @@
 import { render, fireEvent } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import { beforeEach, describe, expect, it } from 'vitest';
 import TrafficControls from '$lib/components/insights/TrafficControls.svelte';
 import TrafficOverlay from '$lib/components/insights/TrafficOverlay.svelte';
+import { activeNotice } from '$lib/notices/store';
 import { collapseMode, trafficShow } from '$lib/stores/h3HeatmapStore';
 import type { TrafficState } from '$lib/utils/trafficLayer';
 
@@ -11,7 +13,7 @@ beforeEach(() => {
 	collapseMode.set('day');
 });
 
-const view = (status: 'zoom' | 'ready' | 'loading') =>
+const view = (status: 'zoom' | 'empty' | 'ready' | 'loading') =>
 	({ loaded: [], flow: { status, allHours: false }, pinned: null, hover: null }) as unknown as
 		TrafficState;
 const controls = (v: TrafficState | null = null) =>
@@ -42,17 +44,40 @@ describe('TrafficControls', () => {
 });
 
 describe('TrafficOverlay', () => {
-	it('puts nothing on the map while the streams run, and the reason when there are none', () => {
-		const ready = render(TrafficOverlay, { props: { view: view('ready'), onunpin: () => {} } });
-		expect(ready.queryByRole('button')).toBeNull();
-		expect(ready.container.querySelector('.flow-bar')).toBeNull();
-		ready.unmount();
-		const out = render(TrafficOverlay, { props: { view: view('zoom'), onunpin: () => {} } });
-		expect(out.getByText('Zoom in to see the flow')).toBeTruthy();
+	const overlay = (status: Parameters<typeof view>[0]) =>
+		render(TrafficOverlay, { props: { view: view(status), onunpin: () => {} } });
+
+	it('says in the mildest notice why there is no flow, for as long as that holds', async () => {
+		const out = overlay('zoom');
+		await tick();
+		expect(get(activeNotice)).toMatchObject({
+			severity: 'hint',
+			message: 'Zoom in to see the flow'
+		});
+		await out.rerender({ view: view('empty') });
+		expect(get(activeNotice)?.message).toBe('No traffic recorded here');
+		await out.rerender({ view: view('ready') });
+		expect(get(activeNotice)).toBeNull();
 	});
 
-	it('leaves a flow still loading to the loading indicator', () => {
-		const out = render(TrafficOverlay, { props: { view: view('loading'), onunpin: () => {} } });
-		expect(out.container.querySelector('.flow-bar')).toBeNull();
+	it('takes the notice along when the layer goes', async () => {
+		const out = overlay('zoom');
+		await tick();
+		out.unmount();
+		expect(get(activeNotice)).toBeNull();
+	});
+
+	it('does not raise it again for a view that says the same', async () => {
+		const out = overlay('zoom');
+		await tick();
+		const first = get(activeNotice);
+		await out.rerender({ view: view('zoom') });
+		expect(get(activeNotice)).toBe(first);
+	});
+
+	it('leaves a flow still loading to the loading indicator', async () => {
+		overlay('loading');
+		await tick();
+		expect(get(activeNotice)).toBeNull();
 	});
 });

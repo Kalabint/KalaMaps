@@ -35,6 +35,10 @@
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { driveGoesOn } from '$lib/shared/trips';
 	import { shareTime } from '$lib/share/labels';
+	import { knownHeights } from '$lib/shared/height';
+	import { noticeClear } from '$lib/notices/place';
+	import Banner from '$lib/notices/Banner.svelte';
+	import { clearNotice, raiseNotice } from '$lib/notices/store';
 	import type { PageData } from './$types';
 
 	// Only rendered once the share is open (see +page.svelte).
@@ -103,6 +107,18 @@
 	// True from page open until the FIRST /track fetch settles (ok or fail); drives
 	// the centred "Loading…" state so the user sees activity before any data arrives.
 	let loading = $state(true);
+	const missing = $derived(
+		failed
+			? 'No data available'
+			: !loading && !data.live && positions.length === 0
+				? 'No positions to show'
+				: null
+	);
+	$effect(() => {
+		if (!missing) return;
+		raiseNotice({ id: 'share-track', severity: 'hint', message: missing });
+		return () => clearNotice('share-track');
+	});
 	let now = $state(Date.now()); // ticking clock so the "age" label stays fresh
 	// The way to the sharer's destination, when the link shows it (track?ahead=1).
 	let ahead = $state.raw<{ arrivesAt: number | null; line: [number, number][] } | null>(null);
@@ -369,8 +385,9 @@
 			xs[i] = cum;
 		}
 		const totalKm = cum;
+		const alts = knownHeights(basePositions.map((p) => p.alt));
 		const useDist = totalKm > 0.05; // ~stationary track → index the x-axis instead
-		return { n, xs, totalKm, useDist, domainMax: useDist ? totalKm : n - 1 };
+		return { n, xs, alts, totalKm, useDist, domainMax: useDist ? totalKm : n - 1 };
 	});
 
 	// Fixed 320×120 viewBox; the panel stretches it to width via preserveAspectRatio.
@@ -381,7 +398,7 @@
 	const graphData = $derived.by(() => {
 		const base = graphBase;
 		if (!base) return null;
-		const { n, xs, totalKm, useDist, domainMax } = base;
+		const { n, xs, alts, totalKm, useDist, domainMax } = base;
 		const dxOf = (i: number) => (useDist ? xs[i] : i);
 		// Effective visible window, clamped to the domain with a floored minimum span
 		// (caps zoom at ~200×) so it can never invert or collapse to a point.
@@ -413,9 +430,9 @@
 		let maxAlt = -Infinity;
 		let maxSp = 0;
 		for (let i = iLo; i <= iHi; i++) {
-			const a = basePositions[i].alt;
-			if (a < minAlt) minAlt = a;
-			if (a > maxAlt) maxAlt = a;
+			const a = alts[i];
+			if (a !== null && a < minAlt) minAlt = a;
+			if (a !== null && a > maxAlt) maxAlt = a;
 			if (basePositions[i].speed > maxSp) maxSp = basePositions[i].speed;
 		}
 		if (!Number.isFinite(minAlt)) {
@@ -433,7 +450,8 @@
 		let spLine = '';
 		for (let i = iLo; i <= iHi; i++) {
 			const sep = i > iLo ? ' ' : '';
-			altLine += `${sep}${xAt(i).toFixed(1)},${yAlt(basePositions[i].alt).toFixed(1)}`;
+			const a = alts[i];
+			if (a !== null) altLine += ` ${xAt(i).toFixed(1)},${yAlt(a).toFixed(1)}`;
 			spLine += `${sep}${xAt(i).toFixed(1)},${ySp(basePositions[i].speed).toFixed(1)}`;
 		}
 		return {
@@ -1316,17 +1334,16 @@
 		     (see .gaugeslot in the style block) without touching the shared component. -->
 		{#if data.speed}<div class="gaugeslot"><VehicleGauges speed={gaugeSpeed} /></div>{/if}
 
-		<!-- Centred load / empty / error state. Visible from page open (positions
-		     empty + initial /track in flight), independent of the graph toggle. -->
-		{#if positions.length === 0}
+		<!-- Centred load / wait state. Visible from page open (positions empty +
+		     initial /track in flight), independent of the graph toggle. What cannot be
+		     shown is a notice. -->
+		{#if positions.length === 0 && (loading || (data.live && !failed))}
 			<div class="loadstate" role="status" aria-live="polite">
 				{#if loading}
 					<span class="spinner" aria-hidden="true"></span>
 					<span>Loading…</span>
-				{:else if failed}
-					<span class="lserr">No data available</span>
 				{:else}
-					<span>{!data.live ? 'No positions to show' : 'Waiting for the first position'}</span>
+					<span>Waiting for the first position</span>
 				{/if}
 			</div>
 		{/if}
@@ -1457,7 +1474,7 @@
 		     right. Container is click-through except the track/button (map stays
 		     draggable); it sits below the bottom-right gauge with no overlap. -->
 		{#if positions.length}
-			<div class="timeline" bind:this={playbarEl}>
+			<div class="timeline" bind:this={playbarEl} use:noticeClear>
 				<div
 					class="tl-track"
 					bind:this={timelineEl}
@@ -1593,6 +1610,8 @@
 		</div>
 	</div>
 </MapShell>
+
+<Banner />
 
 <style>
 	.scale {
@@ -2004,9 +2023,6 @@
 		backdrop-filter: blur(10px);
 		-webkit-backdrop-filter: blur(10px);
 		pointer-events: none;
-	}
-	.loadstate .lserr {
-		color: var(--km-danger-coral);
 	}
 	.spinner {
 		width: 18px;

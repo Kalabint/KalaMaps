@@ -46,6 +46,13 @@ describe('queryDriveSeries', () => {
 		});
 	});
 
+	it('gives null for a height of 0 in the middle of a drive far from the sea', async () => {
+		const rows = [400, 0, 405].map((height, t) => ({ t, kmh: 5, height }));
+		vi.mocked(kmQueryLong).mockResolvedValue({ rows, rowCount: 3 } as never);
+		const got = await queryDriveSeries('s', 1, new Date(0), new Date(10), true);
+		expect(got.height).toEqual([400, null, 405]);
+	});
+
 	/** A fresh module each time: whether the archive has notes is asked once per process. */
 	async function series(archive: { notes?: object[] }, rows: object[], more = false) {
 		vi.resetModules();

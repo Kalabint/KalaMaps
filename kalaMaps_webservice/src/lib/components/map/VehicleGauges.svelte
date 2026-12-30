@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { noticeClear } from '$lib/notices/place';
 	import { turboHex } from '$lib/utils/colormap';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { onMount, onDestroy, tick } from 'svelte';
@@ -170,6 +171,7 @@
 	class:no-room={lift === null}
 	style:translate={lift ? `0 ${-lift}px` : undefined}
 	bind:this={row}
+	use:noticeClear
 >
 	<div id="speed-gauge" class="gauge">
 		{#if speedShown !== null}

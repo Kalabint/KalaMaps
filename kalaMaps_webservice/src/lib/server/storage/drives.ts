@@ -13,6 +13,7 @@
  * comes back cut at the pad edge; `cut` marks it.
  */
 
+import { knownHeights } from '$lib/shared/height';
 import { DRIVE_ROWS, type DriveSeries } from '$lib/shared/engineAttrs';
 import { kmQueryLong, queryTripStats, resolveTripExtent, type TripStats } from './kalamapsDb';
 import { TRIP_GAP_S, pulseTripOf, type PulseTrip } from './pulse';
@@ -342,7 +343,8 @@ export async function queryDriveSeries(
 	const out: DriveSeries = { t: column((row) => Number(row.t)), kmh: column((row) => row.kmh) };
 	for (const row of DRIVE_ROWS) {
 		if (row.key === 'kmh') continue;
-		const col = column((x) => x[row.key]);
+		let col = column((x) => x[row.key]);
+		if (row.key === 'height') col = knownHeights(col);
 		// a height of 0 on every row is a device that has none
 		if (col.some((v) => v !== null && (row.key !== 'height' || v !== 0))) out[row.key] = col;
 	}
