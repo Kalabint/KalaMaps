@@ -4,6 +4,7 @@ import {
 	aheadProfile,
 	aheadWindows,
 	anchorsFrom,
+	askAgain,
 	captureGroove,
 	captureLimit,
 	circDiff,
@@ -536,15 +537,15 @@ describe('the groove ahead', () => {
 	});
 
 	it('loses a member that ended or turned off, from there on', () => {
-		// Ends at 900 m; turns off at 700 m and is back on the way for the last anchor.
+		// Ends at 900 m; turns off at 700 m.
 		const ended = member(6, 90);
-		const turned = member(7, 140, Infinity, [700, 1100]);
+		const turned = member(7, 140, 700);
 		expect(counts(profile([turned, ended, ...five]))).toEqual([7, 6, 5, 5]);
 	});
 
-	it('keeps a member that misses one anchor', () => {
-		const p = profile([member(6, 140, Infinity, [750, 850]), ...five]);
-		expect(counts(p)).toEqual([6, 5, 6, 6]);
+	it('counts a member again that is off the way for two anchors and back', () => {
+		const p = profile([member(6, 140, Infinity, [750, 1050]), ...five]);
+		expect(counts(p)).toEqual([6, 5, 5, 6]);
 	});
 
 	it('stops at the first anchor too few members reach', () => {
@@ -561,6 +562,18 @@ describe('the groove ahead', () => {
 		expect(w).toHaveLength(MAX_AHEAD_MEMBERS);
 		// 80 s due, three times that.
 		expect(w[0]).toEqual([5_040_000 - pad, 5_040_000 + 240_000 + pad]);
+	});
+});
+
+describe('askAgain', () => {
+	it('asks for a new anchor, and for a way ahead that has grown', () => {
+		expect(askAgain(5, 4, 3, 3)).toBe(true);
+		expect(askAgain(5, 5, 3, 3)).toBe(false);
+		// The first prediction, then one that reaches further.
+		expect(askAgain(5, 5, 3, -Infinity)).toBe(true);
+		expect(askAgain(5, 5, 4, 3)).toBe(true);
+		expect(askAgain(5, 5, 3.1, 3)).toBe(false);
+		expect(askAgain(5, 5, -Infinity, 3)).toBe(false);
 	});
 });
 

@@ -67,8 +67,6 @@ export const MAX_ANCHORS = 150;
 export const MAX_AHEAD_ANCHORS = 100;
 /** Newest groove members followed ahead: what bounds that read, and enough for its shape. */
 export const MAX_AHEAD_MEMBERS = 200;
-/** Anchors ahead a member may miss in a row and still be on the way. */
-const AHEAD_MISSES = 1;
 const HOUR_S = 3600;
 export const M_PER_DEG = 111_320;
 
@@ -680,9 +678,10 @@ export function aheadWindows(
 
 /**
  * The groove at the anchors ahead. Each member goes on from the last driven
- * anchor step by step, as traversals do; missing more than AHEAD_MISSES in a row
- * where the record has no gap, it has ended or turned off and takes no further
- * part. The profile ends at the first anchor fewer than MIN_GROOVE_N reach.
+ * anchor step by step, as traversals do: a missed anchor widens the next step.
+ * One that ended or turned off passes no more of them. No count of misses drops
+ * one: GPS on a train lies beyond MATCH_M for kilometres and comes back. The
+ * profile ends at the first anchor fewer than MIN_GROOVE_N reach.
  * `record` ascends and holds every fix of aheadWindows.
  */
 export function aheadProfile(
@@ -707,7 +706,6 @@ export function aheadProfile(
 			const lst = times[i - 1];
 			const j = above(lst, cur, itself);
 			if (j >= lst.length || (lst[j] - cur) / 1000 > stepLimitS(way, lastI, i)) continue;
-			if (i - lastI - 1 > AHEAD_MISSES && !gapBetween(own, cur, lst[j])) break;
 			cur = lst[j];
 			lastI = i;
 			vals[i - 1].push(off + (cur - m.start) / 1000);
@@ -720,6 +718,15 @@ export function aheadProfile(
 		out.push({ m: ahead[i].m, q1S, medS, q3S, vals: vals[i].map(Math.round) });
 	}
 	return out;
+}
+
+/**
+ * Whether to ask again: a new driven anchor, or a way ahead that ends further
+ * on than the one last asked for. `toKm` and `askedToKm` are where the way
+ * ended then and now, -Infinity without one.
+ */
+export function askAgain(n: number, askedN: number, toKm: number, askedToKm: number): boolean {
+	return n !== askedN || toKm > askedToKm + ANCHOR_M / 1000;
 }
 
 /** Narrowest kernel the spectrum smooths member clocks with, seconds. */

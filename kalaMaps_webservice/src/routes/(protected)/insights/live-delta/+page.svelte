@@ -99,6 +99,7 @@
 	import {
 		aheadAnchors,
 		anchorsFrom,
+		askAgain,
 		circDiff,
 		clockAt,
 		MIN_GROOVE_N,
@@ -292,14 +293,15 @@
 	// one request at a time, the newest anchors asked for next.
 	let grooveCtl: AbortController | null = null;
 	let grooveAskedN = 0;
-	let grooveAskedAhead = false;
+	/** Where the way ahead ended at the last request, km. */
+	let grooveAskedToKm = -Infinity;
 	let grooveWant: { key: string; anchors: GrooveAnchor[]; departed: boolean } | null = null;
 	function dropGrooveRequest() {
 		grooveCtl?.abort();
 		grooveCtl = null;
 		grooveWant = null;
 		grooveAskedN = 0;
-		grooveAskedAhead = false;
+		grooveAskedToKm = -Infinity;
 		groove = null;
 		aheadRiver = [];
 		grooveErr = null;
@@ -372,11 +374,11 @@
 	}
 	$: grooveAnchors = moving && grooveStart !== null ? anchorsFrom(grooveFixes) : [];
 	$: grooveKey = followed ? `${followed.serverId}:${followed.id}` : null;
-	// Asked again when the way ahead first shows up; from then on with each anchor.
+	// Asked again with each anchor, and when the way ahead has grown.
 	$: if (grooveKey && grooveAnchors.length >= 2)
-		wantGroove(grooveKey, grooveAnchors, departed, outlook !== null);
-	function wantGroove(key: string, anchors: GrooveAnchor[], departed: boolean, onward: boolean) {
-		if (anchors.length === grooveAskedN && (grooveAskedAhead || !onward)) return;
+		wantGroove(grooveKey, grooveAnchors, departed, outlook?.toKm ?? -Infinity);
+	function wantGroove(key: string, anchors: GrooveAnchor[], departed: boolean, toKm: number) {
+		if (!askAgain(anchors.length, grooveAskedN, toKm, grooveAskedToKm)) return;
 		grooveWant = { key, anchors, departed };
 		if (!grooveCtl) void askGroove();
 	}
@@ -388,7 +390,7 @@
 		grooveCtl = ctl;
 		grooveAskedN = anchors.length;
 		const onward = wayAhead(anchors[anchors.length - 1]);
-		grooveAskedAhead = onward.length > 0;
+		grooveAskedToKm = onward.length ? outlook!.toKm : -Infinity;
 		try {
 			const res = await fetch(`/api/groove?device=${encodeURIComponent(key)}`, {
 				method: 'POST',
@@ -464,7 +466,9 @@
 					return [{ km, q1: p.q1S, mid: p.medS, q3: p.q3S, vals }];
 				});
 	// Past the last driven point only, and only while there is a way ahead.
-	$: riverOn = outlook ? aheadRiver.filter((p) => p.km > (river.at(-1)?.km ?? Infinity)) : [];
+	$: riverOn = outlook
+		? aheadRiver.filter((p) => p.km > (river.at(-1)?.km ?? Infinity) && p.km <= outlook!.toKm)
+		: [];
 	/** Today's clock at each anchor and at the device now: live between requests. */
 	$: riverToday =
 		grooveCentreS === null
