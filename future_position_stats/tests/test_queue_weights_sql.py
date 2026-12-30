@@ -108,10 +108,8 @@ def schema():
     conn.autocommit = False
     cur = conn.cursor()
     cur.execute(STUB_TABLES)
-    for name in ingestor._SQL_FILES:
-        with open(os.path.join(BASE, name)) as f:
-            cur.execute(f.read())
     conn.commit()
+    ingestor.apply_schema(conn)
     conn.close()
 
 

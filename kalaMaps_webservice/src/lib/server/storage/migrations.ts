@@ -79,23 +79,6 @@ export const MIGRATIONS: MigrationStep[] = [
 		])
 	},
 	{
-		id: 'share-token-eternal',
-		since: '2026-07-12',
-		what: 'km_share_tokens.expires_at NOT NULL → nullable (NULL = never expires); fires only while the column is still NOT NULL',
-		removeWhen: REMOVE_WHEN,
-		runs: 'before-schema',
-		sql: `DO $$
-BEGIN
-	IF to_regclass('km_share_tokens') IS NOT NULL AND EXISTS (
-		SELECT 1 FROM information_schema.columns
-		WHERE table_name = 'km_share_tokens'
-		  AND column_name = 'expires_at' AND is_nullable = 'NO'
-	) THEN
-		ALTER TABLE km_share_tokens ALTER COLUMN expires_at DROP NOT NULL;
-	END IF;
-END $$;`
-	},
-	{
 		id: 'share-token-revoked',
 		since: '2026-07-12',
 		what: 'km_share_tokens without revoked_at → revoked_at timestamptz (soft-delete revoke)',
@@ -143,25 +126,6 @@ END $$;`
 			['created_by', 'bigint REFERENCES km_users(id) ON DELETE CASCADE'],
 			['shows', 'jsonb']
 		])
-	},
-	{
-		id: 'share-token-server-backfill',
-		since: '2026-12-02',
-		what: 'km_share_tokens.server_id NULL → the sole enabled data connection, only while exactly one exists (the only unambiguous case; otherwise the rows stay NULL)',
-		removeWhen: REMOVE_WHEN,
-		runs: 'after-schema',
-		sql: `DO $$
-BEGIN
-	IF to_regclass('km_share_tokens') IS NULL OR to_regclass('km_connections') IS NULL THEN RETURN; END IF;
-	UPDATE km_share_tokens
-	   SET server_id = (SELECT c.server_id FROM km_connections c
-	                     WHERE c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
-	                       AND COALESCE(c.internal_base, c.api_url) IS NOT NULL)
-	 WHERE server_id IS NULL
-	   AND (SELECT count(*) FROM km_connections c
-	         WHERE c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
-	           AND COALESCE(c.internal_base, c.api_url) IS NOT NULL) = 1;
-END $$;`
 	},
 	{
 		id: 'user-places-rename',

@@ -8,13 +8,11 @@ describe('migrations', () => {
 		expect(ids).toEqual([
 			'users-prefs',
 			'share-token-visits',
-			'share-token-eternal',
 			'share-token-revoked',
 			'deleted-devices-purged',
 			'share-token-server',
 			'share-token-places',
 			'share-token-maker',
-			'share-token-server-backfill',
 			'user-places-rename'
 		]);
 	});
@@ -30,12 +28,11 @@ describe('migrations', () => {
 	it('guards every step: a missing table and an already-migrated column do nothing', () => {
 		for (const m of MIGRATIONS) {
 			expect(m.sql, m.id).toContain('to_regclass(');
-			expect(m.sql, m.id).toMatch(/pg_attribute|is_nullable = 'NO'|server_id IS NULL/);
+			expect(m.sql, m.id).toMatch('pg_attribute');
 		}
 	});
 
-	it('runs the backfill after the schema, every column step before it', () => {
-		expect(migrationsSql('after-schema')).toContain('UPDATE km_share_tokens');
-		expect(migrationsSql('before-schema')).not.toContain('UPDATE ');
+	it('puts every step into the phase it names', () => {
+		for (const m of MIGRATIONS) expect(migrationsSql(m.runs), m.id).toContain(m.sql);
 	});
 });
