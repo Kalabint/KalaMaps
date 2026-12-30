@@ -46,6 +46,9 @@ const UNDER_TOP_CARD_Y = 2 / 3;
 const FOCUS_EASE_S = 0.4;
 // A follow frame this close to the camera leaves it alone: far below what shows, also
 // in the magnified foreground of a pitched map, and above float round-off.
+// A cover that got smaller frees its space once its size has held this long, so that one
+// that animates or is being resized moves the camera once.
+const COVER_SETTLE_MS = 200;
 const STILL_CENTER_PX = 0.01;
 const STILL_ZOOM = 1e-5;
 const STILL_BEARING_DEG = 0.001;
@@ -55,6 +58,29 @@ const STILL_BEARING_DEG = 0.001;
 function holdIn(held: number, free: number, at: number, stale: boolean): number {
 	const margin = free >= 2 * FOLLOW_MARGIN_PX ? FOLLOW_MARGIN_PX : free / 4;
 	return stale || held < margin || held > free - margin ? free * at : held;
+}
+
+/** A cover's size in px, watched for having come to rest smaller than it rested before. */
+class SettlingCover {
+	private rested = 0;
+	private seen = 0;
+	private seenAt = 0;
+
+	reset(px: number): void {
+		this.rested = this.seen = px;
+	}
+
+	/** True once, in the frame a smaller size has held for COVER_SETTLE_MS. */
+	shrank(px: number, now: number): boolean {
+		if (px !== this.seen) {
+			this.seen = px;
+			this.seenAt = now;
+		}
+		if (px === this.rested || now - this.seenAt < COVER_SETTLE_MS) return false;
+		const smaller = px < this.rested;
+		this.rested = px;
+		return smaller;
+	}
 }
 
 /** Whether what `wanted` sets is what `have` already shows, at `zoom`. */
@@ -157,8 +183,10 @@ export class ViewportManager {
 	private holdY = 0.5; // wanted, see followY
 	private holdFocus = 0.5; // the focus holdY was chosen for
 	private holdTop = 0; // the covered top holdY was chosen for
-	// The target's x while following, in window px: a panel floating in or out, or
-	// resizing the map container, does not move it. See followX.
+	private leftCover = new SettlingCover();
+	private bottomCover = new SettlingCover();
+	// The target's x while following, in window px: a panel floating in, or resizing
+	// the map container, does not move it. See followX.
 	private holdX = 0; // wanted
 	private xNow = 0; // applied value, eased toward holdX
 	private holdWindowW = 0; // window width holdX was chosen at
@@ -472,13 +500,16 @@ export class ViewportManager {
 	 * Canvas x for the target in this follow frame. On a resume it is the middle of
 	 * the part of the canvas no panel covers; after that it is held in window px. It
 	 * moves to the free middle again, eased, when the held x is under the panel or
-	 * within FOLLOW_MARGIN_PX of it or of a side, or the window's width changed.
+	 * within FOLLOW_MARGIN_PX of it or of a side, when the covered strip has become
+	 * smaller (the space is free to use), or the window's width changed.
 	 */
 	private followX(area: FreeArea, resuming: boolean, ease: number): number {
 		const { left, width, covered } = area;
 		const from = covered < width ? covered : 0;
 		const windowW = browser ? window.innerWidth : 0;
-		const stale = resuming || windowW !== this.holdWindowW;
+		if (resuming) this.leftCover.reset(covered);
+		const freed = this.leftCover.shrank(covered, Date.now());
+		const stale = resuming || freed || windowW !== this.holdWindowW;
 		this.holdX = left + from + holdIn(this.holdX - left - from, width - from, 0.5, stale);
 		this.holdWindowW = windowW;
 		this.xNow = resuming ? this.holdX : this.xNow + (this.holdX - this.xNow) * ease;
@@ -489,7 +520,8 @@ export class ViewportManager {
 	 * Set focusYNow, the target's height for this follow frame. On a resume, or when
 	 * `focus` or the covered top changes, it is that fraction of the canvas between its
 	 * covered top and bottom; after that it is held. It moves there again, eased, when
-	 * the held height is under a cover or within FOLLOW_MARGIN_PX of it. A covered top
+	 * the held height is under a cover or within FOLLOW_MARGIN_PX of it, or the covered
+	 * bottom has become smaller. A covered top
 	 * puts the target at UNDER_TOP_CARD_Y of that height, whatever `focus` is.
 	 */
 	private followY(area: FreeArea, focus: number, resuming: boolean, ease: number): void {
@@ -499,8 +531,10 @@ export class ViewportManager {
 		const top = area.above > 0 && height - bottom - area.above >= FOLLOW_BAND_PX ? area.above : 0;
 		const free = height - bottom - top;
 		const at = top > 0 ? UNDER_TOP_CARD_Y : focus;
+		if (resuming) this.bottomCover.reset(under);
+		const freed = this.bottomCover.shrank(under, Date.now());
 		if (free > 0) {
-			const stale = resuming || at !== this.holdFocus || top !== this.holdTop;
+			const stale = resuming || freed || at !== this.holdFocus || top !== this.holdTop;
 			this.holdY = (top + holdIn(this.holdY * height - top, free, at, stale)) / height;
 			this.holdFocus = at;
 			this.holdTop = top;
@@ -674,15 +708,15 @@ export class ViewportManager {
 	 * Pixels of the canvas, from its left edge (window x `canvasLeft`), under a panel
 	 * that floats over the map. Read when the camera is framed (each fit, each follow
 	 * frame), so what is framed lands beside the panel. A panel opening or closing
-	 * does not itself move the camera.
+	 * does not itself move a camera that follows nothing.
 	 */
 	public coveredLeft: (canvasLeft: number) => number = () => 0;
 
 	/**
 	 * Pixels of the canvas, from its bottom edge up, under a card that floats over the
 	 * map; `canvas` is its box in window px. Read by each follow frame, so the followed
-	 * device stays above the card. A card opening or closing moves the camera only
-	 * when it would hide the device.
+	 * device stays above the card. A card opening moves the camera only when it would
+	 * hide the device; a card going frees its space to the follow.
 	 */
 	public coveredBottom: (canvas: DOMRect) => number = () => 0;
 
