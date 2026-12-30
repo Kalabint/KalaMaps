@@ -12,7 +12,6 @@ import { STOP_S } from '$lib/shared/trips';
 import { KNOTS_TO_KMH } from '$lib/shared/units';
 import type { TraccarPosition } from '$lib/stores/shared';
 import type { DeviceDetail } from '$lib/types';
-import { statusText } from '$lib/utils/deviceStatus';
 import { LIVE_MOVING_KMH } from '$lib/utils/pulseLive';
 import { agoSeconds } from '$lib/utils/settingsPage';
 import { formatValue, valueKind, valueName, VALUES } from '$lib/utils/values';
@@ -56,7 +55,9 @@ const NOT_VALUES = new Set([
 	'attributes',
 	'fixes',
 	'outdated',
-	'geofenceIds'
+	'geofenceIds',
+	// this app's own mark of a stored place (relayDb)
+	'stored'
 ]);
 
 /** Every value of a position, field before attribute as Traccar reads them. */
@@ -101,8 +102,11 @@ export function readValue(key: string, has: Map<string, unknown>, s: CardSource)
 			break;
 		case 'parkedSince':
 			return underWay(has, s.now) ? null : reading(key, s.parked, s);
-		case 'status':
-			return s.info ? { value: statusText(s.info, s.now) } : null;
+		case 'status': {
+			// The word alone: since when stands in "Last update".
+			const status = s.info?.status ?? 'unknown';
+			return { value: status.charAt(0).toUpperCase() + status.slice(1) };
+		}
 		case 'lastUpdate':
 			return reading(key, s.info?.lastUpdate, s);
 		case 'fixTime':

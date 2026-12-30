@@ -1,11 +1,13 @@
 <!--
   Everything the device sends: a line each with the value now and a tick for "on the
-  card". The order is set as the page opens, so that no line moves under the finger; a key
+  card", searched and ticked as the map's device list is. The order is set as the page opens, so that no line moves under the finger; a key
   that turns up later joins at the end.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { valueOrder, OWN_KEYS } from '$lib/utils/deviceCardRows';
+	import DeviceSearchRow from '$lib/components/DeviceSearchRow.svelte';
+	import Tick from './Tick.svelte';
+	import { togglePositionItem, valueOrder, OWN_KEYS } from '$lib/utils/deviceCardRows';
 	import { valueName } from '$lib/utils/values';
 
 	let {
@@ -14,7 +16,7 @@
 		reports,
 		forAll,
 		onforall,
-		ontoggle
+		onchoose
 	}: {
 		/** The keys this device's card shows. */
 		chosen: string[];
@@ -24,7 +26,7 @@
 		reports: ReadonlyMap<string, string>;
 		forAll: boolean;
 		onforall: (forAll: boolean) => void;
-		ontoggle: (key: string) => void;
+		onchoose: (keys: string[]) => void;
 	} = $props();
 
 	const sent = () => new Set(reports.keys());
@@ -36,38 +38,74 @@
 		)
 	);
 	const sends = (key: string) => reports.has(key) || OWN_KEYS.includes(key);
+	const valueOf = (key: string) =>
+		sends(key) ? (reports.get(key) ?? '') : 'not sent by this device';
+
+	let query = $state('');
+	/** By name, raw key and value. */
+	let shown = $derived.by(() => {
+		const q = query.trim().toLowerCase();
+		return order.filter((k) =>
+			[valueName(k), k, valueOf(k)].some((s) => s.toLowerCase().includes(q))
+		);
+	});
+	let ticked = $derived(shown.filter((k) => chosen.includes(k)).length);
+	let allShown = $derived(shown.length > 0 && ticked === shown.length);
+
+	/** Ticks every line shown, or unticks them all when they are; hidden ones keep theirs. */
+	function toggleShown(): void {
+		if (!allShown) return onchoose([...chosen, ...shown.filter((k) => !chosen.includes(k))]);
+		const keep = chosen.filter((k) => !shown.includes(k));
+		// With none listed the card would show the default.
+		onchoose(keep.some((k) => order.includes(k)) ? keep : [...keep, shown[0]]);
+	}
 </script>
 
 <label class="all">
-	<input type="checkbox" checked={forAll} onchange={(e) => onforall(e.currentTarget.checked)} />
+	<Tick checked={forAll} onchange={(e) => onforall(e.currentTarget.checked)} />
 	For all devices
 </label>
-<ul>
-	{#each order as key (key)}
-		{@const on = chosen.includes(key)}
-		{@const only = on && chosen.length === 1}
-		<li
-			data-value={key}
-			title={only ? `${key}: the last value stays on, with none the card shows the default` : key}
-		>
-			<label>
-				<span class="text">
-					<span class="name">{valueName(key)}</span>
-					<span class="value">
-						{sends(key) ? (reports.get(key) ?? '') : 'not sent by this device'}
+<div class="list">
+	<DeviceSearchRow
+		bind:query
+		checked={allShown}
+		indeterminate={ticked > 0 && !allShown}
+		disabled={shown.length === 0}
+		ontoggle={toggleShown}
+		words={{
+			search: 'Search attributes',
+			all: 'Tick or untick all attributes shown',
+			tick: 'Tick the attributes shown',
+			untick:
+				'Untick the attributes shown; one stays ticked, as with none the card shows the default'
+		}}
+	/>
+	<ul>
+		{#each shown as key (key)}
+			{@const on = chosen.includes(key)}
+			{@const only = on && chosen.length === 1}
+			<li
+				data-value={key}
+				title={only ? `${key}: the last value stays on, with none the card shows the default` : key}
+			>
+				<label>
+					<Tick
+						aria-label="{valueName(key)} on the card"
+						checked={on}
+						disabled={only}
+						onchange={() => onchoose(togglePositionItem(chosen, key))}
+					/>
+					<span class="text">
+						<span class="name">{valueName(key)}</span>
+						<span class="value">{valueOf(key)}</span>
 					</span>
-				</span>
-				<input
-					type="checkbox"
-					aria-label="{valueName(key)} on the card"
-					checked={on}
-					disabled={only}
-					onchange={() => ontoggle(key)}
-				/>
-			</label>
-		</li>
-	{/each}
-</ul>
+				</label>
+			</li>
+		{:else}
+			<li class="none">No attribute matches “{query.trim()}”.</li>
+		{/each}
+	</ul>
+</div>
 
 <style>
 	label {
@@ -77,13 +115,9 @@
 		margin: 0;
 		cursor: pointer;
 	}
-	input {
-		flex: none;
-		width: 20px;
-		height: 20px;
-	}
 	.all {
 		min-height: 32px;
+		padding-left: 13px;
 		font-size: 14px;
 		color: var(--km-text-strong);
 	}
@@ -92,8 +126,29 @@
 		padding: 0;
 		list-style: none;
 	}
-	li {
+	.list {
+		border: 1px solid var(--km-border);
+		border-radius: var(--km-r-sm);
+		overflow: hidden;
+	}
+	/* high enough for a finger, as over the settings' device lists */
+	.list :global(.search-row) {
+		height: 44px;
+		gap: 12px;
+	}
+	.list :global(.search-row input[type='search']) {
+		align-self: stretch;
+	}
+	li + li {
 		border-top: 1px solid var(--km-divider);
+	}
+	li {
+		padding: 0 12px;
+	}
+	.none {
+		padding-block: 14px;
+		font-size: 13px;
+		color: var(--km-text-muted);
 	}
 	li label {
 		min-height: 52px;

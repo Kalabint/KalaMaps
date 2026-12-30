@@ -232,4 +232,37 @@ describe('the settings page of a device', () => {
 		await fireEvent.click(tick_('address'));
 		expect(tick_('speed')).toBeDisabled();
 	});
+
+	it('searches by name, key and value, and ticks only the lines shown', async () => {
+		const p = open();
+		const search = p.getByLabelText('Search attributes');
+		const all = p.getByLabelText('Tick or untick all attributes shown') as HTMLInputElement;
+		const find = (q: string) => fireEvent.input(search, { target: { value: q } });
+		for (const [q, key] of [
+			['parked si', 'parkedSince'],
+			['IO36', 'io36'],
+			['yes', 'door']
+		]) {
+			await find(q);
+			expect(lines(), q).toContain(key);
+			expect(lines(), q).not.toContain('speed');
+		}
+		await find('s');
+		expect(all.indeterminate).toBe(true);
+		await find('io36');
+		await fireEvent.click(all);
+		expect(tick_('io36').checked).toBe(true);
+		await find('');
+		await p.save();
+		expect(p.sent).toEqual([['PUT', '/api/user/prefs', { positionItems: 'speed,address,io36' }]]);
+	});
+
+	it('unticking all leaves the first, and says so', async () => {
+		const p = open();
+		const all = p.getByLabelText('Tick or untick all attributes shown') as HTMLInputElement;
+		await fireEvent.click(all);
+		expect(all).toHaveAttribute('title', expect.stringContaining('one stays ticked'));
+		await fireEvent.click(all);
+		expect(lines().filter((k) => tick_(k!).checked)).toEqual([lines()[0]]);
+	});
 });

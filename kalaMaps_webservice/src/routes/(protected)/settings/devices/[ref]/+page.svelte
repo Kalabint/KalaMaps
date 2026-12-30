@@ -19,7 +19,6 @@
 	import {
 		mergeKnown,
 		readValue,
-		togglePositionItem,
 		OWN_KEYS,
 		type CardSource,
 		type Known
@@ -30,6 +29,7 @@
 	import FormPart from './FormPart.svelte';
 	import FormField from './FormField.svelte';
 	import AttributeList from './AttributeList.svelte';
+	import Tick from './Tick.svelte';
 
 	let { data } = $props();
 
@@ -138,9 +138,9 @@
 	});
 	let chosen = $derived(draft.forAll ? draft.common : draft.own);
 
-	function toggle(key: string): void {
-		if (draft.forAll) draft.common = togglePositionItem(draft.common, key);
-		else draft.own = togglePositionItem(draft.own, key);
+	function choose(keys: string[]): void {
+		if (draft.forAll) draft.common = keys;
+		else draft.own = keys;
 	}
 	function forAll(on: boolean): void {
 		// A list of its own starts as a copy of what the card shows; one ticked here stays.
@@ -320,10 +320,10 @@
 						{/each}
 					</div>
 					<label class="tick">
-						<input type="checkbox" bind:checked={draft.main} />Main device
+						<Tick bind:checked={draft.main} />Main device
 					</label>
 					<label class="tick">
-						<input type="checkbox" bind:checked={draft.atStart} />Show tracks when the map opens
+						<Tick bind:checked={draft.atStart} />Show tracks when the map opens
 					</label>
 					{#if data.canEdit && phone && start.uniqueId}
 						<button type="button" class="btn btn-ghost qr" aria-expanded={!!qrCard} onclick={showQr}
@@ -349,7 +349,7 @@
 						{reports}
 						forAll={draft.forAll}
 						onforall={forAll}
-						ontoggle={toggle}
+						onchoose={choose}
 					/>
 				</FormPart>
 			</div>
@@ -439,11 +439,6 @@
 		font-size: 14px;
 		color: var(--km-text-strong);
 		cursor: pointer;
-	}
-	.tick input {
-		width: 20px;
-		height: 20px;
-		flex: none;
 	}
 	.qr {
 		justify-content: center;
