@@ -49,10 +49,11 @@ beforeEach(() => {
 });
 
 describe('deleteDevice', () => {
-	it('runs the short transaction: jobs, grants, tokens, marker, registry row', async () => {
+	it('runs the short transaction: jobs, kept days, grants, tokens, registry row, marker', async () => {
 		script(
 			{ rows: [{ name: 'Van', source: 'traccar', unique_id: 'IMEI1' }], rowCount: 1 }, // the device
 			{ rows: [], rowCount: 2 }, // km_jobs cancelled
+			{ rows: [], rowCount: 4 }, // km_kept_days
 			{ rows: [], rowCount: 3 }, // km_device_access
 			{ rows: [], rowCount: 1 }, // km_share_tokens
 			{ rows: [], rowCount: 1 }, // km_devices
@@ -80,17 +81,20 @@ describe('deleteDevice', () => {
 		expect(jobs).toContain("coalesce(params->>'server_id', $1) = $1");
 		expect(calls[1].params).toEqual(['srv', 7]);
 
+		// The drives kept of the device's days are drawn from its positions and go with it.
+		expect(calls[2].sql).toContain('DELETE FROM km_kept_days');
+
 		// Share tokens only for THIS server (a NULL-server legacy row is ambiguous
 		// and must not be taken); access grants keyed (server, device).
-		expect(calls[2].sql).toContain('DELETE FROM km_device_access');
-		expect(calls[2].sql).toContain('server_id = $1 AND device_id = $2');
-		expect(calls[3].sql).toContain('DELETE FROM km_share_tokens');
+		expect(calls[3].sql).toContain('DELETE FROM km_device_access');
 		expect(calls[3].sql).toContain('server_id = $1 AND device_id = $2');
+		expect(calls[4].sql).toContain('DELETE FROM km_share_tokens');
+		expect(calls[4].sql).toContain('server_id = $1 AND device_id = $2');
 
 		// The registry row goes, then the marker: the sync skips this pair from here
 		// on, and purged_at is left NULL (the loader's purge is pending).
-		expect(flat(calls[4].sql)).toContain('DELETE FROM km_devices');
-		const marker = calls[5];
+		expect(flat(calls[5].sql)).toContain('DELETE FROM km_devices');
+		const marker = calls[6];
 		expect(marker.sql).toContain('INSERT INTO km_deleted_devices');
 		expect(marker.params).toEqual(['srv', 7, 'IMEI1', 42]);
 		expect(marker.sql).not.toContain('purged_at'); // NULL by default: purge pending
