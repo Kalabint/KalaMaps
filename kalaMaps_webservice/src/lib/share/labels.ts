@@ -8,6 +8,16 @@ export function shareTime(ms: number, now: number = Date.now()): string {
 	return `${shortDate(ms)} ${clockAt(ms)}`;
 }
 
+/** How old a position is: "5 min ago", "3 d ago". */
+export function ageText(ms: number): string {
+	const m = Math.floor(ms / 60_000);
+	if (m < 1) return 'just now';
+	if (m < 60) return `${m} min ago`;
+	const h = Math.floor(m / 60);
+	if (h < 24) return `${h} h ago`;
+	return `${Math.floor(h / 24)} d ago`;
+}
+
 /** Hours and minutes of a typed "17.30", "17:30", "17,30" or "1730"; null when it is none. */
 function timeOfDay(value: string): [number, number] | null {
 	const m = /^(\d{1,2})[:.,]?(\d{2})$/.exec(value);

@@ -263,26 +263,13 @@ const PUSH_DEVICE_SQL = `NOT d.disabled AND d.source <> 'traccar'
 	                 WHERE c.server_id = d.server_id AND c.enabled
 	                   AND c.api_url IS NOT NULL AND c.service_token IS NOT NULL)`;
 
-/**
- * Whether the device sends straight to KalaMaps: it has no upstream, its track is
- * all here and its live fixes come over the push bus. False for a device of a
- * connection that is disabled or gone, whose source stays 'traccar'.
- */
-export async function isPushDevice(serverId: string, deviceId: number): Promise<boolean> {
-	const r = await pool().query(
-		`SELECT 1 FROM km_devices d
-		  WHERE d.server_id = $1 AND d.device_id = $2 AND ${PUSH_DEVICE_SQL}`,
-		[serverId, deviceId]
-	);
-	return r.rows.length > 0;
-}
-
 /** A naive-UTC timestamp column as ISO 8601 with Z. */
 const isoSql = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 /**
- * The newest clean fix of every enabled push device. One index probe per device on km_positions (server_id, deviceid, fixtime); no
- * Traccar call. Spike-flagged rows are skipped; pending (NULL) ones count, a
+ * The newest clean fix of every enabled push device, or with `only` of that one
+ * device whatever its source (a share link without a connection). One index probe
+ * per device on km_positions (server_id, deviceid, fixtime); no Traccar call. Spike-flagged rows are skipped; pending (NULL) ones count, a
  * fresh fix is not yet despiked. Rows come back in Traccar's position shape.
  */
 export async function latestPushPositions(only?: {
@@ -300,8 +287,7 @@ export async function latestPushPositions(only?: {
 		         WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
 		           AND q.is_spike IS NOT TRUE
 		         ORDER BY q.fixtime DESC LIMIT 1) p ON true
-		  WHERE ${PUSH_DEVICE_SQL}
-		  ${only ? 'AND d.server_id = $1 AND d.device_id = $2' : ''}
+		  WHERE ${only ? 'd.server_id = $1 AND d.device_id = $2' : PUSH_DEVICE_SQL}
 		  ORDER BY d.server_id, d.device_id`,
 		only ? [only.serverId, only.deviceId] : []
 	);

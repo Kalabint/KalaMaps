@@ -25,12 +25,6 @@ interface ShareRow {
 	server_id: string | null;
 	device_id: string;
 	device_name: string | null;
-	/** The link's connection row exists / could serve it (enabled, token, base URL). */
-	conn_exists: boolean;
-	conn_enabled: boolean;
-	conn_usable: boolean;
-	/** The device sends straight here: it needs no connection. */
-	pushed: boolean;
 	view_from: Date;
 	view_to: Date | null;
 	expires_at: Date | null;
@@ -59,13 +53,6 @@ export const load: PageServerLoad = async ({ locals }) => {
 		               (SELECT min(d.name) FROM km_devices d
 		                 WHERE d.device_id = t.device_id HAVING count(*) = 1)
 		        END AS device_name,
-		        (c.server_id IS NOT NULL) AS conn_exists,
-		        COALESCE(c.enabled, false) AS conn_enabled,
-		        COALESCE(c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
-		                 AND COALESCE(c.internal_base, c.api_url) IS NOT NULL, false) AS conn_usable,
-		        (c.server_id IS NULL AND EXISTS (SELECT 1 FROM km_devices d
-		                 WHERE d.server_id = t.server_id AND d.device_id = t.device_id
-		                   AND NOT d.disabled AND d.source <> 'traccar')) AS pushed,
 		        t.view_from, t.view_to, t.expires_at, t.revoked_at,
 		        t.visit_count, t.last_visit_at, t.created_at,
 		        (t.expires_at IS NOT NULL AND t.expires_at <= now()) AS expired,
@@ -74,20 +61,13 @@ export const load: PageServerLoad = async ({ locals }) => {
 		        t.places_user_id,
 		        (SELECT u.username FROM km_users u WHERE u.id = t.created_by) AS made_by
 		   FROM km_share_tokens t
-		   LEFT JOIN km_connections c ON c.server_id = t.server_id
 		  ORDER BY t.created_at DESC`
 	);
 	const enabledCount = (await enabledRelayServerIds()).length;
-	// Why a link cannot be served, in one line; null when it can.
-	const problem = (row: ShareRow): string | null => {
-		if (row.server_id === null)
-			return enabledCount === 1 ? null : 'Needs a single enabled connection.';
-		if (row.pushed) return null;
-		if (!row.conn_exists) return 'Its connection was removed.';
-		if (!row.conn_enabled) return 'Its connection is disabled.';
-		if (!row.conn_usable) return 'Its connection is not set up for data.';
-		return null;
-	};
+	// Why a link cannot be served, in one line; null when it can. One that names its
+	// server is served from our tables, with or without a connection.
+	const problem = (row: ShareRow): string | null =>
+		row.server_id === null && enabledCount !== 1 ? 'Needs a single enabled connection.' : null;
 	const devices = await listDevices();
 	return {
 		shares: r.rows.map((row) => ({
