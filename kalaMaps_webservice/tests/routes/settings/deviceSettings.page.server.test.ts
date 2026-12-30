@@ -11,6 +11,8 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 }));
 vi.mock('$lib/server/storage/lastFix', () => ({ queryRecentValues: m.queryRecentValues }));
 
+vi.mock('$lib/server/settings', () => ({ getEffectiveSetting: async () => ({ interval: 60 }) }));
+
 import { load } from '../../../src/routes/(protected)/settings/devices/[ref]/+page.server';
 
 /** `has`: whether the grant (or for an admin, the device) is there. */
@@ -27,6 +29,7 @@ describe('who may open a device page', () => {
 			expect(await open('a:7', true, admin)).toMatchObject({
 				ref: 'a:7',
 				canEdit: admin,
+				qrParams: admin ? { interval: 60 } : undefined,
 				details: { values: { name: 'Van', model: 'M' } }
 			});
 		expect(m.queryRecentValues).toHaveBeenLastCalledWith('a', 7);

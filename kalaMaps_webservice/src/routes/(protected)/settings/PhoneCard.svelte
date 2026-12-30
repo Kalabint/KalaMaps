@@ -403,6 +403,8 @@
 	}
 	.setup {
 		display: flex;
+		/* The values go under the QR where the card stands in a narrow column. */
+		flex-wrap: wrap;
 		align-items: flex-start;
 		gap: 22px;
 	}
@@ -432,7 +434,7 @@
 		color: var(--km-text-muted);
 	}
 	.values {
-		flex: 1 1 auto;
+		flex: 1 1 16rem;
 		min-width: 0;
 		display: flex;
 		flex-direction: column;

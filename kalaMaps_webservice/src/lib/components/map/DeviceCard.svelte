@@ -54,7 +54,7 @@
 		bottomInset = 0,
 		card: cardEl = $bindable()
 	}: {
-		devices?: { serverId: string; deviceId?: number; id?: number; name?: string }[];
+		devices?: { serverId: string; deviceId?: number; id?: number; name?: string; note?: string }[];
 		prefs?: UserPrefs;
 		bottomInset?: number;
 		/** The card's element while it is open. */
@@ -87,13 +87,16 @@
 		return () => clearInterval(t);
 	});
 
+	/** The device's row of the list: its name and note. */
+	let inList = $derived(
+		devices.find(
+			(d) => deviceRefKey({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id)! }) === id
+		)
+	);
 	let name = $derived.by(() => {
 		if (id === null) return '';
-		const listed = devices.find(
-			(d) => deviceRefKey({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id)! }) === id
-		);
 		return (
-			listed?.name ?? $LiveData.devices[id]?.name ?? `Device ${parseDeviceRefKey(id)?.deviceId}`
+			inList?.name ?? $LiveData.devices[id]?.name ?? `Device ${parseDeviceRefKey(id)?.deviceId}`
 		);
 	});
 	let position = $derived(id === null ? undefined : $LiveData.positions[id]);
@@ -173,7 +176,14 @@
 	let rows = $derived.by(() => {
 		const built = buildCardRows(
 			deviceCardKeys(prefs, id),
-			{ position, info, now, parked: stand ? (parked?.since ?? null) : undefined, satAt },
+			{
+				position,
+				info,
+				now,
+				parked: stand ? (parked?.since ?? null) : undefined,
+				satAt,
+				note: inList?.note
+			},
 			held
 		);
 		// A line still waiting for its value is not held.

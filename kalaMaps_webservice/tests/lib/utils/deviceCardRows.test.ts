@@ -150,3 +150,13 @@ describe('what a device has sent', () => {
 		expect(togglePositionItem(['address'], 'speed')).toEqual(['address', 'speed']);
 	});
 });
+
+describe('the note', () => {
+	it('is a row where there is one and it is chosen', () => {
+		expect(shown(build(['note'], { note: 'Key in the office' }))).toEqual([
+			['note', 'Key in the office']
+		]);
+		expect(build(['note'])).toEqual([]);
+		expect(build(['note'], { note: null })).toEqual([]);
+	});
+});

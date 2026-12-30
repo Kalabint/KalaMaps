@@ -18,10 +18,10 @@ export interface DeviceField {
 
 export const DEVICE_FIELDS = [
 	{ key: 'name', label: 'Name', kind: 'text', max: 100, sync: true },
-	{ key: 'category', label: 'Category', kind: 'category', max: 40, sync: true },
-	{ key: 'model', label: 'Model', kind: 'text', max: 100, sync: true },
 	{ key: 'phone', label: 'Phone', kind: 'text', max: 40, sync: true },
+	{ key: 'model', label: 'Model', kind: 'text', max: 100, sync: true },
 	{ key: 'contact', label: 'Contact', kind: 'text', max: 200, sync: true },
+	{ key: 'category', label: 'Category', kind: 'category', max: 40, sync: true },
 	{ key: 'note', label: 'Note', kind: 'multiline', max: 1000, sync: false }
 ] as const satisfies readonly DeviceField[];
 

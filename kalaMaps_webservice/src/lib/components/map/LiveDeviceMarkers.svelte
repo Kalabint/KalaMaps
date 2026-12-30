@@ -22,7 +22,7 @@
 	import { groupPoints } from '$lib/utils/markerGroups';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
-	import { categoryIcon, type DeviceLooks } from '$lib/utils/deviceLooks';
+	import { categoryIcon } from '$lib/utils/deviceLooks';
 	import {
 		deviceData,
 		followDevice,
@@ -37,12 +37,9 @@
 
 	let {
 		map,
-		viewport = null,
-		looks = {}
+		viewport = null
 	}: {
 		map: maplibregl.Map | null;
-		/** The user's own icons (the deviceLooks preference). */
-		looks?: DeviceLooks;
 		/** Moves the camera for a group's click (no raw map camera calls). */
 		viewport?: ViewportManager | null;
 	} = $props();
@@ -426,7 +423,7 @@
 			}
 			const label = listed[key]?.name ?? e.name ?? String(e.deviceId);
 			write(s.name, 'textContent', label);
-			const glyph = looks[key]?.icon ?? categoryIcon(listed[key]?.category);
+			const glyph = categoryIcon(listed[key]?.category);
 			write(s.icon, 'textContent', glyph);
 			// The socket sends a state only when it changes: a silent device has the snapshot's.
 			const color = STATUS[$deviceInfo.byDevice[key]?.status ?? ''] ?? NEUTRAL;

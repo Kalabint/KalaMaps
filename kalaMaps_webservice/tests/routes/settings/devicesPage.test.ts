@@ -78,9 +78,8 @@ describe('Devices page: the list', () => {
 		expect(lines(container)[0].querySelector('.icon')).toHaveTextContent('directions_car');
 	});
 
-	it("shows the user's icon and the star on the main device only", () => {
-		const { container } = draw([dev(), dev({ id: 2, name: 'Second' })], {
-			looks: { 'osmand:2': { icon: 'pets' } },
+	it('shows the icon of the category and the star on the main device only', () => {
+		const { container } = draw([dev(), dev({ id: 2, name: 'Second', category: 'animal' })], {
 			mainDevice: 'osmand:2'
 		});
 		expect(lines(container).map((l) => l.querySelector('.icon')?.textContent)).toEqual([

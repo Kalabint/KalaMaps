@@ -161,7 +161,7 @@
 											<span
 												class="material-icons icon"
 												style:color={colours[key]}
-												aria-hidden="true">{looks[key]?.icon ?? categoryIcon(d.category)}</span
+												aria-hidden="true">{categoryIcon(d.category)}</span
 											>
 											<DeviceName name={d.name}>
 												<svelte:fragment slot="mark"
