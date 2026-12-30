@@ -41,7 +41,7 @@
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { driveGoesOn } from '$lib/shared/trips';
-	import { ageText, shareTime } from '$lib/share/labels';
+	import { ageText, arrivalText, shareTime } from '$lib/share/labels';
 	import type { KnownPosition } from '$lib/shared/shareRules';
 	import { stamp } from '$lib/utils/dateLabels';
 	import { knownHeights } from '$lib/shared/height';
@@ -263,13 +263,7 @@
 				: `live, ends ${shareTime(data.endsAt, now)}`
 			: `${stamp(new Date(data.viewFrom).getTime())} – ${stamp(new Date(data.viewTo!).getTime())}`
 	);
-	const aheadLabel = $derived(
-		!ahead
-			? ''
-			: ahead.arrivesAt === null
-				? 'arrived'
-				: `arrives about ${shareTime(Math.max(ahead.arrivesAt, now), now)}`
-	);
+	const aheadLabel = $derived(ahead ? arrivalText(ahead.arrivesAt, now) : '');
 
 	// ── Deck.GL layers (same speed→turbo colouring as trip-replay) ─────────────
 	// Each segment carries `idx` (its start-fix back-reference) for click-to-scrub.
@@ -1034,7 +1028,10 @@
 				cache: 'no-store'
 			});
 			if (gone(res.status)) return leave();
-			if (res.ok) ahead = (await res.json()).ahead ?? null;
+			if (res.ok) {
+				ahead = (await res.json()).ahead ?? null;
+				now = Date.now();
+			}
 		} catch {
 			// Offline: the last answer stands until the next one.
 		}
