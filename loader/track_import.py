@@ -168,11 +168,8 @@ def target(km, server_id, device):
     if row is None:
         raise Refused("This device no longer exists.")
     source, disabled, window, newest, loaded = row
-    if disabled:
-        raise Refused(
-            "This device is off, and KalaMaps deletes the positions of a device that is off. "
-            "Set its history to Everything first."
-        )
+    if disabled:  # nothing is loaded for it, so there may be only part to compare with
+        raise Refused("This device is off. Set its history to Everything first.")
     if window is not None:
         raise Refused(
             f"This device keeps the last {window.days} days only, so older positions would be "
