@@ -7,7 +7,7 @@
 	import { untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { nextLocalDay } from '$lib/utils/pulseWindow';
-	import { isoLocal, whenLabel } from '$lib/utils/dateLabels';
+	import { isoLocal, monthWord, shortWeekdayDate, whenLabel } from '$lib/utils/dateLabels';
 	import { localMidnight, niceStep } from '$lib/utils/pulseCurves';
 	import type { VehicleData, VehicleDay } from '$lib/server/storage/vehicle';
 
@@ -102,12 +102,7 @@
 		const d = rows[i];
 		return (d && f(d).filter(Boolean).join(' · ')) || 'no data';
 	};
-	const shortDay = (i: number) =>
-		new Date(`${dayList[i]}T12:00:00`).toLocaleDateString(undefined, {
-			weekday: 'short',
-			day: 'numeric',
-			month: 'short'
-		});
+	const shortDay = (i: number) => shortWeekdayDate(new Date(`${dayList[i]}T12:00:00`));
 
 	// ── Overview ────────────────────────────────────────────────────────────
 	const latest = $derived(vehicle?.latest ?? null);
@@ -411,9 +406,7 @@
 							>
 						{/if}
 						{#if i === 0 || d.endsWith('-01')}
-							<text class="tick" x={g.x(i)} y={CH - 3} text-anchor="middle"
-								>{new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: 'short' })}</text
-							>
+							<text class="tick" x={g.x(i)} y={CH - 3} text-anchor="middle">{monthWord(d)}</text>
 						{/if}
 					{/each}
 					{#if cur !== null}

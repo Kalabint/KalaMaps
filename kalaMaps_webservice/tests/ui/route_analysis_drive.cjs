@@ -45,13 +45,72 @@ const chartBox = (page) =>
 /** The drive chart's readout: its clock label and the instant its cursor line marks. */
 async function readout(page, series) {
 	const r = await page.evaluate(() => ({
-		clock: document.querySelector('.map-dock .dc text.axis[text-anchor="middle"]')?.textContent,
+		clock: document.querySelector('.map-dock .dc .time-axis text.now')?.textContent,
 		x1: Number(document.querySelector('.map-dock .dc line.cursor')?.getAttribute('x1'))
 	}));
 	const box = await chartBox(page);
 	const t = series.t;
 	const ms = t[0] + ((r.x1 - CHART_ML) / (box.width - CHART_ML - CHART_MR)) * (t[t.length - 1] - t[0]);
 	return { clock: r.clock ?? null, ms: Number.isFinite(ms) ? ms : null };
+}
+
+/** A press by mouse, or by finger on a phone. */
+async function press(page, selector, phone) {
+	const at = await page.$eval(selector, (e) => {
+		e.scrollIntoView({ block: 'nearest' });
+		const r = e.getBoundingClientRect();
+		return { x: r.left + Math.min(14, r.width / 2), y: r.top + r.height / 2 };
+	});
+	if (phone) await page.touchscreen.tap(at.x, at.y);
+	else await page.mouse.click(at.x, at.y);
+	await ui.sleep(500);
+}
+
+/** The drive chart as drawn: its rows' names, its height and its value axis. */
+const drawnRows = (page) =>
+	page.evaluate(() => {
+		const svg = document.querySelector('.map-dock .dc svg.chart');
+		return {
+			names: [...svg.querySelectorAll('text.lab')].map((t) =>
+				t.childNodes[0].textContent.trim()
+			),
+			height: svg.getBoundingClientRect().height,
+			box: svg.closest('.drive-rows').clientHeight,
+			ticks: svg.querySelectorAll('text.value').length,
+			place: document.querySelector('.map-dock .drive-nav .place')?.textContent ?? null
+		};
+	});
+
+/**
+ * A row's name opens that value alone over the box, with a value axis; the next
+ * one by key, or by button on a phone; "All values" or Escape brings them back.
+ */
+async function largeValueCheck(page, labels, phone, tag, check) {
+	await press(page, '.map-dock .dc g.name text', phone);
+	const one = await drawnRows(page);
+	check(
+		one.names.join() === labels[0] &&
+			one.place === `1 of ${labels.length}` &&
+			one.ticks >= 4 &&
+			one.ticks <= 6 &&
+			one.height <= one.box,
+		`${tag}: a press on a row's name shows that value alone, with 4 to 6 ticks`,
+		`${one.names.join()}, ${one.place}, ${one.ticks} ticks, ${Math.round(one.height)} of ${one.box} px`
+	);
+	if (phone) await press(page, '.map-dock .drive-nav [aria-label="Next value"]', phone);
+	else await page.keyboard.press('ArrowDown');
+	await ui.sleep(500);
+	const next = await drawnRows(page);
+	check(next.names.join() === labels[1], `${tag}: the next value follows`, next.names.join());
+	if (phone) await press(page, '.map-dock .drive-nav .all', phone);
+	else await page.keyboard.press('Escape');
+	await ui.sleep(500);
+	const all = await drawnRows(page);
+	check(
+		all.names.join() === labels.join() && all.place === null,
+		`${tag}: ${phone ? '"All values"' : 'Escape'} brings the rows back`,
+		all.names.join(', ')
+	);
 }
 
 /** The point of `points` nearest `ms`. */
@@ -309,6 +368,7 @@ ui.run(async ({ page, check, base, token }) => {
 					`${tag}: the Drive view shows speed and value rows`,
 					labels.join(', ')
 				);
+				await largeValueCheck(page, labels, phone, tag, check);
 
 				// Map pointer on the line: the readout moves to that point; away from it, it clears.
 				if (!phone) {

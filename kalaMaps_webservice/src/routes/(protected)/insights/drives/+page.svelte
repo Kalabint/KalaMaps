@@ -79,6 +79,10 @@
 	let openDrive = $state<Drive | null>(null);
 	const open = $derived(openDrive?.startedAt ?? null);
 	let series = $state(new Map<number, DriveSeries>());
+	/** The value the open drive shows alone, kept from drive to drive; null = all rows. */
+	let driveRow = $state<string | null>(null);
+	/** Whether the chart shows one value alone now. */
+	let valueLarge = false;
 	interface Compare {
 		n: number;
 		thisMin: number;
@@ -151,7 +155,8 @@
 	}
 
 	function onKeydown(e: KeyboardEvent): void {
-		if (e.key !== 'Escape' || !marks.length) return;
+		// A value shown alone closes first: the key is the chart's then.
+		if (e.key !== 'Escape' || !marks.length || valueLarge) return;
 		e.preventDefault();
 		resetMarks();
 	}
@@ -267,7 +272,13 @@
 				<div class="detail">
 					<div class="chart">
 						{#if series.has(d.startedAt)}
-							<DriveChart series={series.get(d.startedAt)!} trip={t} speedMarks={data.speedMarks} />
+							<DriveChart
+								series={series.get(d.startedAt)!}
+								trip={t}
+								speedMarks={data.speedMarks}
+								bind:openRow={driveRow}
+								offerNav={(nav) => (valueLarge = !!nav)}
+							/>
 						{:else}
 							<p class="muted">Loading…</p>
 						{/if}

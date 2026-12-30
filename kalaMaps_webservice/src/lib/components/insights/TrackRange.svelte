@@ -5,7 +5,7 @@
 <script lang="ts">
 	import FoldLine from '$lib/components/insights/FoldLine.svelte';
 	import DatePanel from '$lib/components/map/DatePanel.svelte';
-	import { dayLabel } from '$lib/utils/dayLabel';
+	import { dateText } from '$lib/utils/dateLabels';
 	import { matchPreset, PRESETS, type RangePreset } from '$lib/utils/trackRangePreset';
 
 	let {
@@ -35,7 +35,7 @@
 		{open}
 		active={active === null}
 		title={open ? 'Close the date selector' : 'Exact dates and shifting'}
-		onclick={() => (open = !open)}>{dayLabel(t_start)} – {dayLabel(t_end)}</FoldLine
+		onclick={() => (open = !open)}>{dateText(t_start)} – {dateText(t_end)}</FoldLine
 	>
 	{#if presets && !open}
 		<div class="km-bar">

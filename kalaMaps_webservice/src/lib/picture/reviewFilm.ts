@@ -3,6 +3,7 @@
  * the calendar fills; the last frame is drawPicture's. A day that is done goes
  * into a layer of its own once, in the picture's four classes.
  */
+import { longDay, monthWord } from '$lib/utils/dateLabels';
 import {
 	calendarCell,
 	clipWeb,
@@ -32,14 +33,10 @@ const CASING = 14;
 const HEAD = 9;
 const HEAD_GROUND = 13;
 
-/** The running date, in place of "in review": the year too where the period is not the headline. */
+/** The running date, in place of "in review"; a month where the year is the period. */
 function dateOf(day: string, year: boolean, named: boolean): string {
-	return new Date(`${day}T12:00:00Z`).toLocaleDateString(undefined, {
-		...(year ? {} : { weekday: 'long', day: 'numeric' }),
-		month: 'long',
-		...(named && { year: 'numeric' }),
-		timeZone: 'UTC'
-	});
+	if (!year) return longDay(day);
+	return monthWord(day, { long: true, year: named });
 }
 
 export function reviewFilm(

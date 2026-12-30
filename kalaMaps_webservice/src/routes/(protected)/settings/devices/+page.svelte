@@ -5,6 +5,7 @@
 	import BackfillBar from '$lib/components/BackfillBar.svelte';
 	import { pointsLabel, type DevicePoints } from '$lib/utils/pointCount';
 	import { exportText } from '$lib/utils/exportFigures';
+	import { dateText, minuteStamp } from '$lib/utils/dateLabels';
 	import PhoneCard, { type CardState } from '../PhoneCard.svelte';
 	import CardRow from '../CardRow.svelte';
 	import TrackImport from './TrackImport.svelte';
@@ -396,16 +397,8 @@
 		}
 	}
 
-	// Day-first date/time for the marker's "deleted when", as on the shares page.
-	const whenFmt = new Intl.DateTimeFormat('en-GB', {
-		day: '2-digit',
-		month: '2-digit',
-		year: 'numeric',
-		hour: '2-digit',
-		minute: '2-digit'
-	});
-	const fmtWhen = (iso: string) => whenFmt.format(new Date(iso));
-	const fmtDay = (iso: string) => new Date(iso).toLocaleDateString('en-GB');
+	const fmtWhen = (iso: string) => minuteStamp(new Date(iso));
+	const fmtDay = (iso: string) => dateText(new Date(iso));
 
 	// No 5 s undo after the run, as a single device has: the blocked dialog before it
 	// is the regret window.

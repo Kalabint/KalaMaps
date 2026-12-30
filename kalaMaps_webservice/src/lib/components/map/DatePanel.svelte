@@ -8,6 +8,7 @@
 
 <script lang="ts">
 	import KmDateInput from '$lib/components/KmDateInput.svelte';
+	import { dateText } from '$lib/utils/dateLabels';
 	import {
 		subDays,
 		subHours,
@@ -211,7 +212,7 @@
 				class="btn-panel"
 				class:active={activePreset === 'all'}
 				onclick={setAll}
-				title="Set range to 2010-01-01 → now">All</button
+				title="Set range to {dateText(ALL_FROM)} → now">All</button
 			>
 		</div>
 	</div>

@@ -15,7 +15,7 @@
 <script lang="ts">
 	import '../widgets.css';
 	import { fmtDistance } from '$lib/utils/route_eta.js';
-	import { dayLabel, longDay } from '$lib/utils/dateLabels';
+	import { dayLabel, longDay, shortDay } from '$lib/utils/dateLabels';
 	import { fmtKm } from '$lib/utils/pulseCurves';
 	import { cellsFor } from '../helpers';
 	import type { PulseWidgetCtx } from '../types';
@@ -31,18 +31,17 @@
 	const todayIdx = $derived(ctx.todayLabel ? ctx.days.indexOf(ctx.todayLabel) : -1);
 
 	/** Swiss short date "18.11." for a YYYY-MM-DD. */
-	const shortDate = (d: string) => `${Number(d.slice(8))}.${Number(d.slice(5, 7))}.`;
 
 	/** Day label for column i; '' keeps the slot but prints nothing. */
 	function dayText(i: number): string {
 		const d = ctx.days[i];
 		if (!dense) return dayLabel(d);
-		if (i === selIdx) return shortDate(d);
+		if (i === selIdx) return shortDay(d);
 		// A date is ~30 px, a column ~11 px, so neighbours closer than 4 columns collide.
 		const near = (j: number) => j >= 0 && Math.abs(i - j) < 4;
-		if (i === todayIdx) return near(selIdx) ? '' : shortDate(d);
+		if (i === todayIdx) return near(selIdx) ? '' : shortDay(d);
 		const tick = (ctx.days.length - 1 - i) % 7 === 0;
-		return tick && !near(selIdx) && !near(todayIdx) ? shortDate(d) : '';
+		return tick && !near(selIdx) && !near(todayIdx) ? shortDay(d) : '';
 	}
 
 	/** Value label: unit on every value, except the rounded 8-14 day mode (the card head names km). */

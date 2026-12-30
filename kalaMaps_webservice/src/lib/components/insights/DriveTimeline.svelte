@@ -6,7 +6,7 @@
 -->
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { fullDate } from '$lib/utils/dateLabels';
+	import { fullDate, monthWord } from '$lib/utils/dateLabels';
 	import { wheelPixels } from '$lib/utils/wheel';
 
 	let {
@@ -43,7 +43,7 @@
 	const months = $derived(
 		all.flatMap((d, i) =>
 			d.endsWith('-01') || i === 0
-				? [{ i, day: d, text: monthText(d, i === 0 || d.slice(5, 7) === '01') }]
+				? [{ i, day: d, text: monthWord(d, { year: i === 0 || d.slice(5, 7) === '01' }) }]
 				: []
 		)
 	);
@@ -55,14 +55,6 @@
 	let pending = $state<number | null>(null);
 	let dragFrom: number | null = null;
 	let dragged = false;
-
-	function monthText(day: string, withYear: boolean): string {
-		const d = new Date(`${day}T12:00:00`);
-		return d.toLocaleDateString(
-			undefined,
-			withYear ? { month: 'short', year: 'numeric' } : { month: 'short' }
-		);
-	}
 
 	function pick(a: number, b: number): void {
 		from = all[Math.min(a, b)];

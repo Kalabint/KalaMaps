@@ -3,11 +3,14 @@
   KalaMaps
 </h1>
 
-<p align="center">Mapping your Adventure, one Track at a Time!<br>In the works since November 2023</p>
+<p align="center">Mapping your Adventure, one Track at a Time!<br>In the works since February 2022</p>
 
 <!-- The wide logo, not shown for now: docs/assets/kalamaps-logo-white.svg -->
 
-![KalaMaps: years of tracks at once, coloured by speed](docs/screenshots/map.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/map.png">
+  <img alt="KalaMaps: years of tracks at once, coloured by speed" src="docs/screenshots/map-bright.png">
+</picture>
 
 KalaMaps puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with statistics tools and trip replay on top. It takes different data sources, preferably Traccar and phones over the OsmAnd protocol.
 
