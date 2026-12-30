@@ -12,13 +12,15 @@ import { tagFrame } from './relayFilter.js';
 import type { PushEvent, PushPosition } from './pushBus.js';
 import { deviceRefKey } from '../deviceRef.js';
 
-/** A push device's newest stored fix, as read from the DB. */
+/** A device's newest stored fix, as read from the DB. */
 export interface PushLatestRow {
 	serverId: string;
 	deviceId: number;
 	name: string;
 	/** source 'import': tracks from a file */
 	imported?: boolean;
+	/** Not an enabled push device: its stored fix only, its state is not ours to say. */
+	positionOnly?: boolean;
 	/** null = the device has no stored fix yet */
 	position: PushPosition | null;
 }
@@ -35,7 +37,7 @@ export interface PushRelayDeps {
 	subscribe: (listener: (ev: PushEvent) => void) => () => void;
 	/** Device ids the viewer may see on a server; null = all (admin). */
 	loadAllowed: (serverId: string) => Promise<Set<number> | null>;
-	/** Newest fix of every enabled push device (all servers). */
+	/** Newest stored fix of every device (all servers). */
 	loadLatest: () => Promise<PushLatestRow[]>;
 	send: (frame: string) => void;
 	view: () => PushWindow;
@@ -78,7 +80,7 @@ export interface PushRelay {
 	onClientMessage(raw: unknown): void;
 	/** Reload every cached allowed set (call from the socket's re-check). */
 	refresh(): Promise<void>;
-	/** One frame per server with the visible devices and their newest fix. */
+	/** One frame per server: the visible devices' newest stored fix, the push devices' state. */
 	sendInitial(): Promise<void>;
 	dispose(): void;
 }
@@ -146,10 +148,11 @@ export function pushInitialFrames(
 	}
 	const out: string[] = [];
 	for (const [serverId, list] of byServer) {
-		const devices = list.map((r) => pushDeviceEntry(r, nowMs));
+		const devices = list.filter((r) => !r.positionOnly).map((r) => pushDeviceEntry(r, nowMs));
 		const positions = list
 			.map((r) => r.position)
 			.filter((p): p is PushPosition => p !== null && inWindow(p, w));
+		if (!devices.length && !positions.length) continue;
 		out.push(tagFrame(JSON.stringify({ devices, positions }), serverId));
 	}
 	return out;
@@ -298,6 +301,7 @@ export function createPushRelay(deps: PushRelayDeps): PushRelay {
 				if (
 					r.position &&
 					!r.imported &&
+					!r.positionOnly &&
 					(a === null || a.has(r.deviceId)) &&
 					t - Date.parse(r.position.fixTime) < PUSH_ONLINE_MS
 				)

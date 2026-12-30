@@ -1,7 +1,8 @@
 <!-- The map's route strip: the followed device, live. -->
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { followDevice, followPoint } from '$lib/stores/shared';
+	import { followDevice, followPoint, LiveData } from '$lib/stores/shared';
+	import { followedLive } from '$lib/stores/deviceInfo';
 	import { pointRouteStats } from '$lib/stores/pointRoute';
 	import { deviceHref } from '$lib/utils/urlState';
 	import { createLiveFeed, sharedFlyBy } from '$lib/utils/liveFollow';
@@ -36,6 +37,10 @@
 			: null;
 	$: shown = at === null ? $fly : stripAt($fly, at);
 
+	// A silent device: the time of the place it stands at.
+	$: held = $followDevice ? $LiveData.positions?.[$followDevice] : undefined;
+	$: silentSince = held?.fixTime && !$followedLive ? Date.parse(held.fixTime) : null;
+
 	// The lag grows between fixes, so the wall clock is read on its own timer.
 	let nowMs = Date.now();
 	let stopFeed = () => {};
@@ -52,5 +57,5 @@
 </script>
 
 {#if $followDevice}
-	<RouteStrip fly={shown} lagS={lagSeconds($fly.trail, nowMs)} {links} on:hide />
+	<RouteStrip fly={shown} lagS={lagSeconds($fly.trail, nowMs)} {silentSince} {links} on:hide />
 {/if}

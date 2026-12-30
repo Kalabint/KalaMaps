@@ -202,6 +202,10 @@ function processParsedData(data: TraccarWSData): void {
 				for (const [key, fixes] of byDevice) {
 					fixes.sort((a, b) => Date.parse(a.fixTime ?? '') - Date.parse(b.fixTime ?? ''));
 					const newest = fixes[fixes.length - 1];
+					const held = updatedPositions[key];
+					// A live position always takes the place of a stored one, never the other way
+					// round. No fix times are compared: a tracker's clock can be hours off.
+					if (newest.stored && held && !held.stored) continue;
 					updatedPositions[key] = fixes.length > 1 ? { ...newest, fixes } : newest;
 
 					// Update positionId on the corresponding device (if it exists)

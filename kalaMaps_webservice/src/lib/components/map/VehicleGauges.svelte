@@ -5,6 +5,7 @@
 	import { onMount, onDestroy, tick } from 'svelte';
 	import { browser } from '$app/environment';
 	import { followDevice, LiveData } from '$lib/stores/shared';
+	import { followedLive } from '$lib/stores/deviceInfo';
 	import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
 	import { RPM_DIAL_START, rpmDialStep, type RpmSample } from '$lib/utils/rpmDial';
 	import Dial from './Dial.svelte';
@@ -167,7 +168,7 @@
 <!-- --------------------------- MARKUP ------------------------------------- -->
 <div
 	class="gauges"
-	class:hidden={speed === null && !$followDevice}
+	class:hidden={speed === null && !$followedLive}
 	class:no-room={lift === null}
 	style:translate={lift ? `0 ${-lift}px` : undefined}
 	bind:this={row}

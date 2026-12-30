@@ -19,7 +19,7 @@ export interface SharePushDeps {
 	serverId: string;
 	deviceId: number;
 	subscribe: PushRelayDeps['subscribe'];
-	/** The device's newest stored fix (latestPushPositions). */
+	/** The device's newest stored fix (latestStoredPositions). */
 	loadLatest: () => Promise<PushLatestRow[]>;
 	send: (frame: string) => void;
 	/** The window of the link, read for every frame: a re-check can move it. */
