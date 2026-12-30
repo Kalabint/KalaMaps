@@ -12,7 +12,7 @@
   <img alt="KalaMaps: years of tracks at once, coloured by speed" src="docs/screenshots/map-bright.png">
 </picture>
 
-KalaMaps puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with statistics tools and trip replay on top. It takes different data sources, preferably Traccar and phones over the OsmAnd protocol.
+KalaMaps puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with statistics tools and trip replay on top. It takes different data sources: preferably Traccar and phones over the OsmAnd protocol, but also GPX and GeoJSON files. It works best with trackers that send often, once a second or faster while driving; ten positions a second are no problem (tested with 189 simulated cars and 4 million positions).
 
 ## Key Features
 
@@ -54,10 +54,6 @@ docker compose up -d
 Open `http://<your-host>:27155`, log in as the seeded admin, and add your Traccar server or a phone under **Settings → Connections**. Plain HTTP works as is; behind an HTTPS proxy set `KM_TRUSTED_PROXIES` (see [Deployment](docs/deployment.md)).
 
 Directions on the map, and Route analysis along them, need your own OSRM server: set `PUBLIC_OSRM_BASE_URL` in `.env` to the address that serves `/routed-car`, `/routed-bike` and `/routed-foot`.
-
-## What leaves your network
-
-The browser loads the base map from `tiles.openfreemap.org`, which sees the area looked at, mostly where your devices are, and sends the text of an address search to `nominatim.openstreetmap.org`. Both also see the browser's IP address and the page's origin. Both hosts are fixed: no setting changes or switches off either. Details: [Deployment](docs/deployment.md#what-leaves-your-network).
 
 ## Documentation
 
