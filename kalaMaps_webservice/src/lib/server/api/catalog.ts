@@ -499,6 +499,11 @@ export const ENDPOINTS: readonly Endpoint[] = [
 			p('course', 'number', 'Degrees; the trail gives the direction first'),
 			p('speed', 'number', 'Present speed, km/h'),
 			p('horizon', 'number', 'Seconds, default 120, at most 300'),
+			p(
+				'reach',
+				'number',
+				'Metres, at most 5000: earlier drives are followed at least this far, past the horizon'
+			),
 			p('trail', 'string', 'Way so far, "lon,lat" joined by ";", newest first, at most 40 points'),
 			p('device', 'string', 'serverId:deviceId of the car, whose own drives count more')
 		],
