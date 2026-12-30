@@ -4,7 +4,8 @@ backfill -> file. To be run again after a change of the thinning rules (demo/REA
     KM_DB=kmi_demo POSTGRES_HOST=... python demo/make_archive.py
 
 The database (POSTGRES_HOST, _PORT, _USER, _PASSWORD, KM_DB) must be empty: it gets the
-schema, four devices and their last demo_archive.WEEKS weeks, and is left as it is.
+schema, the people's devices with their last demo_archive.WEEKS weeks and one with three of
+the taxis' days, and is left as it is.
 """
 
 import io
@@ -74,6 +75,21 @@ def midnight_ms(day):
     return int(datetime(day.year, day.month, day.day, tzinfo=demo_people.TZ).timestamp() * 1000)
 
 
+def taxi_days(monday, days):
+    """The taxis' day, unshifted, laid on each of `days` days from `monday` on."""
+    since = midnight_ms(monday)
+    end = since + days * demo_people.DAY_MS + taxi_start()
+    return takewhile(
+        lambda f: f[0] < end, demo_people.stream(demo_people.TAXIS[0], monday, since - 1)
+    )
+
+
+def taxi_start():
+    """When the taxis' day begins, in ms after midnight."""
+    path = demo_people.DATA / f"{demo_people.TAXI_DAY}.csv.gz"
+    return next(demo_people.read_times(path))[0] % demo_people.DAY_MS
+
+
 def recent(key, monday):
     """The person's fixes of the files' last WEEKS weeks, laid to begin on `monday`."""
     weeks = timedelta(weeks=demo_archive.WEEKS)
@@ -96,8 +112,9 @@ def schema(km):
 
 
 def load(km, device, key):
-    """One person's raw positions, as an import writes and checks them."""
-    stream = io.BytesIO(gpx(recent(key, MONDAY)))
+    """One device's raw positions, as an import writes and checks them."""
+    taxi = key == demo_people.TAXI_DAY
+    stream = io.BytesIO(gpx(taxi_days(MONDAY, 3) if taxi else recent(key, MONDAY)))
     track = track_parse.parse(stream, midnight_ms(MONDAY + timedelta(weeks=demo_archive.WEEKS)))
     with km.cursor() as cur:
         cur.execute(
@@ -162,31 +179,40 @@ def columns(rows, monday_ms):
     return out
 
 
+def pruned(km, device, since_ms, until_ms):
+    """The device's km_pruned rows of [since_ms, until_ms), as columns() reads them."""
+    with km.cursor() as cur:
+        cur.execute(
+            """SELECT (extract(epoch FROM fixtime) * 1000)::bigint, ST_X(geom), ST_Y(geom),
+                      speed, course, altitude, accuracy, attributes, d_log2, t_log2,
+                      skipped_points, skipped_idsum, att_compressed::text
+                 FROM km_pruned WHERE server_id = %s AND deviceid = %s
+                  AND fixtime >= to_timestamp(%s) AT TIME ZONE 'UTC'
+                  AND fixtime < to_timestamp(%s) AT TIME ZONE 'UTC'
+                ORDER BY fixtime, id""",
+            (SID, device, since_ms / 1000, until_ms / 1000),
+        )
+        rows = cur.fetchall()
+    km.commit()
+    return rows
+
+
 def blocks(km, devices):
-    """(key, week, columns) of the archive, the newest week first."""
+    """(key, week, columns) of the archive, the newest week first. The taxis' one day goes
+    with the newest week: the middle one of the three, pruned with a day on either side, so
+    that it joins itself as the pruner leaves a day joined to the next."""
     monday_ms = midnight_ms(MONDAY)
     week_ms = demo_archive.WEEK_MS
+    ids = {key: device for device, key in devices.items()}
+    midnight = midnight_ms(MONDAY + timedelta(days=1))
+    since = midnight + taxi_start()
+    taxi = demo_people.TAXI_DAY
+    day = pruned(km, ids.pop(taxi), since, since + demo_people.DAY_MS)
+    yield taxi, demo_archive.WEEKS - 1, columns(day, midnight)
     for week in reversed(range(demo_archive.WEEKS)):
-        for device, key in devices.items():
-            with km.cursor() as cur:
-                cur.execute(
-                    """SELECT (extract(epoch FROM fixtime) * 1000)::bigint, ST_X(geom), ST_Y(geom),
-                              speed, course, altitude, accuracy, attributes, d_log2, t_log2,
-                              skipped_points, skipped_idsum, att_compressed::text
-                         FROM km_pruned WHERE server_id = %s AND deviceid = %s
-                          AND fixtime >= to_timestamp(%s) AT TIME ZONE 'UTC'
-                          AND fixtime < to_timestamp(%s) AT TIME ZONE 'UTC'
-                        ORDER BY fixtime, id""",
-                    (
-                        SID,
-                        device,
-                        (monday_ms + week * week_ms) / 1000,
-                        (monday_ms + (week + 1) * week_ms) / 1000,
-                    ),
-                )
-                rows = cur.fetchall()
-            km.commit()
-            if rows:
+        for key, device in ids.items():
+            since = monday_ms + week * week_ms
+            if rows := pruned(km, device, since, since + week_ms):
                 yield key, week, columns(rows, monday_ms)
 
 
@@ -199,7 +225,8 @@ def main():
             raise SystemExit("this database has devices: give an empty one")
     km.commit()
     loader.use_despike_config(loader.snapshot_settings(km)["despike"])
-    devices = dict(enumerate((p.key for p in demo_people.PEOPLE), 1))
+    everyone = [*(p.key for p in demo_people.PEOPLE), demo_people.TAXI_DAY]
+    devices = dict(enumerate(everyone, 1))
     for device, key in devices.items():
         load(km, device, key)
     prune(km, list(devices), midnight_ms(MONDAY + timedelta(weeks=demo_archive.WEEKS)) / 1000)

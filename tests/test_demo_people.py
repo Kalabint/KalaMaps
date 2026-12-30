@@ -43,7 +43,7 @@ def test_differences_add_up_and_empty_fields_are_left_out(tmp_path):
         "60,4700000,800000,36,0,500,0,1,900,,20,80,14.1",
         "30,5,-3,,,,0,0,,,,,",
     )
-    (first_ms, first), (second_ms, second) = islice(cars.fixes(path, date(2026, 3, 2)), 2)
+    (first_ms, first), (second_ms, second) = islice(demo_people.fixes(path, date(2026, 3, 2)), 2)
     assert local(first_ms) == datetime(2026, 3, 2, 0, 1)
     assert second_ms - first_ms == 30_000
     assert first["coords"] == {
@@ -76,13 +76,13 @@ def test_further_fixes_of_a_second_go_to_its_end(tmp_path):
         "1,1,0,0,0,0,0,1,,,,,",
     )
     monday = date(2026, 3, 2)
-    ids = [ms for ms, _ in islice(cars.fixes(path, monday), 6)]
+    ids = [ms for ms, _ in islice(demo_people.fixes(path, monday), 6)]
     assert [ms - ids[0] for ms in ids] == [0, 991, 1000, 1991, 1992, 2000]
     # A restart reads the stored last fix as KalaMaps spells it, to the millisecond.
     for i, ms in enumerate(ids[:-1]):
         stored = datetime.fromtimestamp(ms // 1000, UTC).strftime("%Y-%m-%dT%H:%M:%S")
         after = cars.iso_ms(f"{stored}.{ms % 1000:03d}Z")
-        assert next(cars.fixes(path, monday, after))[0] == ids[i + 1]
+        assert next(demo_people.fixes(path, monday, after))[0] == ids[i + 1]
 
 
 @pytest.mark.parametrize("monday", [date(2026, 3, 23), date(2026, 10, 19)])
@@ -93,7 +93,7 @@ def test_the_local_clock_is_kept_over_a_change_of_summer_time(tmp_path, monday):
         f"{6 * 86400 + 8 * 3600},4700000,800000,0,0,0,0,0,,,,,",
         "86400,0,0,0,0,0,0,0,,,,,",
     )
-    got = [local(ms) for ms, _ in islice(cars.fixes(path, monday), 2)]
+    got = [local(ms) for ms, _ in islice(demo_people.fixes(path, monday), 2)]
     sunday = datetime(monday.year, monday.month, monday.day, 8) + timedelta(days=6)
     assert got == [sunday, sunday + timedelta(days=1)]
 
@@ -105,7 +105,7 @@ def test_a_time_the_spring_change_skips_is_left_out(tmp_path):
         f"{two_thirty},4700000,800000,0,0,0,0,0,,,,,",
         "3600,0,0,0,0,0,0,0,,,,,",
     )
-    ms, _ = next(cars.fixes(path, date(2026, 3, 23)))
+    ms, _ = next(demo_people.fixes(path, date(2026, 3, 23)))
     assert local(ms) == datetime(2026, 3, 29, 3, 30)
 
 
@@ -118,10 +118,10 @@ def test_the_weeks_end_with_the_current_one(today):
 
 def test_the_file_starts_over_after_its_weeks(tmp_path):
     path = write(tmp_path, "3600,4700000,800000,0,0,0,0,0,,,,,")
-    got = [local(ms) for ms, _ in islice(cars.fixes(path, date(2026, 6, 29)), 3)]
+    got = [local(ms) for ms, _ in islice(demo_people.fixes(path, date(2026, 6, 29)), 3)]
     assert got == [datetime(2026, 6, 29, 1), datetime(2026, 12, 28, 1), datetime(2027, 6, 28, 1)]
     # A restart goes on after what is stored, in whichever turn that is.
-    ms, _ = next(cars.fixes(path, date(2026, 6, 29), ms_of(2026, 12, 28, 1)))
+    ms, _ = next(demo_people.fixes(path, date(2026, 6, 29), ms_of(2026, 12, 28, 1)))
     assert local(ms) == datetime(2027, 6, 28, 1)
 
 
@@ -137,7 +137,7 @@ class Receiver:
 
 def test_history_goes_at_once_and_later_fixes_in_their_time(tmp_path):
     path = write(tmp_path, "60,4700000,800000,0,0,0,0,0,,,,,", "60,0,0,0,0,0,0,0,,,,,")
-    feed = cars.Feed({}, cars.fixes(path, date(2026, 6, 29)))
+    feed = cars.Feed({}, demo_people.fixes(path, date(2026, 6, 29)))
     km = Receiver()
     first = ms_of(2026, 6, 29, 0, 1)
     assert feed.flush(km, first) == 1
@@ -222,7 +222,7 @@ def test_decimal_seconds_reach_the_id(tmp_path):
         "2,1,0,0,0,0,0,1,,,,,",
         "0,1,0,0,0,0,0,1,,,,,",
     )
-    ids = [ms for ms, _ in islice(cars.fixes(path, date(2026, 3, 2)), 6)]
+    ids = [ms for ms, _ in islice(demo_people.fixes(path, date(2026, 3, 2)), 6)]
     assert ids[0] == ms_of(2026, 3, 2, 0, 1) + 250
     # Of one time: the end of the second when it is free, else the next millisecond.
     assert [ms - ids[0] for ms in ids] == [0, 100, 101, 300, 2300, 3291]
@@ -277,3 +277,40 @@ def test_the_webservice_frames_their_homes_and_works():
     spots = [spot for p in demo_people.PEOPLE for _, _, spot in demo_people.spots(p)]
     lats, lons = zip(*spots)
     assert (west, south, east, north) == (min(lons), min(lats), max(lons), max(lats))
+
+
+def test_a_taxis_day_follows_itself_every_day(tmp_path):
+    # begins at 03:00 and ends at the same standing place 24 h later, a row that is the
+    # next day's first
+    path = write(
+        tmp_path,
+        "10800,4700000,800000,0,0,0,0,0,,,,,",
+        "43200,100,0,30,0,0,0,1,,,,,",
+        "43200,-100,0,0,0,0,0,0,,,,,",
+    )
+    got = [
+        (local(ms), p["coords"]["latitude"])
+        for ms, p in islice(demo_people.fixes(path, date(2026, 6, 29), days=1), 5)
+    ]
+    assert [(at.day, at.hour) for at, _ in got] == [(29, 3), (29, 15), (30, 3), (30, 15), (1, 3)]
+    assert [lat for _, lat in got] == [47.0, 47.001, 47.0, 47.001, 47.0]
+    # from any point in time on, without the turns before it
+    after = ms_of(2026, 12, 30, 12)
+    assert local(next(demo_people.fixes(path, date(2026, 6, 29), after, days=1))[0]).hour == 15
+    # a shifted taxi comes that much later, also on the round it starts in
+    got = [local(ms) for ms, _ in islice(demo_people.fixes(path, date(2026, 6, 29), 0, 1, 200), 3)]
+    assert [(at.day, at.hour, at.minute) for at in got] == [(29, 6, 20), (29, 18, 20), (30, 6, 20)]
+
+
+def test_the_webservice_names_the_same_taxis():
+    ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
+    named = re.findall(r"\{ key: '(\w+)', name: '([^']+)', shiftMin: (\d+) \}", ts)
+    assert named == [(p.key, p.name, str(p.shift_min)) for p in demo_people.TAXIS]
+
+
+def test_a_taxi_has_a_week_of_history_and_the_people_their_days():
+    monday, today = date(2026, 7, 6), date(2026, 12, 30)
+    early, taxi = cars.PEOPLE[0], cars.TAXIS[1]
+    assert cars.history_from(early, monday, today, 182) == monday
+    assert cars.history_from(taxi, monday, today, 182) == date(2026, 12, 23)
+    assert cars.history_from(taxi, monday, today, 3) == date(2026, 12, 27)

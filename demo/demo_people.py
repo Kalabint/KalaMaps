@@ -1,6 +1,7 @@
-"""The demo's four simulated people, their places and their weeks on the calendar.
+"""The demo's four simulated people, their places and their weeks on the calendar, and the
+two taxis with their one day.
 
-people/*.csv.gz holds 26 weeks of each, in local time. The demo stack (cars.py) and
+people/*.csv.gz holds 26 weeks of each person, and one day of a taxi, in local time. The demo stack (cars.py) and
 make_archive.py lay them on the calendar with this; the loader's "demo data" takes the
 people, their places and the time zone from here.
 """
@@ -19,6 +20,9 @@ TZ = ZoneInfo("Europe/Zurich")
 DATA = Path(__file__).with_name("people")
 WEEKS = 26  # length of each file
 DAYS = 7 * WEEKS
+DAY_MS = 86_400_000
+# The taxis' history: their day repeats, so a week tells as much as more would.
+TAXI_DAYS = 7
 # The names under which KalaMaps reads a Teltonika with OBD (webservice, engineAttrs.ts).
 ATTRIBUTES = (
     ("rpm", "io36", int),
@@ -34,6 +38,7 @@ class Person(NamedTuple):
     name: str
     home: tuple  # (lat, lon), where the person rests at night
     work: tuple | None
+    shift_min: int = 0  # a taxi: how much later than its file says it drives the day
 
 
 PEOPLE = [
@@ -41,6 +46,16 @@ PEOPLE = [
     Person("office40", "Office", (47.58651, 8.82716), (47.51092, 8.75118)),
     Person("apprentice", "Apprentice", (47.54103, 8.84935), (47.55671, 8.87579)),
     Person("retired", "Retired", (47.54296, 8.84852), None),
+]
+
+
+# On the road day and night, without places of their own: both drive the one day of
+# TAXI_DAY, 24 h that begin and end at the same standing place, repeated without a gap. The
+# day has long stands; 200 minutes apart, one of the two is moving far more of the time.
+TAXI_DAY = "taxi"
+TAXIS = [
+    Person("taxi1", "Taxi 1", None, None),
+    Person("taxi2", "Taxi 2", None, None, 200),
 ]
 
 
@@ -91,18 +106,32 @@ def location(ms, lat, lon, r):
     return out
 
 
-def fixes(path, monday, after_ms=0):
+def stream(person, monday, after_ms=0):
+    """fixes() of a person's file, or of a taxi's day."""
+    if person not in TAXIS:
+        return fixes(DATA / f"{person.key}.csv.gz", monday, after_ms)
+    return fixes(DATA / f"{TAXI_DAY}.csv.gz", monday, after_ms, 1, person.shift_min)
+
+
+def fixes(path, monday, after_ms=0, days=DAYS, shift_min=0):
     """(epoch ms, location) newer than `after_ms`, oldest first, without end.
 
-    After the last week the file starts over, 26 weeks later. The local clock is kept
-    over the changes of summer time: a time the spring change skips is left out.
+    The file holds `days` days; after the last it starts over. Every row comes `shift_min`
+    later than the file says. The local clock is kept
+    over the changes of summer time: a time the spring change skips is left out. A row a
+    whole turn after the first belongs to the next turn and is left out.
     """
     midnight = datetime(monday.year, monday.month, monday.day)
     for turn in count():
-        start = midnight + timedelta(days=turn * DAYS)
-        if (start + timedelta(days=DAYS + 1)).replace(tzinfo=TZ).timestamp() * 1000 <= after_ms:
+        start = midnight + timedelta(days=turn * days, minutes=shift_min)
+        if (start + timedelta(days=days + 1)).replace(tzinfo=TZ).timestamp() * 1000 <= after_ms:
             continue
+        end = None
         for since, rows, room in read_times(path):
+            if end is None:
+                end = since + days * DAY_MS
+            if since >= end:
+                break
             seconds, part = divmod(since, 1000)
             wall = start + timedelta(seconds=seconds)
             epoch = wall.replace(tzinfo=TZ).timestamp()
