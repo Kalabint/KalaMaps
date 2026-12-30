@@ -102,8 +102,8 @@ function server() {
 	const request = (path: string, period: string) =>
 		open.findLast((r) => r.url.startsWith(`${path}?`) && r.url.includes(`period=${period}&`))!;
 	return {
-		figures: async (period: string, drives?: number) => {
-			request('/api/review', period).answer(figures(period, drives));
+		figures: async (period: string, drives?: number, more: object = {}) => {
+			request('/api/review', period).answer({ ...figures(period, drives), ...more });
 			await settle();
 		},
 		track: async (period: string, body: unknown = track(period)) => {
@@ -259,5 +259,26 @@ describe('review, from month to month', () => {
 		expect(v.lines()).toEqual([]);
 		await v.forth();
 		expect(v.foot()).toContain('Loading…');
+	});
+});
+
+describe('review of the whole record', () => {
+	it('names the span, drops the arrows and comes back to the month', async () => {
+		const v = await setup();
+		await v.api.track('2025-10');
+		await v.api.figures('2025-10');
+		await v.tap(/^All$/);
+		await v.api.track('all', track('2025-01'));
+		await v.api.figures('all', 3, {
+			from: '2024-01-01',
+			to: '2025-10-20',
+			days: [['2024-03-02', 5000, null]]
+		});
+		expect(v.heading()).toBe('2024 to 2025');
+		expect(document.querySelectorAll('.step.none')).toHaveLength(2);
+		expect(document.querySelectorAll('.record .day')).toHaveLength(24);
+		await fireEvent.click(document.querySelector('.record .day.rec')!);
+		await settle();
+		expect(v.heading()).toBe('March 2024');
 	});
 });

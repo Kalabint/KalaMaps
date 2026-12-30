@@ -73,14 +73,20 @@ export function reachesFurther(mostly: Bounds, all: Bounds): boolean {
 /** The classes of "how often", from once to most. */
 export const LEVELS = 4;
 
-/** Per day of `days` the ways that start on it, in the browser's zone, as the track was asked for. */
+/**
+ * Per day of `days`, or per month ("YYYY-MM"), the ways that start on it, in the
+ * browser's zone, as the track was asked for.
+ */
 export function waysByDay(
 	ways: readonly Way[],
 	starts: readonly number[],
 	days: readonly string[]
 ): Way[][] {
 	const own = new Map<string, Way[]>(days.map((d) => [d, []]));
-	ways.forEach((way, i) => own.get(isoLocal(new Date(starts[i] * 1000)))?.push(way));
+	const length = days[0]?.length;
+	ways.forEach((way, i) =>
+		own.get(isoLocal(new Date(starts[i] * 1000)).slice(0, length))?.push(way)
+	);
 	return [...own.values()];
 }
 

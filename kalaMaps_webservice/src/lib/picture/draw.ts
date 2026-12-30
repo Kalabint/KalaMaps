@@ -224,14 +224,14 @@ function web(ctx: CanvasRenderingContext2D, m: PictureModel, ink: Ink): void {
 	ctx.restore();
 }
 
-/** One day: the outline without data, else filled. Its path stays current. */
+/** One day, or a month of the whole record: the outline without data, else filled. Its path stays current. */
 export function calendarCell(
 	ctx: CanvasRenderingContext2D,
 	d: NonNullable<PictureModel['calendar']>[number],
 	ink: Ink
 ): void {
 	ctx.beginPath();
-	ctx.roundRect(d.x, d.y, d.w, d.h, d.w * 0.2);
+	ctx.roundRect(d.x, d.y, d.w, d.h, Math.min(d.w, d.h) * 0.2);
 	if (d.t === undefined) {
 		ctx.strokeStyle = ink.relief;
 		ctx.lineWidth = 1.5;

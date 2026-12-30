@@ -6,7 +6,7 @@ nav_order: 18
 
 # Review
 
-`/insights/review?device=&period=YYYY-MM|YYYY`: a month or a year of one device. Code: `server/storage/review.ts` (reads and figures), `shared/review.ts` (periods, answers), `shared/stays.ts` with `PlaceTimes.svelte` (time at places), `picture/reviewTrack.ts` (geometry of the ways), the page with `ReviewMap.svelte`.
+`/insights/review?device=&period=YYYY-MM|YYYY|all`: a month, a year or the whole record of one device. Code: `server/storage/review.ts` (reads and figures), `shared/review.ts` (periods, answers), `shared/stays.ts` with `PlaceTimes.svelte` (time at places), `picture/reviewTrack.ts` (geometry of the ways), the page with `ReviewMap.svelte`.
 
 ## Figures
 
@@ -15,6 +15,12 @@ nav_order: 18
 - **The period before** is given only where the device's first record lies before it, and only that: a gap inside it is not detected. A running period is set against as many days of the one before, up to the same time of day; where that one is shorter, against nothing.
 - **New ground** is `km_device_hour_cells`, as on Pulse's "Explored" (cells of UTC hours): missing for a device without statistics and where the records begin inside the period.
 - **Usual place:** the most frequent spot drives start and end at (ends within 300 m are one). "Furthest away" is measured from it over the 512 m tier; the period before from the same spot.
+
+## The whole record
+
+- One more kind of period, from the first fix to today, through the same reads and figures. No period before, and no new ground: every cell would be new.
+- Drives, distance, time and hours are still Pulse's kept days, whose check of the stamps reads every fix time of the device from the index; days never computed are read once, in pieces, and kept. The track starts at the 1 km tier.
+- Days become a row per year with a cell per month, on a Turbo scale with a knee of 100 km; a cell opens its month, the year its year. The picture carries the same rows, the video goes by months.
 
 ## Time at places
 

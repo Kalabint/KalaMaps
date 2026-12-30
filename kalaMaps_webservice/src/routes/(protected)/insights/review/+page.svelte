@@ -1,10 +1,10 @@
 <!--
-  Review: a month or a year of one device. The ways as a picture fill the first
+  Review: a month, a year or the whole record of one device. The ways as a picture fill the first
   screen, under them the figures against the period before, the days, the places
   and the hours. The address holds device and period.
 -->
 <script lang="ts">
-	import { fullDate, monthWord, shortWeekdayDate } from '$lib/utils/dateLabels';
+	import { fullDate, monthWord, shortWeekdayDate, weekdayDate } from '$lib/utils/dateLabels';
 	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
@@ -28,12 +28,20 @@
 		periodTitle,
 		shiftPeriod,
 		weekday,
+		withKind,
 		type ReviewData,
 		type ReviewDrive,
 		type ReviewPeriod,
 		type ReviewTrack
 	} from '$lib/shared/review';
-	import { calendarShade, dayShare, longestDayM, scaleMarks } from '$lib/picture/calendar';
+	import {
+		MONTH_KNEE_M,
+		calendarShade,
+		dayShare,
+		longestDayM,
+		monthsOf,
+		scaleMarks
+	} from '$lib/picture/calendar';
 	import { openShare } from '$lib/share/open';
 	import { recordableType } from '$lib/picture/record';
 	import {
@@ -66,7 +74,7 @@
 	const HREF = '/insights/review';
 	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === HREF)!;
 	const tripUrl = urlSlice('trip');
-	// The `period` key of the range slice, here a month or a year (parseReviewPeriod).
+	// The `period` key of the range slice, here a month, a year or all (parseReviewPeriod).
 	const periodUrl = urlSlice('range');
 	const tz = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
 	const now = new Date();
@@ -203,8 +211,14 @@
 		const at = review?.usualPlace;
 		return at ? placeAt($places, at[1], at[0])?.name : undefined;
 	});
-	const title = $derived(periodTitle(period));
-	const shownTitle = $derived(periodTitle(shown));
+	/** The record's days, once an answer about all of it is there. */
+	const span = $derived(
+		review?.period === 'all' ? { first: review.from, last: review.to } : undefined
+	);
+	const title = $derived(periodTitle(period, span));
+	const shownTitle = $derived(periodTitle(shown, span));
+	/** Dates of a record that runs over several years say which. */
+	const overYears = $derived(!!review && review.from.slice(0, 4) !== review.to.slice(0, 4));
 	const beforeTitle = $derived(
 		periodTitle(shiftPeriod(shown, -1)).replace(
 			shown.kind === 'month' && shown.month > 1 ? ` ${shown.year}` : '',
@@ -221,15 +235,15 @@
 		return !!since && periodKey(period) <= since.slice(0, period.kind === 'year' ? 4 : 7);
 	});
 
-	function setKind(kind: 'month' | 'year') {
-		if (kind === period.kind) return;
-		// A year opens on its newest month that is not in the future.
-		const month = period.year >= thisMonth.year ? thisMonth.month : 12;
-		period = { kind, year: period.year, month: kind === 'year' ? 1 : month };
-	}
+	const KINDS = [
+		['month', 'Month'],
+		['year', 'Year'],
+		['all', 'All']
+	] as const;
 
-	const dayName = (day: string) => shortWeekdayDate(Date.parse(`${day}T12:00:00Z`), 'UTC');
-	const driveDay = (d: ReviewDrive) => shortWeekdayDate(d.startedAt);
+	const dayName = (day: string) =>
+		(overYears ? weekdayDate : shortWeekdayDate)(Date.parse(`${day}T12:00:00Z`), 'UTC');
+	const driveDay = (d: ReviewDrive) => (overYears ? weekdayDate : shortWeekdayDate)(d.startedAt);
 	const km = (m: number) => `${fmtKm(m / 1000)} km`;
 	const driveHref = (d: ReviewDrive) => {
 		const ref = parseDeviceRefKey(figuresAnswer?.device ?? '');
@@ -310,8 +324,35 @@
 
 	// ── Days ─────────────────────────────────────────────────────────────────
 
+	/** The whole record: a row per year, a cell per month. */
+	const record = $derived.by(() => {
+		if (!review || shown.kind !== 'all') return null;
+		const months = monthsOf(review.days, review.from, review.to);
+		const max = Math.max(1000, ...months.map((o) => o.m));
+		const cells = months.map((o) => {
+			const t = o.drove ? calendarShade(dayShare(o.m, max, MONTH_KNEE_M)) : null;
+			const name = monthWord(`${o.month}-01`, { long: true, year: true });
+			return {
+				month: o.month,
+				rec: o.rec,
+				future: o.month > review!.today.slice(0, 7),
+				rgb: t === null ? null : turboColor(t).slice(0, 3).join(' '),
+				title: `${name}: ${!o.rec ? 'no data' : o.drove ? km(o.m) : 'no drive'}`
+			};
+		});
+		const years = Array.from({ length: cells.length / 12 }, (_, i) =>
+			cells.slice(i * 12, i * 12 + 12)
+		);
+		return { years, max };
+	});
+
+	/** A month or a year opened from the days. */
+	function open(kind: 'month' | 'year', year: number, month = 1) {
+		if (!gone) period = { kind, year, month };
+	}
+
 	const calendar = $derived.by(() => {
-		if (!review) return null;
+		if (!review || shown.kind === 'all') return null;
 		const days = daysBetween(review.from, dayAfter(review.to));
 		const on = new Map(review.days.map(([day, m, first]) => [day, { m, first }]));
 		const max = longestDayM(review.days);
@@ -336,7 +377,7 @@
 			shown.kind === 'year'
 				? days.flatMap((day, i) =>
 						day.endsWith('-01')
-							? [{ col: Math.floor((lead + i) / 7) + 1, label: monthWord(day) }]
+							? [{ col: Math.floor((lead + i) / 7) + 1, day, label: monthWord(day) }]
 							: []
 					)
 				: [];
@@ -393,6 +434,17 @@
 
 <InsightsFrame current={TOOL.href} bind:menuOpen bind:isMobile bind:insetLeft bind:insetBottom />
 
+{#snippet scale(max: number, knee?: number)}
+	<div class="scale" aria-hidden="true">
+		<div style:width="{SCALE_PX}px">
+			<i style:background={SCALE_COLOURS}></i>
+			{#each scaleMarks(max, SCALE_PX, knee) as m (m.text)}
+				<span style:left="{m.share * 100}%">{m.text}</span>
+			{/each}
+		</div>
+	</div>
+{/snippet}
+
 <main
 	class="review km-scroll"
 	class:more={!noDevices && !failed && (!review || filled)}
@@ -410,23 +462,19 @@
 		<div class="head" bind:clientHeight={headH}>
 			<div class="row">
 				<DevicePicker {devices} {selected} onpick={(key) => (selected = key)} bind:mainDevice />
-				<div class="seg kind" role="group" aria-label="Month or year">
-					<button
-						type="button"
-						aria-pressed={period.kind === 'month'}
-						disabled={gone}
-						onclick={() => setKind('month')}>Month</button
-					>
-					<button
-						type="button"
-						aria-pressed={period.kind === 'year'}
-						disabled={gone}
-						onclick={() => setKind('year')}>Year</button
-					>
+				<div class="seg kind" role="group" aria-label="Month, year or all">
+					{#each KINDS as [kind, label] (kind)}
+						<button
+							type="button"
+							aria-pressed={period.kind === kind}
+							disabled={gone}
+							onclick={() => (period = withKind(period, kind, new Date()))}>{label}</button
+						>
+					{/each}
 				</div>
 			</div>
 			<div class="when">
-				<div class="seg step">
+				<div class="seg step" class:none={period.kind === 'all'}>
 					<button
 						type="button"
 						aria-label="The {period.kind} before"
@@ -437,7 +485,7 @@
 					</button>
 				</div>
 				<h1>{title}</h1>
-				<div class="seg step">
+				<div class="seg step" class:none={period.kind === 'all'}>
 					<button
 						type="button"
 						aria-label="The {period.kind} after"
@@ -463,7 +511,9 @@
 					</p>
 				{:else}
 					<div class="big">
-						{fmtKm(f.distanceM / 1000)}<span>km{review.running ? ' so far' : ''}</span>
+						{fmtKm(f.distanceM / 1000)}<span
+							>km{review.running && shown.kind !== 'all' ? ' so far' : ''}</span
+						>
 					</div>
 					<p class="sum">
 						{f.drives}
@@ -475,8 +525,16 @@
 			</div>
 			<div class="acts">
 				{#if further}
-					<button type="button" aria-pressed={all} disabled={!current} onclick={() => (all = !all)}>
-						<span class="material-icons">{all ? 'zoom_in_map' : 'zoom_out_map'}</span>All
+					<button
+						type="button"
+						class="round"
+						aria-label="Everything"
+						title="Everything"
+						aria-pressed={all}
+						disabled={!current}
+						onclick={() => (all = !all)}
+					>
+						<span class="material-icons">{all ? 'zoom_in_map' : 'zoom_out_map'}</span>
 					</button>
 				{/if}
 				<button
@@ -521,6 +579,35 @@
 				</p>
 			{/if}
 
+			{#if record}
+				<section class="card">
+					<h2>Months</h2>
+					<div class="record">
+						<span></span>
+						{#each 'JFMAMJJASOND' as letter, i (i)}<span class="dow">{letter}</span>{/each}
+						{#each record.years as cells (cells[0].month)}
+							{@const year = Number(cells[0].month.slice(0, 4))}
+							<button type="button" class="yr" onclick={() => open('year', year)}>{year}</button>
+							{#each cells as c, i (c.month)}
+								<button
+									type="button"
+									class="day"
+									class:rec={c.rec}
+									class:on={c.rgb}
+									class:future={c.future}
+									style:--c={c.rgb}
+									disabled={!c.rec}
+									title={c.title}
+									aria-label={c.title}
+									onclick={() => open('month', year, i + 1)}
+								></button>
+							{/each}
+						{/each}
+					</div>
+					{@render scale(record.max, MONTH_KNEE_M)}
+				</section>
+			{/if}
+
 			{#if calendar}
 				<section class="card">
 					<h2>Days</h2>
@@ -549,7 +636,12 @@
 							<div class="year km-scroll" use:toNewest>
 								<div class="months">
 									{#each calendar.months as m (m.col)}
-										<span style:grid-column={m.col}>{m.label}</span>
+										<button
+											type="button"
+											style:grid-column={m.col}
+											onclick={() => open('month', shown.year, Number(m.day.slice(5, 7)))}
+											>{m.label}</button
+										>
 									{/each}
 								</div>
 								<div class="weeks">
@@ -572,14 +664,7 @@
 							</div>
 						{/if}
 					{/key}
-					<div class="scale" aria-hidden="true">
-						<div style:width="{SCALE_PX}px">
-							<i style:background={SCALE_COLOURS}></i>
-							{#each scaleMarks(calendar.max, SCALE_PX) as m (m.text)}
-								<span style:left="{m.share * 100}%">{m.text}</span>
-							{/each}
-						</div>
-					</div>
+					{@render scale(calendar.max)}
 				</section>
 			{/if}
 
@@ -692,6 +777,10 @@
 			align-self: center;
 		}
 	}
+	/* Keeps its room, so the heading stays where it was. */
+	.step.none {
+		visibility: hidden;
+	}
 	h1 {
 		margin: 0;
 		font-size: 24px;
@@ -769,6 +858,11 @@
 		font-size: 14px;
 		font-weight: 600;
 		cursor: pointer;
+	}
+	.acts .round {
+		justify-content: center;
+		min-width: 40px;
+		padding: 0;
 	}
 	.acts button[aria-pressed='true'] {
 		border-color: var(--km-accent);
@@ -896,6 +990,55 @@
 		text-align: center;
 		font-size: 11px;
 		color: var(--km-text-faint);
+	}
+	.record {
+		display: grid;
+		grid-template-columns: auto repeat(12, 1fr);
+		gap: 3px;
+		max-width: 480px;
+		width: 100%;
+		margin: 0 auto;
+	}
+	.record .day {
+		height: 26px;
+		min-width: 0;
+		padding: 0;
+		background: transparent;
+		cursor: pointer;
+	}
+	.record .day.rec {
+		background: var(--km-surface-raised);
+	}
+	/* theme-lint: data colour (Turbo distance scale) */
+	.record .day.on {
+		background: rgb(var(--c));
+	}
+	.record .day:disabled {
+		cursor: default;
+	}
+	.yr,
+	.months button {
+		border: 0;
+		background: none;
+		padding: 0;
+		color: var(--km-text-muted);
+		font: inherit;
+		cursor: pointer;
+	}
+	.yr {
+		padding-right: 6px;
+		font-size: 12px;
+		font-variant-numeric: tabular-nums;
+		text-align: left;
+	}
+	.months button {
+		/* As wide as its word, past its own week's column. */
+		width: max-content;
+		text-align: left;
+		min-height: 24px;
+		color: var(--km-text-3);
+		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 	.year {
 		position: relative;

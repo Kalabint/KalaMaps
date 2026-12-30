@@ -9,7 +9,7 @@ import { fmtKm } from '$lib/utils/pulseCurves';
 import { dayAfter, daysBetween, periodTitle, parseReviewPeriod, weekday } from '$lib/shared/review';
 import type { ReviewData } from '$lib/shared/review';
 import { pictureEnds, splitRuns, thin, type PicturePoint, type WayPoint } from './track';
-import { dayShare, longestDayM } from './calendar';
+import { MONTH_KNEE_M, dayShare, longestDayM, monthsOf } from './calendar';
 import { cellFor, countWays, type Bounds, type Way } from './reviewTrack';
 
 export type PictureFormat = 'story' | 'square' | 'sticker';
@@ -137,8 +137,8 @@ export interface PictureModel {
 	/** A review's ways by how often they were driven, once to most (countWays). */
 	web?: Dot[][][];
 	/**
-	 * A review's days; `t` is the day's share of the longest, null on record
-	 * without a drive, absent without data.
+	 * A review's days, or the months of the whole record; `t` is the share of the
+	 * longest, null on record without a drive, absent without data.
 	 */
 	calendar?: (Box & { t?: number | null })[];
 	/** Where the web may be drawn: it reaches past the area it is fitted to. */
@@ -701,6 +701,24 @@ export function reviewFigures({ figures: f }: ReviewData): Value[] {
 	];
 }
 
+/** A row per year, a cell per month, filling `box`. */
+function monthsIn(data: ReviewData, box: Box): NonNullable<PictureModel['calendar']> {
+	const months = monthsOf(data.days, data.from, data.to);
+	const max = Math.max(1000, ...months.map((o) => o.m));
+	const w = box.w / 12;
+	const h = Math.min(box.h / (months.length / 12), w);
+	const y0 = box.y + (box.h - (months.length / 12) * h) / 2;
+	return months.map((o, i) => {
+		const at = {
+			x: box.x + (i % 12) * w,
+			y: y0 + Math.floor(i / 12) * h,
+			w: w * 0.9,
+			h: h * 0.82
+		};
+		return o.rec ? { ...at, t: o.drove ? dayShare(o.m, max, MONTH_KNEE_M) : null } : at;
+	});
+}
+
 /** The period's days inside `box`: a strip for a month, weeks in columns for a year. */
 function calendarOf(data: ReviewData, box: Box): NonNullable<PictureModel['calendar']> {
 	const year = parseReviewPeriod(data.period)?.kind === 'year';
@@ -731,7 +749,7 @@ export function buildReview(
 	names: { device?: string | null; places?: string | null } = {}
 ): PictureModel {
 	const period = parseReviewPeriod(data.period)!;
-	const title = periodTitle(period);
+	const title = periodTitle(period, { first: data.from, last: data.to });
 	const sub = data.running ? `so far, to ${fullDate(data.today)}` : 'in review';
 	const values = reviewFigures(data);
 	const device = choices.deviceName && names.device;
@@ -763,7 +781,9 @@ export function buildReview(
 		stops: [],
 		ribbon: null,
 		web,
-		calendar: layout.ribbon ? calendarOf(data, layout.ribbon) : undefined,
+		calendar: layout.ribbon
+			? (period.kind === 'all' ? monthsIn : calendarOf)(data, layout.ribbon)
+			: undefined,
 		// The column of figures beside a tall track is not to be drawn over.
 		clip: {
 			x: 0,

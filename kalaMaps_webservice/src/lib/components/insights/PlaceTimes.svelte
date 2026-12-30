@@ -3,7 +3,13 @@
   standing time, opening to the usual times and the single stays.
 -->
 <script lang="ts">
-	import { dateText, shortDate, shortWeekdayDate, zoneClock } from '$lib/utils/dateLabels';
+	import {
+		dateText,
+		shortDate,
+		shortWeekdayDate,
+		weekdayDate,
+		zoneClock
+	} from '$lib/utils/dateLabels';
 	import { placeSheet, places } from '$lib/stores/places';
 	import { PLACE_ICONS } from '$lib/utils/places';
 	import {
@@ -24,7 +30,7 @@
 	}: {
 		stays: Stay[];
 		period: StayPeriod;
-		/** "December 2026" or "2026". */
+		/** "December 2026", "2026" or "2017 to 2026". */
 		title: string;
 		driveHref: (d: ReviewDrive) => string;
 	} = $props();
@@ -56,8 +62,10 @@
 		r.place ? PLACE_ICONS[r.place.icon] : r.kind === 'other' ? 'more_horiz' : 'location_searching';
 	const nameIt = (r: PlaceStays) => placeSheet.set({ lat: r.at[1], lon: r.at[0] });
 
-	const day = (ms: number) => shortWeekdayDate(ms, period.tz);
-	const shortDay = (ms: number) => shortDate(ms, period.tz);
+	/** Dates of a period over several years say which. */
+	const overYears = $derived(period.from.slice(0, 4) !== period.to.slice(0, 4));
+	const day = (ms: number) => (overYears ? weekdayDate : shortWeekdayDate)(ms, period.tz);
+	const shortDay = (ms: number) => (overYears ? dateText : shortDate)(ms, period.tz);
 	const time = (ms: number, timeZone = period.tz) => zoneClock(ms, timeZone);
 	const clock = (minutes: number | null) =>
 		minutes === null ? '–' : time(minutes * 60_000, 'UTC');

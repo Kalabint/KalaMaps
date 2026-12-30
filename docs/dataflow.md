@@ -459,7 +459,7 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 
 ### Review
 
-`GET /api/review?device=serverId:deviceId&period=YYYY-MM|YYYY[&tz=]`: the figures of a month or a year, the period before (`before`, null unless the records cover it whole; a running period is compared to the same day and time), every day with data, moving seconds per local hour for weekdays and weekends, the usual place (`usualPlace`), and `stays`: where the device stood between drives (`arrived`, `left`, the arriving `drive`, `until`, `lengthS`, `insideS` for the part inside the period; null where an end is not on record; a `running` stay ends at the newest position, not now).
+`GET /api/review?device=serverId:deviceId&period=YYYY-MM|YYYY|all[&tz=]`: the figures of a month, a year or `all` (first fix to today), the period before (`before`, null for `all` and unless the records cover it whole; a running period is compared to the same day and time), every day with data, moving seconds per local hour for weekdays and weekends, the usual place (`usualPlace`), and `stays`: where the device stood between drives (`arrived`, `left`, the arriving `drive`, `until`, `lengthS`, `insideS` for the part inside the period; null where an end is not on record; a `running` stay ends at the newest position, not now).
 
 `GET /api/review/track?…` (same parameters): `{runs, starts, tier}`, the period's ways from a coarse tier, per run `lon, lat` in 1e-5 degrees, each pair after the first as a step; `starts` holds per run the epoch second of its first fix, which says the day it grows on in the video.
 

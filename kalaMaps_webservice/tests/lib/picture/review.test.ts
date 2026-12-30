@@ -11,15 +11,18 @@ import {
 	reachesFurther,
 	type Way
 } from '$lib/picture/reviewTrack';
-import { dayShare } from '$lib/picture/calendar';
+import { dayShare, monthsOf } from '$lib/picture/calendar';
 import { buildReview, onView } from '$lib/picture/model';
 import { dayAt, dayTimeline, GROW_S } from '$lib/picture/timeline';
 import {
 	dayAfter,
 	daysBetween,
 	parseReviewPeriod,
+	periodBounds,
 	periodKey,
+	periodTitle,
 	shiftPeriod,
+	withKind,
 	type ReviewData
 } from '$lib/shared/review';
 import { LAT_M } from './fixes';
@@ -44,6 +47,77 @@ describe('a period', () => {
 	it('steps over the year', () => {
 		expect(periodKey(shiftPeriod(parseReviewPeriod('2026-01')!, -1))).toBe('2025-12');
 		expect(daysBetween('2028-02-28', dayAfter('2028-02-29'))).toEqual(['2028-02-28', '2028-02-29']);
+	});
+});
+
+describe('the whole record as a period', () => {
+	const all = parseReviewPeriod('all')!;
+
+	it('has nothing before or after it, and the record’s days', () => {
+		expect(periodKey(all)).toBe('all');
+		expect(shiftPeriod(all, -1)).toBe(all);
+		expect(periodBounds(all, { first: '2020-05-03', last: '2026-12-31' })).toEqual({
+			first: '2020-05-03',
+			next: '2027-01-01'
+		});
+	});
+
+	it.each([
+		['2017-10-01', '2026-12-30', '2017 to 2026'],
+		['2026-03-09', '2026-12-30', 'Mar to Dec 2026'],
+		['2026-03-09', '2026-03-30', 'March 2026']
+	])('is named by its span from %s to %s', (first, last, title) => {
+		expect(periodTitle(all, { first, last })).toBe(title);
+	});
+
+	it('goes back to the month it was left from, else to the newest', () => {
+		const now = new Date(2026, 4, 15);
+		const to = (raw: string, ...kinds: ('month' | 'year' | 'all')[]) =>
+			periodKey(kinds.reduce((p, k) => withKind(p, k, now), parseReviewPeriod(raw)!));
+		expect(to('2025-03', 'all', 'month')).toBe('2025-03');
+		expect(to('2025', 'all', 'month')).toBe('2025-12');
+		expect(to('2026', 'month')).toBe('2026-05');
+		expect(to('all', 'month')).toBe('2026-05');
+		expect(to('all', 'year')).toBe('2026');
+	});
+
+	const record: ReviewData = {
+		...data,
+		period: 'all',
+		from: '2025-11-20',
+		to: '2026-02-10',
+		days: [
+			['2025-11-20', 400_000, drive],
+			['2025-11-21', 100_000, drive],
+			['2026-01-05', 0, null]
+		]
+	};
+
+	it('sums the days per month, in whole years', () => {
+		const months = monthsOf(record.days, record.from, record.to);
+		expect(months).toHaveLength(24);
+		expect(months[10]).toEqual({ month: '2025-11', m: 500_000, rec: true, drove: true });
+		expect(months[12]).toEqual({ month: '2026-01', m: 0, rec: true, drove: false });
+		expect(months[0].rec).toBe(false);
+	});
+
+	it('draws a row per year and a cell per month', () => {
+		const m = buildReview({ ...picture, data: record }, off);
+		expect(m.calendar).toHaveLength(24);
+		expect(m.calendar![12].x).toBe(m.calendar![0].x);
+		expect(m.calendar![12].y).toBeGreaterThan(m.calendar![0].y);
+		expect(m.calendar![11].y).toBe(m.calendar![0].y);
+		expect(m.calendar![10].t).toBe(1);
+		expect(m.calendar![12].t).toBeNull();
+		expect(m.calendar![0].t).toBeUndefined();
+		expect(said(m)).toContain('2025 to 2026');
+	});
+
+	it('gives a way to the month it starts in', () => {
+		const s = (iso: string) => Date.parse(iso) / 1000;
+		const [a, b] = [line(0, 100), line(100, 200)];
+		const starts = [s('2026-01-31T23:50:00'), s('2026-02-01T00:10:00')];
+		expect(waysByDay([a, b], starts, ['2026-01', '2026-02'])).toEqual([[a], [b]]);
 	});
 });
 
