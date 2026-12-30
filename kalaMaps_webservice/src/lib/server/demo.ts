@@ -1,17 +1,16 @@
 /**
- * The demo data: here its devices and their files' rows. The loader makes each file from
- * demo/people and imports it (loader/demo_import.py); nothing here writes positions.
+ * The demo data: here its devices and the loader's job. The loader writes their archived
+ * positions from demo/archive.xz (loader/demo_import.py); nothing here writes positions.
  */
 import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { insertDevice, registerLock, serverId } from '$lib/server/osmand';
 import { deleteDevice } from '$lib/server/devices';
-import { DEMO_LOAD_ORDER, DEMO_PEOPLE, demoDeviceId, type DemoState } from '$lib/shared/demo';
-import { WORKING } from '$lib/shared/trackImport';
+import { DEMO_PEOPLE, demoDeviceId, type DemoState } from '$lib/shared/demo';
 
 /** Of km_devices (alias d). */
 const DEMO_SQL = `d.source = 'import' AND d.unique_id LIKE 'demo:%'`;
 
-/** Adds the four and hands their files to the loader; else the reason they cannot be. */
+/** Adds the four and queues the loader's job; else the reason they cannot be. */
 export async function loadDemo(userId: number): Promise<{ error: string } | null> {
 	const sid = serverId();
 	return kmTransaction(async (db) => {
@@ -25,20 +24,15 @@ export async function loadDemo(userId: number): Promise<{ error: string } | null
 		// the loader takes the places along when the positions are gone
 		if (taken.rows[0].removing)
 			return { error: 'The demo data is still being removed. Try again in a moment.' };
-		const ids = new Map<string, number>();
+		const ids: number[] = [];
 		for (const p of DEMO_PEOPLE)
-			ids.set(
-				p.key,
-				await insertDevice(db, sid, demoDeviceId(p.key), p.name, false, null, 'import')
-			);
-		// the loader claims the files by their row id
-		// 'go': a new device has nothing a check could compare the file with
-		for (const key of DEMO_LOAD_ORDER)
-			await db.query(
-				`INSERT INTO km_file_import (server_id, deviceid, name, kind, status, uploaded_by)
-				 VALUES ($1, $2, $3, 'demo', 'go', $4)`,
-				[sid, ids.get(key), `${key}.gpx`, userId]
-			);
+			ids.push(await insertDevice(db, sid, demoDeviceId(p.key), p.name, false, null, 'import'));
+		// demo_devices, not device_ids: deleting one of the four must not cancel the others' load.
+		// now: a load taken up again lays the weeks as before.
+		await db.query(
+			`INSERT INTO km_jobs (kind, params, requested_by) VALUES ('loader.demo', $1, $2)`,
+			[JSON.stringify({ server_id: sid, demo_devices: ids, now: Date.now() }), userId]
+		);
 		return null;
 	});
 }
@@ -46,29 +40,21 @@ export async function loadDemo(userId: number): Promise<{ error: string } | null
 export async function demoState(): Promise<DemoState> {
 	const r = await kmQuery<{
 		devices: number;
-		ready: number;
-		working: boolean;
-		failed: boolean;
+		status: string | null;
+		pct: number | null;
 	}>(
-		`WITH demo AS (SELECT server_id, device_id, h3_enabled FROM km_devices d WHERE ${DEMO_SQL}),
-		      file AS (SELECT f.status FROM km_file_import f
-		                 JOIN demo ON demo.server_id = f.server_id AND demo.device_id = f.deviceid),
-		      job AS (SELECT status FROM km_jobs
-		               WHERE kind = 'pruner.backfill' AND params->>'statistics' = 'true')
-		 SELECT (SELECT count(*) FROM demo)::int AS devices,
-		        (SELECT count(*) FROM demo WHERE h3_enabled)::int AS ready,
-		        (EXISTS (SELECT 1 FROM file WHERE status = ANY($1))
-		          OR EXISTS (SELECT 1 FROM job WHERE status IN ('queued', 'running'))) AS working,
-		        (EXISTS (SELECT 1 FROM file WHERE status = 'failed')
-		          OR EXISTS (SELECT 1 FROM job WHERE status = 'failed')) AS failed`,
-		[[...WORKING]]
+		`SELECT (SELECT count(*) FROM km_devices d WHERE ${DEMO_SQL})::int AS devices,
+		        j.status, (j.progress->>'pct')::float8 AS pct
+		   FROM (SELECT 1) one
+		   LEFT JOIN LATERAL (SELECT status, progress FROM km_jobs
+		        WHERE kind = 'loader.demo' ORDER BY id DESC LIMIT 1) j ON true`
 	);
-	const x = r.rows[0];
+	const { devices, status, pct } = r.rows[0];
 	return {
-		devices: x.devices,
-		ready: x.ready,
-		loading: x.devices > 0 && x.working,
-		failed: x.devices > 0 && x.failed
+		devices,
+		loading: devices > 0 && (status === 'queued' || status === 'running'),
+		pct: pct ?? 0,
+		failed: devices > 0 && status === 'failed'
 	};
 }
 

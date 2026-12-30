@@ -73,11 +73,12 @@ class FileKm(Km):
 
 
 def test_a_sleep_starts_a_waiting_file_and_goes_on(monkeypatch):
-    now, started = [0.0], []
+    now, started, jobs = [0.0], [], []
     monkeypatch.setattr(loader.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(loader.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
     monkeypatch.setattr(loader, "import_tick", lambda km: started.append(now[0]))
+    monkeypatch.setattr(loader, "demo_tick", lambda km: jobs.append(now[0]))
     km = FileKm([False, True, False])
-    loader.rest(km, 18)
-    # looked at 5, 10 and 15 s; the sleep still lasts its whole time
-    assert (started, now[0], km.waits) == ([10.0], 18.0, [])
+    loader.rest(km, 3.5)
+    # looked at 1, 2 and 3 s for a job and a file; the sleep still lasts its whole time
+    assert (jobs, started, now[0], km.waits) == ([1.0, 2.0, 3.0], [2.0], 3.5, [])

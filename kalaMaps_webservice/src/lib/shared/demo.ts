@@ -10,14 +10,6 @@ export const DEMO_PEOPLE = [
 	{ key: 'retired', name: 'Retired' }
 ] as const;
 
-/** The loader takes one file at a time, the shortest first: something is on the map sooner. */
-export const DEMO_LOAD_ORDER: (typeof DEMO_PEOPLE)[number]['key'][] = [
-	'retired',
-	'apprentice',
-	'office40',
-	'early'
-];
-
 /** [[west, south], [east, north]] of their homes and works (tests/test_demo_people.py). */
 export const DEMO_BOUNDS: [[number, number], [number, number]] = [
 	[8.75118, 47.51092],
@@ -32,9 +24,9 @@ export const isDemoId = (uniqueId: string | null | undefined): boolean =>
 export interface DemoState {
 	/** Demo devices there are. */
 	devices: number;
-	/** Those whose history is all in, speed statistics on. */
-	ready: number;
-	/** A file or the archive is still being worked on. */
+	/** Their history is being written. */
 	loading: boolean;
+	/** How far, in percent. */
+	pct: number;
 	failed: boolean;
 }

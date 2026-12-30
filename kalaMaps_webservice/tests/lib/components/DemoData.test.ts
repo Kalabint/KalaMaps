@@ -25,9 +25,9 @@ const demo = { serverId: 'osmand', id: 2, uniqueId: 'demo:early' };
 const phone = { serverId: 'osmand', id: 3, uniqueId: 'demo:mine' };
 const answer = (body: unknown, ok = true) =>
 	({ ok, status: ok ? 200 : 409, statusText: '', json: async () => body }) as Response;
-const state = (ready: number, loading: boolean) => ({
+const state = (pct: number, loading: boolean) => ({
 	devices: 4,
-	ready,
+	pct,
 	loading,
 	failed: false
 });
@@ -38,7 +38,7 @@ beforeEach(() => {
 	isAdmin = true;
 	devices = [];
 	fetchMock.mockReset();
-	fetchMock.mockResolvedValue(answer(state(4, false)));
+	fetchMock.mockResolvedValue(answer(state(100, false)));
 	vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => {
@@ -89,23 +89,27 @@ describe('DemoData', () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
-	it('asks again while loading and redraws when more is in', async () => {
+	it('asks again while loading, and redraws after the first week and at the end', async () => {
 		vi.useFakeTimers();
 		devices = [demo];
 		selectedDevices.setAll([{ serverId: 'osmand', deviceId: 2 }]);
-		fetchMock
-			.mockResolvedValueOnce(answer(state(1, true)))
-			.mockResolvedValue(answer(state(4, false)));
+		for (const next of [state(0, true), state(9, true), state(45, true)])
+			fetchMock.mockResolvedValueOnce(answer(next));
 		const { getByText, queryByText } = render(DemoData, { kind: 'line' });
 		await vi.advanceTimersByTimeAsync(0);
-		expect(getByText('Loading, 1 of 4 ready')).toBeInTheDocument();
+		expect(getByText('Loading 0 %')).toBeInTheDocument();
 		expect(resyncTRCWebSocket).not.toHaveBeenCalled();
-		await vi.advanceTimersByTimeAsync(3000);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(resyncTRCWebSocket).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(getByText('Loading 45 %')).toBeInTheDocument();
+		expect(resyncTRCWebSocket).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1000);
 		expect(queryByText(/^Loading/)).toBeNull();
-		expect(resyncTRCWebSocket).toHaveBeenCalledOnce();
+		expect(resyncTRCWebSocket).toHaveBeenCalledTimes(2);
 		expect(get(selectedDevices)).toEqual([{ serverId: 'osmand', deviceId: 2 }]);
 		await vi.advanceTimersByTimeAsync(30_000);
-		expect(fetchMock).toHaveBeenCalledTimes(2);
+		expect(fetchMock).toHaveBeenCalledTimes(4);
 	});
 
 	it('removes only after the question, and takes the four off the map', async () => {

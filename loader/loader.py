@@ -382,12 +382,12 @@ def bootstrap(km):
 
 
 def reclaim_orphans(km):
-    """A loader.fetch left 'running' by a crashed loader is requeued on startup
-    (claim only picks 'queued', so it would otherwise leak forever)."""
+    """A loader.fetch or loader.demo left 'running' by a stopped loader is requeued on
+    startup (claims only pick 'queued', so it would otherwise leak forever)."""
     with km.cursor() as cur:
         cur.execute(
             "UPDATE km_jobs SET status='queued', worker=NULL, started_at=NULL "
-            "WHERE kind='loader.fetch' AND status='running'"
+            "WHERE kind IN ('loader.fetch', 'loader.demo') AND status='running'"
         )
         n = cur.rowcount
     km.commit()
@@ -1506,7 +1506,7 @@ def _drain_in_flight(km):
 # live catch-up never waits for one and a file that ends its worker ends nothing else.
 _import_pool = None
 _import_task = None  # (AsyncResult, file id)
-FILE_LOOK_S = 5  # how often a sleeping loop looks for a waiting file
+LOOK_S = 1  # how often a sleeping loop looks for a waiting file or job
 
 
 def import_tick(km):
@@ -1542,14 +1542,21 @@ def import_tick(km):
     return True
 
 
+def demo_tick(km):
+    """The demo data's job (demo_import.py), whole: it writes a ready archive."""
+    demo_import.run_waiting(km, lambda: _stop, lambda: (_tick(), beat(km)))
+
+
 def rest(km, seconds):
-    """The loop's sleep. A file that arrives meanwhile does not wait it out: import_tick
-    alone runs then, so no data source is asked before its tick."""
+    """The loop's sleep. A file or the demo data's job does not wait it out: they alone run
+    then, so no data source is asked before its tick."""
     until = time.monotonic() + seconds
     while not _stop and (left := until - time.monotonic()) > 0:
-        time.sleep(min(FILE_LOOK_S, left))
-        if time.monotonic() < until and track_import.waiting(km):
-            import_tick(km)
+        time.sleep(min(LOOK_S, left))
+        if time.monotonic() < until:
+            demo_tick(km)
+            if track_import.waiting(km):
+                import_tick(km)
 
 
 def _shutdown_pool(grace_s=8.0):
@@ -2443,6 +2450,7 @@ def main():
                     # second burst arriving mid-chain goes stale (LATE_RECENT_S) before any tick
                     # re-scans it. One run_tick between claims keeps the inline detector live.
 
+                demo_tick(km)
                 importing = import_tick(km)
                 # a slice per run, so that loading goes on beside a long check
                 rechecking = recheck_tick(km, BACKFILL_DRAIN_S)

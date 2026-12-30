@@ -38,8 +38,8 @@
 		onchange?: () => void;
 	} = $props();
 
-	/** While the loader and the pruner are at it. */
-	const POLL_MS = 3000;
+	/** While the loader is at it. */
+	const POLL_MS = 1000;
 
 	let busy = $state(false);
 	let error = $state('');
@@ -123,8 +123,8 @@
 			const res = await fetch('/api/demo');
 			if (res.ok) {
 				const next: DemoState = await res.json();
-				const moved =
-					status !== null && (next.ready !== status.ready || next.loading !== status.loading);
+				// after the first week, and at the end
+				const moved = next.loading ? next.pct > 0 && !status?.pct : status?.loading === true;
 				status = next;
 				if (moved) await redraw();
 			}
@@ -164,7 +164,7 @@
 				? 'Demo data is loaded. Speed statistics count all devices together.'
 				: 'Demo data: made-up people'}
 			{#if status?.loading}
-				<span class="state">Loading, {status.ready} of {status.devices} ready</span>
+				<span class="state">Loading {status.pct} %</span>
 			{:else if status?.failed}
 				<span class="state">Loading failed, see Settings &gt; Devices</span>
 			{/if}

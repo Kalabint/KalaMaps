@@ -166,9 +166,7 @@ export async function finishUpload(
 /** The stored file as it was chosen, for the download; null when there is none. */
 export async function originalFile(id: number): Promise<{ name: string; data: Buffer } | null> {
 	const r = await kmQuery<{ name: string; file: Buffer }>(
-		// kind 'demo' until the loader has made the file (demo.ts)
-		`SELECT name, file FROM km_file_import
-		  WHERE id = $1 AND status <> 'uploading' AND kind IS DISTINCT FROM 'demo'`,
+		`SELECT name, file FROM km_file_import WHERE id = $1 AND status <> 'uploading'`,
 		[id]
 	);
 	const row = r.rows[0];

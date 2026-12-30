@@ -1,128 +1,217 @@
 """The demo data of an empty KalaMaps (webservice lib/server/demo.ts): what the loader does
 for its four made-up people.
 
-The webservice adds their devices (source 'import') and one km_file_import row each, of
-kind 'demo' and without a file. The import's worker makes the file here, from the demo
-stack's own data (demo/demo_people.py), and loads it like any other.
+The webservice adds their devices (source 'import') and a 'loader.demo' job. The job writes
+the ready archive (demo/demo_archive.py) into km_pruned, newest week first; nothing is
+parsed or pruned. km_positions stays empty, as for any device whose raw rows have aged out.
 """
 
-import gzip
-import hashlib
 import io
 import json
+import logging
 import sys
-from datetime import datetime, timedelta, timezone
-from itertools import takewhile
+from datetime import datetime, timezone
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
-from xml.sax.saxutils import escape
 
-import psycopg2
+log = logging.getLogger("loader.demo")
 
-DAYS = 70  # ten weeks, ending now
+KIND = "loader.demo"
 PLACE_RADIUS_M = 300  # the webservice's default (utils/places.ts)
 # In the image beside this file, in a checkout beside the loader's folder.
 _DIRS = (Path(__file__).with_name("demo"), Path(__file__).resolve().parents[1] / "demo")
 
 
-def _people():
-    """demo/demo_people.py; imported when first needed, so a loader without it still runs."""
+def _demo():
+    """demo/demo_people.py and demo_archive.py; imported when first needed, so a loader
+    without them still runs."""
     for d in _DIRS:
-        if (d / "demo_people.py").exists() and str(d) not in sys.path:
+        if (d / "demo_archive.py").exists() and str(d) not in sys.path:
             sys.path.append(str(d))
+    import demo_archive
     import demo_people
 
-    return demo_people
+    return demo_people, demo_archive
 
 
-def key_of(cur, server_id, device):
-    """The person's key when the device is one of the demo's, else None."""
-    cur.execute(
-        "SELECT substr(unique_id, 6) FROM km_devices WHERE server_id = %s AND device_id = %s "
-        "AND source = 'import' AND unique_id LIKE 'demo:%%'",
-        (server_id, device),
-    )
-    row = cur.fetchone()
-    return row and row[0]
-
-
-def gpx(fixes):
-    """A gzipped GPX as KalaMaps' own export writes it (attributes under their stored names),
-    of (epoch ms, location) as the demo's phones send them. Returns (gzip, size, sha256)."""
-    out = io.BytesIO()
-    digest, size = hashlib.sha256(), 0
-    with gzip.GzipFile(fileobj=out, mode="wb", compresslevel=6, mtime=0) as z:
-
-        def write(text):
-            nonlocal size
-            data = text.encode()
-            digest.update(data)
-            size += len(data)
-            z.write(data)
-
-        write('<?xml version="1.0" encoding="UTF-8"?>\n')
-        write('<gpx version="1.1" creator="KalaMaps"><trk><trkseg>\n')
-        for ms, p in fixes:
-            write(_point(ms, p))
-        write("</trkseg></trk></gpx>\n")
-    return out.getvalue(), size, digest.hexdigest()
-
-
-def _point(ms, p):
-    c = p["coords"]
-    at = datetime.fromtimestamp(ms // 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-    tags = [f"<time>{at}.{ms % 1000:03d}Z</time>"]
-    for key, tag in (
-        ("altitude", "ele"),
-        ("speed", "speed"),  # m/s
-        ("heading", "course"),
-        ("accuracy", "accuracy"),
-    ):
-        if key in c:
-            tags.append(f"<{tag}>{c[key]}</{tag}>")
-    extras = dict(p["extras"])
-    if "is_moving" in p:
-        extras["motion"] = p["is_moving"]
-    named = "".join(
-        f"<{name}>{escape(json.dumps(value))}</{name}>" for name, value in extras.items()
-    )
-    if named:
-        tags.append(f"<extensions>{named}</extensions>")
-    return f'<trkpt lat="{c["latitude"]:.5f}" lon="{c["longitude"]:.5f}">{"".join(tags)}</trkpt>\n'
-
-
-def recent(people, key, now_ms):
-    """The person's fixes of the last DAYS days, up to now."""
-    today = datetime.fromtimestamp(now_ms / 1000, people.TZ).date()
-    since = today - timedelta(days=DAYS)
-    since_ms = int(
-        datetime(since.year, since.month, since.day, tzinfo=people.TZ).timestamp() * 1000
-    )
-    fixes = people.fixes(
-        people.DATA / f"{key}.csv.gz", people.first_monday(today), after_ms=since_ms - 1
-    )
-    return takewhile(lambda f: f[0] <= now_ms, fixes)
-
-
-def make_file(km, file_id, server_id, device, now_ms):
-    """Makes the row's file, stores it and names the person's places for who asked. Returns
-    the gzip."""
-    people = _people()
+def claim(km):
+    """(job id, params, who asked) of a waiting job, now running; None without one."""
     with km.cursor() as cur:
-        key = key_of(cur, server_id, device)
-    km.commit()
-    person = next(p for p in people.PEOPLE if p.key == key)
-    blob, size, sha256 = gpx(recent(people, key, now_ms))
-    with km.cursor() as cur:
+        cur.execute("SELECT to_regclass('km_jobs') IS NOT NULL")
+        if not cur.fetchone()[0]:
+            km.commit()
+            return None
         cur.execute(
-            "UPDATE km_file_import SET file = %s, size = %s, stored_size = %s, sha256 = %s, "
-            "kind = 'gpx', updated_at = now() WHERE id = %s RETURNING uploaded_by",
-            (psycopg2.Binary(blob), size, len(blob), sha256, file_id),
+            """UPDATE km_jobs SET status = 'running', worker = 'loader', started_at = now()
+               WHERE id = (SELECT id FROM km_jobs WHERE status = 'queued' AND kind = %s
+                            ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+               RETURNING id, params, requested_by""",
+            (KIND,),
         )
         row = cur.fetchone()
-        if row and row[0] is not None:
-            _add_places(cur, people, person, row[0])
     km.commit()
-    return blob
+    return row
+
+
+def run_waiting(km, stop, beat):
+    """Runs a waiting job to its end. `stop` ends it between two weeks and leaves it
+    running: the next start takes it up again (loader.reclaim_orphans)."""
+    job = claim(km)
+    if job is None:
+        return
+    job_id = job[0]
+    try:
+        ended = load(km, *job, stop, beat)
+    except Exception as e:  # noqa: BLE001, a bad job must not end the loader
+        km.rollback()
+        log.error(f"demo data (job {job_id}): {e!r}")
+        ended = "failed", {"error": repr(e)}
+    if ended:
+        with km.cursor() as cur:
+            cur.execute(
+                "UPDATE km_jobs SET status = %s, result = %s::jsonb, finished_at = now() "
+                "WHERE id = %s",
+                (ended[0], json.dumps(ended[1]), job_id),
+            )
+        km.commit()
+
+
+def _devices(cur, server_id, ids):
+    """{key: device} of the demo devices still there, locked until the commit: a removal
+    waits for the rows written beside it, so that none stay behind."""
+    cur.execute(
+        "SELECT substr(unique_id, 6), device_id FROM km_devices WHERE server_id = %s "
+        "AND device_id = ANY(%s) AND source = 'import' AND unique_id LIKE 'demo:%%' FOR SHARE",
+        (server_id, ids),
+    )
+    return dict(cur.fetchall())
+
+
+def load(km, job_id, params, user_id, stop, beat):
+    """(status, result) of the job, or None when stopped."""
+    people, archive = _demo()
+    server_id, ids, now = params["server_id"], params["demo_devices"], params["now"]
+    monday = archive.monday_of(now)
+    epoch = archive.clock(monday)
+    with km.cursor() as cur:
+        cur.execute(
+            # migrations-lint: allow (as the pruner's _has_notes: an older km_pruned lacks the column)
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_name = 'km_pruned' AND column_name = 'att_compressed')"
+        )
+        notes = cur.fetchone()[0]
+    km.commit()
+    written = 0
+    for week, blocks in groupby(archive.read(), key=itemgetter(1)):
+        if stop():
+            return None
+        with km.cursor() as cur:
+            devices = _devices(cur, server_id, ids)
+            if not devices:
+                km.commit()
+                return "cancelled", {"kept": written}
+            for key, _week, columns in blocks:
+                if key in devices:
+                    rows = archive.laid(columns, epoch, now)
+                    span = (epoch(w * archive.WEEK_MS) for w in (week, week + 1))
+                    written += _write(cur, server_id, devices[key], columns, rows, span, notes)
+            pct = round(100 * (archive.WEEKS - week) / archive.WEEKS)
+            cur.execute(
+                "UPDATE km_jobs SET progress = %s::jsonb WHERE id = %s",
+                (json.dumps({"pct": pct}), job_id),
+            )
+        km.commit()
+        beat()
+    with km.cursor() as cur:
+        devices = _devices(cur, server_id, ids)
+        for key, device in devices.items():
+            _complete(cur, server_id, device)
+            if user_id is not None:
+                _add_places(cur, people, next(p for p in people.PEOPLE if p.key == key), user_id)
+    km.commit()
+    return ("done", {"kept": written}) if devices else ("cancelled", {"kept": written})
+
+
+def _naive(ms):
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).replace(tzinfo=None)
+
+
+def _write(cur, server_id, device, columns, rows, span, notes):
+    """One block's rows into km_pruned, in place of what a stopped run left of its week."""
+    cur.execute(
+        "DELETE FROM km_pruned WHERE server_id = %s AND deviceid = %s "
+        "AND fixtime >= %s AND fixtime < %s",
+        (server_id, device, *map(_naive, span)),
+    )
+    out = io.StringIO()
+    n = _copy_lines(out, server_id, device, columns, rows, notes)
+    out.seek(0)
+    cur.copy_expert(
+        "COPY km_pruned (server_id, id, deviceid, fixtime, geom, speed, course, altitude, "
+        "accuracy, attributes, d_log2, t_log2, skipped_points, skipped_idsum"
+        + (", att_compressed" if notes else "")
+        + ") FROM STDIN",
+        out,
+    )
+    return n
+
+
+def _copy_lines(out, server_id, device, columns, rows, notes):
+    """(row number, epoch ms) of a block as lines of COPY's text format; their number."""
+
+    def text(v):
+        return v.replace("\\", "\\\\") if v else "\\N"
+
+    c = columns
+    n = 0
+    for i, ms in rows:
+        claimed = c["claimed"][i]
+        line = [
+            server_id,
+            str(-ms),
+            str(device),
+            _naive(ms).isoformat(" "),
+            f"SRID=4326;POINT({c['lon'][i] / 1e5:.5f} {c['lat'][i] / 1e5:.5f})",
+            c["speed"][i] or "\\N",
+            c["course"][i] or "\\N",
+            c["altitude"][i] or "\\N",
+            c["accuracy"][i] or "\\N",
+            text(c["attributes"][i]),
+            c["d_log2"][i],
+            c["t_log2"][i] or "\\N",
+            claimed or "\\N",
+            str(-(int(claimed or 0) * ms + int(c["idsum"][i]))) if c["idsum"][i] else "\\N",
+        ]
+        if notes:
+            line.append(text(c["notes"][i]))
+        out.write("\t".join(line) + "\n")
+        n += 1
+    return n
+
+
+def _complete(cur, server_id, device):
+    """What the pipeline would have said of a device whose history is all in: its newest
+    fix, the pruner's front, and its speed statistics on. They walk forward only, so they
+    start after the oldest week."""
+    cur.execute(
+        "SELECT max(fixtime) FROM km_pruned WHERE server_id = %s AND deviceid = %s",
+        (server_id, device),
+    )
+    newest = cur.fetchone()[0]
+    if newest is None:
+        return
+    cur.execute(
+        "UPDATE km_devices SET last_fixtime = %s AT TIME ZONE 'UTC', h3_enabled = true "
+        "WHERE server_id = %s AND device_id = %s",
+        (newest, server_id, device),
+    )
+    state = {"last_fixtime": newest.replace(tzinfo=timezone.utc).timestamp()}
+    cur.execute(
+        "INSERT INTO km_pruner_state (server_id, deviceid, state) VALUES (%s, %s, %s::jsonb) "
+        "ON CONFLICT (server_id, deviceid) DO UPDATE SET state = EXCLUDED.state",
+        (server_id, device, json.dumps(state)),
+    )
 
 
 def _add_places(cur, people, person, user_id):
@@ -138,15 +227,6 @@ def _add_places(cur, people, person, user_id):
         )
 
 
-def queue_backfill(cur, server_id, device):
-    """The new device's whole history into the archive, then its speed statistics on: they
-    only walk forward, so they start once the archive is complete (pruner.py)."""
-    cur.execute(
-        "INSERT INTO km_jobs (kind, params) VALUES ('pruner.backfill', %s::jsonb)",
-        (json.dumps({"server_id": server_id, "device_ids": [device], "statistics": True}),),
-    )
-
-
 def forget(cur, server_id, device):
     """After a deleted device's positions are gone: a demo device leaves no marker, and its
     places and jobs go with it."""
@@ -160,10 +240,10 @@ def forget(cur, server_id, device):
         return
     cur.execute(
         "DELETE FROM km_jobs WHERE params->>'server_id' = %s "
-        "AND (params->>'device_id' = %s OR params->'device_ids' @> to_jsonb(%s::bigint))",
+        "AND (params->>'device_id' = %s OR params->'demo_devices' @> to_jsonb(%s::bigint))",
         (server_id, str(device), device),
     )
-    people = _people()
+    people, _archive = _demo()
     for person in people.PEOPLE:
         if person.key != row[0]:
             continue

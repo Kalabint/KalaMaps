@@ -1,86 +1,96 @@
-"""The demo data's file (demo_import.py): what the import's parser reads back from it."""
+"""The demo data's job (demo_import.py) and its archive (demo/demo_archive.py)."""
 
-import gzip
 import io
 import os
 import sys
-from datetime import date, datetime
+from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import demo_import  # noqa: E402
-import track_parse  # noqa: E402
 
-HEADER = (
-    "s,lat,lon,speed_kmh,course,altitude_m,accuracy_m,ignition,rpm,throttle,load,coolant_c,volt"
-)
-people = demo_import._people()
+people, archive = demo_import._demo()
 
 
 def zurich_ms(*wall):
     return int(datetime(*wall, tzinfo=people.TZ).timestamp() * 1000)
 
 
-def files(tmp_path, monkeypatch, *rows):
-    with gzip.open(tmp_path / "early.csv.gz", "wt") as f:
-        f.write("\n".join((HEADER, *rows)) + "\n")
-    monkeypatch.setattr(people, "DATA", tmp_path)
+def block(**rows):
+    columns = {name: [""] * len(rows["t"]) for name in archive.COLUMNS}
+    return {**columns, **rows}
 
 
-def parsed(fixes, now_ms):
-    blob, size, _sha = demo_import.gpx(fixes)
-    assert size == len(gzip.decompress(blob))
-    return track_parse.parse(io.BytesIO(gzip.decompress(blob)), now_ms)
-
-
-def test_what_the_phones_send_arrives_under_the_same_names(tmp_path, monkeypatch):
-    files(
-        tmp_path,
-        monkeypatch,
-        "60,4700000,800000,36,90,500,4,1,900,12,20,80,14.1",
-        "0,1,0,,,,0,0,,,,,",
+def test_a_block_comes_back_as_it_was_written(tmp_path):
+    written = block(
+        t=["60000", "1000"],
+        lon=["800000", "-3"],
+        lat=["4700000", "5"],
+        speed=["19.4", ""],
+        attributes=['{"a":"b\\"c"}', "{}"],
     )
-    monday = date(2026, 3, 2)
-    fixes = list(zip(range(2), people.fixes(tmp_path / "early.csv.gz", monday)))
-    track = parsed((f for _, f in fixes), zurich_ms(2026, 3, 3))
-    first, second = track.fixes(0, 2)
-    ms, lat, lon, speed, course, altitude, accuracy, derived, extras = first
-    assert (ms, lat, lon) == (zurich_ms(2026, 3, 2, 0, 1), 47.0, 8.0)
-    assert round(speed, 2) == 19.44  # 36 km/h in knots
-    assert (course, altitude, accuracy, derived) == (90, 500, 4, False)
-    assert extras == {
-        "io36": 900,
-        "io41": 12,
-        "io31": 20,
-        "io32": 80,
-        "power": 14.1,
-        "ignition": True,
-        "motion": True,
-    }
-    # a further fix of the same second keeps a millisecond of its own
-    assert second[0] == ms + 991
-    assert second[7] is True  # no speed in the file: derived, as for any import
-    assert second[8] == {"ignition": False}
+    archive.write(
+        tmp_path / "a.xz",
+        [("early", 10, written), ("early", 9, block(t=["5"], lon=["1"], lat=["1"]))],
+    )
+    (key, week, got), (_, older, _) = archive.read(tmp_path / "a.xz")
+    assert (key, week, older) == ("early", 10, 9)
+    assert (got["t"], got["lon"], got["lat"]) == (
+        [60000, 61000],
+        [800000, 799997],
+        [4700000, 4700005],
+    )
+    assert got["speed"] == ["19.4", ""] and got["attributes"] == written["attributes"]
 
 
-def test_ten_weeks_up_to_now(tmp_path, monkeypatch):
+def test_the_weeks_end_with_the_current_one_on_the_local_clock():
     now = zurich_ms(2026, 12, 30, 12)
-    monday = people.first_monday(date(2026, 12, 30))
-    rows, at = [], 0
-    for wall in (
-        (2026, 10, 20, 23, 59),  # a day too early
-        (2026, 10, 21, 0, 0),
-        (2026, 12, 30, 12, 0),
-        (2026, 12, 30, 12, 1),  # still to come
-    ):
-        since = int(
-            (datetime(*wall) - datetime.combine(monday, datetime.min.time())).total_seconds()
-        )
-        rows.append(f"{since - at},0,0,0,0,0,0,0,,,,,")
-        at = since
-    files(tmp_path, monkeypatch, *rows)
-    got = [ms for ms, _ in demo_import.recent(people, "early", now)]
-    assert got == [zurich_ms(2026, 10, 21), now]
+    monday = archive.monday_of(now)
+    assert monday == datetime(2026, 10, 19)
+    epoch = archive.clock(monday)
+    # the Monday after the autumn change is still at the same time of day
+    assert epoch(2 * archive.WEEK_MS + 8 * archive.HOUR_MS) == zurich_ms(2026, 11, 2, 8)
+    spring = archive.clock(datetime(2026, 3, 23))
+    two_thirty = 6 * 86_400_000 + 2 * archive.HOUR_MS + 1_800_000
+    assert spring(two_thirty) is None
+    assert spring(two_thirty + archive.HOUR_MS) == zurich_ms(2026, 3, 29, 3, 30)
+
+
+def test_rows_older_than_ten_weeks_or_still_to_come_are_left_out():
+    now = zurich_ms(2026, 12, 30, 12)
+    monday = archive.monday_of(now)
+    wall = [(2026, 10, 21, 11, 59), (2026, 10, 21, 13), (2026, 12, 30, 12), (2026, 12, 30, 12, 1)]
+    t = [int((datetime(*w) - monday).total_seconds() * 1000) for w in wall]
+    # ten weeks before noon in winter is 13:00 of a summer day on the clock
+    got = [ms for _, ms in archive.laid({"t": t}, archive.clock(monday), now)]
+    assert got == [zurich_ms(*wall[1]), zurich_ms(*wall[2])]
+
+
+def test_a_row_as_copy_reads_it():
+    out = io.StringIO()
+    columns = block(
+        t=[0],
+        lon=[800000],
+        lat=[4700000],
+        attributes=['{"a":"\\\\"}'],
+        d_log2=["7"],
+        claimed=["2"],
+        idsum=["-3000"],
+    )
+    n = demo_import._copy_lines(out, "osmand", 5, columns, [(0, 1000)], notes=True)
+    line = out.getvalue().rstrip("\n").split("\t")
+    assert n == 1
+    assert line[:5] == [
+        "osmand",
+        "-1000",
+        "5",
+        "1970-01-01 00:00:01",
+        "SRID=4326;POINT(8.00000 47.00000)",
+    ]
+    assert line[5:9] == ["\\N"] * 4
+    assert line[9] == '{"a":"\\\\\\\\"}'  # COPY's escape of each backslash
+    # the two fixes it stands for were 1 and 2 s before: their ids were 0 and 1000 - 2000
+    assert line[10:] == ["7", "\\N", "2", "1000", "\\N"]
 
 
 class Cursor:

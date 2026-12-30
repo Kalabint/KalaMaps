@@ -51,7 +51,7 @@ describe('/api/demo', () => {
 		expect(query).toHaveBeenCalledTimes(1);
 	});
 
-	it('adds four import devices, each with a file for the loader to make and load', async () => {
+	it('adds four import devices and one job for the loader to write their history', async () => {
 		query.mockResolvedValueOnce({ rows: [{ devices: false, removing: false }] });
 		let id = 0;
 		vi.mocked(insertDevice).mockImplementation(async () => ++id);
@@ -59,15 +59,26 @@ describe('/api/demo', () => {
 		const added = vi.mocked(insertDevice).mock.calls;
 		expect(added.map((c) => c[6])).toEqual(['import', 'import', 'import', 'import']);
 		expect(added.every((c) => isDemoId(c[2]) && c[5] === null)).toBe(true);
-		const files = query.mock.calls.slice(1);
-		// the shortest file first, each for its own device
-		expect(files.map((c) => c[1])).toEqual([
-			['osmand', 4, 'retired.gpx', 4],
-			['osmand', 3, 'apprentice.gpx', 4],
-			['osmand', 2, 'office40.gpx', 4],
-			['osmand', 1, 'early.gpx', 4]
-		]);
-		expect(files[0][0]).toContain("'demo', 'go'");
+		expect(query).toHaveBeenCalledTimes(2);
+		const [sql, [params, user]] = query.mock.calls[1];
+		expect(sql).toContain("'loader.demo'");
+		expect(user).toBe(4);
+		// not device_ids, by which a deleted device cancels a job
+		expect(JSON.parse(params)).toEqual({
+			server_id: 'osmand',
+			demo_devices: [1, 2, 3, 4],
+			now: expect.any(Number)
+		});
+	});
+
+	it.each([
+		['queued', null, { loading: true, pct: 0, failed: false }],
+		['running', 45, { loading: true, pct: 45, failed: false }],
+		['done', 100, { loading: false, pct: 100, failed: false }],
+		['failed', 9, { loading: false, pct: 9, failed: true }]
+	])('says how far a %s job is', async (job, pct, expected) => {
+		vi.mocked(kmQuery).mockResolvedValue({ rows: [{ devices: 4, status: job, pct }] } as never);
+		expect(await (await GET(ev(true))).json()).toEqual({ devices: 4, ...expected });
 	});
 
 	it('removes each demo device as any device is deleted', async () => {
