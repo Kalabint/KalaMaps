@@ -1,7 +1,7 @@
 import { logger } from '$lib/logger';
-import type { DeviceFieldKey } from '$lib/shared/deviceFields';
+import type { DeviceDetailValues, DeviceFieldKey } from '$lib/shared/deviceFields';
 
-export interface FrontendDevice {
+export interface FrontendDevice extends DeviceDetailValues {
 	// (serverId, id) is the real identity — id alone collides across servers.
 	serverId: string;
 	id: number;
@@ -12,11 +12,6 @@ export interface FrontendDevice {
 	uniqueId?: string;
 	/** The user's "Hide this device". */
 	hidden?: true;
-	category?: string;
-	model?: string;
-	phone?: string;
-	contact?: string;
-	note?: string;
 	edited?: DeviceFieldKey[];
 }
 
