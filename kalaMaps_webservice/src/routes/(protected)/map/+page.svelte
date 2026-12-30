@@ -436,7 +436,8 @@
 				minLabel: '1',
 				maxLabel: 'most'
 			},
-			controls: heatControls,
+			// The tuner is dev-only: no controls otherwise.
+			controls: import.meta.env.DEV ? heatControls : undefined,
 			onmapready: (m) => {
 				const h = mountHeat(m, data.tiers, heatSettings, (st) => (heatStatus = st));
 				heat = h;
