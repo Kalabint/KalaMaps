@@ -3,7 +3,7 @@
   KalaMaps
 </h1>
 
-<p align="center">Mapping your Adventure, one Track at a Time!<br>In the works since November 2023</p>
+<p align="center">Mapping your Adventure, one Track at a Time!<br>In the works since February 2022</p>
 
 <!-- The wide logo, not shown for now: docs/assets/kalamaps-logo-white.svg -->
 
