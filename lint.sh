@@ -20,7 +20,9 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 #     vh makes the document scroll. Size in dvh; a vh line is allowed only as
 #     the fallback directly above its dvh twin. Tailwind's *-screen heights and
 #     [..vh] values are vh with no fallback, so they always fail.
-VH_BAD=$(cd "$ROOT/kalaMaps_webservice" && git ls-files -z -- 'src/*.svelte' 'src/*.css' |
+#     Listed from the root: a commit in a linked worktree sets GIT_DIR, and git
+#     then takes the current directory for the root and finds no file under src.
+VH_BAD=$(cd "$ROOT" && git ls-files -z -- 'kalaMaps_webservice/src/*.svelte' 'kalaMaps_webservice/src/*.css' |
 	xargs -0 awk '
 		FNR == 1 && pend != "" { print pend }
 		FNR == 1 { pend = ""; inc = 0 }

@@ -1601,6 +1601,7 @@
 	}
 	:global(.km-alarm-pop .list) {
 		max-height: 30vh;
+		max-height: 30dvh;
 		overflow-y: auto;
 	}
 	:global(.km-alarm-pop p) {
