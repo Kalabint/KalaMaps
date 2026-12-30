@@ -55,6 +55,8 @@ The drive picture's sheet, layouts and drawing (see [Drive picture](drive-pictur
 - With "Names of my places" on it reads "From A as far as B" through `lookupPlaces`; both spots are points of the drawn ways. The user's own names come first and are looked up at the usual place itself and the far end. The page names the usual place the same way.
 - The page's map is dark or bright by the Map preference (`mapDark`), like every base map.
 
+- **The sheet of picture and video offers the period** (`PeriodControl`, the page's own). The page holds it: a pick there changes the page and its address. Until the figures and ways of the new period are both there the former picture stays, dimmed, without "Share" and "Save", and a video under way is begun anew.
+
 ## Video
 
 `picture/reviewFilm.ts`: the picture moving, with the recording, size and sheet of the drive's ([Drive picture](drive-picture.html), "Video").

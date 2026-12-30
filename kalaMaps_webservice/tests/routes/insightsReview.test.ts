@@ -3,7 +3,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, cleanup, fireEvent } from '@testing-library/svelte';
 import Review from '../../src/routes/(protected)/insights/review/+page.svelte';
+import { get } from 'svelte/store';
 import { openShare } from '../../src/lib/share/open';
+import { parseReviewPeriod } from '../../src/lib/shared/review';
 
 const map = vi.hoisted(() => ({
 	fitBounds: vi.fn(),
@@ -280,5 +282,34 @@ describe('review of the whole record', () => {
 		await fireEvent.click(document.querySelector('.record .day.rec')!);
 		await settle();
 		expect(v.heading()).toBe('March 2024');
+	});
+});
+
+describe('the period in the sheet of picture and video', () => {
+	it('is the page’s, and the sheet’s review follows once both answers are there', async () => {
+		const v = await setup();
+		await v.api.track('2025-10');
+		await v.api.figures('2025-10');
+		await fireEvent.click(v.picture());
+		const { pages } = vi.mocked(openShare).mock.lastCall![0];
+		const state = () => get(pages!.state)!;
+		const first = state().subject;
+
+		// Two quick steps back: only the last one is shown.
+		pages!.pick(parseReviewPeriod('2025-09')!);
+		await settle();
+		pages!.pick(parseReviewPeriod('2025-08')!);
+		await settle();
+		expect(v.heading()).toContain('August');
+		expect([state().title, state().current]).toEqual(['August 2025', false]);
+		await v.api.figures('2025-09');
+		await v.api.track('2025-09');
+		expect(state().subject).toBe(first);
+
+		await v.api.figures('2025-08');
+		expect(state().current).toBe(false);
+		await v.api.track('2025-08');
+		expect(state().current).toBe(true);
+		expect(state().subject.review.period).toBe('2025-08');
 	});
 });

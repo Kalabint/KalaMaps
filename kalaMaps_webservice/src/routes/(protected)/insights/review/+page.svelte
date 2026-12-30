@@ -6,12 +6,14 @@
 <script lang="ts">
 	import { fullDate, monthWord, shortWeekdayDate, weekdayDate } from '$lib/utils/dateLabels';
 	import { onMount, untrack } from 'svelte';
+	import { writable } from 'svelte/store';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import DevicePicker from '$lib/components/insights/DevicePicker.svelte';
 	import PlaceTimes from '$lib/components/insights/PlaceTimes.svelte';
 	import ReviewMap from '$lib/components/insights/ReviewMap.svelte';
+	import PeriodControl from '$lib/components/insights/PeriodControl.svelte';
 	import {
 		INSIGHTS_TOOLS,
 		rememberInsightsTool,
@@ -28,7 +30,6 @@
 		periodTitle,
 		shiftPeriod,
 		weekday,
-		withKind,
 		type ReviewData,
 		type ReviewDrive,
 		type ReviewPeriod,
@@ -42,7 +43,7 @@
 		monthsOf,
 		scaleMarks
 	} from '$lib/picture/calendar';
-	import { openShare } from '$lib/share/open';
+	import { openShare, type PictureReview, type ReviewPages } from '$lib/share/open';
 	import { recordableType } from '$lib/picture/record';
 	import { decodeTrack, framesOf, type Way } from '$lib/picture/reviewTrack';
 	import { turboColor } from '$lib/utils/colormap';
@@ -222,22 +223,6 @@
 			''
 		)
 	);
-	const isLast = $derived(
-		period.year > thisMonth.year ||
-			(period.year === thisMonth.year &&
-				(period.kind === 'year' || period.month >= thisMonth.month))
-	);
-	const isFirst = $derived.by(() => {
-		const since = review?.since;
-		return !!since && periodKey(period) <= since.slice(0, period.kind === 'year' ? 4 : 7);
-	});
-
-	const KINDS = [
-		['month', 'Month'],
-		['year', 'Year'],
-		['all', 'All']
-	] as const;
-
 	const dayName = (day: string) =>
 		(overYears ? weekdayDate : shortWeekdayDate)(Date.parse(`${day}T12:00:00Z`), 'UTC');
 	const driveDay = (d: ReviewDrive) => (overYears ? weekdayDate : shortWeekdayDate)(d.startedAt);
@@ -417,13 +402,43 @@
 
 	const records = browser && !!recordableType();
 
-	function openSheet(as: 'picture' | 'video') {
+	const subject = $derived.by((): PictureReview | null => {
 		const ref = parseDeviceRefKey(selected ?? '');
-		if (ref && current && review && trackAnswer) {
-			openShare({ ...ref, as, period: { ...ref, review, ...trackAnswer.data, all } });
+		if (!ref || !current || !review || !trackAnswer) return null;
+		const { ways, starts } = trackAnswer.data;
+		return { ...ref, review, ways, starts, all };
+	});
+	/** What the sheet of picture and video is told while it is open. */
+	const sheet = writable<Parameters<Parameters<ReviewPages['state']['subscribe']>[0]>[0]>(null);
+	const pages: ReviewPages = {
+		state: sheet,
+		pick: (p) => {
+			if (!gone) period = p;
+		}
+	};
+	let given: PictureReview | null = null;
+	$effect(() => {
+		given = subject ?? given;
+		if (!given) return;
+		const since = review?.since ?? null;
+		sheet.set({ subject: given, period, title, since, current: !!subject, failed });
+	});
+
+	function openSheet(as: 'picture' | 'video') {
+		if (subject) {
+			const { serverId, deviceId } = subject;
+			openShare({ serverId, deviceId, as, period: subject, pages });
 		}
 	}
+
+	/** Closing the sheet goes back an entry, whose address has the period it was opened on. */
+	function readdress() {
+		periodUrl.write({ period: periodKey(period) });
+		if (selected) tripUrl.write({ device: selected, from: null, to: null });
+	}
 </script>
+
+<svelte:window onpopstate={readdress} />
 
 <svelte:head>
 	<title>KalaMaps - Insights · Review</title>
@@ -459,40 +474,23 @@
 		<div class="head" bind:clientHeight={headH}>
 			<div class="row">
 				<DevicePicker {devices} {selected} onpick={(key) => (selected = key)} bind:mainDevice />
-				<div class="seg kind" role="group" aria-label="Month, year or all">
-					{#each KINDS as [kind, label] (kind)}
-						<button
-							type="button"
-							aria-pressed={period.kind === kind}
-							disabled={gone}
-							onclick={() => (period = withKind(period, kind, new Date()))}>{label}</button
-						>
-					{/each}
-				</div>
+				<PeriodControl
+					part="kind"
+					{period}
+					{title}
+					since={null}
+					disabled={gone}
+					onpick={(p) => (period = p)}
+				/>
 			</div>
-			<div class="when">
-				<div class="seg step" class:none={period.kind === 'all'}>
-					<button
-						type="button"
-						aria-label="The {period.kind} before"
-						disabled={gone || isFirst}
-						onclick={() => (period = shiftPeriod(period, -1))}
-					>
-						<span class="material-icons">chevron_left</span>
-					</button>
-				</div>
-				<h1>{title}</h1>
-				<div class="seg step" class:none={period.kind === 'all'}>
-					<button
-						type="button"
-						aria-label="The {period.kind} after"
-						disabled={gone || isLast}
-						onclick={() => (period = shiftPeriod(period, 1))}
-					>
-						<span class="material-icons">chevron_right</span>
-					</button>
-				</div>
-			</div>
+			<PeriodControl
+				part="step"
+				{period}
+				{title}
+				since={review?.since ?? null}
+				disabled={gone}
+				onpick={(p) => (period = p)}
+			/>
 		</div>
 		<div class="foot" bind:clientHeight={footH}>
 			<div class="sums" class:stale={oldFigures} aria-busy={oldFigures}>
@@ -745,8 +743,7 @@
 		background: linear-gradient(var(--km-glass) 55%, transparent);
 		padding-bottom: 22px;
 	}
-	.row,
-	.when {
+	.row {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
@@ -761,28 +758,12 @@
 		min-width: min(560px, 100%);
 		max-width: 100%;
 	}
-	.kind {
-		flex: none;
-	}
 	@media (max-width: 600px) {
 		.row {
 			flex-direction: column;
 			align-items: stretch;
 			gap: 8px;
 		}
-		.kind {
-			align-self: center;
-		}
-	}
-	/* Keeps its room, so the heading stays where it was. */
-	.step.none {
-		visibility: hidden;
-	}
-	h1 {
-		margin: 0;
-		font-size: 24px;
-		font-weight: 700;
-		color: var(--km-text-strong);
 	}
 	.foot {
 		bottom: 0;

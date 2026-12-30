@@ -8,7 +8,7 @@
   (lib/picture/places, basemap). ShareSheet loads it when one of its tabs is opened.
 -->
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { fetchDriveTrack } from '$lib/utils/tripReplayApi';
 	import { tripHref } from '$lib/utils/urlState';
 	import {
@@ -61,7 +61,10 @@
 		kind,
 		choices,
 		choose,
-		only = false
+		only = false,
+		pager,
+		stale = false,
+		failed: unread = false
 	}: {
 		subject: PictureDrive | PictureReview;
 		kind: PictureKind;
@@ -69,6 +72,12 @@
 		choose: (patch: Partial<ShareChoices>) => void;
 		/** The preview alone: the sheet's Link tab has its own choices beside it. */
 		only?: boolean;
+		/** The control of a review's period. */
+		pager?: Snippet;
+		/** The period asked for is still on its way: the picture is the former one's. */
+		stale?: boolean;
+		/** It could not be read. */
+		failed?: boolean;
 	} = $props();
 
 	let canvas: HTMLCanvasElement | undefined = $state();
@@ -208,8 +217,14 @@
 		}
 	}
 
+	/** A review's sheet keeps what it has read while its period changes. */
+	const loadKey = $derived(
+		'review' in subject ? `review|${subject.serverId}|${subject.deviceId}` : subject
+	);
+
 	$effect(() => {
-		const d = subject;
+		void loadKey;
+		const d = untrack(() => subject);
 		const ctl = new AbortController();
 		void load(d, ctl.signal);
 		return () => {
@@ -227,17 +242,16 @@
 
 	// An answer counts only for the ends it was asked for.
 	const wantPlaces = $derived(drawing.placeNames);
-	/** A review's ways as they are drawn, and what the line art is fitted to. */
+	/** The review shown, which changes with the period while the sheet stays. */
+	const paged = $derived(loaded && 'review' in subject ? subject : null);
 	const frames = $derived(
-		loaded?.review
-			? framesOf(loaded.review.ways, loaded.review.starts, loaded.review.review.usualPlace)
-			: null
+		paged ? framesOf(paged.ways, paged.starts, paged.review.usualPlace) : null
 	);
-	/** The frame picked in the sheet; until then the page's. */
-	let picked = $state<boolean | null>(null);
-	const everything = $derived(picked ?? !!loaded?.review?.all);
+	/** The frame as the page showed it on opening; it stays over a change of period. */
+	let everything = $state(untrack(() => 'review' in subject && subject.all));
+	/** A review's ways as they are drawn, and what the line art is fitted to. */
 	const review = $derived.by(() => {
-		const r = loaded?.review;
+		const r = paged;
 		if (!r) return null;
 		const bounds = frames && ((!everything && frames.main) || frames.all);
 		return { data: r.review, ways: r.ways, starts: r.starts, bounds };
@@ -301,25 +315,29 @@
 	});
 
 	const note = $derived(
-		!loaded
-			? ''
-			: gpx
-				? gpxNote
-				: looking
-					? 'Looking up place names…'
-					: mapping
-						? 'Drawing the map…'
-						: drawnMap && !drawnMap.image
-							? 'No map available.'
-							: videoFailed
-								? 'The video could not be made.'
-								: video && !file && !empty
-									? `${interrupted ? 'Keep this page open. Started over. ' : ''}Making the video… ${Math.round(progress * 100)} %`
-									: wantPlaces && !answered?.names
-										? 'No place names found.'
-										: choices.deviceName && !loaded.device
-											? 'No device name found.'
-											: ''
+		unread
+			? 'The review could not be loaded.'
+			: stale
+				? 'Loading…'
+				: !loaded
+					? ''
+					: gpx
+						? gpxNote
+						: looking
+							? 'Looking up place names…'
+							: mapping
+								? 'Drawing the map…'
+								: drawnMap && !drawnMap.image
+									? 'No map available.'
+									: videoFailed
+										? 'The video could not be made.'
+										: video && !file && !empty
+											? `${interrupted ? 'Keep this page open. Started over. ' : ''}Making the video… ${Math.round(progress * 100)} %`
+											: wantPlaces && !answered?.names
+												? 'No place names found.'
+												: choices.deviceName && !loaded.device
+													? 'No device name found.'
+													: ''
 	);
 
 	/** The finished video, to play in the sheet. */
@@ -340,7 +358,7 @@
 		if (!wantPlaces || !asked) return;
 		// The user's own names are of where the drive began and ended, or of a
 		// review's usual place and far end. The map's names fill in the rest.
-		const usual = untrack(() => loaded)?.review?.review.usualPlace;
+		const usual = untrack(() => paged)?.review.usualPlace;
 		const spots = usual ? [{ lat: usual[1], lng: usual[0] }, asked[1]] : asked;
 		const ctl = new AbortController();
 		void (async () => {
@@ -358,7 +376,7 @@
 		const c = drawing;
 		const places = c.placeNames ? (answered?.names ?? null) : null;
 		const map = drawnMap?.image ?? null;
-		const wait = looking || mapping;
+		const wait = looking || mapping || stale;
 		const period = review?.data.period;
 		const shown = visible;
 		if (!l || !m || !canvas) return;
@@ -413,11 +431,11 @@
 			return () => ctl.abort();
 		}
 
-		let stale = false;
+		let over = false;
 		canvas.toBlob((blob) => {
-			if (blob && !stale) file = new File([blob], nameOf(), { type: 'image/png' });
+			if (blob && !over) file = new File([blob], nameOf(), { type: 'image/png' });
 		}, 'image/png');
-		return () => (stale = true);
+		return () => (over = true);
 	});
 
 	function onVisibility(): void {
@@ -437,7 +455,7 @@
 <svelte:document onvisibilitychange={onVisibility} />
 
 <div class="picture">
-	<div class="preview">
+	<div class="preview" class:stale aria-busy={stale}>
 		<canvas
 			bind:this={canvas}
 			class:sticker={format === 'sticker'}
@@ -458,6 +476,7 @@
 	</div>
 
 	<div class="controls" hidden={only}>
+		{@render pager?.()}
 		{#if !gpx}
 			<div class="seg" role="group" aria-label="Format">
 				{#each FORMATS.filter(([f]) => !video || f !== 'sticker') as [value, label] (value)}
@@ -481,8 +500,10 @@
 		{#if frames?.main}
 			<div class="seg" role="group" aria-label="Area">
 				{#each [[false, 'Main area'], [true, 'Everything']] as const as [value, label] (label)}
-					<button type="button" aria-pressed={everything === value} onclick={() => (picked = value)}
-						>{label}</button
+					<button
+						type="button"
+						aria-pressed={everything === value}
+						onclick={() => (everything = value)}>{label}</button
 					>
 				{/each}
 			</div>
@@ -532,6 +553,9 @@
 		justify-content: center;
 		min-height: 0;
 		padding: 0 16px 10px;
+	}
+	.stale > * {
+		opacity: 0.4;
 	}
 	canvas,
 	video {

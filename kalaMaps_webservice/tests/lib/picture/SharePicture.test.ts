@@ -27,6 +27,8 @@ import { reviewFilm } from '$lib/picture/reviewFilm';
 import { recordableType, recordVideo } from '$lib/picture/record';
 import { lookupPlaces } from '$lib/picture/places';
 import { renderBasemap } from '$lib/picture/basemap';
+import { writable } from 'svelte/store';
+import { parseReviewPeriod, periodKey } from '$lib/shared/review';
 import { openShare, shareTarget, type PictureReview } from '$lib/share/open';
 import type { ReviewData } from '$lib/shared/review';
 import { pictureFileName } from '$lib/picture/share';
@@ -261,6 +263,65 @@ describe('SharePicture', () => {
 		expect(vi.mocked(reviewFilm).mock.lastCall![1]).toMatchObject({ ways, starts: [1] });
 		await fireEvent.click(save);
 		expect(saved.at(-1)).toMatch(/^kalamaps-review-2026-11-.*story\.mp4$/);
+	});
+
+	it('keeps picture, choices and video in step with a period picked in the sheet', async () => {
+		vi.mocked(recordableType).mockReturnValue('video/mp4;codecs=avc1');
+		vi.mocked(recordVideo).mockResolvedValue(new Blob(['video'], { type: 'video/mp4' }));
+		const of = (period: string): PictureReview => ({
+			serverId: 'a1b2',
+			deviceId: 30,
+			review: {
+				period,
+				from: `${period}-01`,
+				to: `${period}-28`,
+				today: '2026-12-30',
+				running: false,
+				figures: { distanceM: 9000, drives: 1, drivingS: 0, daysDriven: 1 },
+				days: [],
+				usualPlace: null
+			} as unknown as ReviewData,
+			ways: [
+				[
+					[8, 47],
+					[8, 47.1]
+				]
+			],
+			starts: [Date.parse(`${period}-02T12:00:00`) / 1000],
+			all: false
+		});
+		const first = {
+			subject: of('2026-11'),
+			period: parseReviewPeriod('2026-11')!,
+			title: 'November 2026',
+			since: '2026-01-01',
+			current: true,
+			failed: false
+		};
+		const state = writable(first);
+		const pick = vi.fn();
+		const view = render(ShareSheet);
+		openShare({
+			...first.subject,
+			as: 'video',
+			period: first.subject,
+			pages: { state, pick }
+		});
+		const save = await view.findByRole('button', { name: /Save/ });
+		await waitFor(() => expect(save).not.toBeDisabled());
+		await fireEvent.click(view.getByRole('button', { name: 'The month before' }));
+		expect(periodKey(pick.mock.lastCall![0])).toBe('2026-10');
+
+		state.set({ ...first, period: parseReviewPeriod('2026-10')!, current: false });
+		await waitFor(() => expect(save).toBeDisabled());
+		expect(view.getByRole('status').textContent).toBe('Loading…');
+		const recorded = vi.mocked(recordVideo).mock.calls.length;
+
+		state.set({ ...first, subject: of('2026-10'), period: parseReviewPeriod('2026-10')! });
+		await waitFor(() => expect(save).not.toBeDisabled());
+		expect(vi.mocked(recordVideo).mock.calls.length).toBe(recorded + 1);
+		await fireEvent.click(save);
+		expect(saved.at(-1)).toMatch(/^kalamaps-review-2026-10-.*story\.mp4$/);
 	});
 
 	it('says so and still saves when no place is known', async () => {

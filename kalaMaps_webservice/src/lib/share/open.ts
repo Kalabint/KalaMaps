@@ -3,9 +3,9 @@
  * Review page ask, the one ShareSheet in the protected layout shows it, so a card
  * that unmounts or a panel that swipes does not take the sheet with it.
  */
-import { writable } from 'svelte/store';
+import { writable, type Readable } from 'svelte/store';
 import type { OwnShare } from '$lib/shared/shareRequest';
-import type { ReviewData } from '$lib/shared/review';
+import type { ReviewData, ReviewPeriod } from '$lib/shared/review';
 import type { Way } from '$lib/picture/reviewTrack';
 
 export interface PictureDrive {
@@ -27,6 +27,24 @@ export interface PictureReview {
 	all: boolean;
 }
 
+/**
+ * The period of a review's sheet. The page holds it, so that a pick in the sheet
+ * changes the page behind it too.
+ */
+export interface ReviewPages {
+	state: Readable<{
+		/** The last review whose figures and ways are both there. */
+		subject: PictureReview;
+		/** The period asked for, which `subject` is of once `current`. */
+		period: ReviewPeriod;
+		title: string;
+		since: string | null;
+		current: boolean;
+		failed: boolean;
+	} | null>;
+	pick: (period: ReviewPeriod) => void;
+}
+
 /** A drive, or a review (picture and video); with neither, the live position (link only). */
 export interface ShareTarget {
 	serverId: string;
@@ -42,6 +60,8 @@ export interface ShareTarget {
 	/** Opened to change the link: what it shows comes first. */
 	edit?: boolean;
 	period?: PictureReview;
+	/** With it, the sheet of a review offers its period. */
+	pages?: ReviewPages;
 	/** What of a review was asked for; a drive opens on the tab it was left on. */
 	as?: 'picture' | 'video';
 }
