@@ -1,6 +1,6 @@
 # Demo stack
 
-A complete KalaMaps with four simulated people and their cars, no Traccar needed. From the
+A complete KalaMaps with four simulated people, their cars and two taxis, no Traccar needed. From the
 repository root:
 
 ```bash
@@ -10,7 +10,7 @@ docker compose -p kalamaps_demodata -f docker-compose.yml -f demo/docker-compose
 Open `http://<your-host>:27195`, log in as `demo` / `kalamaps-demo`. The login is public:
 keep the demo off the internet.
 
-A KalaMaps without any device offers the same four people without this stack: **Try it with demo data** (administrators) loads their last ten weeks, ready thinned and without the live part, and **Remove demo data** takes them out.
+A KalaMaps without any device offers the same without this stack: **Try it with demo data** (administrators) loads the last ten weeks of the four, ready thinned and without their live part, and 7 days of two taxis, which then go on live; **Remove demo data** takes them out.
 
 ## What you see
 
@@ -20,26 +20,31 @@ A KalaMaps without any device offers the same four people without this stack: **
 | Office | office job | ignition and volts |
 | Apprentice | short ways, school days | ignition, volts, rpm, load, coolant |
 | Retired | shopping, visits, leisure | ignition and volts |
+| Taxi 1, Taxi 2 | on the road day and night, the same day every day, the second 200 minutes later | ignition, volts, rpm, throttle, load, coolant |
 
 They are simulated: nobody in them exists. When and why they drive follows the Swiss travel
-survey (Mikrozensus Mobilität und Verkehr 2021, BFS/ARE). `people/` holds 26 weeks of each,
-in local time (`demo_people.py` reads them). The first start lays them on the calendar so
+survey (Mikrozensus Mobilität und Verkehr 2021, BFS/ARE).
+The taxis' rides follow the taxi records of Porto (ECML PKDD 2015 data set, UCI 339), their
+drivers' hours the Swiss rules for professional drivers (ARV 2). `people/` holds 26 weeks of each,
+in local time, and one day of a taxi (`demo_people.py` reads them). The first start lays them on the calendar so
 that they end with the current week: what lies behind now arrives first, the rest goes on
-live, each fix at its time. After the last week the files start over. The Monday they are
+live, each fix at its time. After the last week the files start over, the taxis' after each day. The Monday they are
 laid on is part of each device's identifier, so a restart continues where it stopped. The
 data has tunnels, parking garages, jumps and scatter. A parked car reports only now and
-then, so the device list can show it as last seen a while ago.
+then, so the device list can show it as last seen a while ago. The four are parked most of
+the time; the taxis are what moves whenever you look.
 
 The first start fills in stages (measured on 12 cores with a load above 25 from other work):
 the positions are in after about 3 minutes, tracks and drives are complete after about 13, the
-H3 speed statistics after about 20.
+H3 speed statistics after about 20. Those times are of the four people alone; the taxis,
+with a week of history, add 0.8 million fixes, not timed.
 
 Places are added where the four rest and work, when their devices are first added, each named
 after its device ("Home · Apprentice"). A later start gives a place there that is called just
-"Home" or "Work" the device's name too.
+"Home" or "Work" the device's name too. The taxis have no places.
 
-A demo that holds other devices keeps them: start it as above, the four are added beside
-them. Delete the ones that get no more fixes in Settings > Devices.
+A demo that holds other devices keeps them: start it as above, the four and the taxis are
+added beside them. Delete the ones that get no more fixes in Settings > Devices.
 
 ## Stop and remove
 
@@ -62,7 +67,7 @@ Nothing else is read from a real installation's `.env`, and the database is a vo
 ## The ready archive
 
 `archive.xz` is what **Try it with demo data** loads: the thinned positions of the last
-11 weeks of `people/`. After a change of the thinning rules, make it again against an
+11 weeks of the four in `people/` and the taxis' one day. After a change of the thinning rules, make it again against an
 empty database with PostGIS, from the repository root:
 
 ```bash

@@ -1,13 +1,21 @@
 /**
  * The demo data of an empty KalaMaps: four simulated people as devices for imported tracks
- * (source 'import'), known by their identifier. Their keys name the files in demo/people;
- * keys and names are those of demo/demo_people.py (tests/test_demo_people.py).
+ * (source 'import') and two taxis as phones (source 'osmand'), for they go on sending
+ * (server/demoTaxi.ts). All are known by their identifier. The people's keys name the files
+ * in demo/people; keys, names and the taxis' shifts are those of demo/demo_people.py
+ * (tests/test_demo_people.py).
  */
 export const DEMO_PEOPLE = [
 	{ key: 'early', name: 'Early shift' },
 	{ key: 'office40', name: 'Office' },
 	{ key: 'apprentice', name: 'Apprentice' },
 	{ key: 'retired', name: 'Retired' }
+] as const;
+
+/** Both drive the one day of demo/people/taxi.csv.gz, shiftMin later than it says. */
+export const DEMO_TAXIS = [
+	{ key: 'taxi1', name: 'Taxi 1', shiftMin: 0 },
+	{ key: 'taxi2', name: 'Taxi 2', shiftMin: 200 }
 ] as const;
 
 /** [[west, south], [east, north]] of their homes and works (tests/test_demo_people.py). */
@@ -19,7 +27,7 @@ export const DEMO_BOUNDS: [[number, number], [number, number]] = [
 export const demoDeviceId = (key: string): string => `demo:${key}`;
 
 export const isDemoId = (uniqueId: string | null | undefined): boolean =>
-	DEMO_PEOPLE.some((p) => demoDeviceId(p.key) === uniqueId);
+	[...DEMO_PEOPLE, ...DEMO_TAXIS].some((d) => demoDeviceId(d.key) === uniqueId);
 
 export interface DemoState {
 	/** Demo devices there are. */

@@ -15,7 +15,9 @@ vi.mock('$lib/server/osmand', () => ({
 	registerLock: vi.fn(),
 	serverId: () => 'osmand'
 }));
+vi.mock('$lib/server/demoTaxi', () => ({ startDemoTaxi: vi.fn(), stopDemoTaxi: vi.fn() }));
 vi.mock('$lib/server/devices', () => ({
+	coverageWindowDays: vi.fn(async () => 30),
 	deleteDevice: vi.fn(),
 	getAllDeviceRefs: vi.fn(async () => [{ serverId: 'osmand', deviceId: 1 }]),
 	getUserDeviceRefs: vi.fn()
@@ -26,6 +28,7 @@ import { GET as tile } from '../../../src/routes/(protected)/api/v1/mvt/[z]/[x]/
 import { DELETE, GET, POST } from '../../../src/routes/(protected)/api/demo/+server';
 import { insertDevice } from '$lib/server/osmand';
 import { deleteDevice } from '$lib/server/devices';
+import { startDemoTaxi, stopDemoTaxi } from '$lib/server/demoTaxi';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { isDemoId } from '$lib/shared/demo';
 
@@ -55,14 +58,20 @@ describe('/api/demo', () => {
 		expect(query).toHaveBeenCalledTimes(1);
 	});
 
-	it('adds four import devices and one job for the loader to write their history', async () => {
+	it('adds four import devices, two taxis that send and one job for their history', async () => {
 		query.mockResolvedValueOnce({ rows: [{ devices: false, removing: false }] });
 		let id = 0;
 		vi.mocked(insertDevice).mockImplementation(async () => ++id);
 		expect(await status(POST(ev(true)))).toBe(201);
 		const added = vi.mocked(insertDevice).mock.calls;
-		expect(added.map((c) => c[6])).toEqual(['import', 'import', 'import', 'import']);
-		expect(added.every((c) => isDemoId(c[2]) && c[5] === null)).toBe(true);
+		// no source given: a phone
+		const sources = ['import', 'import', 'import', 'import', undefined, undefined];
+		expect(added.map((c) => c[6])).toEqual(sources);
+		expect(added.every((c) => isDemoId(c[2]))).toBe(true);
+		// a taxi is a phone, with a phone's coverage window
+		expect(added.map((c) => c[5])).toEqual([null, null, null, null, 30, 30]);
+		expect(added.slice(4).map((c) => c[2])).toEqual(['demo:taxi1', 'demo:taxi2']);
+		expect(startDemoTaxi).toHaveBeenCalledTimes(1);
 		expect(query).toHaveBeenCalledTimes(2);
 		const [sql, [params, user]] = query.mock.calls[1];
 		expect(sql).toContain("'loader.demo'");
@@ -70,7 +79,7 @@ describe('/api/demo', () => {
 		// not device_ids, by which a deleted device cancels a job
 		expect(JSON.parse(params)).toEqual({
 			server_id: 'osmand',
-			demo_devices: [1, 2, 3, 4],
+			demo_devices: [1, 2, 3, 4, 5, 6],
 			now: expect.any(Number)
 		});
 	});
@@ -93,6 +102,7 @@ describe('/api/demo', () => {
 			]
 		} as never);
 		expect(await status(DELETE(ev(true)))).toBe(200);
+		expect(stopDemoTaxi).toHaveBeenCalled();
 		expect(vi.mocked(deleteDevice).mock.calls).toEqual([
 			['osmand', 5, { id: 4 }],
 			['osmand', 6, { id: 4 }]

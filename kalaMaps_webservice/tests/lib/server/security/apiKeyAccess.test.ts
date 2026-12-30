@@ -14,6 +14,7 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	kmTransaction: vi.fn()
 }));
 vi.mock('$lib/server/devicePoller', () => ({ startDevicePoller: vi.fn(), DEVICE_POLL_S: 30 }));
+vi.mock('$lib/server/demoTaxi', () => ({ startDemoTaxi: vi.fn() }));
 // The real sequence() needs SvelteKit's request store; only auth decides access.
 vi.mock('@sveltejs/kit/hooks', () => ({ sequence: (...h: unknown[]) => h.at(-1) }));
 
