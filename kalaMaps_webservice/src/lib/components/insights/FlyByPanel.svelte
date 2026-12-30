@@ -20,8 +20,8 @@
 		SPEED_EDGES,
 		TICK_MIN_PX,
 		TICK_STEPS_KM,
-		WHEEL_ZOOM,
 		bucketAt,
+		drawStripWindow,
 		sectionAtKm,
 		shareBelow,
 		windowFor,
@@ -33,7 +33,8 @@
 	import { SPEED_MARK_STYLE, speedMarkLines } from '$lib/shared/speedMarks';
 	import { tipLeft } from '$lib/components/insights/routeChart';
 	import type { Playback } from '$lib/utils/flybyPlayback';
-	import { wheelPixels } from '$lib/utils/wheel';
+	import { chartZoom, type Win } from './chartZoom';
+	import WholeButton from './WholeButton.svelte';
 
 	type TrailPoint = { km: number; kmh: number; ts?: number };
 
@@ -214,39 +215,10 @@
 		ctx.fillRect(0, 0, cssW, cssH);
 
 		if (strip) {
-			// Columns sit on a fixed km lattice, so a sliding or panned window must
-			// not resample them at a new phase each frame. Magnified, whole source
-			// columns are drawn at their own km edges; minified, the window's start is
-			// read at a whole-pixel step of km.
-			const n = corridor.grid.nCols;
-			const colKm = routeKm / n;
-			const pxPerCol = pw / (span / colKm);
-			let s0: number;
-			let s1: number;
-			let k0: number;
-			let k1: number;
 			// Source columns count from the corridor's own origin; k0/k1 are axis km.
-			const l0 = km0 - org;
-			if (pxPerCol >= 1) {
-				s0 = Math.max(0, Math.floor(l0 / colKm));
-				s1 = Math.min(n, Math.ceil((km1 - org) / colKm));
-			} else {
-				const kmPerPx = span / pw;
-				const q0 = Math.round(l0 / kmPerPx) * kmPerPx;
-				s0 = Math.max(0, q0 / colKm);
-				s1 = Math.min(n, (q0 + span) / colKm);
-			}
-			k0 = org + s0 * colKm;
-			k1 = org + s1 * colKm;
-			if (s1 > s0) {
-				ctx.save();
-				ctx.beginPath();
-				ctx.rect(px, py, pw, ph);
-				ctx.clip();
-				ctx.imageSmoothingEnabled = pxPerCol < 1;
-				ctx.drawImage(strip, s0, 0, s1 - s0, corridor.grid.nRows, X(k0), py, X(k1) - X(k0), ph);
-				ctx.restore();
-			}
+			const { grid } = corridor;
+			const win: Win = [km0 - org, km1 - org];
+			drawStripWindow(ctx, strip, grid, routeKm / grid.nCols, win, [px, py, pw, ph]);
 		}
 
 		const hasCursor = positionKm != null;
@@ -397,6 +369,11 @@
 			ctx.fillText(text, tx, ty);
 		}
 
+		// Cut at the plot's sides: a zoomed window has fixes beyond them.
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(px, 0, pw, cssH);
+		ctx.clip();
 		ctx.strokeStyle = colour('--km-text-strong');
 		ctx.lineWidth = 2;
 		ctx.beginPath();
@@ -414,6 +391,7 @@
 		}
 		if (drawn && hasCursor) ctx.lineTo(X(shownKm), Y(shownKmh));
 		ctx.stroke();
+		ctx.restore();
 
 		// The device's own speed as a dot and, beside it on a backing so the heatmap
 		// cannot hide it, a label.
@@ -545,170 +523,59 @@
 
 	function onMove(e: PointerEvent) {
 		if (!canvas || !corridor) return;
-		if (touches.has(e.pointerId)) {
-			touches.set(e.pointerId, e.clientX);
-			if (pinch) {
-				pinchStep();
-				return;
-			}
-		}
-		const r = canvas.getBoundingClientRect();
-		const pw = r.width - ML - MR;
-		if (drag) {
-			const dkm = -((e.clientX - drag.x) / pw) * (drag.k1 - drag.k0);
-			view = clampView(drag.k0 + dkm, drag.k1 + dkm);
-			hoverKm = null;
+		const zoomed = zoom.move(e);
+		if (zoomed) {
+			if (zoomed === 'drag') hoverKm = null;
 			return;
 		}
-		pointerX = e.clientX;
 		hoverKm = kmAt(e, scrubbing);
 		if (scrubbing && hoverKm != null) onpick?.(hoverKm, false);
-		if (scrubbing) wakeEdge();
+		if (scrubbing) zoom.edge(e.clientX);
+		const r = canvas.getBoundingClientRect();
 		const w = (e.clientY - r.top - MT) / Math.max(20, r.height - MT - MB);
 		hoverV = w < 0 || w > 1 ? null : topKmh * (1 - w);
 	}
 
-	// ── Zoom and pan ─────────────────────────────────────────────────────────
-	// Wheel zooms around the pointer, drag pans, double-click shows the whole
-	// corridor again. With a cursor the window follows the device, so the wheel
-	// scales the followed span instead.
+	// ── Zoom and pan (chartZoom) ─────────────────────────────────────────────
+	// With a cursor the window follows the device, so zooming scales the followed
+	// span instead.
 	/** The zoomed km window; null = the mode's own window. */
-	export let view: [number, number] | null = null;
-	let drag: { x: number; k0: number; k1: number } | null = null;
+	export let view: Win | null = null;
+	let dragging = false;
 	// A new route drops the zoom; a corridor rebuilt for the same route (each
-	// route-stats chunk arriving) keeps it.
+	// route-stats chunk arriving) keeps it, and so does the chart coming back.
+	let lastRouteKey = routeKey;
 	$: if (routeKey !== lastRouteKey) {
 		lastRouteKey = routeKey;
 		view = null;
 	}
-	let lastRouteKey = '';
 
-	function clampView(k0: number, k1: number): [number, number] | null {
-		const span = k1 - k0;
-		if (span >= routeKm) return null;
-		const a = Math.max(0, Math.min(routeKm - span, k0));
-		return [a, a + span];
-	}
-
-	function onWheel(e: WheelEvent) {
-		if (!canvas || !corridor || routeKm <= 0) return;
-		e.preventDefault();
-		const d = wheelPixels(e, canvas.getBoundingClientRect().width);
-		const dx = e.shiftKey ? d.dx || d.dy : Math.abs(d.dx) > Math.abs(d.dy) ? d.dx : 0;
-		if (dx) {
-			if (!view || positionKm != null) return;
-			const w = canvas.getBoundingClientRect().width - ML - MR;
-			const dkm = (dx / w) * (view[1] - view[0]);
-			view = clampView(view[0] + dkm, view[1] + dkm);
-			return;
+	const zoom = chartZoom({
+		plot: () => {
+			if (!canvas || !corridor) return null;
+			const r = canvas.getBoundingClientRect();
+			return { left: r.left + ML, width: r.width - ML - MR };
+		},
+		extent: () => [0, routeKm],
+		view: () => view,
+		set: (v) => (view = v),
+		shown: () => [km0, km1],
+		minSpan: MIN_SPAN_KM,
+		follow: () =>
+			positionKm == null ? null : (f) => (followSpanKm = zoomedSpan(followSpanKm, f, routeKm)),
+		// The drawn window eases toward `view`; the pick follows the target, not the lag.
+		scrolled: (v, u) => {
+			hoverKm = v[0] + u * (v[1] - v[0]);
+			onpick?.(hoverKm, false);
 		}
-		zoomBy(Math.exp(d.dy * WHEEL_ZOOM), e.clientX);
-	}
-
-	/** Scale the km window by `f` (<1 zooms in) around the km under `clientX`; a followed device scales the followed span instead. */
-	function zoomBy(f: number, clientX: number) {
-		if (!canvas || !corridor || routeKm <= 0) return;
-		if (positionKm != null) {
-			followSpanKm = zoomedSpan(followSpanKm, f, routeKm);
-			return;
-		}
-		const r = canvas.getBoundingClientRect();
-		const u = Math.max(0, Math.min(1, (clientX - r.left - ML) / (r.width - ML - MR)));
-		const [a, b] = view ?? [km0, km1];
-		const at = a + u * (b - a);
-		const span = Math.max(MIN_SPAN_KM, Math.min(routeKm, (b - a) * f));
-		view = clampView(at - u * span, at - u * span + span);
-	}
-
-	// Two touches: the distance between them scales the window around their
-	// midpoint, the midpoint's drift pans it. Applied per move, so the km under
-	// the fingers stays under the fingers.
-	const touches = new Map<number, number>();
-	let pinch: { d: number; x: number } | null = null;
-	let lastTap = { t: 0, x: 0, y: 0 };
-
-	function pinchStep() {
-		if (!canvas || !pinch || touches.size < 2) return;
-		const [p, q] = [...touches.values()];
-		const d = Math.abs(p - q);
-		const x = (p + q) / 2;
-		if (pinch.d > 0 && d > 0) {
-			if (view && positionKm == null) {
-				const w = canvas.getBoundingClientRect().width - ML - MR;
-				const dkm = -((x - pinch.x) / w) * (view[1] - view[0]);
-				view = clampView(view[0] + dkm, view[1] + dkm);
-			}
-			zoomBy(pinch.d / d, x);
-		}
-		pinch = { d, x };
-	}
+	});
 
 	let scrubbing = false;
 
-	// ── Edge scroll ──────────────────────────────────────────────────────────
-	// Scrubbing a zoomed chart with the pointer at or past the plot's left/right
-	// edge scrolls `view` that way, so a long trip can be followed without letting
-	// go. Same guard as the drag pan: a zoom window, and no device owning the window.
-	/** The pointer this close to an edge, px inside it, already scrolls. */
-	const EDGE_ZONE_PX = 12;
-	/** Cap on how far past the zone counts, in zones. */
-	const EDGE_OVER_MAX = 6;
-	/** Windows per second at the edge itself; grows linearly with the distance past the zone start. */
-	const EDGE_RATE = 0.25;
-	let pointerX = 0;
-	let edgeRaf = 0;
-	let edgeLast = 0;
-
-	/** Signed scroll in windows per second for a pointer `d` px from the plot's left edge. */
-	function edgeRate(d: number, pw: number): number {
-		const over = (v: number) => Math.min(EDGE_OVER_MAX, (EDGE_ZONE_PX - v) / EDGE_ZONE_PX);
-		if (d < EDGE_ZONE_PX) return -EDGE_RATE * over(d);
-		if (d > pw - EDGE_ZONE_PX) return EDGE_RATE * over(pw - d);
-		return 0;
-	}
-
-	function wakeEdge() {
-		if (!edgeRaf && scrubbing && view && positionKm == null)
-			edgeRaf = requestAnimationFrame(edgeFrame);
-	}
-
-	function edgeFrame(ts: number) {
-		edgeRaf = 0;
-		const dt = edgeLast ? Math.min(0.1, (ts - edgeLast) / 1000) : 0;
-		edgeLast = ts;
-		if (!canvas || !corridor || !scrubbing || !view || positionKm != null) {
-			edgeLast = 0;
-			return;
-		}
-		const r = canvas.getBoundingClientRect();
-		const pw = r.width - ML - MR;
-		const d = pointerX - r.left - ML;
-		const rate = edgeRate(d, pw);
-		if (!rate) {
-			edgeLast = 0;
-			return;
-		}
-		const [a, b] = view;
-		const dkm = rate * dt * (b - a);
-		const next = clampView(a + dkm, b + dkm);
-		if (next && (next[0] !== a || next[1] !== b)) {
-			view = next;
-			// The drawn window eases toward `view`; the pick follows the target, not the lag.
-			const u = Math.max(0, Math.min(1, d / pw));
-			hoverKm = next[0] + u * (next[1] - next[0]);
-			onpick?.(hoverKm, false);
-		}
-		edgeRaf = requestAnimationFrame(edgeFrame);
-	}
-
-	function endPointer(e?: PointerEvent) {
-		if (e) touches.delete(e.pointerId);
-		if (touches.size < 2) pinch = null;
-		drag = null;
+	function endPointer(e: PointerEvent) {
+		zoom.up(e);
+		dragging = false;
 		scrubbing = false;
-		edgeLast = 0;
-		if (edgeRaf) cancelAnimationFrame(edgeRaf);
-		edgeRaf = 0;
 	}
 
 	/** The km under a pointer event; outside the plot null, or the nearer end with `clamp`. */
@@ -721,36 +588,21 @@
 	}
 
 	function onDown(e: PointerEvent) {
-		if (e.pointerType === 'touch') {
-			touches.set(e.pointerId, e.clientX);
-			(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-			if (touches.size === 2) {
-				const [p, q] = [...touches.values()];
-				pinch = { d: Math.abs(p - q), x: (p + q) / 2 };
-				drag = null;
-				scrubbing = false;
-				hoverKm = null;
-				return;
-			}
-			if (touches.size > 2) return;
-			const now = e.timeStamp;
-			if (now - lastTap.t < 300 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) {
-				view = null;
-				lastTap.t = 0;
-			} else lastTap = { t: now, x: e.clientX, y: e.clientY };
+		if (zoom.down(e) === 'pinch') {
+			dragging = false;
+			scrubbing = false;
+			hoverKm = null;
+			return;
 		}
 		if (onpick && !e.shiftKey) {
 			const km = kmAt(e);
 			if (km == null) return;
 			scrubbing = true;
-			pointerX = e.clientX;
 			(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 			onpick(km, true);
 			return;
 		}
-		if (!view || positionKm != null) return;
-		drag = { x: e.clientX, k0: view[0], k1: view[1] };
-		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+		dragging = zoom.dragStart(e);
 	}
 
 	let resize: ResizeObserver | null = null;
@@ -763,7 +615,7 @@
 	});
 	onDestroy(() => {
 		if (raf) cancelAnimationFrame(raf);
-		if (edgeRaf) cancelAnimationFrame(edgeRaf);
+		zoom.destroy();
 		resize?.disconnect();
 	});
 
@@ -841,15 +693,18 @@
 		style={fill ? '' : `height: ${height}px`}
 		class:zoomed={view !== null}
 		data-view-km={view ? `${view[0]},${view[1]}` : null}
-		class:dragging={drag !== null}
+		class:dragging
 		on:pointermove={onMove}
 		on:pointerleave={() => ((hoverKm = null), (hoverV = null))}
 		on:pointerdown={onDown}
 		on:pointerup={endPointer}
 		on:pointercancel={endPointer}
-		on:wheel|nonpassive={onWheel}
-		on:dblclick={() => (view = null)}
+		on:wheel|nonpassive={zoom.wheel}
+		on:dblclick={zoom.reset}
 	></canvas>
+	{#if view && mode === 'whole'}
+		<div class="out"><WholeButton label="Whole route" onclick={zoom.reset} /></div>
+	{/if}
 	{#if hoverKm != null && hoverCol != null && corridor}
 		<div
 			class="tip"
@@ -927,6 +782,12 @@
 		width: 100%;
 		border-radius: 4px;
 		background: var(--km-surface-sunk);
+	}
+	.out {
+		position: absolute;
+		top: 2px;
+		right: 2px;
+		z-index: 1;
 	}
 	.tip {
 		position: absolute;

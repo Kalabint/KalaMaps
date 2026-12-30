@@ -9,6 +9,11 @@ import DriveChart, {
 const T0 = Date.parse('2026-11-14T18:59:30.010Z');
 const times = [T0, T0 + 1000, T0 + 2000, T0 + 102_000, T0 + 702_000];
 
+// jsdom lays nothing out: the chart is as wide as this.
+beforeAll(() => {
+	vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(600);
+});
+
 describe('nearestIndex: the trip point for a chart time', () => {
 	it('an exact hit returns that point', () => {
 		expect(nearestIndex(times, T0 + 1000)).toBe(1);
@@ -133,9 +138,77 @@ describe('DriveChart rows', () => {
 		expect(labels(container)).not.toContain('respiration');
 	});
 
+	it('runs a line past a noted point, and breaks it at a missing value or a silence', () => {
+		const at = [T0, T0 + 1000, T0 + 2000, T0 + 3000, T0 + 2_000_000];
+		const moves = (note?: (number | null)[]) => {
+			const series = { t: at, kmh: [1, null, 3, 4, 5], rpm: [1, 2, 3, 4, 5], note };
+			// A 20 s window, so that each fix has pixel columns of its own.
+			const view: [number, number] = [T0, T0 + 20_000];
+			const [speed] = render(DriveChart, { series, view }).container.querySelectorAll('path');
+			return speed.getAttribute('d')!.replace(/[^ML]/g, '');
+		};
+		expect(moves()).toBe('MMLM');
+		expect(moves([null, 1, null, null, null])).toBe('MLLM');
+	});
+
 	it('offers none without a drive to ask for, or without any', () => {
 		expect(render(DriveChart, { series }).container.querySelector('button')).toBeNull();
 		const none = { ...series, others: [] };
 		expect(render(DriveChart, { series: none, trip }).container.querySelector('button')).toBeNull();
+	});
+});
+
+describe('DriveChart zoomed', () => {
+	beforeAll(() =>
+		vi.stubGlobal(
+			'ResizeObserver',
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			}
+		)
+	);
+	afterAll(() => vi.unstubAllGlobals());
+
+	// Ten minutes at 1 Hz; the engine peaks outside the window shown.
+	const t = Array.from({ length: 600 }, (_, i) => T0 + i * 1000);
+	const rpm = t.map((_, i) => (i === 10 ? 6000 : 1000 + (i % 7) * 10));
+	const series = { t, kmh: t.map(() => 30), rpm };
+	const ranges = (c: HTMLElement) =>
+		[...c.querySelectorAll('text.rng')].map((n) => n.textContent?.trim());
+	const view: [number, number] = [t[100], t[160]];
+
+	it('scales each row to the part shown, and drops the zoom from its button', async () => {
+		const onview = vi.fn();
+		const { container, getByRole } = render(DriveChart, { series, view, onview });
+		expect(ranges(container)[1]).toBe('1000 rpm – 1060 rpm');
+		await fireEvent.click(getByRole('button', { name: 'Whole drive' }));
+		expect(onview).toHaveBeenCalledWith(null);
+		expect(ranges(container)[1]).toBe('1000 rpm – 6000 rpm');
+		expect(container.querySelector('button.whole')).toBeNull();
+	});
+
+	it('keeps the highest and lowest of the fixes that share a pixel column', () => {
+		const { container } = render(DriveChart, { series });
+		const path = container.querySelectorAll('path')[1].getAttribute('d')!;
+		const ys = [...path.matchAll(/,([\d.]+)/g)].map((m) => Number(m[1]));
+		// the row's plot runs from y 4 (the peak) down to 40 (the lowest)
+		expect(Math.min(...ys)).toBe(4);
+		expect(Math.max(...ys)).toBe(40);
+		expect(ys.length).toBeLessThan(t.length * 4);
+	});
+
+	it('marks single fixes once they are 8 px apart', () => {
+		const dots = (v: [number, number]) =>
+			render(DriveChart, { series, view: v }).container.querySelectorAll('path.dot').length;
+		expect(dots(view)).toBe(2);
+		expect(dots([t[0], t[500]])).toBe(0);
+	});
+
+	it('zooms no closer than 20 s', () => {
+		const { container } = render(DriveChart, { series, view: [t[100], t[101]] });
+		const [a, b] = container.querySelector('svg.chart')!.getAttribute('data-view-ms')!.split(',');
+		expect(Number(b) - Number(a)).toBe(20_000);
 	});
 });

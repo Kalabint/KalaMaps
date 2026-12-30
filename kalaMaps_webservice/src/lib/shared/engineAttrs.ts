@@ -16,7 +16,7 @@ interface DriveRow {
 	label?: string;
 	unit?: string;
 	color?: string;
-	/** Position attributes, first one present wins; `column`: a km_pruned column instead. */
+	/** Position attributes, first one present wins; `column`: a position column instead. */
 	attrs?: readonly string[];
 	column?: string;
 }
@@ -97,6 +97,8 @@ type Col = (number | null)[];
 
 /** /api/drives/series: a column per row that has a value, t in epoch ms. */
 export type DriveSeries = Partial<Record<'t' | (typeof DRIVE_ROWS)[number]['key'], Col>> & {
+	/** 1 on a point that carries noted values only: its nulls are not told, not silence. */
+	note?: Col;
 	/** Names of the other numbers the drive's positions carry. */
 	others?: string[];
 	/** Their columns, when asked for. */

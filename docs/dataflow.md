@@ -313,7 +313,7 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 
 `t` (epoch ms), `kmh`, and one column per row of `DRIVE_ROWS` (`shared/engineAttrs.ts`, the one list of names, units and attributes) that any position has a value for: `height` (m, the position's altitude; left out when 0 throughout), `heartRate`, `cadence`, `watts`, `temperature` (attribute `temp1`), the engine channels and `ignition`. `others` names the other numeric attributes (at most 64); `more=1` adds `more: {name: column}` for them.
 
-Read from `km_pruned`, so a curve has the kept points only. The pruner keeps a point for its place and time, not for its values: on a straight, steady stretch few are kept, the line runs straight between them, and a short peak in between is not drawn, though the raw positions have it until they are rolled.
+Every `km_positions` row of the window that is not `is_spike`, one per fix time; a `km_pruned` row only where its raw row (same id) is gone. The pruner keeps a point for its place, not for its values, so the archive alone would miss peaks. Where only the archive is left and it has value notes (`km_pruned.att_compressed`, [contracts](design/contracts.md)), each noted value is a point of its own at its own time, with `note: 1` in that column and every other value null; those nulls are not a silence. `event` and `alarm` notes are left out, and so is a note whose raw fix is still there. An archive without the column answers without them.
 
 ### Drive export
 
