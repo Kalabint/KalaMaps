@@ -266,6 +266,50 @@ describe('a steady speed', () => {
 		}
 	);
 
+	/** Per half second on screen over driven at 27 km/h, a fix a second, two seconds an update. */
+	function paced(records: (s: number) => FollowFix[], way?: [number, number][], kmh?: number[]) {
+		const engine = new FollowEngine();
+		if (way) engine.setWay(way, kmh);
+		const out: number[] = [];
+		let s = 0;
+		let was: number | null = null;
+		for (let ms = 0; ms <= 60_000; ms += FRAME) {
+			while (ms >= s * 1000 + 1200) {
+				engine.push([...records(s), ...records(s + 1)], T0 + ms);
+				s += 2;
+			}
+			const step = engine.step(T0 + ms);
+			if (!step || ms % 500) continue;
+			const m = north(step.sample.latitude);
+			if (was !== null && ms > 15_000) out.push((m - was) / 0.5 / 7.5);
+			was = m;
+		}
+		return out;
+	}
+	const slow = (s: number) => at(s, 7.5 * s, 7.5);
+
+	// A tracker writes the next place 10 ms after most records, already a record ahead.
+	it('holds with a second record that is already at the next place', () => {
+		const r = paced((s) =>
+			[0, 2, 3, 6].includes(s % 7) ? [slow(s), { ...slow(s + 1), ts: T0 + s * 1000 + 10 }] : [slow(s)]
+		);
+		expect(Math.min(...r)).toBeGreaterThan(0.75);
+		expect(Math.max(...r)).toBeLessThan(1.25);
+	});
+
+	it('holds where the forecast slows and the device does not', () => {
+		const north0 = (m: number): [number, number] => [8, 47 + m / M];
+		// Every 60 m, 30 m that earlier drives crept over.
+		const way = Array.from({ length: 21 }, (_, i) => north0(30 * i));
+		const r = paced(
+			(s) => [slow(s)],
+			way,
+			way.slice(1).map((_, i) => (i % 2 ? 3 : 30))
+		);
+		expect(Math.min(...r)).toBeGreaterThan(0.75);
+		expect(Math.max(...r)).toBeLessThan(1.25);
+	});
+
 	it.each([1, 2, 5])('also where each fix arrives 1.2 s late, every %i s', (spacing) => {
 		const r = ratios(80, spacing, false, 0, 1.2);
 		expect(Math.min(...r)).toBeGreaterThan(0.95);

@@ -73,7 +73,7 @@ const LATE_SHARE = 0.25;
 const LATE_MAX_S = 0.5;
 /** What a correction adds to the speed or takes off it, as a share of it. */
 const CORRECT_SPEED = 0.2;
-/** The speed a standing icon closes a gap with, m/s. */
+/** The speed a standing icon closes a gap with, m/s; gone once the device does that speed. */
 const CORRECT_SPEED_MIN = 2;
 /** A forecast's stretch driven slower than this share of the speed at the fix is braking. */
 const WAY_SLOWER = 0.75;
@@ -254,8 +254,7 @@ export class FollowEngine {
 			if (!this.gaps.length && this.drawn && this.stale) this.catching = -1;
 			this.gaps.push(last.ts - this.heardTs);
 			if (this.gaps.length > 16) this.gaps.shift();
-			const spacing = this.spacingMs;
-			for (const fix of fixes) if (fix.ts > this.heardTs) this.take(fix, spacing);
+			for (const fix of fixes) if (fix.ts > this.heardTs) this.take(fix);
 		} else this.buf = [{ ...last, at: last.ts, paired: false }];
 		this.heardTs = last.ts;
 		this.arrivedAt = arrivedAt;
@@ -265,19 +264,26 @@ export class FollowEngine {
 
 	/**
 	 * A tracker can write a second record right after its regular one, already at
-	 * the next place: that place holds one spacing after the regular one, and the
-	 * next regular fix takes over from it.
+	 * the next place: that place holds one record interval after the regular one,
+	 * and the next regular fix takes over from it.
 	 */
-	private take(fix: FollowFix, spacing: number): void {
+	private take(fix: FollowFix): void {
 		let i = this.buf.length - 1;
 		while (i > 0 && this.buf[i].paired) i--;
 		const regular = this.buf[i];
-		const paired = fix.ts - regular.ts < pairBelow(spacing);
-		const at = paired && !samePlace(fix, regular) ? regular.at + spacing : fix.ts;
+		const record = this.recordMs;
+		const paired = fix.ts - regular.ts < pairBelow(record);
+		const at = paired && !samePlace(fix, regular) ? regular.at + record : fix.ts;
 		if (!paired) this.buf.length = i + 1;
 		this.buf.push({ ...fix, at, paired });
 		const cutoff = fix.ts - FollowEngine.MAX_BUFFER_MS;
 		while (this.buf.length > 2 && this.buf[0].ts < cutoff) this.buf.shift();
+	}
+
+	/** The usual time between two records, which an update can hold several of. */
+	private get recordMs(): number {
+		const gaps = this.buf.slice(1).map((f, i) => f.ts - this.buf[i].ts);
+		return usualSpacing(gaps) || this.spacingMs;
 	}
 
 	/** The feed's usual time between two updates, on the device's clock; 0 before two. */
@@ -334,7 +340,9 @@ export class FollowEngine {
 			// Full pace until the next update is overdue, then evenly to rest over one spacing.
 			const overdue = Math.max(0, sinceS - full);
 			const late = Math.min(overdue, h);
-			const e = h <= 0 ? 0 : Math.max(0, ageS - overdue) + late - (late * late) / (2 * h);
+			// A pair's place holds later than its record: until then the device is short of it.
+			const least = n.paired ? Math.min(0, ageS) : 0;
+			const e = h <= 0 ? 0 : Math.max(least, ageS - overdue + late - (late * late) / (2 * h));
 			const t = braking < 0 ? Math.min(e, v / -braking) : e;
 			return { t, metres: v * t + (braking * t * t) / 2 };
 		};
@@ -385,9 +393,10 @@ export class FollowEngine {
 		for (let i = first; ; i++) {
 			const d = Math.hypot(to[0] - at[0], to[1] - at[1]);
 			if (d > 0) head = [(to[0] - at[0]) / d, (to[1] - at[1]) / d];
-			// Where earlier drives brake, the same time covers less of the way.
+			// Where earlier drives brake, the same time covers less of the way. The device
+			// itself may not: no more comes off than a correction could make up.
 			const share = usual > 0 ? Math.min(1, this.wayKmh[i - 1] / usual / WAY_SLOWER) : 1;
-			const pace = share > 0 ? share : 1;
+			const pace = Math.max(1 - CORRECT_SPEED, share);
 			if (left * pace <= d || i + 1 >= this.way.length) {
 				left *= pace;
 				break;
@@ -505,14 +514,16 @@ export class FollowEngine {
 		}
 		// Ahead of the target it slows or stands, never backwards; sideways it closes in.
 		// Either way by a part of the speed only, or the correction would show as a surge.
-		const most = Math.max(CORRECT_SPEED * v, CORRECT_SPEED_MIN) * (frame / 1000);
-		const bounded = (m: number) => Math.max(-most, Math.min(most, m));
+		// The floor is for a device that stands: on a moving one it would be a surge.
+		const floor = CORRECT_SPEED_MIN * Math.max(0, 1 - v / CORRECT_SPEED_MIN);
+		const most = Math.max(CORRECT_SPEED * v, floor) * (frame / 1000);
 		const cx = ex - forward * head[0];
 		const cy = ey - forward * head[1];
-		const side = Math.hypot(cx, cy) * k;
-		const sideways = side > 0 ? (k * bounded(side)) / side : 0;
-		const go = Math.max(0, own + bounded((forward - own) * k));
-		this.drawn = [drawn[0] + go * head[0] + cx * sideways, drawn[1] + go * head[1] + cy * sideways];
+		// Along and sideways together: a bend adds nothing to the speed on screen.
+		const wanted = (forward - own) * k;
+		const fit = Math.min(1, most / (Math.hypot(wanted, Math.hypot(cx, cy) * k) || 1));
+		const go = Math.max(0, own + wanted * fit);
+		this.drawn = [drawn[0] + go * head[0] + cx * k * fit, drawn[1] + go * head[1] + cy * k * fit];
 	}
 
 	// Old driving stays in the buffer while a device stands: its repeats push it out.
