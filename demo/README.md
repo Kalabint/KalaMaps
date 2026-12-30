@@ -20,7 +20,7 @@ A KalaMaps without any device offers the same without this stack: **Try it with 
 | Office | office job | ignition and volts |
 | Apprentice | short ways, school days | ignition, volts, rpm, load, coolant |
 | Retired | shopping, visits, leisure | ignition and volts |
-| Taxi 1, Taxi 2 | on the road day and night, the same day every day, the second 200 minutes later | ignition and volts |
+| Taxi 1, Taxi 2 | on the road day and night, the same day every day, the second 200 minutes later | ignition, volts, rpm, throttle, load, coolant |
 
 They are simulated: nobody in them exists. When and why they drive follows the Swiss travel
 survey (Mikrozensus Mobilität und Verkehr 2021, BFS/ARE).
