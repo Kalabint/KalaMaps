@@ -14,7 +14,13 @@
  */
 import { derived, get, type Unsubscriber } from 'svelte/store';
 import { turboColor } from '$lib/utils/colormap';
-import { PrefetchManager, buildTileUrls, cellsQuery } from '$lib/utils/h3Prefetch';
+import {
+	PrefetchManager,
+	buildTileUrls,
+	cellsQuery,
+	ringOf,
+	type TileIndex
+} from '$lib/utils/h3Prefetch';
 import { currentDeckTiles } from '$lib/utils/tileCache';
 import { sameSizeRefinement } from '$lib/utils/sameSizeRefinement';
 import { mapClickHeld } from '$lib/stores/ui';
@@ -217,10 +223,24 @@ export function mountTraffic(
 	// onViewportLoad; a fixed interval outran the layer rebuild and bins never
 	// painted. The rAF hop guarantees at least one presented frame per bin.
 	let binRendered = true;
-	const onViewportLoad = () =>
+	const onViewportLoad = (tiles: { index: TileIndex }[]) => {
+		view = tiles.map((t) => t.index);
+		stockRing();
 		requestAnimationFrame(() => {
 			binRendered = true;
 		});
+	};
+
+	// ── The ring around the view ────────────────────────────────────────────
+	// Once the view is in, one tile further each way is taken into stock, so a slow drag finds
+	// its cells there. Not while the player runs: every hour would want a ring of its own.
+	let view: TileIndex[] = [];
+	function stockRing(): void {
+		if (gone || state.playing || !view.length) return;
+		const f = get(filters);
+		if (f.show === 'flow') return;
+		prefetcher.stock(buildTileUrls([f.bin], ringOf(view), f.collapse, f.floor, f.ceil, f.thresh));
+	}
 	let playTimer: ReturnType<typeof setInterval> | null = null;
 
 	function stopPlay(): void {
@@ -228,6 +248,7 @@ export function mountTraffic(
 		playTimer = null;
 		if (state.playing) {
 			state.playing = false;
+			stockRing();
 			emit();
 		}
 	}
@@ -236,6 +257,7 @@ export function mountTraffic(
 		const collapse = get(collapseMode);
 		if (collapse === 'all') return;
 		state.playing = true;
+		prefetcher.dropStock();
 		binRendered = true;
 		// Week steps through the days (7) at the hour shown, gated on the previous one being painted.
 		playTimer = setInterval(
@@ -466,6 +488,7 @@ export function mountTraffic(
 			unpin();
 			if (warmRetry) clearTimeout(warmRetry);
 			prefetcher.cancel();
+			prefetcher.dropStock();
 			warmKey = null;
 			// The cells leave the map.
 			onlayers([]);
@@ -530,6 +553,7 @@ export function mountTraffic(
 			for (const t of [warmRetry, viewportTimer, hoverDirTimer]) if (t) clearTimeout(t);
 			if (frame !== null) cancelAnimationFrame(frame);
 			prefetcher.cancel();
+			prefetcher.dropStock();
 		}
 	};
 }
