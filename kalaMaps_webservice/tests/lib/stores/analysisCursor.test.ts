@@ -5,7 +5,8 @@ import {
 	driveCursor,
 	releaseCursor,
 	kmAtTs,
-	tsAtKm
+	tsAtKm,
+	firstTsAtKm
 } from '$lib/stores/analysisCursor';
 
 const TL = [
@@ -55,5 +56,33 @@ describe('analysisCursor', () => {
 		expect(get(analysisCursor)).toEqual({ deviceId: 41, ts: 1700000000000 });
 		releaseCursor();
 		expect(get(analysisCursor)).toBeNull();
+	});
+});
+
+describe('firstTsAtKm: the clock under a km', () => {
+	// Stands at km 1 from 2000 to 5000: one distance over several fixes.
+	const stop = [
+		{ ts: 1000, km: 0 },
+		{ ts: 2000, km: 1 },
+		{ ts: 3000, km: 1 },
+		{ ts: 5000, km: 1 },
+		{ ts: 6000, km: 2 }
+	];
+
+	it('gives the first passing where the drive stood', () => {
+		expect(firstTsAtKm(stop, 1)).toBe(2000);
+		expect(tsAtKm(stop, 1)).toBe(5000);
+	});
+
+	it('interpolates on either side of the stop', () => {
+		expect(firstTsAtKm(stop, 0.5)).toBe(1500);
+		expect(firstTsAtKm(stop, 1.5)).toBe(5500);
+	});
+
+	it('clamps to the ends, the far one at its arrival, and is null without fixes', () => {
+		expect(firstTsAtKm(stop, -1)).toBe(1000);
+		expect(firstTsAtKm(stop, 9)).toBe(6000);
+		expect(firstTsAtKm([...stop, { ts: 8000, km: 2 }], 9)).toBe(6000);
+		expect(firstTsAtKm([], 1)).toBeNull();
 	});
 });

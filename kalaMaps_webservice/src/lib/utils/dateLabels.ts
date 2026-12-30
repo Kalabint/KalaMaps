@@ -17,6 +17,15 @@ export function clockAt(ms: number): string {
 	return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 }
 
+/** clockAt with seconds, for instants less than minutes apart. */
+export function clockSecAt(ms: number): string {
+	return new Date(ms).toLocaleTimeString(undefined, {
+		hour: '2-digit',
+		minute: '2-digit',
+		second: '2-digit'
+	});
+}
+
 /** YYYY-MM-DD of a Date, in the BROWSER's local zone (not UTC, not a server zone). */
 export function isoLocal(at: Date): string {
 	const p = (n: number) => String(n).padStart(2, '0');
