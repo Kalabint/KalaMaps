@@ -4,8 +4,7 @@
 	export const widget: PulseWidgetDef = {
 		id: 'places-map',
 		title: 'places',
-		description:
-			'Where the device has been and its new ground, and where trips start and end; tap a place for the drives from it.',
+		description: 'The roads driven and the places stayed at, on a map and day by day.',
 		needs: [],
 		defaultOn: true,
 		order: 130,
@@ -16,21 +15,28 @@
 <script lang="ts">
 	import '../widgets.css';
 	import 'maplibre-gl/dist/maplibre-gl.css';
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import type maplibregl from 'maplibre-gl';
-	import { cellToBoundary } from 'h3-js';
-	import { turboHex } from '$lib/utils/colormap';
 	import { loadOnVisible } from '$lib/utils/loadOnVisible';
 	import { startReconnect } from '$lib/utils/reconnect';
 	import { rangeLabel } from '../helpers';
-	import { haversineM } from '$lib/utils/pulseRoutine';
+	import PlacesWeek from '../PlacesWeek.svelte';
 	import {
-		cardPlaces,
-		placesHeader,
-		type CardPlace,
-		type PulseNewGround
+		clockFn,
+		cutDays,
+		cutTrack,
+		fmtHours,
+		lineStyle,
+		localDays,
+		newGround,
+		rangePlaces,
+		roads,
+		touches,
+		type DriveLine,
+		type PulseNewGround,
+		type RangePlace
 	} from '$lib/utils/pulsePlaces';
-	import { localHourFn, routineWindows } from '$lib/utils/pulseWindow';
+	import { pulseWindowBounds } from '$lib/utils/pulseWindow';
 	import {
 		findPlaces,
 		homeAndWork,
@@ -41,22 +47,30 @@
 		lastYear
 	} from '$lib/shared/foundPlaces';
 	import { placeNaming } from '$lib/utils/placeNaming';
-	import type { PulseWidgetCtx } from '../types';
+	import { fetchTrackWindow } from '$lib/utils/tripReplayApi';
+	import type { PulseWidgetCtx, Trip } from '../types';
 	import { loadDismissed, placeSheet, places } from '$lib/stores/places';
 	import { placeAt, type DismissedPlace } from '$lib/utils/places';
-	import { mountPlaceLabels, type PlaceLabels } from '$lib/utils/placeLabels';
+	import type { MapPlace } from '$lib/utils/placesMap';
 	import { cssColour, mapDark, themeVersion } from '$lib/theme';
 	import { parseDeviceRefKey } from '$lib/deviceRef';
-	import type { Fog } from '$lib/utils/fogLayer';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
 
 	// Above the sidebar and the bottom bar's account popup (both z-index 1000).
 	const FULL_Z = 1100;
-	/** New ground sits at Turbo's hot end, the one place the map uses that scale. */
-	const NEW_FILL = turboHex(0.85);
-	/** Destination rows shown; the rest fold into one line. */
-	const TOP = 5;
+	/** Places listed; the rest fold into one line. */
+	const TOP = 7;
+	/** Places whose names the tiles are asked for, those with most time first. */
+	const NAMED = 20;
+	/** 64 m detail: about two pixels where a range fills the card. */
+	const TRACK_ZOOM = 12;
+	/**
+	 * A patch as wide as the world filters nothing and has the high row cap, so a
+	 * month keeps its detail, where a window read would step to far coarser levels.
+	 */
+	const WORLD = { west: -180, south: -90, east: 180, north: 90 };
+	const DAY_MS = 86_400_000;
 
 	type Status = 'loading' | 'ok' | 'error';
 
@@ -69,86 +83,138 @@
 		dismissed: DismissedPlace[];
 	} | null>(null);
 	let readStatus = $state<Status>('loading');
+	/** The range's drives and their tracks. */
+	let driven = $state.raw<{
+		device: string;
+		from: number;
+		drives: Trip[];
+		lines: DriveLine[];
+	} | null>(null);
+	let drivenStatus = $state<Status>('loading');
 	const status = $derived<Status>(
-		groundStatus === 'error' || readStatus === 'error'
+		[groundStatus, readStatus, drivenStatus].includes('error')
 			? 'error'
-			: groundStatus === 'ok' && readStatus === 'ok'
+			: groundStatus === 'ok' && readStatus === 'ok' && drivenStatus === 'ok'
 				? 'ok'
 				: 'loading'
 	);
-	/** The tapped place, by key and position: naming a spot changes its key. 'none': no place. */
-	let picked = $state.raw<{ key: string; lat: number; lon: number } | 'none' | null>(null);
+
+	/** The pressed day's index. */
+	let day = $state<number | null>(null);
+	/** The pressed place, by key and position: naming a spot changes its key. */
+	let picked = $state.raw<{ key: string; lat: number; lon: number } | null>(null);
 	let full = $state(false);
 	let mapEl = $state<HTMLDivElement>();
 	let map: maplibregl.Map | null = null;
-	let styleReady = $state(false);
+	/** The layers' module, set once the map has them. */
+	let layers = $state.raw<typeof import('$lib/utils/placesMap') | null>(null);
 	// The card sits far down the page: MapLibre and the basemap are fetched as it comes near.
 	let near = $state(false);
-	let labels = $state.raw<PlaceLabels | null>(null);
-	$effect(() => labels?.set($places));
-	// Where the device has ever been, as Fog of war on /map draws it.
-	let fog = $state.raw<{ layer: Fog; tiles: typeof import('$lib/utils/trackPoints') } | null>(null);
-	const deviceKey = $derived(ctx.device.key);
-	$effect(() => {
-		const ref = parseDeviceRefKey(deviceKey);
-		if (!fog || !ref) return;
-		const { trackPointsUrl, DENSITY_FACTOR } = fog.tiles;
-		fog.layer.set(trackPointsUrl(location.origin, [ref], new Date(0), new Date(), DENSITY_FACTOR));
-	});
-
-	const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
+	let listWidth = $state(0);
 
 	// Strings and numbers, so that nothing re-runs on a mere new ctx: live fixes and page
 	// re-renders recreate it.
+	const deviceKey = $derived(ctx.device.key);
 	const tz = $derived(ctx.tz);
 	const range = $derived(ctx.range);
 	const deviceName = $derived(ctx.device.name);
 
+	const first = $derived(pulseWindowBounds(tz, range).firstDay);
+	const days = $derived(localDays(tz, first, range));
+	const from = $derived(days[0].from);
+	const to = $derived(days[days.length - 1].to);
+	const clock = $derived(clockFn(tz));
+
+	// Another range or device: a pressed day or place is not the same one.
+	$effect(() => {
+		void deviceKey;
+		void range;
+		day = null;
+		picked = null;
+	});
+
 	// The rule of the places page (shared/foundPlaces), over this device's stays.
-	const found = $derived(read ? findPlaces(read.stays, $places, read.dismissed) : []);
-	const words = $derived(homeAndWork(found, new Map([[read?.device ?? '', deviceName]])));
-	/** Those with a circle, most drives from them first. */
-	const cards = $derived.by(() => {
-		if (!read) return [];
-		const { bounds, baselineStart } = routineWindows(tz, range, new Date());
-		return cardPlaces(
-			found,
-			[bounds.from.getTime(), bounds.to.getTime()],
-			[baselineStart.getTime(), bounds.from.getTime()],
-			localHourFn(tz)
-		);
-	});
+	const found = $derived(
+		read?.device === deviceKey ? findPlaces(read.stays, $places, read.dismissed) : []
+	);
+	const words = $derived(homeAndWork(found, new Map([[deviceKey, deviceName]])));
+	const ranged = $derived(rangePlaces(found, words, from, to));
+	const shown = $derived(driven?.device === deviceKey && driven.from === from ? driven : null);
+
+	const weekStays = $derived(cutDays(ranged.stays, days, clock));
+	const weekDrives = $derived(
+		cutDays(
+			(shown?.drives ?? []).map((d) => ({ from: d.startedAt, to: d.endedAt })),
+			days,
+			clock
+		)
+	);
+
+	/** The pressed place as the list has it now. */
 	const sel = $derived.by(() => {
-		if (picked === 'none' || !cards.length) return -1;
-		if (picked) {
-			const { key, lat, lon } = picked;
-			const held =
-				cards.find((c) => c.p.key === key)?.p ??
-				placeAt(
-					cards.map((c) => c.p),
-					lat,
-					lon
-				);
-			if (held) return cards.findIndex((c) => c.p === held);
-		}
-		return 0;
+		if (!picked) return null;
+		const { key, lat, lon } = picked;
+		const all = ranged.places.map((r) => r.p);
+		return all.find((p) => p.key === key) ?? placeAt(all, lat, lon);
 	});
-	const place = $derived<CardPlace | null>(cards[sel] ?? null);
-	const pick = ({ key, lat, lon }: FoundPlace) => (picked = { key, lat, lon });
 
 	const naming = placeNaming(() => words);
-	// Tiles are asked only for what the card shows.
-	$effect(() => {
-		if (!near || !place) return;
-		void naming.ask(place.p);
-		for (const [j] of place.to.slice(0, TOP)) void naming.ask(cards[j].p);
+	/** The user's name, else the places page's suggestion, which is a guess. */
+	const nameOf = (p: FoundPlace) =>
+		p.place
+			? { text: p.place.name, guess: false }
+			: { text: naming.suggestion(p)?.name, guess: true };
+
+	/** What the map shows: the whole range, or the pressed day alone. */
+	const dayPlaces = $derived.by(() => {
+		if (day === null) return ranged.places;
+		const d = days[day];
+		return ranged.places.filter((r) => r.p.stays.some((s) => touches(s, d.from, d.to)));
+	});
+	const mapRoads = $derived.by(() => {
+		const d = day === null ? null : days[day];
+		const lines = (shown?.lines ?? []).filter(
+			(l) => !d || (l.startedAt < d.to && l.endedAt > d.from)
+		);
+		return roads(lines.map((l) => l.points));
+	});
+	const fresh = $derived(ground ? newGround(ground.newCells, ground.totalEver) : null);
+	const mapPlaces = $derived(
+		dayPlaces.map(({ p, kind }): MapPlace => {
+			const n = nameOf(p);
+			return { key: p.key, lat: p.lat, lon: p.lon, kind, name: n.text, guess: n.guess };
+		})
+	);
+
+	// The pressed place is listed also from further down, so that it can be edited.
+	const listed = $derived(ranged.places.filter((r, i) => i < TOP || r.p === sel));
+	const rest = $derived.by(() => {
+		const others = ranged.places.filter((r) => !listed.includes(r));
+		const timed = others.filter((r) => r.ms !== null);
+		return {
+			n: others.length,
+			ms: timed.length ? timed.reduce((a, r) => a + r.ms!, 0) : null,
+			visits: others.reduce((a, r) => a + r.visits, 0)
+		};
+	});
+	const columns = $derived.by(() => {
+		const n = listWidth >= 760 ? 3 : listWidth >= 500 ? 2 : 1;
+		const per = Math.ceil(listed.length / n);
+		return Array.from({ length: n }, (_, i) => listed.slice(i * per, (i + 1) * per)).filter(
+			(c) => c.length
+		);
 	});
 
-	/** A new load frames the map again, also after the new ground was tapped. */
-	function loaded() {
-		if (picked === 'none') picked = null;
-		fit = true;
-	}
+	// Tiles are asked only for what the card shows.
+	$effect(() => {
+		if (!near) return;
+		for (const { p } of dayPlaces.slice(0, NAMED)) void naming.ask(p);
+		for (const { p } of listed) void naming.ask(p);
+	});
+
+	const pressDay = (i: number) => (day = day === i ? null : i);
+	const pressPlace = (p: FoundPlace) =>
+		(picked = sel?.key === p.key ? null : { key: p.key, lat: p.lat, lon: p.lon });
 
 	const url = $derived(
 		`/api/pulse/places?${new URLSearchParams({ device: deviceKey, tz, days: String(range) })}`
@@ -166,7 +232,6 @@
 			.then((d) => {
 				ground = d;
 				groundStatus = 'ok';
-				loaded();
 			})
 			.catch((e) => {
 				if (ac.signal.aborted || (e as Error).name === 'AbortError') return;
@@ -176,14 +241,14 @@
 		return () => ac.abort();
 	});
 
-	// The last year, the places page's default, so that both find the same spots. Pulse's
-	// range does not change them.
+	// The last year, the places page's default, so that both find the same spots, and
+	// Home and Work need weeks of them. The range only picks what is shown.
 	$effect(() => {
 		const device = deviceKey;
 		const ac = new AbortController();
 		readStatus = 'loading';
-		const [from, to] = lastYear(new Date());
-		const q = new URLSearchParams({ device, from: from.toISOString(), to: to.toISOString() });
+		const [since, now] = lastYear(new Date());
+		const q = new URLSearchParams({ device, from: since.toISOString(), to: now.toISOString() });
 		const stays = fetch(`/api/places/stays?${q}`, { signal: ac.signal }).then((r) => {
 			if (!r.ok) throw new Error(String(r.status));
 			return r.json() as Promise<{ stays: StayRow[] }>;
@@ -193,7 +258,6 @@
 				if (ac.signal.aborted) return;
 				read = { device, stays: body.stays.map((r) => stayOfRow(device, r)), dismissed };
 				readStatus = 'ok';
-				loaded();
 			})
 			.catch(() => {
 				if (ac.signal.aborted) return;
@@ -203,7 +267,55 @@
 		return () => ac.abort();
 	});
 
-	let fit = false;
+	// The drives, then one track over all of them.
+	$effect(() => {
+		const device = deviceKey;
+		const start = from;
+		const end = to;
+		const zone = tz;
+		const ref = parseDeviceRefKey(device);
+		if (!ref) return;
+		const ac = new AbortController();
+		drivenStatus = 'loading';
+		const load = async () => {
+			// A day early, for a drive that runs into the range.
+			const q = new URLSearchParams({
+				device,
+				tz: zone,
+				from: new Date(start - DAY_MS).toISOString(),
+				to: new Date(end).toISOString()
+			});
+			const r = await fetch(`/api/drives?${q}`, { signal: ac.signal });
+			if (!r.ok) throw new Error(String(r.status));
+			const body = (await r.json()) as { drives: Trip[] };
+			const drives = body.drives.filter((d) => d.endedAt > start && d.startedAt < end);
+			let lines: DriveLine[] = [];
+			if (drives.length) {
+				const track = await fetchTrackWindow(
+					ref.deviceId,
+					ref.serverId,
+					new Date(Math.min(...drives.map((d) => d.startedAt)) - 1000),
+					new Date(Math.max(...drives.map((d) => d.endedAt)) + 1000),
+					TRACK_ZOOM,
+					{ bbox: WORLD, signal: ac.signal }
+				);
+				lines = cutTrack(track.positions, drives);
+			}
+			return { device, from: start, drives, lines };
+		};
+		load()
+			.then((d) => {
+				if (ac.signal.aborted) return;
+				driven = d;
+				drivenStatus = 'ok';
+			})
+			.catch(() => {
+				if (ac.signal.aborted) return;
+				driven = null;
+				drivenStatus = 'error';
+			});
+		return () => ac.abort();
+	});
 
 	/** Page scroll must win over the small map; the full-screen map takes every gesture. */
 	function setGestures(m: maplibregl.Map, all: boolean) {
@@ -224,16 +336,17 @@
 		}
 	}
 
+	/** What the camera was last put on: it moves for new data and a pressed day only. */
+	let fitted = '';
+
 	$effect(() => {
 		const el = mapEl;
 		if (!el || !near) return;
 		let dead = false;
 		let made: maplibregl.Map | null = null;
-		// The fog with the map's modules: it brings MapLibre along.
-		const build = ([{ createKalaMap }, tiles, { FOG_DEFAULTS, mountFog }]: [
+		const build = ([{ createKalaMap }, mod]: [
 			typeof import('$lib/utils/mapInit'),
-			typeof import('$lib/utils/trackPoints'),
-			typeof import('$lib/utils/fogLayer')
+			typeof import('$lib/utils/placesMap')
 		]) => {
 			if (dead) return;
 			const m = createKalaMap(el, { longitude: 8.2, latitude: 46.8, zoom: 6 });
@@ -243,169 +356,114 @@
 			setGestures(m, full);
 			m.on('load', () => {
 				if (dead) return;
-				// The fog lies under the base map's closing run of labels, so place names stay.
-				const layers = m.getStyle().layers;
-				const names = layers.findLastIndex((l) => l.type !== 'symbol') + 1;
-				const ground = {
-					before: layers[names]?.id,
-					get onDark() {
-						return $mapDark;
-					}
-				};
-				fog = { layer: mountFog(m, FOG_DEFAULTS, ground), tiles };
-				const blue = cssColour('--km-accent');
-				m.addSource('pm-new', { type: 'geojson', data: empty() });
-				m.addSource('pm-links', { type: 'geojson', data: empty() });
-				m.addSource('pm-places', { type: 'geojson', data: empty() });
-				m.addLayer({
-					id: 'pm-new',
-					type: 'fill',
-					source: 'pm-new',
-					paint: { 'fill-color': NEW_FILL, 'fill-opacity': 1 }
+				mod.addPlacesLayers(m);
+				const under = (point: maplibregl.Point) =>
+					m.queryRenderedFeatures(point, { layers: mod.DOT_LAYERS })[0]?.properties;
+				m.on('click', (e) => {
+					const key = under(e.point)?.key;
+					const r = ranged.places.find((q) => q.p.key === key);
+					if (r) pressPlace(r.p);
 				});
-				m.addLayer({
-					id: 'pm-links',
-					type: 'line',
-					source: 'pm-links',
-					paint: { 'line-color': blue, 'line-width': ['get', 'w'] }
+				m.on('mousemove', (e) => {
+					const hit = under(e.point);
+					m.getCanvas().style.cursor = hit?.key ? 'pointer' : '';
+					m.getCanvas().title = hit?.ground ?? '';
 				});
-				m.addLayer({
-					id: 'pm-places',
-					type: 'circle',
-					source: 'pm-places',
-					// theme-lint: data colour (the ring of the selected place)
-					paint: {
-						'circle-color': blue,
-						'circle-radius': ['min', 14, ['+', 3, ['*', 1.5, ['sqrt', ['get', 'ends']]]]],
-						'circle-stroke-color': '#fff',
-						'circle-stroke-width': ['case', ['get', 'sel'], 2, 0]
-					}
-				});
-				m.on('click', 'pm-places', (e) => {
-					const i = e.features?.[0]?.properties?.i;
-					if (typeof i === 'number' && cards[i]) pick(cards[i].p);
-				});
-				m.on('mouseenter', 'pm-places', () => (m.getCanvas().style.cursor = 'pointer'));
-				m.on('mouseleave', 'pm-places', () => (m.getCanvas().style.cursor = ''));
-				labels = mountPlaceLabels(m);
-				styleReady = true;
+				layers = mod;
 			});
 		};
-		void Promise.all([
-			import('$lib/utils/mapInit'),
-			import('$lib/utils/trackPoints'),
-			import('$lib/utils/fogLayer')
-		]).then(build, () => startReconnect(location.href));
+		void Promise.all([import('$lib/utils/mapInit'), import('$lib/utils/placesMap')]).then(
+			build,
+			() => startReconnect(location.href)
+		);
 		return () => {
 			dead = true;
-			styleReady = false;
-			labels?.destroy();
-			labels = null;
-			fog?.layer.destroy();
-			fog = null;
+			layers = null;
+			fitted = '';
 			made?.remove();
 			map = null;
 		};
 	});
 
-	const empty = (): GeoJSON.FeatureCollection => ({ type: 'FeatureCollection', features: [] });
-
+	// The base map's look and the app's mode can differ: each colour is read for its ground.
 	$effect(() => {
 		void $themeVersion;
-		if (!styleReady || !map) return;
-		const blue = cssColour('--km-accent');
-		map.setPaintProperty('pm-links', 'line-color', blue);
-		map.setPaintProperty('pm-places', 'circle-color', blue);
+		const dark = $mapDark;
+		if (!layers || !map) return;
+		const probe = document.createElement('span');
+		probe.className = dark ? 'km-on-dark' : 'km-on-bright';
+		probe.hidden = true;
+		map.getContainer().appendChild(probe);
+		layers.paintPlacesLayers(map, cssColour, (name) => {
+			probe.style.color = `var(${name})`;
+			return getComputedStyle(probe).color;
+		});
+		probe.remove();
 	});
 
-	// New ground and places follow the data; the camera only moves on a new load.
 	$effect(() => {
-		// styleReady first: the map is not state, so this order keeps the effect subscribed.
-		if (!styleReady || !map) return;
-		const d = ground;
-		(map.getSource('pm-new') as maplibregl.GeoJSONSource).setData({
-			type: 'FeatureCollection',
-			features: (d?.newCells ?? []).map((id) => ({
-				type: 'Feature',
-				properties: {},
-				geometry: { type: 'Polygon', coordinates: [cellToBoundary(id, true)] }
-			}))
+		if (!layers || !map) return;
+		layers.setPlacesData(map, {
+			roads: mapRoads,
+			places: mapPlaces,
+			ground: day === null ? fresh : null,
+			picked: sel?.key ?? null
 		});
-		(map.getSource('pm-places') as maplibregl.GeoJSONSource).setData({
-			type: 'FeatureCollection',
-			features: cards.map((c, i) => ({
-				type: 'Feature',
-				properties: { i, ends: c.ends, sel: i === sel },
-				geometry: { type: 'Point', coordinates: [c.p.lon, c.p.lat] }
-			}))
-		});
-		const lines: GeoJSON.Feature[] = [];
-		if (place) {
-			const peak = Math.max(...place.to.map(([, n]) => n), 1);
-			for (const [j, n] of place.to) {
-				if (j === sel) continue;
-				lines.push({
-					type: 'Feature',
-					properties: { w: 1 + (4 * n) / peak },
-					geometry: {
-						type: 'LineString',
-						coordinates: [
-							[place.p.lon, place.p.lat],
-							[cards[j].p.lon, cards[j].p.lat]
-						]
-					}
-				});
-			}
-		}
-		(map.getSource('pm-links') as maplibregl.GeoJSONSource).setData({
-			type: 'FeatureCollection',
-			features: lines
-		});
-		if (!fit || status !== 'ok') return;
-		if (place) {
-			fit = false;
-			// The selected place and its most frequent other destination: more places
-			// widen the view to a country and hide the small places and the new ground.
-			// Lines to the rest run off the edge and show their direction.
-			const top = place.to.find(([j]) => j !== sel);
-			const pts: [number, number][] = [[place.p.lon, place.p.lat]];
-			if (top) pts.push([cards[top[0]].p.lon, cards[top[0]].p.lat]);
-			if (pts.length === 1) {
-				// eslint-disable-next-line no-restricted-syntax -- standalone card map, no ViewportManager or followed camera
-				map.jumpTo({ center: pts[0], zoom: 13 });
-			} else {
-				const lons = pts.map((q) => q[0]);
-				const lats = pts.map((q) => q[1]);
-				// eslint-disable-next-line no-restricted-syntax -- standalone card map, no ViewportManager or followed camera
-				map.fitBounds(
-					[
-						[Math.min(...lons), Math.min(...lats)],
-						[Math.max(...lons), Math.max(...lats)]
-					],
-					{ padding: 30, maxZoom: 14, duration: 0 }
-				);
-			}
-		} else if (d?.newCells.length) {
-			// No place yet: the new ground is what there is to look at.
-			fit = false;
-			fitNew();
-		}
+	});
+
+	/** A number per loaded answer, to tell one load from the next. */
+	const loads = new WeakMap<object, number>();
+	let loadCount = 0;
+	const loadId = (o: object | null) => {
+		if (!o) return 0;
+		if (!loads.has(o)) loads.set(o, ++loadCount);
+		return loads.get(o);
+	};
+
+	/** Every place and drive of what is shown. */
+	function frame() {
+		if (!layers || !map) return;
+		const points: (readonly number[])[] = mapRoads.flatMap((r) => r.points);
+		for (const p of mapPlaces) points.push([p.lon, p.lat]);
+		if (day === null && fresh) for (const poly of fresh.rings) points.push(...poly[0]);
+		const bounds = layers.boundsOf(points);
+		if (!bounds) return;
+		// eslint-disable-next-line no-restricted-syntax -- standalone card map, no ViewportManager or followed camera
+		map.fitBounds(bounds, { padding: 36, maxZoom: 15, duration: 0 });
+	}
+
+	$effect(() => {
+		if (!layers || status !== 'ok' || !shown) return;
+		const key = [loadId(shown), loadId(read), loadId(ground), day].join();
+		if (key === fitted) return;
+		fitted = key;
+		untrack(frame);
 	});
 
 	// The same map element changes layout; maplibre needs to be told its size.
+	let wasFull = false;
 	$effect(() => {
 		const f = full;
 		if (!map) return;
 		setGestures(map, f);
-		tick().then(() => map?.resize());
+		if (f === wasFull) return;
+		wasFull = f;
+		void tick().then(() => {
+			map?.resize();
+			untrack(frame);
+		});
 	});
 
 	$effect(() => {
-		if (!full) return;
+		if (!full && day === null && !picked) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key !== 'Escape') return;
+			// The naming sheet closes itself first.
+			if (e.key !== 'Escape' || e.defaultPrevented || $placeSheet) return;
 			e.preventDefault();
-			full = false;
+			if (day !== null || picked) {
+				day = null;
+				picked = null;
+			} else full = false;
 		};
 		window.addEventListener('keydown', onKey);
 		return () => window.removeEventListener('keydown', onKey);
@@ -415,52 +473,51 @@
 		full = false;
 	});
 
-	const km = (j: number) =>
-		place ? haversineM(place.p.lat, place.p.lon, cards[j].p.lat, cards[j].p.lon) / 1000 : null;
-	const header = $derived(ground ? placesHeader(ground.newCells, ground.totalEver) : '');
-	// The header's parts, so the new-ground one can be a button.
-	const headerParts = $derived(header ? header.split(' · ') : []);
-
-	/** New ground is usually outside the default frame (place plus top destination). */
-	function fitNew() {
-		if (!map || !ground?.newCells.length) return;
-		picked = 'none';
-		let w = 180,
-			s = 90,
-			e = -180,
-			n = -90;
-		for (const id of ground.newCells) {
-			for (const [lon, lat] of cellToBoundary(id, true)) {
-				w = Math.min(w, lon);
-				e = Math.max(e, lon);
-				s = Math.min(s, lat);
-				n = Math.max(n, lat);
-			}
-		}
-		// eslint-disable-next-line no-restricted-syntax -- standalone card map, no ViewportManager or followed camera
-		map.fitBounds(
-			[
-				[w, s],
-				[e, n]
-			],
-			{ padding: 30, maxZoom: 15, duration: 0 }
-		);
-	}
-	// Hour strip: W over B, scaled to the busiest hour.
-	const peak = $derived(place ? Math.max(1, ...place.w.map((v, h) => v + place.b[h])) : 1);
-	// The destinations past TOP, those without a circle, dismissed and unknown ones.
-	const others = $derived(place ? place.other + sum(place.to.slice(TOP).map(([, n]) => n)) : 0);
+	// The device's last answer, also while another range loads: the map stays in the page.
+	const held = $derived(driven?.device === deviceKey ? driven : null);
+	const hasDrives = $derived(!!held?.drives.length);
+	// Not before the drives: the map would come in above the week and push it down.
+	const hasWeek = $derived(
+		(!!held || drivenStatus === 'error') && (ranged.places.length > 0 || ranged.stays.length > 0)
+	);
 </script>
 
-<!-- The user's name, else the places page's suggestion, in italics as there. -->
-{#snippet name(p: FoundPlace)}
-	{@const guess = p.place ? undefined : naming.suggestion(p)}
-	{#if p.place}{p.place.name}{:else if guess}<i class="guess">{guess.name}</i>{:else}<span
-			class="muted">No name yet</span
-		>{/if}
+{#snippet row(r: RangePlace)}
+	{@const n = nameOf(r.p)}
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div class="pl" class:faded={sel && sel !== r.p} onclick={() => pressPlace(r.p)}>
+		<i class={r.kind}></i>
+		<span class="who">
+			<button
+				type="button"
+				class="name"
+				class:guess={n.guess && n.text}
+				aria-pressed={sel === r.p}
+				aria-label="{n.text ?? 'No name yet'}, {fmtHours(r.ms)} hours, {r.visits} visits"
+				onclick={(e) => {
+					e.stopPropagation();
+					pressPlace(r.p);
+				}}>{n.text ?? 'No name yet'}</button
+			>
+			{#if sel === r.p}
+				<button
+					type="button"
+					class="txt"
+					onclick={(e) => {
+						e.stopPropagation();
+						// Held by position, so that the named place stays the pressed one.
+						picked = { key: r.p.key, lat: r.p.lat, lon: r.p.lon };
+						placeSheet.set(naming.sheetFor(r.p));
+					}}>Edit place</button
+				>
+			{/if}
+		</span>
+		<span class="num">{fmtHours(r.ms)}</span>
+		<span class="num quiet">{r.visits}</span>
+	</div>
 {/snippet}
 
-<section class="card pm" class:full style:--pm-z={FULL_Z} aria-label="Places map">
+<section class="card pm" class:full style:--pm-z={FULL_Z} aria-label="Places">
 	<div class="card-head">
 		<h3>places</h3>
 		<span class="head-r">
@@ -470,112 +527,59 @@
 			</button>
 		</span>
 	</div>
-	{#if status === 'loading' && !read}
+	{#if status === 'loading' && !hasWeek}
 		<p class="hint">Loading places.</p>
 	{:else if status === 'error'}
 		<p class="hint">Places could not be loaded.</p>
-	{:else if status === 'ok' && !cards.length}
+	{:else if status === 'ok' && !hasWeek && !hasDrives}
 		<p class="hint">
 			{read?.stays.length
-				? 'No drives in this range or the 56 days before.'
+				? 'No places in this range.'
 				: 'No places yet. They appear once the device has stayed somewhere.'}
 		</p>
 	{/if}
-	{#if ground}
-		<div class="hdr">
-			{#each headerParts as part, i (i)}
-				{#if i > 0}<span>&nbsp;·&nbsp;</span>{/if}
-				{#if ground.newCells.length && part.endsWith('new ground')}
-					<button type="button" class="link" onclick={fitNew}>{part}</button>
-				{:else}{part}{/if}
+	{#if hasDrives}
+		<div
+			class="map"
+			bind:this={mapEl}
+			use:loadOnVisible={{
+				load: () => (near = true),
+				// Not before the data: until then the page is short and the card looks near.
+				allowed: !near && status !== 'loading',
+				ahead: 1
+			}}
+		></div>
+	{/if}
+	{#if hasWeek}
+		<PlacesWeek
+			{days}
+			stays={weekStays}
+			drives={weekDrives}
+			style={lineStyle(range)}
+			{nameOf}
+			{day}
+			place={sel?.key ?? null}
+			onDay={pressDay}
+			onPlace={pressPlace}
+		/>
+		<div class="places" bind:clientWidth={listWidth}>
+			{#each columns as column, i (i)}
+				<div class="col">
+					<div class="pl hd">
+						<span></span><span></span><span class="num">hours</span><span class="num">visits</span>
+					</div>
+					{#each column as r (r.p.key)}{@render row(r)}{/each}
+				</div>
 			{/each}
 		</div>
-		<div class="chart-key">
-			{#if ground.newCells.length}<span><i style:background={NEW_FILL}></i>new ground</span>{/if}
-		</div>
-	{/if}
-	<div
-		class="map"
-		bind:this={mapEl}
-		use:loadOnVisible={{
-			load: () => (near = true),
-			// Not before the data: until then the page is short and the card looks near.
-			allowed: !near && status !== 'loading',
-			ahead: 1
-		}}
-	></div>
-	{#if place}
-		<div class="detail">
-			<div class="kv two">
-				<span>{@render name(place.p)}</span><b>{place.from} drives from here</b>
+		{#if rest.n}
+			<div class="pl rest">
+				<span></span>
+				<span class="who">{rest.n} other {rest.n === 1 ? 'place' : 'places'}</span>
+				<span class="num">{fmtHours(rest.ms)}</span>
+				<span class="num">{rest.visits}</span>
 			</div>
-			<button
-				type="button"
-				class="txt name-it"
-				onclick={() => {
-					// Held by position, so that the named place stays the selected one.
-					pick(place.p);
-					placeSheet.set(naming.sheetFor(place.p));
-				}}
-			>
-				{place.p.place ? 'Edit place' : 'Name this place'}
-			</button>
-			<svg
-				class="strip"
-				viewBox="0 0 240 56"
-				preserveAspectRatio="none"
-				role="img"
-				aria-label="Departures per hour of day"
-			>
-				{#each place.w as w, h (h)}
-					{@const b = place.b[h]}
-					<rect
-						x={h * 10 + 1}
-						y={56 - (b / peak) * 56}
-						width="8"
-						height={(b / peak) * 56}
-						fill="var(--km-accent)"
-						fill-opacity="0.35"><title>{h}:00, usual {b}</title></rect
-					>
-					<rect
-						x={h * 10 + 1}
-						y={56 - ((b + w) / peak) * 56}
-						width="8"
-						height={(w / peak) * 56}
-						fill="var(--km-accent)"><title>{h}:00, range {w}</title></rect
-					>
-				{/each}
-				<rect x="0" y="55" width="240" height="1" fill="var(--km-surface-strong)" />
-			</svg>
-			<div class="ticks">
-				{#each [0, 6, 12, 18] as h (h)}<span style:left="{(h / 24) * 100}%">{h}</span>{/each}
-			</div>
-			<div class="legend">
-				<span><i class="sw solid"></i> range {sum(place.w)}</span>
-				<span><i class="sw faint"></i> 56 days before {sum(place.b)}</span>
-			</div>
-			<div class="list">
-				{#each place.to.slice(0, TOP) as [j, n] (j)}
-					{@const d = km(j)}
-					<button
-						type="button"
-						class="row"
-						onclick={() => {
-							fit = true;
-							pick(cards[j].p);
-						}}
-					>
-						<span>to {@render name(cards[j].p)}</span>
-						<b>{n}</b>
-						<span class="dist">{d !== null && j !== sel ? `${d.toFixed(1)} km` : 'same place'}</span
-						>
-					</button>
-				{/each}
-				{#if others > 0}
-					<div class="row static"><span>other places</span><b>{others}</b></div>
-				{/if}
-			</div>
-		</div>
+		{/if}
 	{/if}
 </section>
 
@@ -595,84 +599,96 @@
 		font-size: 12px;
 		cursor: pointer;
 	}
-	.name-it {
+	/* 460 px high, and no higher than wide on a phone. */
+	.map {
+		width: 100%;
+		aspect-ratio: 1;
+		max-height: 460px;
+		margin-top: 8px;
+		border-radius: 7px;
+		overflow: hidden;
+		background: var(--km-surface-deep);
+	}
+	.places {
+		display: flex;
+		align-items: flex-start;
+		gap: 24px;
+		margin-top: 14px;
+	}
+	.col {
+		flex: 1;
+		min-width: 0;
+	}
+	.pl {
+		display: grid;
+		grid-template-columns: 10px minmax(0, 1fr) 40px 40px;
+		align-items: center;
+		gap: 8px;
+		min-height: 28px;
+		border-top: 1px solid var(--km-divider-soft);
+		font-size: 12.5px;
+		cursor: pointer;
+	}
+	.pl.hd {
+		min-height: 18px;
+		border-top: 0;
+		color: var(--km-text-muted);
+		font-size: 10.5px;
+		cursor: default;
+	}
+	.pl.rest {
+		color: var(--km-text-muted);
+		cursor: default;
+	}
+	.pl.faded {
+		opacity: 0.4;
+	}
+	.pl i {
+		width: 10px;
+		height: 10px;
+		border-radius: 3px;
+	}
+	.pl i.home {
+		background: var(--km-place-home);
+	}
+	.pl i.work {
+		background: var(--km-place-work);
+	}
+	.pl i.other {
+		background: var(--km-place-other);
+	}
+	.who {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		min-width: 0;
+	}
+	.who .txt {
+		flex: none;
 		min-height: 28px;
 	}
-	.link {
+	.name {
+		min-width: 0;
+		overflow: hidden;
 		padding: 0;
 		background: none;
 		border: 0;
-		border-radius: 0;
-		color: var(--km-accent);
+		color: var(--km-text);
 		font: inherit;
+		text-align: left;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		cursor: pointer;
-	}
-	.link:hover {
-		text-decoration: underline;
 	}
 	.guess {
 		font-style: italic;
 	}
-	.hdr {
-		color: var(--km-text-muted);
-		font-size: 12px;
-		line-height: 1.4;
-	}
-	.map {
-		height: 260px;
-		margin-top: 8px;
-		background: var(--km-surface-deep);
-	}
-	.detail {
-		margin-top: 8px;
-	}
-	.strip {
-		display: block;
-		width: 100%;
-		height: 56px;
-		margin-top: 8px;
-	}
-	.ticks {
-		position: relative;
-		height: 13px;
-		color: var(--km-text-muted);
-		font-size: 10px;
-		line-height: 13px;
-	}
-	.ticks span {
-		position: absolute;
-		top: 0;
-	}
-	.legend {
-		display: flex;
-		gap: 12px;
-		margin: 4px 0 8px;
-		color: var(--km-text-muted);
-		font-size: 11px;
-	}
-	.sw {
-		display: inline-block;
-		width: 8px;
-		height: 8px;
-		background: var(--km-accent);
-	}
-	.sw.faint {
-		opacity: 0.35;
-	}
-	.row b {
-		margin-left: auto;
+	.num {
 		font-variant-numeric: tabular-nums;
-	}
-	.row .dist {
-		min-width: 64px;
-		color: var(--km-text-muted);
 		text-align: right;
 	}
-	.row.static {
-		cursor: default;
-	}
-	.row.static:hover {
-		border-color: var(--km-line-soft);
+	.quiet {
+		color: var(--km-text-muted);
 	}
 
 	/* The same elements, laid over the viewport: no second map, no reparenting. */
@@ -680,20 +696,15 @@
 		position: fixed;
 		inset: 0;
 		z-index: var(--pm-z);
-		display: flex;
-		flex-direction: column;
+		overflow-y: auto;
 		padding: 12px 14px;
 		border: 0;
 		border-radius: 0;
 		background: var(--km-surface-sunk);
 	}
 	.card.full .map {
-		flex: 1;
-		min-height: 0;
-		height: auto;
-	}
-	.card.full .detail {
-		max-height: 45%;
-		overflow-y: auto;
+		height: 60vh;
+		aspect-ratio: auto;
+		max-height: none;
 	}
 </style>
