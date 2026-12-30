@@ -2,8 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { render } from '@testing-library/svelte';
 
 const made = vi.hoisted(() => [] as Record<string, unknown>[]);
-vi.mock('@deck.gl/mapbox', () => ({
-	MapboxOverlay: class {
+vi.mock('@deck.gl/maplibre', () => ({
+	MapLibreOverlay: class {
 		constructor(props: Record<string, unknown>) {
 			made.push(props);
 		}

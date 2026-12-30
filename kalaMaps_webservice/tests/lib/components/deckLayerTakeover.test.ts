@@ -5,8 +5,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render } from '@testing-library/svelte';
 
 const log = vi.hoisted(() => ({ calls: [] as string[], internals: true }));
-vi.mock('@deck.gl/mapbox', () => ({
-	MapboxOverlay: class {
+vi.mock('@deck.gl/maplibre', () => ({
+	MapLibreOverlay: class {
 		_deck = log.internals
 			? { layerManager: { updateLayers: () => log.calls.push('updateLayers') } }
 			: undefined;
@@ -71,11 +71,11 @@ describe('the installed deck.gl', () => {
 
 	it('Deck keeps it as layerManager, and the overlay keeps its Deck as _deck', async () => {
 		const { Deck } = await vi.importActual<typeof import('@deck.gl/core')>('@deck.gl/core');
-		const { MapboxOverlay } =
-			await vi.importActual<typeof import('@deck.gl/mapbox')>('@deck.gl/mapbox');
+		const { MapLibreOverlay } =
+			await vi.importActual<typeof import('@deck.gl/maplibre')>('@deck.gl/maplibre');
 		const source = (o: object, name: string) =>
 			String((o as unknown as Record<string, unknown>)[name]);
 		expect(source(Deck.prototype, '_onRenderFrame')).toContain('this.layerManager.updateLayers()');
-		expect(source(MapboxOverlay.prototype, '_onAddInterleaved')).toContain('this._deck');
+		expect(source(MapLibreOverlay.prototype, '_onAddInterleaved')).toContain('this._deck');
 	});
 });

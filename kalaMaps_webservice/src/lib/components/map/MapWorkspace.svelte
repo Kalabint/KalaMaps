@@ -1,5 +1,6 @@
 <script module lang="ts">
 	import type { Snippet } from 'svelte';
+	import type * as maplibregl from 'maplibre-gl';
 	import type { MapMode } from '$lib/stores/ui';
 	import type { LegendSpec } from '$lib/utils/mapLegend';
 
@@ -99,7 +100,7 @@
 	 * nothing mounted twice. Order: deck draws in a style layer of its own, which
 	 * deck moves back to the end of the style on every style change
 	 * (resolveLayerGroups), so a MapLibre layer a tool adds stays below
-	 * `deck-layer-group-last`. A tool's deck layers sit above the track cloud and
+	 * `deck-maplibre-layer-group-last`. A tool's deck layers sit above the track cloud and
 	 * below the shared groups, the live trail among them.
 	 */
 	import MapShell from '$lib/components/map/MapShell.svelte';

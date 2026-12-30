@@ -10,7 +10,7 @@
  * overlay. The cells are not pickable: the mode holds the click, so a click on
  * a cell sets the origin like a click anywhere.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { get } from 'svelte/store';
 import { turboColor } from '$lib/utils/colormap';
 import { markerLayer } from '$lib/utils/mapMarker';

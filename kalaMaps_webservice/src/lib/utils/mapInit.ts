@@ -1,4 +1,5 @@
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
+import '$lib/utils/mapWorker';
 import { MAP_STYLE_URL, DATA_CREDIT } from '$lib/publicConfig';
 import { mountMapPalette } from '$lib/utils/mapPalette';
 
@@ -47,7 +48,10 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 			bearing: vs.bearing ?? 0,
 			attributionControl: false,
 			// A drag to the side turns the map the same way wherever the pointer is.
-			aroundCenter: false
+			aroundCenter: false,
+			// Past a source's last zoom its tiles are drawn larger, not cut up: cutting them
+			// places other labels.
+			zoomLevelsToOverscale: undefined
 			// The style comes from mountMapPalette, which changes it for a dark map on the way.
 		} as maplibregl.MapOptions);
 	} catch (e) {

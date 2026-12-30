@@ -4,7 +4,7 @@
 	import { page } from '$app/stores';
 
 	import { get } from 'svelte/store';
-	import maplibregl from 'maplibre-gl';
+	import * as maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { linkedTrip, parsePeriod, trafficUrl, urlSlice } from '$lib/utils/urlState';

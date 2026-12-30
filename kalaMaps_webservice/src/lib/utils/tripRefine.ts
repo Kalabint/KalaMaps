@@ -10,7 +10,7 @@
  */
 
 import { get, writable, type Readable } from 'svelte/store';
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import {
 	LodTrackLoader,
 	zoomBracket,

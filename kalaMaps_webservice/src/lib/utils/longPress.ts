@@ -2,7 +2,7 @@
  * A long press or a right click on the map's ground. A finger that moves, lifts
  * or is joined by a second one is a gesture, and the map keeps it.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 
 const HOLD_MS = 600;
 const SLOP_PX = 9;

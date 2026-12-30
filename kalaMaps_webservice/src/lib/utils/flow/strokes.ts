@@ -4,7 +4,7 @@
  * on the ground and are only ever added, so panning and zooming keep the trails, and a
  * picture uploads no more than the steps made since the last one.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { FADE, type SelfFading } from '$lib/utils/fade';
 
 /** What is left of a stroke after a second is e to the minus this. */

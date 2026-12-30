@@ -93,6 +93,7 @@ describe('the layers of the places map', () => {
 		];
 		const got = createPropertyExpression(
 			value,
+			'text-variable-anchor-offset',
 			latest.layout_symbol['text-variable-anchor-offset'] as never
 		);
 		if (got.result !== 'success') throw new Error('bad expression');
