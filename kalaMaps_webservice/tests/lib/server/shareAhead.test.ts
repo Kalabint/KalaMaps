@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrival, middleWay, onwardTo, paced, paceOf } from '../../../src/lib/server/shareAhead';
+import { arrival, middleWay, onwardTo } from '../../../src/lib/server/shareAhead';
 import type { PassTrack } from '../../../src/lib/server/storage/passes';
 
 // Invented: the spot is at (20, 10), the place 2 km north of it.
@@ -73,40 +73,7 @@ describe('the way ahead from earlier drives', () => {
 	});
 });
 
-/** 10 km of approach to the spot in `s` seconds, one fix every 100 m. */
-const approach = Array.from({ length: 101 }, (_, i) => i / 100);
-const earlier = (s: number) => track(approach.map((f) => [0.09 * (f - 1), s * (f - 1)]));
-/** The running drive over the same way, `stand` seconds still halfway. */
-const running = (s: number, stand = 0) =>
-	approach.flatMap((f) => {
-		const fix = { lat: 10 + 0.09 * (f - 1), lon: 20, t: 5000 + s * f + (f > 0.5 ? stand : 0) };
-		return f === 0.5 && stand ? [fix, { ...fix, t: fix.t + stand }] : [fix];
-	});
-
-describe('the running drive against the earlier ones', () => {
-	const three = [earlier(600), earlier(600), earlier(600)];
-
-	it('takes a slower drive as slower, not a faster one as faster', () => {
-		expect(paceOf(running(900), three)).toBeCloseTo(1.5, 1);
-		expect(paceOf(running(600), three)).toBeCloseTo(1, 1);
-		expect(paceOf(running(300, 400), three)).toBe(1);
-	});
-
-	it('does not count a stand as slowness', () => {
-		expect(paceOf(running(600, 200), three)).toBeCloseTo(1, 1);
-	});
-
-	it('has no pace from too few earlier drives or too short a drive', () => {
-		expect(paceOf(running(900), three.slice(1))).toBe(1);
-		expect(paceOf(running(300), three)).toBe(1);
-	});
-
-	it('fades the pace over the rest of the way', () => {
-		expect(paced(30, 1)).toBe(30);
-		expect(paced(30, 1.5)).toBeGreaterThan(40);
-		expect(paced(3600, 1.5)).toBeCloseTo(3660, 0);
-	});
-
+describe('the time of arrival', () => {
 	it('counts from the present once the position is older than the way takes', () => {
 		const now = 1_000_000_000;
 		expect(arrival(now - 20_000, 300, now)).toBe(now + 280_000);

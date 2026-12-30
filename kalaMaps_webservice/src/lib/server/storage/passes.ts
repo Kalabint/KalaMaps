@@ -205,14 +205,14 @@ export interface PassTrack extends DeviceRef {
 const TRACK_REACH_M = 150;
 /** Newest visits looked at: what bounds the read on a corridor with thousands. */
 const TRACK_VISITS = 400;
-/** Seconds of the track before the pass unless asked, to compare with the way the car came. */
+/** Seconds of the track before the pass, to compare with the way the car came. */
 const TRACK_BACK_S = 120;
 /** Fixes read per track: 1 a second over the longest horizon, twice. */
 const TRACK_FIXES = 720;
 /** cos 45 deg: a pass further off the heading went another way. */
 const HEADING_COS = 0.7;
 
-// $8 heading deg, $9 tracks, $10 seconds onward, $11 seconds back. The candidates are the fixes of
+// $8 heading deg, $9 tracks, $10 seconds onward. The candidates are the fixes of
 // the 64 m tier (the index with device and time in it): a drive keeps one every
 // 64 to 130 m, so one is always within the pad, and there are a sixth as many.
 // The fix after the window tells a car that stood from a track that was cut.
@@ -232,9 +232,9 @@ FROM (SELECT * FROM passes ORDER BY t_last DESC LIMIT $9::int) n, LATERAL (
 	FROM (
 		(SELECT id, fixtime, geom FROM km_pruned k
 		 WHERE k.server_id = n.server_id AND k.deviceid = n.deviceid
-		   AND k.fixtime >= n.t_first - $11::float8 * interval '1 s'
+		   AND k.fixtime >= n.t_first - interval '${TRACK_BACK_S} s'
 		   AND k.fixtime <= n.t_last + $10::float8 * interval '1 s'
-		 ORDER BY k.fixtime LIMIT ${TRACK_FIXES - TRACK_BACK_S} + $11::int)
+		 ORDER BY k.fixtime LIMIT ${TRACK_FIXES})
 		UNION ALL
 		(SELECT id, fixtime, geom FROM km_pruned k
 		 WHERE k.server_id = n.server_id AND k.deviceid = n.deviceid
@@ -267,7 +267,7 @@ export async function queryPassTracks(
 	devices: DeviceRef[],
 	at: { lng: number; lat: number; heading: number },
 	until: Date,
-	opts: { radiusM: number; limit: number; onwardS: number; backS?: number },
+	opts: { radiusM: number; limit: number; onwardS: number },
 	signal?: AbortSignal
 ): Promise<PassTrack[]> {
 	if (devices.length === 0) return [];
@@ -285,8 +285,7 @@ export async function queryPassTracks(
 					opts.radiusM,
 					at.heading,
 					opts.limit,
-					opts.onwardS,
-					opts.backS ?? TRACK_BACK_S
+					opts.onwardS
 				],
 				{ signal, jit: false }
 			)

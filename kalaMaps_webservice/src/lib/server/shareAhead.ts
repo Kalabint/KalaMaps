@@ -35,72 +35,8 @@ const FRESH_MS = 10 * 60_000;
 const ONWARD_S = 3 * 3600;
 const TRACKS = 60;
 const SPOT_M = 50;
-/** The running drive's pace is read over this long behind the car, seconds. */
-const PACE_S = 600;
-/** Its fixes and the earlier drives' are read this far back, so a stop fits in. */
-const PACE_BACK_S = 900;
-/** How far into the rest of the way a slower pace still counts, seconds. */
-const PACE_FADE_S = 120;
-/** A stretch counts no longer than it takes at this speed (m/s): stands drop out. */
-const CRAWL_MS = 2;
 /** An estimate over for longer than this is counted again from the present. */
 const OVERDUE_MS = 60_000;
-
-/** A position of the running drive; `t` in epoch seconds. */
-export interface OwnFix {
-	lat: number;
-	lon: number;
-	t: number;
-}
-
-/** Seconds under way along the fixes: standing moves the arrival along by itself. */
-function movingS(fixes: OwnFix[]): number {
-	let s = 0;
-	for (let i = 1; i < fixes.length; i++) {
-		const a = fixes[i - 1];
-		const b = fixes[i];
-		s += Math.min(b.t - a.t, haversineM(a.lat, a.lon, b.lat, b.lon) / CRAWL_MS);
-	}
-	return s;
-}
-
-/**
- * How much longer than the earlier drives the running one took for the last
- * stretch, 1 to 2; 1 where there is too little to compare. `own` in time order,
- * ending at the car.
- */
-export function paceOf(own: OwnFix[], tracks: PassTrack[]): number {
-	const car = own.at(-1);
-	if (!car) return 1;
-	const from = own.findLastIndex((f) => f.t <= car.t - PACE_S);
-	if (from < 0) return 1;
-	const ref = own[from];
-	const mine = movingS(own.slice(from));
-	const theirs: number[] = [];
-	for (const { fixes } of tracks) {
-		let near = 100;
-		let at = -1;
-		for (let i = 0; i < fixes.length && fixes[i + 2] <= 0; i += 3) {
-			const m = haversineM(fixes[i + 1], fixes[i], ref.lat, ref.lon);
-			if (m <= near) [near, at] = [m, i];
-		}
-		if (at < 0) continue;
-		const stretch: OwnFix[] = [];
-		for (let i = at; i < fixes.length && fixes[i + 2] <= 0; i += 3)
-			stretch.push({ lon: fixes[i], lat: fixes[i + 1], t: fixes[i + 2] });
-		stretch.push({ lon: car.lon, lat: car.lat, t: 0 });
-		const s = movingS(stretch);
-		if (s > 20) theirs.push(s);
-	}
-	if (mine <= 20 || theirs.length < 3) return 1;
-	theirs.sort((a, b) => a - b);
-	// Only slower counts: a quick start is no promise of an early arrival.
-	return Math.min(2, Math.max(1, mine / theirs[Math.floor(theirs.length / 2)]));
-}
-
-/** The rest of the way at the own pace, fading into that of the earlier drives. */
-export const paced = (s: number, pace: number) =>
-	s + (pace - 1) * PACE_FADE_S * (1 - Math.exp(-s / PACE_FADE_S));
 
 /**
  * Epoch ms of arrival, `s` seconds from where the car was at `ts`. With no newer
@@ -173,39 +109,35 @@ async function estimate(
 	const at = { ...car, ts: newest.ts };
 	if (haversineM(car.lat, car.lng, to.lat, to.lon) <= to.radiusM)
 		return { arrivesAt: null, line: [], at };
-	const stored = await kmQuery<OwnFix>(
-		`SELECT lon::float8 AS lon, lat::float8 AS lat, extract(epoch FROM fixtime)::float8 AS t
-		   FROM km_positions
-		  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamp
-		    AND is_spike IS NOT TRUE AND NOT (lat = 0 AND lon = 0)
-		  ORDER BY fixtime`,
-		[serverId, deviceId, new Date(newest.ts - PACE_BACK_S * 1000).toISOString()]
+	const stored = await kmQuery<{ lon: number; lat: number }>(
+		`SELECT lon::float8 AS lon, lat::float8 AS lat FROM km_positions
+		  WHERE server_id = $1 AND deviceid = $2 AND is_spike IS NOT TRUE
+		    AND NOT (lat = 0 AND lon = 0)
+		  ORDER BY fixtime DESC LIMIT 20`,
+		[serverId, deviceId]
 	);
-	const own = [...stored.rows, ...newer.map((p) => ({ lat: p.lat, lon: p.lng, t: p.ts / 1000 }))];
-	const heading = headingOf(
-		car,
-		own.map((f): [number, number] => [f.lon, f.lat]).reverse(),
-		newest.courseDeg
-	);
+	// Newest first: the connection's fixes, then the stored ones.
+	const trail = [
+		...newer.map((p): [number, number] => [p.lng, p.lat]).reverse(),
+		...stored.rows.map((r): [number, number] => [r.lon, r.lat])
+	];
+	const heading = headingOf(car, trail, newest.courseDeg);
 	if (heading === null) return null;
 	const tracks = await queryPassTracks(
 		[{ serverId, deviceId }],
 		{ ...car, heading },
 		// The running drive is not an earlier one.
 		new Date(newest.ts - FRESH_MS),
-		{ radiusM: SPOT_M, limit: TRACKS, onwardS: ONWARD_S, backS: PACE_BACK_S }
+		{ radiusM: SPOT_M, limit: TRACKS, onwardS: ONWARD_S }
 	);
 	const way = middleWay(tracks, to);
-	if (!way) return null;
-	const pace = paceOf(
-		own,
-		tracks.filter((t) => onwardTo(t, to))
+	return (
+		way && {
+			arrivesAt: arrival(newest.ts, way.s, Date.now()),
+			line: [[car.lng, car.lat], ...way.line],
+			at
+		}
 	);
-	return {
-		arrivesAt: arrival(newest.ts, paced(way.s, pace), Date.now()),
-		line: [[car.lng, car.lat], ...way.line],
-		at
-	};
 }
 
 /** Reading the earlier drives is the cost; viewers of one link share the answer. */
