@@ -13,9 +13,16 @@
 	import type { Layer } from '@deck.gl/core';
 	import type { ScatterEntry, IconEntry } from '$lib/stores/shared';
 
+	// deck.gl draws a layer at opacity ** (1 / 2.2) (its layer uniforms): a fade's alpha is
+	// raised by this, so the alpha drawn is the one fade.ts gives.
+	const DECK_OPACITY_GAMMA = 2.2;
 	const FLAT_PARAMETERS = { depthCompare: 'always', depthWriteEnabled: false } as const;
 	import { loadTile, recordDeckTile } from '$lib/utils/tileCache';
-	import { deckFader } from '$lib/utils/fade';
+	import { deckFader, stackedAlpha } from '$lib/utils/fade';
+	import { onDarkMap } from '$lib/utils/trackLine';
+	import { mapDark } from '$lib/theme';
+
+	import { TrackChevronLayer } from '$lib/utils/chevronLayer';
 
 	// --- Props ---
 	// Map instance (REQUIRED)
@@ -28,8 +35,8 @@
 	// Does this page currently consume a pick? Picking is not free and not only a
 	// hover cost: deck runs a SYNCHRONOUS readPixels inside its pointerdown handler,
 	// and mjolnir only emits the `click` this component dispatches when pointerdown
-	// and pointerup land inside 250 ms of each other (Tap `time`), measured on the
-	// clock at handler-run time. A page that hands every layer to the picker while
+	// and pointerup land inside the click recogniser's `time` of each other (5000 ms,
+	// see the overlay's options), measured on the clock at handler-run time. A page that hands every layer to the picker while
 	// nothing listens therefore loses map clicks, not just frames. Set false while
 	// no featureClick/hover consumer is armed.
 	export let picking = true;
@@ -37,6 +44,9 @@
 	// --- Internal State ---
 	let deckOverlay: MapboxOverlay | null = null;
 	let layers: Layer[] = []; // This will hold the generated Deck.GL layers
+	// luma.gl watches the canvas's pixel ratio with a media query listener that deck's
+	// finalize leaves on the window: it held every left map with its loaded tiles.
+	let canvasWatch: { destroy(): void } | null | undefined;
 
 	// deck.gl runs a per-frame GPU picking readPixels for autoHighlight / onHover —
 	// the pan-lag hotspot (a drag-pan cost ~43% of the main thread to readPixels).
@@ -63,17 +73,24 @@
 	const fader = deckFader();
 	let frame: number | null = null;
 	let beginQueued = false;
-	function draw(configs = layerConfigs, suppressPicking = userMoving || !picking): void {
+	function draw(
+		configs = layerConfigs,
+		suppressPicking = userMoving || !picking,
+		onDark = $mapDark
+	): void {
 		if (frame !== null) cancelAnimationFrame(frame);
 		frame = null;
-		const f = fader.frame(configs, performance.now());
+		const f = fader.frame(onDark ? configs.flatMap(onDarkMap) : configs, performance.now());
 		layers = f.layers
 			.map(({ config, alpha, leaving }) => {
 				const layer = createLayer(config, suppressPicking || leaving);
-				return layer && alpha < 1 ? layer.clone({ opacity: layer.props.opacity * alpha }) : layer;
+				if (!layer || alpha >= 1) return layer;
+				const drawn = config.stacked ? stackedAlpha(alpha) : alpha;
+				return layer.clone({ opacity: layer.props.opacity * drawn ** DECK_OPACITY_GAMMA });
 			})
 			.filter((layer): layer is Layer => layer !== null);
 		deckOverlay?.setProps({ layers });
+		takeOverLayers();
 		if (f.waiting && !beginQueued && map) {
 			// The frame that first draws them, then the one after: their fade starts there.
 			beginQueued = true;
@@ -87,11 +104,23 @@
 		}
 		if (f.running) schedule();
 	}
+	/**
+	 * deck.gl takes new layers over in its own animation frame only, so a map draw
+	 * before that would show the old ones: the playback marker a frame behind the
+	 * follow camera. It has no public call for this; where these internals are
+	 * missing, nothing happens (pinned by deckLayerTakeover.test.ts).
+	 */
+	function takeOverLayers(): void {
+		const overlay = deckOverlay as unknown as {
+			_deck?: { layerManager?: { updateLayers?: () => void } | null };
+		} | null;
+		overlay?._deck?.layerManager?.updateLayers?.();
+	}
 	function schedule(): void {
 		if (frame === null && deckOverlay) frame = requestAnimationFrame(() => draw());
 	}
-	// Runs whenever layerConfigs or either picking gate changes.
-	$: draw(layerConfigs, userMoving || !picking);
+	// Runs whenever layerConfigs, either picking gate or the map's mode changes.
+	$: draw(layerConfigs, userMoving || !picking, $mapDark);
 
 	// --- Layer Factory Function ---
 	// Creates a Deck.GL layer instance based on a config object
@@ -217,8 +246,16 @@
 			case 'PathLayer':
 				return new PathLayer({ ...commonProps, ...config, ...pickOverride });
 
+			case 'TrackChevrons':
+				// Never pickable: a tap belongs to the line under it (chevronLayer.ts).
+				return new TrackChevronLayer({ ...commonProps, ...config, pickable: false });
+
 			case 'TripsLayer':
-				return new TripsLayer({ ...commonProps, ...config, ...pickOverride });
+				return new (config.layerClass ?? TripsLayer)({
+					...commonProps,
+					...config,
+					...pickOverride
+				});
 
 			// TileLayer wrapping H3HexagonLayer — server returns [{h3_index, n, p50, mean_speed}] JSON,
 			// DeckGL computes hex boundaries client-side (no PostGIS geometry needed).
@@ -242,6 +279,8 @@
 					// the heatmap player gates bin advancement on it (a fixed interval
 					// outran deck's layer rebuild and frames never showed).
 					onViewportLoad: commonProps.onViewportLoad,
+					// Which cached tiles are drawn (sameSizeRefinement); absent = deck's own rule.
+					refinementStrategy: commonProps.refinementStrategy,
 					// Cache-first tile load, ahead of the hours being warmed: the prefetcher
 					// asks loadTile for EXACTLY these URLs (it mirrors the indices recorded
 					// here), so bin scrubs over warmed data cost zero network.
@@ -313,10 +352,21 @@
 				onHover: (info, event) => {
 					dispatch('hover', { info, event });
 				},
+				onDeviceInitialized: (device) => {
+					canvasWatch = device.canvasContext;
+				},
 				// deck.gl picks a 1x1 px region by default. The trip-replay route is a 2-3 px
 				// line, so hitting it needed pixel-perfect aim — clicking the track to seek
 				// there simply did not work. Widen the pick to a small disc around the cursor.
 				pickingRadius: 8,
+				// deck's own tap rules drop a finger's tap: its pan starts beyond 1 px and
+				// cancels the click, and a click may last 250 ms at most. 9 px is the
+				// click recogniser's own movement limit. No layer listens to deck's drag.
+				// The click length is counted when the page handles the events, deck's own
+				// synchronous pick included (seconds after a load on a slow machine), so it
+				// cannot tell a slow page from a long press. Nothing answers a long press on
+				// the map: 5000 ms only keeps the limit out of the way.
+				eventRecognizerOptions: { pan: { threshold: 9 }, click: { time: 5000 } },
 				interleaved: true,
 				layers: layers // Initial layers
 			});
@@ -341,6 +391,7 @@
 			map?.removeControl(deckOverlay);
 			deckOverlay.finalize();
 			deckOverlay = null;
+			canvasWatch?.destroy();
 			// console.log('DeckGLOverlay destroyed');
 		}
 	});

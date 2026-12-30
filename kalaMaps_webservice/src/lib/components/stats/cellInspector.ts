@@ -1,15 +1,10 @@
-// Cell-inspector logic for the Traffic map: H3-aligned direction-bin
-// geometry and windrose petal math.
-//
-// cellBinCenters is a port of future_position_stats/h3_utils.py
-// cell_bin_centers — the ingestor hard-assigns direction_bin by these
-// centers (6 neighbor-edge bearings + 6 vertex midpoints, sorted), so the
-// windrose MUST derive the same per-cell bearings or petals point wrong.
-// The bins are ~12% non-uniform in width (28.4°–31.7° at r12), which biases
-// raw dwell counts by bin width; petal radii are width-normalized
-// (t × 30/width) per the recorded read-time correction.
+// Cell-inspector logic for the Traffic map: windrose petal math. The petals are
+// the cell's direction bins as the statistics store them, from the cell's own
+// geometry (km_dir_bins): their centres, starts and widths come with the data
+// (/api/h3-cell-dir); nothing here assumes 30° or 12 bins. Bins differ in width,
+// so a petal shows dwell per degree.
 
-import { cellToLatLng, gridDisk, getResolution } from 'h3-js';
+import { getResolution } from 'h3-js';
 import { turboHex } from '$lib/utils/colormap';
 
 // One tile datum from /api/h3-cells (all fields the endpoint SELECTs).
@@ -27,18 +22,22 @@ export interface CellScalars {
 	p90?: number | null;
 }
 
-// One row from /api/h3-cell-dir.
+// One row from /api/h3-cell-dir: a bin of that cell (its id means a direction
+// only within the cell), with its centre, start and width in degrees.
 export interface DirBin {
 	direction_bin: number;
 	n: number;
 	t: number;
 	mean_speed: number | null;
+	centre: number;
+	lo: number;
+	width: number;
 }
 
 export interface Petal {
 	startAngle: number; // compass degrees, petal wedge span
 	endAngle: number;
-	radius: number; // 0–1, width-normalized dwell share (sqrt: area ∝ dwell)
+	radius: number; // 0–1, dwell per degree against the fullest petal (sqrt: area ∝ dwell)
 	color: string;
 	meanSpeed: number | null;
 	t: number;
@@ -58,32 +57,6 @@ export function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: numbe
 	return ((Math.atan2(x, y) * 180) / Math.PI + 360) % 360;
 }
 
-export function circMid(a: number, b: number): number {
-	// Midpoint of the shortest arc from a toward b (matches h3_utils.circ_mid:
-	// (a + ((b - a) % 360) / 2) % 360 with Python's non-negative modulo).
-	const fwd = (((b - a) % 360) + 360) % 360;
-	return (a + fwd / 2) % 360;
-}
-
-const _binCache = new Map<string, number[]>();
-
-export function cellBinCenters(h3Index: string): number[] {
-	const cached = _binCache.get(h3Index);
-	if (cached) return cached;
-	const [clat, clon] = cellToLatLng(h3Index);
-	const edgeB = gridDisk(h3Index, 1)
-		.filter((c) => c !== h3Index)
-		.map((c) => {
-			const [nlat, nlon] = cellToLatLng(c);
-			return bearingDeg(clat, clon, nlat, nlon);
-		})
-		.sort((a, b) => a - b);
-	const vertexB = edgeB.map((_, i) => circMid(edgeB[i], edgeB[(i + 1) % edgeB.length]));
-	const centers = [...edgeB, ...vertexB].sort((a, b) => a - b);
-	_binCache.set(h3Index, centers);
-	return centers;
-}
-
 // Windrose data is stored at r10 (km_h3_agg_by_dir) and r12 (km_h3_agg);
 // coarser cells have no per-direction rollup.
 export function dirResolution(h3Index: string): 10 | 12 | null {
@@ -91,22 +64,16 @@ export function dirResolution(h3Index: string): 10 | 12 | null {
 	return r === 10 || r === 12 ? r : null;
 }
 
-export function windrosePetals(bins: DirBin[], centers: number[]): Petal[] {
-	if (centers.length === 0) return [];
-	const n = centers.length;
-	// Petal i spans the circular midpoints to its neighboring centers.
-	const bounds = centers.map((c, i) => circMid(c, centers[(i + 1) % n]));
-	const spanFrom = (i: number) => bounds[(i - 1 + n) % n];
-	const width = (i: number) => (((bounds[i] - spanFrom(i)) % 360) + 360) % 360;
-
-	const norm = bins.map((b) => (b.t > 0 ? (b.t * 30) / Math.max(width(b.direction_bin), 1) : 0));
-	const maxNorm = Math.max(...norm, 0);
+export function windrosePetals(bins: DirBin[]): Petal[] {
+	// dwell per degree: a wider bin collects more of the same traffic
+	const density = bins.map((b) => (b.t > 0 && b.width > 0 ? b.t / b.width : 0));
+	const maxD = Math.max(...density, 0);
 	return bins.map((b, idx) => ({
-		startAngle: spanFrom(b.direction_bin),
-		endAngle: bounds[b.direction_bin],
+		startAngle: b.lo,
+		endAngle: (b.lo + b.width) % 360,
 		// sqrt: a petal is a wedge, so area ∝ radius² — sqrt keeps AREA
 		// proportional to dwell instead of exaggerating the leader.
-		radius: maxNorm > 0 ? Math.sqrt(norm[idx] / maxNorm) : 0,
+		radius: maxD > 0 ? Math.sqrt(density[idx] / maxD) : 0,
 		color:
 			b.mean_speed !== null
 				? turboHex(Math.min(b.mean_speed / WINDROSE_SPEED_CMAX, 1))

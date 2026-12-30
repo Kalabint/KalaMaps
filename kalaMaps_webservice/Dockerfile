@@ -1,7 +1,7 @@
 # ===========================================
 # Build Stage
 # ===========================================
-FROM node:22-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /app
 
 # 1. Install system dependencies
@@ -25,7 +25,7 @@ RUN npm run build
 # ===========================================
 # Production Stage
 # ===========================================
-FROM node:22-alpine
+FROM node:26-alpine
 WORKDIR /app
 
 # 1. Copy package files

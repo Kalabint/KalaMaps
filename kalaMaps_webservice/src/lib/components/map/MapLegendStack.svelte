@@ -8,6 +8,7 @@
 	import { flip } from 'svelte/animate';
 	import { FADE } from '$lib/utils/fade';
 	import { legends } from '$lib/utils/mapLegend';
+	import LegendBar from './LegendBar.svelte';
 </script>
 
 {#if $legends.length}
@@ -25,8 +26,8 @@
 					<b>{lg.title}</b>
 					<span class="lg-measure">{lg.measure}</span>
 				</div>
-				<div class="lg-bar" style:background={lg.gradient}></div>
-				<div class="lg-labels"><span>{lg.minLabel}</span><span>{lg.maxLabel}</span></div>
+				<LegendBar gradient={lg.gradient} minLabel={lg.minLabel} maxLabel={lg.maxLabel} />
+				{#if lg.note}<div class="lg-note">{lg.note}</div>{/if}
 			</div>
 		{/each}
 	</div>
@@ -52,9 +53,9 @@
 	}
 	.map-legend {
 		padding: 4px 8px 5px;
-		background: rgba(30, 30, 30, 0.85);
+		background: var(--km-glass-soft);
 		border-radius: 4px;
-		color: #ddd;
+		color: var(--km-text-2);
 	}
 	.lg-title {
 		display: flex;
@@ -66,26 +67,18 @@
 	}
 	.lg-title .material-icons {
 		font-size: 13px;
-		color: #3b82f6;
+		color: var(--km-accent);
 	}
 	.lg-measure {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		font-size: 10px;
-		color: #999;
+		color: var(--km-text-muted);
 	}
-	.lg-bar {
-		height: 8px;
-		margin-top: 3px;
-		border-radius: 3px;
-	}
-	.lg-labels {
-		display: flex;
-		justify-content: space-between;
+	.lg-note {
 		font-size: 10px;
-		line-height: 12px;
-		color: #888;
-		margin-top: 1px;
+		line-height: 13px;
+		color: var(--km-text-muted);
 	}
 </style>

@@ -1,13 +1,16 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { confirmSubmit } from '$lib/utils/forms';
-	import { formatDistanceToNow } from 'date-fns';
+	import { confirmSubmit, keepPage, lostSubmit } from '$lib/utils/forms';
 	import type { PageData, ActionData } from './$types';
 	import TraccarGuide from './TraccarGuide.svelte';
+	import PhoneGuide from './PhoneGuide.svelte';
 	import TokenTestResult from './TokenTestResult.svelte';
 	import { TOKEN_WARN_DAYS, day, daysLeft } from './tokenExpiry';
+	import { ago } from './ago';
+	import './connections.css';
 
 	/** A pre-generated, opaque server hash (12 lowercase hex chars). It's an
 	 * editable default — the admin can keep it or type their own — there to set the
@@ -22,14 +25,6 @@
 	export let form: ActionData;
 
 	type ConnView = PageData['connections'][number];
-
-	function ago(iso: string): string {
-		// Relative to the VIEWER's clock (Date.now). Clamp anything within 30s — or ahead of
-		// the clock (a fresh fix when the viewing OS lags slightly) — to "just now", so it
-		// never reads as the future.
-		if (Date.now() - new Date(iso).getTime() < 30_000) return 'just now';
-		return formatDistanceToNow(new Date(iso), { addSuffix: true });
-	}
 
 	// Data-source health for the status dot. err (red, token 401) outranks everything —
 	// it is the actionable one. none = the row is OIDC-only, so no data-source dot applies.
@@ -101,7 +96,8 @@
 	}
 	// ?guide=1 (the map's and the empty pages' "Connect Traccar") opens the guide at once.
 	onMount(() => {
-		if ($page.url.searchParams.get('guide') === '1') startGuide(null);
+		const g = $page.url.searchParams.get('guide');
+		if (g === '1') startGuide(null);
 	});
 	/** Whether a row's token is rejected, expired or close to its expiry. */
 	function tokenNeedsRenewal(c: ConnView): boolean {
@@ -155,371 +151,422 @@
 	<title>KalaMaps - Connections</title>
 </svelte:head>
 
-<div class="settings-content page">
+<div class="settings-content page conn-page">
 	<div class="ch">
 		<h3>Connections</h3>
 	</div>
 	<p class="ch-sub">
-		Traccar servers KalaMaps loads positions from and signs people in through.
-		<span class="internal"
-			>One row can be a data source, an OIDC identity provider, or both. The loader reads the
-			data-source token; the login page reads the OIDC config. Secrets are write-only: a blank
-			secret field keeps the stored value.</span
-		>
+		Positions come from Traccar servers and phones. Traccar also signs people in.
 	</p>
 
-	{#each data.duplicates as d (d.serverA + d.serverB)}
-		<p class="msg err">
-			“{d.serverA}” and “{d.serverB}” share {d.sharedDevices} devices with the same identifier: probably
-			the same Traccar connected twice. Disable one of them. Their positions are loaded twice and counted
-			twice in the statistics; correcting that needs “Rebuild the statistics” under Services.
-		</p>
-	{/each}
-
-	{#if form?.saveError}<p class="msg err">{form.saveError}</p>{/if}
-	{#if form?.deleteError}<p class="msg err">{form.deleteError}</p>{/if}
-	{#if form?.syncError}<p class="msg err">{form.syncError}</p>{/if}
-	{#if form?.coverageError}<p class="msg err">{form.coverageError}</p>{/if}
-	{#if form?.saved}<p class="msg ok">Saved “{form.saved}”.</p>{/if}
-	{#if form?.deleted}<p class="msg ok">Deleted “{form.deleted}”.</p>{/if}
-	{#if form?.synced}
-		{#if form.userSyncError}
-			<p class="msg err">Devices synced, but users failed: {form.userSyncError}</p>
-		{/if}
-		<div class="msg ok">
-			<p>
-				Synced “{form.serverId}”: {form.devices} device{form.devices === 1 ? '' : 's'}
-				({form.newDevices.length} new){#if !form.usersUnavailable && !form.userSyncError}, {form.users}
-					user{form.users === 1 ? '' : 's'} ({form.usersCreated} new{form.pendingApproval
-						? ', pending approval'
-						: ''}), {form.grants} device grant{form.grants === 1 ? '' : 's'}{/if}.
-			</p>
-			{#if form.usersUnavailable}
-				<p class="quiet">
-					Users not synced: this connection has no identity provider (OIDC) filled in.
-				</p>
-			{/if}
-			{#if form.usersSkipped > 0 || form.grantErrors > 0}
-				<p class="quiet">
-					{#if form.usersSkipped > 0}{form.usersSkipped} user{form.usersSkipped === 1 ? '' : 's'} skipped
-						(username taken by another connection).{/if}
-					{#if form.grantErrors > 0}Device grants failed for {form.grantErrors} user{form.grantErrors ===
-						1
-							? ''
-							: 's'}.{/if}
-				</p>
-			{/if}
-			{#if form.newDevices.length > 0}
-				<div class="onboard">
-					<p>
-						{form.newDevices.length} new device{form.newDevices.length === 1 ? '' : 's'} arrived switched
-						off. What should KalaMaps load for {form.newDevices.length === 1 ? 'it' : 'them'}?
-					</p>
-					<p class="quiet">
-						{form.newDevices
-							.slice(0, 5)
-							.map((d) => d.name)
-							.join(', ')}{form.newDevices.length > 5 ? ` +${form.newDevices.length - 5} more` : ''}
-					</p>
-					<form method="POST" action="?/coverage" use:enhance>
-						<input type="hidden" name="serverId" value={form.serverId} />
-						{#each form.newDevices as d (d.id)}
-							<input type="hidden" name="deviceIds" value={d.id} />
-						{/each}
-						<label class="h3-optin">
-							<input type="checkbox" name="h3" />
-							Also use {form.newDevices.length === 1 ? 'it' : 'them'} for the statistics
-						</label>
-						<div class="choices">
-							<button type="submit" name="mode" value="all">Everything</button>
-							<button type="submit" name="mode" value="window">Last {form.windowDays} days</button>
-							<a href="/settings/devices">Decide per device later</a>
-						</div>
-					</form>
-				</div>
-			{/if}
+	<div class="blk" id="traccar">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Traccar</h4>
+				<span class="src">km_connections</span>
+			</div>
+			<span class="rhs"
+				><span>{data.connections.length} server{data.connections.length === 1 ? '' : 's'}</span
+				></span
+			>
 		</div>
-	{/if}
-	{#if form?.coverageApplied !== undefined}
-		<p class="msg ok">
-			{form.coverageApplied} device{form.coverageApplied === 1 ? '' : 's'} set to {form.coverageMode ===
-			'all'
-				? 'Everything'
-				: `Last ${form.windowDays} days`}{form.h3Applied ? ', statistics on' : ''}.
+		<p class="blk-desc">
+			Traccar servers KalaMaps loads positions from and signs people in through.
+			<span class="internal"
+				>One row can be a data source, an OIDC identity provider, or both. The loader reads the
+				data-source token; the login page reads the OIDC config. Secrets are write-only: a blank
+				secret field keeps the stored value.</span
+			>
 		</p>
-	{/if}
 
-	<section class="list">
+		{#each data.duplicates as d (d.serverA + d.serverB)}
+			<p class="msg err">
+				“{d.serverA}” and “{d.serverB}” share {d.sharedDevices} devices with the same identifier: probably
+				the same Traccar connected twice. Disable one of them. Their positions are loaded twice and counted
+				twice in the statistics; correcting that needs “Rebuild the statistics” under Services.
+			</p>
+		{/each}
+
+		{#if form?.saveError}<p class="msg err">{form.saveError}</p>{/if}
+		{#if form?.deleteError}<p class="msg err">{form.deleteError}</p>{/if}
+		{#if form?.syncError}<p class="msg err">{form.syncError}</p>{/if}
+		{#if form?.coverageError}<p class="msg err">{form.coverageError}</p>{/if}
+		{#if form?.saved}<p class="msg ok">Saved “{form.saved}”.</p>{/if}
+		{#if form?.oidcError}
+			<div class="msg err">
+				<p>Login through this connection does not work: {form.oidcError}</p>
+				<p class="quiet">
+					Accounts are tied to the issuer. Before changing it, read “Traccar login button missing”
+					in the troubleshooting guide, or everyone gets a new account at the next login.
+				</p>
+			</div>
+		{/if}
+		{#if form?.deleted}<p class="msg ok">Deleted “{form.deleted}”.</p>{/if}
+		{#if form?.synced}
+			{#if form.userSyncError}
+				<p class="msg err">Devices synced, but users failed: {form.userSyncError}</p>
+			{/if}
+			<div class="msg ok">
+				<p>
+					Synced “{form.serverId}”: {form.devices} device{form.devices === 1 ? '' : 's'}
+					({form.newDevices.length} new){#if !form.usersUnavailable && !form.userSyncError}, {form.users}
+						user{form.users === 1 ? '' : 's'} ({form.usersCreated} new{form.pendingApproval
+							? ', pending approval'
+							: ''}), {form.grants} device grant{form.grants === 1 ? '' : 's'}{/if}.
+				</p>
+				{#if form.usersUnavailable}
+					<p class="quiet">
+						Users not synced: this connection has no identity provider (OIDC) filled in.
+					</p>
+				{/if}
+				{#if form.usersSkipped > 0 || form.grantErrors > 0}
+					<p class="quiet">
+						{#if form.usersSkipped > 0}{form.usersSkipped} user{form.usersSkipped === 1 ? '' : 's'} skipped
+							(username taken by another connection).{/if}
+						{#if form.grantErrors > 0}Device grants failed for {form.grantErrors} user{form.grantErrors ===
+							1
+								? ''
+								: 's'}.{/if}
+					</p>
+				{/if}
+				{#if form.newDevices.length > 0}
+					<div class="onboard">
+						<p>
+							{form.newDevices.length} new device{form.newDevices.length === 1 ? '' : 's'} arrived switched
+							off. What should KalaMaps load for {form.newDevices.length === 1 ? 'it' : 'them'}?
+						</p>
+						<p class="quiet">
+							{form.newDevices
+								.slice(0, 5)
+								.map((d) => d.name)
+								.join(', ')}{form.newDevices.length > 5
+								? ` +${form.newDevices.length - 5} more`
+								: ''}
+						</p>
+						<form method="POST" action="?/coverage" use:enhance={keepPage}>
+							<input type="hidden" name="serverId" value={form.serverId} />
+							{#each form.newDevices as d (d.id)}
+								<input type="hidden" name="deviceIds" value={d.id} />
+							{/each}
+							<label class="h3-optin">
+								<input type="checkbox" name="h3" />
+								Also use {form.newDevices.length === 1 ? 'it' : 'them'} for the statistics
+							</label>
+							<div class="choices">
+								<button type="submit" class="abtn" name="mode" value="all">Everything</button>
+								<button type="submit" class="abtn" name="mode" value="window"
+									>Last {form.windowDays} days</button
+								>
+								<a href="/settings/devices">Decide per device later</a>
+							</div>
+						</form>
+					</div>
+				{/if}
+			</div>
+		{/if}
+		{#if form?.coverageApplied !== undefined}
+			<p class="msg ok">
+				{form.coverageApplied} device{form.coverageApplied === 1 ? '' : 's'} set to {form.coverageMode ===
+				'all'
+					? 'Everything'
+					: `Last ${form.windowDays} days`}{form.h3Applied ? ', statistics on' : ''}.
+			</p>
+		{/if}
+
 		{#if data.connections.length === 0}
 			<p class="empty">No connection yet.</p>
-		{/if}
-		{#each data.connections as c (c.serverId)}
-			{@const st = statusOf(c)}
-			<div class="row" class:err={st.level === 'err'}>
-				<span class="dot {st.level}" title={st.label}></span>
-				<div class="ident">
-					<span class="name">{c.name || c.serverId}</span>
-					{#if c.name}<span class="slug internal">{c.serverId}</span>{/if}
-				</div>
-				<div class="meta">
-					<div class="uses">
-						{#if c.apiUrl}<span class:off={!c.enabled}>Positions{c.enabled ? '' : ' off'}</span
-							>{/if}
-						{#if c.oidcIssuer}<span class:off={!c.oidcEnabled}
-								>Login{c.oidcEnabled ? '' : ' off'}</span
-							>{/if}
-					</div>
-					<div class="roles internal">
-						{#if c.apiUrl}
-							<span class="tag" class:on={c.enabled}>data{c.enabled ? '' : ' (off)'}</span>
-						{/if}
-						{#if c.oidcIssuer}
-							<span class="tag" class:on={c.oidcEnabled}>oidc{c.oidcEnabled ? '' : ' (off)'}</span>
-						{/if}
-						{#if c.hasServiceToken}<span class="tag key">token</span>{/if}
-						{#if c.hasOidcSecret}<span class="tag key">secret</span>{/if}
-					</div>
-					<div class="status {st.level}">
-						{st.label}{#if st.detail}{` · ${st.detail}`}{/if}
-					</div>
-					{#if tokenNeedsRenewal(c)}
-						<div class="remedy">
-							<button type="button" on:click={() => startGuide(c)}>Renew token</button>
-						</div>
-					{/if}
-				</div>
-				<div class="acts">
-					<button type="button" on:click={() => edit(c)}>Edit</button>
-					{#if c.apiUrl}
-						<form method="POST" action="?/sync" use:enhance>
-							<input type="hidden" name="serverId" value={c.serverId} />
-							<button type="submit" title="Pull devices and users from this Traccar">Sync</button>
-						</form>
-					{/if}
-					<form
-						method="POST"
-						action="?/delete"
-						use:enhance={confirmSubmit(
-							{
-								title: `Delete the connection “${c.name || c.serverId}”?`,
-								body: 'Its service token and login settings are removed. Devices and positions already loaded stay.',
-								confirm: 'Delete',
-								danger: true
-							},
-							() =>
-								async ({ update }) => {
-									await update();
-									reset();
-								}
-						)}
-					>
-						<input type="hidden" name="serverId" value={c.serverId} />
-						<button type="submit" class="danger">Delete</button>
-					</form>
-				</div>
+		{:else}
+			<div class="tscroll km-scroll">
+				<table class="dtable conns">
+					<thead>
+						<tr>
+							<th>Server</th>
+							<th>Used for</th>
+							<th>Status</th>
+							<th><span class="sr-only">Actions</span></th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each data.connections as c (c.serverId)}
+							{@const st = statusOf(c)}
+							<tr class:err={st.level === 'err'}>
+								<td class="c-ident">
+									<div class="ident">
+										<span class="dot {st.level}" title={st.label}></span>
+										<div class="ident-text">
+											<span class="name">{c.name || c.serverId}</span>
+											{#if c.name}<span class="slug internal">{c.serverId}</span>{/if}
+										</div>
+									</div>
+								</td>
+								<td class="c-uses">
+									<div class="uses">
+										{#if c.apiUrl}<span class:off={!c.enabled}
+												>Positions{c.enabled ? '' : ' off'}</span
+											>{/if}
+										{#if c.oidcIssuer}<span class:off={!c.oidcEnabled}
+												>Login{c.oidcEnabled ? '' : ' off'}</span
+											>{/if}
+									</div>
+									<div class="roles internal">
+										{#if c.apiUrl}
+											<span class="tag" class:on={c.enabled}>data{c.enabled ? '' : ' (off)'}</span>
+										{/if}
+										{#if c.oidcIssuer}
+											<span class="tag" class:on={c.oidcEnabled}
+												>oidc{c.oidcEnabled ? '' : ' (off)'}</span
+											>
+										{/if}
+										{#if c.hasServiceToken}<span class="tag key">token</span>{/if}
+										{#if c.hasOidcSecret}<span class="tag key">secret</span>{/if}
+									</div>
+								</td>
+								<td class="c-status">
+									<div class="status {st.level}">
+										{st.label}{#if st.detail}{` · ${st.detail}`}{/if}
+									</div>
+									{#if tokenNeedsRenewal(c)}
+										<button type="button" class="abtn remedy" on:click={() => startGuide(c)}
+											>Renew token</button
+										>
+									{/if}
+								</td>
+								<td class="c-acts">
+									<div class="acts-row">
+										<button type="button" class="abtn" on:click={() => edit(c)}>Edit</button>
+										{#if c.apiUrl}
+											<form method="POST" action="?/sync" use:enhance={keepPage}>
+												<input type="hidden" name="serverId" value={c.serverId} />
+												<button
+													type="submit"
+													class="abtn"
+													title="Pull devices and users from this Traccar">Sync</button
+												>
+											</form>
+										{/if}
+										<form
+											method="POST"
+											action="?/delete"
+											use:enhance={confirmSubmit(
+												{
+													title: `Delete the connection “${c.name || c.serverId}”?`,
+													body: 'Its service token and login settings are removed. Devices and positions already loaded stay.',
+													confirm: 'Delete',
+													danger: true
+												},
+												() =>
+													async ({ result, update }) => {
+														if (lostSubmit(result)) return;
+														await update();
+														reset();
+													}
+											)}
+										>
+											<input type="hidden" name="serverId" value={c.serverId} />
+											<button type="submit" class="abtn danger">Delete</button>
+										</form>
+									</div>
+								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
 			</div>
-		{/each}
-	</section>
+		{/if}
 
-	{#if guide}
-		{#key guide}
-			<TraccarGuide
-				connection={guide.connection}
-				newServerId={guide.newServerId}
-				onclose={() => (guide = null)}
-			/>
-		{/key}
-	{:else if !showForm}
-		<div class="starts">
-			<button type="button" class="primary" on:click={() => startGuide(null)}
-				>Connect Traccar</button
-			>
-			<button type="button" class="add-server" on:click={addNew}>Add by form</button>
-		</div>
-	{:else}
-		<section class="editor">
-			<h2>{editing ? `Edit “${draft.name || draft.serverId}”` : 'Add connection'}</h2>
-			<form
-				method="POST"
-				action="?/save"
-				use:enhance={({ action }) => {
-					// "Test token" posts this same form to ?/testToken: its answer stays in
-					// the guide, and the form stays open as it is.
-					const test = action.search === '?/testToken';
-					if (test) testing = true;
-					return async ({ result, update }) => {
-						if (test) {
-							testing = false;
-							tokenTest =
-								result.type === 'success' && result.data?.tokenTest
-									? (result.data.tokenTest as TokenTest)
-									: { ok: false, error: 'The test could not be run.', expiresAt: null };
-							return;
-						}
-						await update({ reset: false });
-						if (result.type === 'success') reset();
-					};
-				}}
-			>
-				<label>
-					<span>Name</span>
-					<input
-						name="name"
-						bind:value={draft.name}
-						placeholder="Display name"
-						autocomplete="off"
-					/>
-				</label>
-
-				<fieldset>
-					<legend>Positions</legend>
-					<label>
-						<span>Traccar address</span>
-						<input
-							name="apiUrl"
-							bind:value={draft.apiUrl}
-							placeholder="http://traccar_server:8082/api"
-							autocomplete="off"
-						/>
-					</label>
-					<label>
-						<span>Service token</span>
-						<input
-							name="serviceToken"
-							type="password"
-							bind:value={tokenValue}
-							on:input={() => (tokenTest = null)}
-							placeholder={editing ? '•••• (blank keeps current)' : 'read-only service-user token'}
-							autocomplete="new-password"
-						/>
-					</label>
-					<div class="token-test">
-						<button type="submit" formaction="?/testToken" disabled={testing}
-							>{testing ? 'Testing…' : 'Test token'}</button
-						>
-						{#if editing && !tokenValue}<small class="hint">Tests the stored token.</small>{/if}
-					</div>
-					{#if tokenTest}<TokenTestResult test={tokenTest} />{/if}
-					<label class="check">
-						<input type="checkbox" name="enabled" bind:checked={draft.enabled} />
-						<span>Load positions from this server</span>
-					</label>
-				</fieldset>
-
-				<fieldset>
-					<legend>Login through Traccar</legend>
-					<label>
-						<span>Issuer</span>
-						<input
-							name="oidcIssuer"
-							bind:value={draft.oidcIssuer}
-							placeholder="https://traccar.example"
-							autocomplete="off"
-						/>
-					</label>
-					<label>
-						<span>Client id</span>
-						<input name="oidcClientId" bind:value={draft.oidcClientId} autocomplete="off" />
-					</label>
-					<label>
-						<span>Client secret</span>
-						<input
-							name="oidcClientSecret"
-							type="password"
-							placeholder={editing ? '•••• (blank keeps current)' : ''}
-							autocomplete="new-password"
-						/>
-					</label>
-					<label>
-						<span>Redirect URI</span>
-						<input
-							name="oidcRedirectUri"
-							bind:value={draft.oidcRedirectUri}
-							placeholder="https://host/auth/callback"
-							autocomplete="off"
-						/>
-					</label>
-					<label class="check">
-						<input type="checkbox" name="oidcEnabled" bind:checked={draft.oidcEnabled} />
-						<span>Show the Traccar login button</span>
-					</label>
-				</fieldset>
-
-				<!-- Closed by default; its fields are submitted with the form all the same. -->
-				<details class="advanced">
-					<summary>Advanced</summary>
-					<label>
-						<span>Server hash</span>
-						<input
-							name="serverId"
-							bind:value={draft.serverId}
-							readonly={editing}
-							autocomplete="off"
-						/>
-						{#if !editing}<small class="hint">Internal id, generated automatically.</small>{/if}
-					</label>
-					<label>
-						<span>Internal base</span>
-						<input
-							name="internalBase"
-							bind:value={draft.internalBase}
-							placeholder="container-to-container address (optional)"
-							autocomplete="off"
-						/>
-					</label>
-				</details>
-
-				<div class="formacts">
-					<button type="submit" class="primary"
-						>{editing ? 'Save changes' : 'Add connection'}</button
+		{#if guide}
+			{#key guide}
+				<TraccarGuide
+					connection={guide.connection}
+					newServerId={guide.newServerId}
+					onclose={() => (guide = null)}
+				/>
+			{/key}
+		{:else if !showForm}
+			<div class="acts starts">
+				<button type="button" class="btn btn-accent" on:click={() => startGuide(null)}
+					>Connect Traccar</button
+				>
+				<button type="button" class="btn btn-ghost" on:click={addNew}>Add by form</button>
+			</div>
+		{:else}
+			<section class="card editor">
+				<div class="card-head">
+					<h2>{editing ? `Edit “${draft.name || draft.serverId}”` : 'Add connection'}</h2>
+					<button type="button" class="card-x" on:click={reset} aria-label="Close the form"
+						>✕</button
 					>
-					<button type="button" on:click={reset}>Cancel</button>
 				</div>
-			</form>
-		</section>
-	{/if}
+				<form
+					method="POST"
+					action="?/save"
+					use:enhance={({ action }) => {
+						// "Test token" posts this same form to ?/testToken: its answer stays in
+						// the guide, and the form stays open as it is.
+						const test = action.search === '?/testToken';
+						if (test) testing = true;
+						return async ({ result, update }) => {
+							if (test) {
+								testing = false;
+								tokenTest =
+									result.type === 'success' && result.data?.tokenTest
+										? (result.data.tokenTest as TokenTest)
+										: { ok: false, error: 'The test could not be run.', expiresAt: null };
+								return;
+							}
+							if (lostSubmit(result)) return;
+							await update({ reset: false });
+							if (result.type === 'success') reset();
+						};
+					}}
+				>
+					<label class="fld">
+						<span>Name</span>
+						<input
+							name="name"
+							bind:value={draft.name}
+							placeholder="Display name"
+							autocomplete="off"
+						/>
+					</label>
+
+					<fieldset>
+						<legend>Positions</legend>
+						<label class="fld">
+							<span>Traccar address</span>
+							<input
+								name="apiUrl"
+								bind:value={draft.apiUrl}
+								placeholder="http://traccar_server:8082/api"
+								autocomplete="off"
+							/>
+						</label>
+						<label class="fld">
+							<span>Service token</span>
+							<input
+								name="serviceToken"
+								type="password"
+								bind:value={tokenValue}
+								on:input={() => (tokenTest = null)}
+								placeholder={editing
+									? '•••• (blank keeps current)'
+									: 'read-only service-user token'}
+								autocomplete="new-password"
+							/>
+						</label>
+						<div class="token-test">
+							<button type="submit" class="abtn" formaction="?/testToken" disabled={testing}
+								>{testing ? 'Testing…' : 'Test token'}</button
+							>
+							{#if editing && !tokenValue}<small class="hint">Tests the stored token.</small>{/if}
+						</div>
+						{#if tokenTest}<TokenTestResult test={tokenTest} />{/if}
+						<label class="switch">
+							<span class="toggle sm">
+								<input type="checkbox" name="enabled" bind:checked={draft.enabled} />
+								<span class="track"></span><span class="thumb"></span>
+							</span>
+							Load positions from this server
+						</label>
+					</fieldset>
+
+					<fieldset>
+						<legend>Login through Traccar</legend>
+						<label class="fld">
+							<span>Issuer</span>
+							<input
+								name="oidcIssuer"
+								bind:value={draft.oidcIssuer}
+								placeholder="https://traccar.example/api/oidc"
+								autocomplete="off"
+							/>
+						</label>
+						<label class="fld">
+							<span>Client id</span>
+							<input name="oidcClientId" bind:value={draft.oidcClientId} autocomplete="off" />
+						</label>
+						<label class="fld">
+							<span>Client secret</span>
+							<input
+								name="oidcClientSecret"
+								type="password"
+								placeholder={editing ? '•••• (blank keeps current)' : ''}
+								autocomplete="new-password"
+							/>
+						</label>
+						<label class="fld">
+							<span>Redirect URI</span>
+							<input
+								name="oidcRedirectUri"
+								bind:value={draft.oidcRedirectUri}
+								placeholder="https://host/auth/callback"
+								autocomplete="off"
+							/>
+						</label>
+						<label class="switch">
+							<span class="toggle sm">
+								<input type="checkbox" name="oidcEnabled" bind:checked={draft.oidcEnabled} />
+								<span class="track"></span><span class="thumb"></span>
+							</span>
+							Show the Traccar login button
+						</label>
+					</fieldset>
+
+					<!-- Closed by default; its fields are submitted with the form all the same. -->
+					<details class="advanced">
+						<summary>Advanced</summary>
+						<label class="fld">
+							<span>Server hash</span>
+							<input
+								name="serverId"
+								bind:value={draft.serverId}
+								readonly={editing}
+								autocomplete="off"
+							/>
+							{#if !editing}<small class="hint">Internal id, generated automatically.</small>{/if}
+						</label>
+						<label class="fld">
+							<span>Internal base</span>
+							<input
+								name="internalBase"
+								bind:value={draft.internalBase}
+								placeholder="container-to-container address (optional)"
+								autocomplete="off"
+							/>
+						</label>
+					</details>
+
+					<div class="acts">
+						<button type="submit" class="btn btn-accent"
+							>{editing ? 'Save changes' : 'Add connection'}</button
+						>
+						<button type="button" class="btn btn-ghost" on:click={reset}>Cancel</button>
+					</div>
+				</form>
+			</section>
+		{/if}
+	</div>
+
+	<PhoneGuide
+		origin={$page.url.origin}
+		autoRegister={data.autoRegister}
+		phoneCount={data.phoneCount}
+		qrParams={data.qrParams}
+		startAdding={$page.url.searchParams.get('guide') === 'phone'}
+		onadded={() => invalidateAll()}
+	/>
 </div>
 
 <style>
-	/* Width, centring and edge padding come from .settings-content (settings.css). */
-	.msg {
-		padding: 0.5rem 0.75rem;
-		border-radius: 6px;
-		margin: 0.5rem 0;
-		font-size: 0.9rem;
-	}
-	.msg.err {
-		background: rgba(220, 60, 60, 0.15);
-		color: #e88;
-	}
-	.msg.ok {
-		background: rgba(60, 180, 90, 0.15);
-		color: #8d8;
-	}
-	.msg p {
-		margin: 0;
-	}
-	.token-test {
-		display: flex;
-		align-items: center;
-		gap: 0.6rem;
-		margin: 0.4rem 0;
-	}
-	.starts {
-		display: flex;
-		align-items: center;
-		gap: 0.6rem;
-		margin-top: 1rem;
-	}
-	.starts button {
+	/* Width, centring and edge padding come from .settings-content (settings.css); cards,
+	   fields, buttons and messages from connections.css. */
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
 		white-space: nowrap;
-		padding: 0.5rem 1rem;
-	}
-	/* Beside the guide's button the form's is one of two, not the full-width row it is alone. */
-	.starts button.add-server {
-		width: auto;
-		margin-top: 0;
-		padding: 0.5rem 1rem;
 	}
 	.msg .quiet {
 		margin-top: 0.25rem;
@@ -529,7 +576,7 @@
 	.onboard {
 		margin-top: 0.5rem;
 		padding-top: 0.5rem;
-		border-top: 1px solid rgba(128, 128, 128, 0.25);
+		border-top: 1px solid var(--km-grey-25);
 	}
 	.h3-optin {
 		display: flex;
@@ -551,86 +598,69 @@
 		opacity: 0.75;
 	}
 	.empty {
-		opacity: 0.6;
+		margin: 0;
+		color: var(--km-text-muted);
 		font-style: italic;
+		font-size: 13px;
 	}
-	.row {
+	.starts {
+		margin-top: 14px;
+	}
+
+	/* ===== The connection table ===== */
+	.conns tr.err {
+		background: var(--km-wash-red-05);
+	}
+	.ident {
 		display: flex;
 		align-items: center;
-		gap: 0.85rem;
-		padding: 0.6rem 0.5rem;
-		border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+		gap: 10px;
 	}
-	.row.err {
-		background: rgba(220, 80, 80, 0.06);
+	.ident-text {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.name {
+		font-weight: 600;
+		color: var(--km-text-strong);
+	}
+	.slug {
+		font-family: ui-monospace, Menlo, monospace;
+		font-size: 11px;
+		color: var(--km-text-muted);
 	}
 	.dot {
 		width: 9px;
 		height: 9px;
 		border-radius: 50%;
 		flex: 0 0 auto;
-		background: #888;
+		background: var(--km-text-faint);
 	}
 	.dot.ok {
-		background: #3fb56a;
+		background: var(--km-ok-mid);
 	}
 	.dot.warn {
-		background: #e0922f;
+		background: var(--km-warn-dot);
 	}
 	.dot.err {
-		background: #e05555;
+		background: var(--km-danger-dot);
 	}
 	.dot.off {
-		background: #888;
+		background: var(--km-text-faint);
 		opacity: 0.5;
 	}
 	.dot.none {
 		background: transparent;
-		border: 1px solid rgba(128, 128, 128, 0.4);
-	}
-	.meta {
-		flex: 1;
-		display: flex;
-		flex-direction: column;
-		gap: 0.25rem;
-		min-width: 0;
-	}
-	.status {
-		font-size: 0.78rem;
-		opacity: 0.75;
-	}
-	.status.err {
-		color: #e88;
-		opacity: 1;
-	}
-	.status.warn {
-		color: #e0922f;
-		opacity: 1;
-	}
-	.remedy {
-		font-size: 0.74rem;
-		opacity: 0.7;
-	}
-	.ident {
-		display: flex;
-		flex-direction: column;
-		min-width: 9rem;
-	}
-	.name {
-		font-weight: 600;
-	}
-	.slug {
-		font-family: monospace;
-		font-size: 0.8rem;
-		opacity: 0.7;
+		border: 1px solid var(--km-grey-40);
 	}
 	.uses {
 		display: flex;
 		gap: 0.75rem;
-		font-size: 0.85rem;
+		font-size: 13px;
 	}
 	.uses .off {
-		opacity: 0.55;
+		color: var(--km-text-muted);
 	}
 	/* With internal names the tags below say the same. */
 	:global(.settings-shell.show-internals) .uses {
@@ -642,143 +672,131 @@
 		flex-wrap: wrap;
 	}
 	.tag {
-		font-size: 0.72rem;
-		padding: 0.1rem 0.45rem;
-		border-radius: 999px;
-		background: rgba(128, 128, 128, 0.2);
-		opacity: 0.7;
+		font-size: 10.5px;
+		padding: 2px 8px;
+		border-radius: 9px;
+		color: var(--km-text-muted);
+		background: var(--km-surface-raised);
 	}
 	.tag.on {
-		background: rgba(60, 160, 90, 0.25);
-		opacity: 1;
+		color: var(--km-ok-text);
+		background: var(--km-wash-leaf-14);
 	}
 	.tag.key {
-		background: rgba(120, 120, 200, 0.25);
-		opacity: 0.9;
+		color: var(--km-accent);
+		background: var(--km-accent-15);
 	}
-	.acts {
+	.status {
+		font-size: 12.5px;
+		color: var(--km-text-muted);
+	}
+	.status.err {
+		color: var(--km-danger);
+	}
+	.status.warn {
+		color: var(--km-warn-text);
+	}
+	.remedy {
+		margin-top: 6px;
+	}
+	.c-acts {
+		width: 1%;
+		white-space: nowrap;
+	}
+	.acts-row {
 		display: flex;
-		gap: 0.4rem;
+		justify-content: flex-end;
+		gap: 6px;
 	}
-	.acts form {
+	.acts-row form {
 		display: inline;
 	}
-	button {
-		cursor: pointer;
-		padding: 0.35rem 0.7rem;
-		border-radius: 6px;
-		border: 1px solid rgba(128, 128, 128, 0.4);
-		background: transparent;
-		color: inherit;
-		font-size: 0.85rem;
-	}
-	button.primary {
-		background: rgba(70, 120, 220, 0.9);
-		border-color: transparent;
-		color: #fff;
-	}
-	button.add-server {
-		display: block;
-		width: 100%;
-		margin-top: 0.75rem;
-		padding: 0.55rem;
-		border-style: dashed;
-		color: var(--km-text-dim, #99a);
-	}
-	button.add-server:hover {
-		border-color: rgba(70, 120, 220, 0.7);
-		color: inherit;
-	}
-	button.danger {
-		border-color: rgba(220, 80, 80, 0.5);
-		color: #e88;
-	}
-	.editor {
-		margin-top: 1.5rem;
-	}
-	fieldset {
-		border: 1px solid rgba(128, 128, 128, 0.25);
-		border-radius: 8px;
-		margin: 0.75rem 0;
-		padding: 0.5rem 1rem 1rem;
-	}
-	legend {
-		padding: 0 0.4rem;
-		font-size: 0.8rem;
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		opacity: 0.7;
-	}
-	label {
+
+	/* ===== Add by form ===== */
+	.editor form {
 		display: flex;
 		flex-direction: column;
-		gap: 0.2rem;
-		margin: 0.6rem 0;
-		font-size: 0.85rem;
+		gap: 12px;
 	}
-	label > span {
-		opacity: 0.8;
+	fieldset {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		margin: 0;
+		padding: 10px 16px 16px;
+		border: 1px solid var(--km-divider-soft);
+		border-radius: var(--km-r-sm);
 	}
-	.hint {
-		opacity: 0.55;
-		font-size: 0.75rem;
-		line-height: 1.3;
+	legend {
+		padding: 0 6px;
+		font-size: 9.5px;
+		font-weight: 700;
+		letter-spacing: 0.7px;
+		text-transform: uppercase;
+		color: var(--km-text-muted);
 	}
-	label.check {
-		flex-direction: row;
+	.token-test {
+		display: flex;
 		align-items: center;
-		gap: 0.5rem;
+		gap: 0.6rem;
 	}
-	input:not([type='checkbox']) {
-		padding: 0.4rem 0.55rem;
-		border-radius: 6px;
-		border: 1px solid rgba(128, 128, 128, 0.4);
-		background: rgba(128, 128, 128, 0.08);
-		color: inherit;
-		font: inherit;
-	}
-	input[readonly] {
-		opacity: 0.6;
+	.token-test .hint {
+		font-size: 0.75rem;
+		color: var(--km-text-muted);
 	}
 	.advanced {
-		margin: 0.75rem 0;
-		padding: 0.5rem 1rem;
-		border: 1px solid rgba(128, 128, 128, 0.25);
-		border-radius: 8px;
+		padding: 10px 16px;
+		border: 1px solid var(--km-divider-soft);
+		border-radius: var(--km-r-sm);
+	}
+	.advanced[open] {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
 	}
 	.advanced summary {
 		cursor: pointer;
-		font-size: 0.8rem;
+		font-size: 9.5px;
+		font-weight: 700;
+		letter-spacing: 0.7px;
 		text-transform: uppercase;
-		letter-spacing: 0.04em;
-		opacity: 0.7;
+		color: var(--km-text-muted);
 	}
-	.formacts {
-		display: flex;
-		gap: 0.6rem;
-		margin-top: 0.5rem;
+	.editor .acts {
+		margin-top: 4px;
 	}
 
 	@media (max-width: 1023px) {
-		/* Connection rows wrap: dot + ident on the first line, meta and actions
-		   each on their own full-width line below. */
-		.row {
+		/* Each connection is a block: name and status dot, what it is used for and its
+		   state, then the actions across the width. No sideways scroll. */
+		.conns,
+		.conns tbody {
+			display: block;
+		}
+		.conns thead {
+			display: none;
+		}
+		.conns tbody tr {
+			display: flex;
+			flex-direction: column;
+			gap: 0.5rem;
+			padding: 0.75rem 0.875rem;
+			border-bottom: 1px solid var(--km-divider-soft);
+		}
+		.conns tbody tr:last-child {
+			border-bottom: none;
+		}
+		.conns tbody td {
+			display: block;
+			padding: 0;
+			border: 0;
+		}
+		.c-acts {
+			width: auto;
+		}
+		.acts-row {
+			justify-content: flex-start;
 			flex-wrap: wrap;
-			row-gap: 0.4rem;
-		}
-		.ident {
-			flex: 1 1 auto;
-			min-width: 0;
-		}
-		.meta {
-			flex: 1 1 100%;
-		}
-		.acts {
-			flex-basis: 100%;
-			flex-wrap: wrap;
-		}
-		button {
-			min-height: 34px;
 		}
 	}
 </style>

@@ -5,6 +5,7 @@
  * metres] series.
  */
 import { BUCKET_H } from '$lib/utils/pulseCurves';
+import { TRIP_GAP_S } from '$lib/shared/trips';
 
 export interface LiveFix {
 	t: number;
@@ -26,22 +27,43 @@ function chordM(a: LiveFix, b: LiveFix): number {
 }
 
 /**
- * Metres between consecutive fixes, in the epoch-aligned 5-minute bucket of
- * each segment's earlier fix, as PULSE_SERIES_SQL keys them. The first fix is
- * the last pruned row (the API's tail), so the series starts where the
- * server's ends. Segments where neither end reaches LIVE_MOVING_KMH are left
- * out: a parked device's jitter is not distance.
+ * Metres of the segment from a to b, under the epoch-aligned 5-minute bucket of
+ * its earlier fix, as PULSE_SERIES_SQL keys them; null when it does not count.
+ * A segment where neither end reaches LIVE_MOVING_KMH is left out: a parked
+ * device's jitter is not distance. Nor is the chord across a silence, which no
+ * drive holds.
+ */
+function segment(a: LiveFix, b: LiveFix): [number, number] | null {
+	if (Math.max(a.kmh, b.kmh) < LIVE_MOVING_KMH || b.t - a.t > TRIP_GAP_S * 1000) return null;
+	return [Math.floor(a.t / BUCKET_MS) * BUCKET_MS, chordM(a, b)];
+}
+
+/**
+ * The series of fixes in time order. The first fix is the last pruned row (the
+ * API's tail), so the series starts where the server's ends.
  */
 export function liveSeries(fixes: LiveFix[]): [number, number][] {
 	const out = new Map<number, number>();
 	for (let i = 1; i < fixes.length; i++) {
-		const a = fixes[i - 1];
-		const b = fixes[i];
-		if (Math.max(a.kmh, b.kmh) < LIVE_MOVING_KMH) continue;
-		const bucket = Math.floor(a.t / BUCKET_MS) * BUCKET_MS;
-		out.set(bucket, (out.get(bucket) ?? 0) + chordM(a, b));
+		const s = segment(fixes[i - 1], fixes[i]);
+		if (s) out.set(s[0], (out.get(s[0]) ?? 0) + s[1]);
 	}
 	return [...out.entries()].sort((x, y) => x[0] - y[0]);
+}
+
+/**
+ * liveSeries of fixes ending in a, with b after them, from their series alone:
+ * a page left open keeps one entry per bucket instead of every fix.
+ */
+export function extendSeries(
+	series: [number, number][],
+	a: LiveFix,
+	b: LiveFix
+): [number, number][] {
+	const s = segment(a, b);
+	if (!s) return series;
+	const last = series[series.length - 1];
+	return last?.[0] === s[0] ? [...series.slice(0, -1), [s[0], last[1] + s[1]]] : [...series, s];
 }
 
 /** Two series as one, sorted by bucket, metres summed where both have it. */

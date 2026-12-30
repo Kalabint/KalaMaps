@@ -6,11 +6,16 @@
   the followed one stops following. Below GROUP_MAX_ZOOM, markers within
   GROUP_PX of each other show as one circle with their count (markerGroups.ts);
   a click on it zooms to them. The followed device is never grouped.
+  MapLibre writes the place of every marker on the map in every frame that moves
+  it, so only what can be seen is on the map: no grouped device, nothing outside
+  the view. Texts and colours are written only when they change.
 -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import { selectDevice } from '$lib/stores/cardDismissed';
 	import maplibregl from 'maplibre-gl';
 	import { groupPoints } from '$lib/utils/markerGroups';
+	import { deviceRefKey } from '$lib/deviceRef';
 	import {
 		deviceCategories,
 		followDevice,
@@ -58,85 +63,162 @@
 	const DEFAULT_ICON = 'location_on';
 
 	/** Traccar's getStatusColor: success, error, neutral. */
+	// theme-lint: data colour (device status on a map marker)
 	const STATUS: Record<string, string> = { online: '#2e7d32', offline: '#d32f2f' };
+	// theme-lint: data colour (device status on a map marker)
 	const NEUTRAL = '#757575';
 
-	interface Shown {
+	interface Placed {
 		marker: maplibregl.Marker;
-		icon: HTMLSpanElement;
-		name: HTMLSpanElement;
 		root: HTMLDivElement;
 	}
-	const shown = new Map<number, Shown>();
+	interface Shown extends Placed {
+		icon: HTMLSpanElement;
+		name: HTMLSpanElement;
+		/** The newest fix. The marker's own place is moved to the world copy in view. */
+		at: [number, number];
+		color: string;
+	}
+	/** Every device, by deviceRefKey: a device id alone is unique only within one server. */
+	const shown = new Map<string, Shown>();
+	/**
+	 * What is on the map: devices by their key, groups by their sorted member
+	 * keys (comma-joined; a key has no comma).
+	 */
+	const placed = new Map<string, Placed>();
 
 	const GROUP_PX = 40;
 	const GROUP_MAX_ZOOM = 17;
-	/** Group markers by their sorted member ids. */
-	const groups = new Map<string, { marker: maplibregl.Marker; root: HTMLDivElement }>();
-	let followedId: number | null = null;
+	/** Around the view, for the names, which are wider than the circles. */
+	const MARGIN_PX = 150;
+	let followedId: string | null = null;
 
-	function groupMarker(key: string, m: maplibregl.Map) {
+	/** A mouse that moved this far dragged the map (MapLibre's clickTolerance). */
+	const CLICK_TOLERANCE_PX = 3;
+	/**
+	 * Markers with a finger on them. They stay on the map: a touch is sent to the
+	 * node it started on, so taking that node off ends the map's pan or pinch.
+	 */
+	const touched = new Set<HTMLElement>();
+
+	/**
+	 * A press goes through to the map, so a drag pans and a pinch zooms. A tap is
+	 * the marker's alone: no map click (a route pick) and no double-tap zoom.
+	 */
+	function onTap(root: HTMLElement, tap: () => void): void {
+		let down: MouseEvent | null = null;
+		root.addEventListener('mousedown', (ev) => (down = ev));
+		root.addEventListener('click', (ev) => {
+			ev.stopPropagation();
+			// A mouse drag takes the marker along and so ends in a click on it.
+			if (
+				down &&
+				Math.hypot(ev.clientX - down.clientX, ev.clientY - down.clientY) >= CLICK_TOLERANCE_PX
+			)
+				return;
+			tap();
+		});
+		root.addEventListener('dblclick', (ev) => ev.stopPropagation());
+		// MapLibre's double tap is made of touches, which the map has to see to pan.
+		root.addEventListener(
+			'touchstart',
+			() => {
+				touched.add(root);
+				map?.doubleClickZoom.disable();
+			},
+			{ passive: true }
+		);
+		const lift = (ev: TouchEvent) => {
+			if (ev.targetTouches.length) return;
+			touched.delete(root);
+			// After the map's own handling of this event.
+			setTimeout(() => {
+				if (touched.size || !map) return;
+				map.doubleClickZoom.enable();
+				layout(map);
+			});
+		};
+		root.addEventListener('touchend', lift);
+		root.addEventListener('touchcancel', lift);
+	}
+
+	function groupMarker(key: string): Placed {
 		const root = document.createElement('div');
 		root.className = 'ldm ldm-group';
 		const dot = document.createElement('span');
 		dot.className = 'ldm-dot';
 		root.append(dot);
-		for (const type of ['mousedown', 'touchstart', 'pointerdown', 'dblclick'])
-			root.addEventListener(type, (ev) => ev.stopPropagation());
-		root.addEventListener('click', (ev) => {
-			ev.stopPropagation();
+		onTap(root, () => {
 			const b = new maplibregl.LngLatBounds();
 			for (const id of key.split(',')) {
-				const s = shown.get(Number(id));
-				if (s) b.extend(s.marker.getLngLat());
+				const s = shown.get(id);
+				if (s) b.extend(s.at);
 			}
 			if (b.isEmpty()) return;
 			const [sw, ne] = b.toArray() as [[number, number], [number, number]];
 			viewport?.fitBounds([sw, ne], { padding: 80, maxZoom: GROUP_MAX_ZOOM });
 		});
-		const marker = new maplibregl.Marker({ element: root, anchor: 'center' })
-			.setLngLat([0, 0])
-			.addTo(m);
-		return { marker, root };
+		return { marker: new maplibregl.Marker({ element: root, anchor: 'center' }), root };
 	}
 
-	/** Hide grouped device markers and place one marker per group of two or more. */
+	/** Put the devices and groups in view on the map and take everything else off it. */
 	function layout(m: maplibregl.Map): void {
-		const points = [...shown].map(([id, s]) => ({ id, ...m.project(s.marker.getLngLat()) }));
+		const centre = m.getCenter().lng;
+		const points = [...shown].map(([id, { at }]) => {
+			// The world copy next to the centre, as MapLibre does for a marker on the map.
+			const lng = at[0] + 360 * Math.round((centre - at[0]) / 360);
+			const { x, y } = m.project([lng, at[1]]);
+			return { id, lng, lat: at[1], x, y };
+		});
+		const byId = new Map(points.map((p) => [p.id, p]));
 		const sets =
 			m.getZoom() >= GROUP_MAX_ZOOM
 				? points.map((p) => [p.id])
 				: groupPoints(points, GROUP_PX, new Set(followedId === null ? [] : [followedId]));
-		const live = new Set<string>();
+		const { width, height } = m.transform;
+		const want = new Map<string, Placed>();
 		for (const ids of sets) {
-			for (const id of ids) {
-				const s = shown.get(id);
-				if (s) s.root.style.display = ids.length > 1 ? 'none' : '';
+			// A group's members are within GROUP_PX of its first.
+			const { x, y } = byId.get(ids[0])!;
+			if (x < -MARGIN_PX || y < -MARGIN_PX || x > width + MARGIN_PX || y > height + MARGIN_PX)
+				continue;
+			if (ids.length === 1) {
+				want.set(ids[0], shown.get(ids[0])!);
+				continue;
 			}
-			if (ids.length < 2) continue;
 			const key = ids.join(',');
-			live.add(key);
-			const g = groups.get(key) ?? groupMarker(key, m);
-			groups.set(key, g);
+			const g = placed.get(key) ?? groupMarker(key);
+			want.set(key, g);
 			let lng = 0;
 			let lat = 0;
 			for (const id of ids) {
-				const p = shown.get(id)!.marker.getLngLat();
+				const p = byId.get(id)!;
 				lng += p.lng / ids.length;
 				lat += p.lat / ids.length;
 			}
-			g.marker.setLngLat([lng, lat]);
-			(g.root.firstChild as HTMLElement).textContent = String(ids.length);
-			g.root.title = ids.map((id) => shown.get(id)!.name.textContent).join('\n');
+			const was = g.marker.getLngLat() as maplibregl.LngLat | undefined;
+			if (was?.lng !== lng || was.lat !== lat) g.marker.setLngLat([lng, lat]);
+			write(g.root.firstChild as HTMLElement, 'textContent', String(ids.length));
+			write(g.root, 'title', ids.map((id) => shown.get(id)!.name.textContent).join('\n'));
 		}
-		for (const [key, g] of groups) {
-			if (live.has(key)) continue;
-			g.marker.remove();
-			groups.delete(key);
+		for (const [key, p] of placed) {
+			if (want.get(key) === p || touched.has(p.root)) continue;
+			p.marker.remove();
+			placed.delete(key);
+		}
+		for (const [key, p] of want) {
+			if (placed.has(key)) continue;
+			p.marker.addTo(m);
+			placed.set(key, p);
 		}
 	}
 
-	// Zoom, rotation and pitch change screen distances; a pan does not.
+	/** A write is a change to the page even when the text stays the same. */
+	function write(el: HTMLElement, what: 'textContent' | 'title', text: string): void {
+		if (el[what] !== text) el[what] = text;
+	}
+
+	// A pan brings other devices into view; the rest changes screen distances.
 	$effect(() => {
 		const m = map;
 		if (!m) return;
@@ -144,18 +226,14 @@
 		const schedule = () => {
 			if (!frame) frame = requestAnimationFrame(() => ((frame = 0), layout(m)));
 		};
-		m.on('zoom', schedule);
-		m.on('rotate', schedule);
-		m.on('pitch', schedule);
+		m.on('move', schedule);
 		return () => {
 			cancelAnimationFrame(frame);
-			m.off('zoom', schedule);
-			m.off('rotate', schedule);
-			m.off('pitch', schedule);
+			m.off('move', schedule);
 		};
 	});
 
-	function create(e: IconEntry, m: maplibregl.Map): Shown {
+	function create(e: IconEntry): Shown {
 		const root = document.createElement('div');
 		root.className = 'ldm';
 		const name = document.createElement('span');
@@ -166,17 +244,13 @@
 		icon.className = 'material-icons ldm-icon';
 		dot.append(icon);
 		root.append(name, dot);
-		// The map would read these as a pan or a routing click.
-		for (const type of ['mousedown', 'touchstart', 'pointerdown', 'dblclick'])
-			root.addEventListener(type, (ev) => ev.stopPropagation());
-		root.addEventListener('click', (ev) => {
-			ev.stopPropagation();
-			followDevice.update((id) => (id === e.deviceId ? null : e.deviceId));
+		onTap(root, () => {
+			const key = deviceRefKey({ serverId: e.serverId, deviceId: e.deviceId });
+			selectDevice(key, window.location.pathname);
 		});
-		const marker = new maplibregl.Marker({ element: root, anchor: 'center' })
-			.setLngLat(e.coordinates as [number, number])
-			.addTo(m);
-		return { marker, icon, name, root };
+		const at = e.coordinates as [number, number];
+		const marker = new maplibregl.Marker({ element: root, anchor: 'center' }).setLngLat(at);
+		return { marker, icon, name, root, at, color: '' };
 	}
 
 	$effect(() => {
@@ -187,34 +261,39 @@
 		const categories = $deviceCategories;
 		const followed = $followDevice;
 		followedId = followed;
-		const seen = new Set<number>();
+		const seen = new Set<string>();
 		for (const e of entries) {
-			seen.add(e.deviceId);
-			const s = shown.get(e.deviceId) ?? create(e, m);
-			shown.set(e.deviceId, s);
-			s.marker.setLngLat(e.coordinates as [number, number]);
+			const key = deviceRefKey({ serverId: e.serverId, deviceId: e.deviceId });
+			seen.add(key);
+			const s = shown.get(key) ?? create(e);
+			shown.set(key, s);
+			const at = e.coordinates as [number, number];
+			if (s.at[0] !== at[0] || s.at[1] !== at[1]) {
+				s.at = at;
+				s.marker.setLngLat(at);
+			}
 			const label = e.name ?? String(e.deviceId);
-			if (s.name.textContent !== label) s.name.textContent = label;
-			const category = status?.[e.deviceId]?.category ?? categories[e.deviceId] ?? e.category;
+			write(s.name, 'textContent', label);
+			const category = status?.[key]?.category ?? categories[key] ?? e.category;
 			const glyph = ICONS[category ?? ''] ?? DEFAULT_ICON;
-			if (s.icon.textContent !== glyph) s.icon.textContent = glyph;
-			s.icon.style.color = STATUS[status?.[e.deviceId]?.status ?? ''] ?? NEUTRAL;
-			s.root.classList.toggle('followed', followed === e.deviceId);
-			s.root.title = followed === e.deviceId ? `${label}: stop following` : `${label}: follow`;
+			write(s.icon, 'textContent', glyph);
+			const color = STATUS[status?.[key]?.status ?? ''] ?? NEUTRAL;
+			if (s.color !== color) s.icon.style.color = s.color = color;
+			s.root.classList.toggle('followed', followed === key);
+			write(
+				s.root,
+				'title',
+				followed === key ? `${label}: stop following (Esc)` : `${label}: follow`
+			);
 		}
-		for (const [id, s] of shown) {
-			if (seen.has(id)) continue;
-			s.marker.remove();
-			shown.delete(id);
-		}
+		for (const id of shown.keys()) if (!seen.has(id)) shown.delete(id);
 		layout(m);
 	});
 
 	onDestroy(() => {
-		for (const s of shown.values()) s.marker.remove();
-		for (const g of groups.values()) g.marker.remove();
+		for (const p of placed.values()) p.marker.remove();
+		placed.clear();
 		shown.clear();
-		groups.clear();
 	});
 </script>
 
@@ -233,13 +312,15 @@
 		width: 30px;
 		height: 30px;
 		border-radius: 50%;
+		/* theme-lint: data colour (device markers on the map) */
 		background: #fff;
+		/* theme-lint: data colour (device markers on the map) */
 		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 	}
 	:global(.ldm.followed .ldm-dot) {
 		box-shadow:
-			0 0 0 3px #3b82f6,
-			0 1px 3px rgba(0, 0, 0, 0.45);
+			0 0 0 3px var(--km-accent),
+			/* theme-lint: data colour (device markers on the map) */ 0 1px 3px rgba(0, 0, 0, 0.45);
 	}
 	:global(.ldm-group .ldm-dot) {
 		width: 34px;
@@ -247,6 +328,7 @@
 		font:
 			700 13px system-ui,
 			sans-serif;
+		/* theme-lint: data colour (device markers on the map) */
 		color: #333;
 	}
 	:global(.ldm-icon) {
@@ -262,8 +344,10 @@
 		font:
 			600 11px system-ui,
 			sans-serif;
+		/* theme-lint: data colour (device markers on the map) */
 		color: #fff;
 		text-shadow:
+			/* theme-lint: data colour (device markers on the map) */
 			0 0 2px #000,
 			0 0 2px #000,
 			0 0 3px #000;

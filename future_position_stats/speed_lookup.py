@@ -1,7 +1,11 @@
 # Runtime is python:3.9 (Dockerfile): `int | None` in a signature raises at def time there.
 from __future__ import annotations
 
+from statistics import median
+
 import h3
+import h3.api.basic_int as h3_int
+import h3_utils
 
 # Gates are on n (fix count, unchanged across the n+t weighting rework). Means and cv²
 # divide by t (Σ Δt dwell seconds), since sum_speed is now Σ speed·Δt — a fix-rate-independent
@@ -87,6 +91,90 @@ def _gap_fill(values: list, max_run: int | None = None) -> list:
                 result[i + k] = prev + step * (k + 1)
         i = j
     return result
+
+
+# Where positions are lost for a kilometre and more (a tunnel) the cells hold nothing;
+# km_h3_jumps (ingestor.sql) holds what the earlier passes took.
+# A pass is through this hole when its ends lie this near the hole's: trackers lose and find
+# their position some hundred metres apart.
+JUMP_NEAR_M = 500.0
+JUMP_HOUR_MIN = 5  # passes in the hour of the day before they are taken alone
+# A hole of a route shorter than this is left to interpolation.
+JUMP_MIN_HOLE_M = 500.0
+
+
+def jump_over(cur, start, end=None, heading=None, hour=None, length=None):
+    """The earlier passes through a stretch without positions -> ((lat, lon) of the exit, their
+    speeds in km/h, sorted), or None.
+
+    start and end are (lat, lon) of the last place before the hole and the first after it.
+    Without end (a walk ahead) the passes entering at start and leaving ahead of heading are
+    taken, those of the commonest exit. hour: the UTC hour of the day whose passes are taken
+    alone when there are enough of them. length: the hole's own metres along a route.
+    """
+    # the exits, as the ranges of res-12 ids under coarse cells: about 1 km around the known
+    # end, else about 30 km around the start
+    res, ring = (8, 1) if end else (5, 2)
+    params = []
+    for tile in h3.grid_disk(h3.latlng_to_cell(*(end or start), res), ring):
+        params += h3_utils.child_range(tile, 12)
+    ranges = " OR ".join(["cell BETWEEN %s AND %s"] * (len(params) // 2))
+    cur.execute(
+        "SELECT from_cell, cell, metres / seconds * 3.6, EXTRACT(HOUR FROM t)::int, metres "
+        f"FROM km_h3_jumps WHERE seconds > 0 AND ({ranges})",
+        params,
+    )
+    passes = []
+    for from_cell, cell, kmh, at, metres in cur.fetchall():
+        # a much longer way round between the same ends (over the hill) is not what was jumped
+        if length and abs(length - metres) > metres / 3:
+            continue
+        a, z = h3_int.cell_to_latlng(from_cell), h3_int.cell_to_latlng(cell)
+        if h3_utils.haversine_m(a[1], a[0], start[1], start[0]) > JUMP_NEAR_M:
+            continue
+        if end:
+            if h3_utils.haversine_m(z[1], z[0], end[1], end[0]) > JUMP_NEAR_M:
+                continue
+        elif h3_utils.circ_diff(h3_utils.bearing(*start, *z), heading) > 90:
+            continue
+        passes.append((z, float(kmh), at, h3_int.cell_to_parent(cell, 8)))
+    if not passes:
+        return None
+    if not end:
+        groups = {}
+        for p in passes:
+            groups.setdefault(p[3], []).append(p)
+        passes = max(groups.values(), key=len)
+    same = [p for p in passes if p[2] == hour]
+    if len(same) >= JUMP_HOUR_MIN:
+        passes = same
+    exit_at = (median(p[0][0] for p in passes), median(p[0][1] for p in passes))
+    return exit_at, sorted(p[1] for p in passes)
+
+
+def jumped_runs(cur, cells, known, hour=None):
+    """Of a route's res-12 cells (ints, in route order), the runs without speed (known[i] false)
+    that earlier passes jumped: [(first, end, their speeds in km/h)]. A run at either end of
+    the route has one side only and is left alone."""
+    out = []
+    i = 0
+    while i < len(cells):
+        if known[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(cells) and not known[j]:
+            j += 1
+        if i > 0 and j < len(cells):
+            a, b = h3_int.cell_to_latlng(cells[i - 1]), h3_int.cell_to_latlng(cells[j])
+            if h3_utils.haversine_m(a[1], a[0], b[1], b[0]) >= JUMP_MIN_HOLE_M:
+                way = [h3_int.cell_to_latlng(c) for c in cells[i - 1 : j + 1]]
+                length = sum(h3_utils.haversine_m(*p[::-1], *q[::-1]) for p, q in zip(way, way[1:]))
+                hit = jump_over(cur, a, b, hour=hour, length=length)
+                if hit:
+                    out.append((i, j, hit[1]))
+        i = j
+    return out
 
 
 def _speeds_for_cells(cells: list, conn) -> dict[str, tuple[float, float]]:

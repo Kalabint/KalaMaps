@@ -74,6 +74,12 @@ const trackAlphas = async (page) =>
 		}
 		return n;
 	}, `full-route-${await page.evaluate(routeN)}`);
+/** Clicks the track at `xy` and reads its alphas. */
+async function clickTrack(page, xy) {
+	await page.mouse.click(xy[0], xy[1]);
+	await ui.sleep(600);
+	return trackAlphas(page);
+}
 /** The smallest TrackRange preset whose range holds `startedAt`. */
 function presetFor(startedAt) {
 	const age = Date.now() - startedAt;
@@ -547,11 +553,10 @@ ui.run(async ({ page, check, base }) => {
 					const xy = m.project(p);
 					return [c.left + xy.x, c.top + xy.y];
 				}, `full-route-${await page.evaluate(routeN)}`);
-				await page.mouse.click(mid[0], mid[1]);
-				await ui.sleep(600);
-				const clicked = await trackAlphas(page);
+				const dimmed = (a) => !!a && a[50] > 0 && a[180] > 0;
+				const clicked = await clickTrack(page, mid);
 				check(
-					!!clicked && clicked[50] > 0 && clicked[180] > 0,
+					dimmed(clicked),
 					`${tag}: a click on the track dims the part ahead of it`,
 					JSON.stringify(clicked)
 				);
@@ -565,18 +570,25 @@ ui.run(async ({ page, check, base }) => {
 				await (await page.$$('.drive-list .row'))[at].click();
 				await page.waitForFunction(() => !document.querySelector('.load-btn')?.disabled, { timeout: 30000 });
 				await page.waitForSelector('.dock .play-btn', { timeout: 30000 });
-				await ui.sleep(800);
+				// Until the new track is at full strength: a loaded machine draws a frame in 0.5 s or
+				// more. A fade that never ends runs into the timeout and fails below.
+				await page
+					.waitForFunction(() => window.__trace.s.at(-1)?.[1].new === 1, { timeout: 30000 })
+					.catch(() => {});
 				const trace = await page.evaluate(() => window.__trace);
 				// Its fade starts when the new load lands, after the request: only the steps and the end are checked.
 				const old = ui.fadeOutOf(trace, 'old', 1);
 				ui.fadeCheck(check, `${tag}: a new load fades the old track out, then it goes`, old, 400, 0);
 				const rise = trace.s.map(([ms, v]) => [ms, v.new]).filter(([, v]) => v !== null && v !== undefined);
 				const up = rise.every(([, v], i) => i === 0 || v >= rise[i - 1][1] - 1e-9);
-				check(
-					rise.length > 2 && rise[0][1] < 0.05 && rise.at(-1)[1] === 1 && up && rise.some(([, v]) => v > 0.05 && v < 0.95),
-					`${tag}: the new load's track fades in`,
-					rise.map(([ms, v]) => `${ms}:${(+v).toFixed(2)}`).join(' ')
-				);
+				const text = rise.map(([ms, v]) => `${ms}:${(+v).toFixed(2)}`).join(' ');
+				const whole = rise.length > 1 && rise[0][1] < 0.05 && rise.at(-1)[1] === 1 && up;
+				// As fadeCheck: frames further apart than half the fade cannot show its steps.
+				const gap = Math.max(0, ...rise.slice(1).map(([ms], i) => ms - rise[i][0]));
+				const rises = `${tag}: the new load's track fades in`;
+				if (whole && gap > 200)
+					console.log(`skip ${rises}, its steps  (frames up to ${gap} ms apart, too far for a 400 ms fade; ${text})`);
+				check(whole && (gap > 200 || rise.some(([, v]) => v > 0.05 && v < 0.95)), rises, text);
 				const reloaded = await trackAlphas(page);
 				check(
 					!!reloaded && !reloaded[50],

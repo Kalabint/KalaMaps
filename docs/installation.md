@@ -5,6 +5,8 @@ nav_order: 3
 
 # Installation
 
+To look around first, [the demo stack](https://github.com/Kalabint/KalaMaps/blob/main/demo/README.md) fills a throwaway KalaMaps with four made-up people's drives and needs no Traccar.
+
 ## Prerequisites
 
 - An existing Traccar installation (KalaMaps talks to it over its HTTP API)
@@ -28,10 +30,10 @@ cp .env.template .env
 Edit the copy:
 
 - `KM_ADMIN_USERNAME` / `KM_ADMIN_PASSWORD`: **required.** Seeds the initial admin account, once, when `km_users` is empty. Without it there is no account to log in with.
-- `KM_REGISTRATION`: allow self-registration of non-admin accounts on the login page (default `false`).
+- `KM_REGISTRATION`: allow self-registration of non-admin accounts on the login page (default `false`). The Self-registration setting overrides it once saved.
 - `POSTGRES_PASSWORD` (and the other `POSTGRES_*` vars): change from the template default.
-- `TRACCAR_URL`: where your Traccar's web API listens. The template default `http://traccar_server:8082` resolves only when a Traccar container of that name shares the `kalamaps_backend` network; otherwise set your own Traccar's host and port.
-- `NODE_ENV`: the template ships `production`, which requires HTTPS. For plain-HTTP access set `development`; see the [environment rule](deployment.md#environment).
+- `TRACCAR_URL`: the Traccar REST base, used only for the device import at a login through environment-configured `OIDC_*`; a connection registered in step 5 carries its own address. The template default `http://traccar_server:8082` resolves only when a Traccar container of that name shares the `kalamaps_backend` network; otherwise set your own Traccar's host and port.
+- `NODE_ENV`: cookies do not depend on it (plain-HTTP access works with either value); see the [environment rule](deployment.md#environment).
 - `OIDC_*`: **optional**, only needed if you want Traccar as an OIDC identity provider next to local login. See [Identity & Access](design/identity-and-access.md).
 
 ## 3. Start services
@@ -43,7 +45,7 @@ docker compose ps   # all services should reach "healthy"
 
 ## 4. First login
 
-Navigate to `http://<your-host>:27155` and log in as the seeded admin (`KM_ADMIN_USERNAME` / `KM_ADMIN_PASSWORD`). That plain-HTTP address works with `NODE_ENV=development` only; with `production`, open the HTTPS address of your reverse proxy instead. If `KM_REGISTRATION` allows it, other users can self-register on the login page.
+Navigate to `http://<your-host>:27155` and log in as the seeded admin (`KM_ADMIN_USERNAME` / `KM_ADMIN_PASSWORD`). If `KM_REGISTRATION` allows it, other users can self-register on the login page.
 
 ## 5. Connect Traccar
 
@@ -51,14 +53,14 @@ Under **Settings → Connections**, press **Connect Traccar**. The guide takes T
 
 ## Database initialisation
 
-PostGIS initialises automatically on first start from scripts in `postgis/build/docker-entrypoint-initdb.d/` (PostGIS, H3, and tdigest extensions). The KalaMaps schema itself (`km_positions`, `km_pruned`, `km_h3_stats`, plus the registry/auth tables) is created idempotently by the services on startup: the webservice, loader, and h3 ingestor each bootstrap the tables they own.
+PostGIS initialises automatically on first start from scripts in `postgis/build/docker-entrypoint-initdb.d/` (PostGIS, H3, and tdigest extensions). The KalaMaps schema itself (`km_positions`, `km_pruned`, the `km_h3_*` statistics, plus the registry/auth tables) is created idempotently by the services on startup: the webservice, loader, and h3 ingestor each bootstrap the tables they own.
 
 ## Loading data
 
 Loading is demand-driven per device:
 
 1. Devices arrive from a sync switched off, and you are prompted right there for what to load: **Everything** or **Last N days**, and whether to use them for the statistics. Both are per-device settings (History, Statistics) on the **Devices** page afterwards.
-2. The **loader** then pages that range from Traccar into `km_positions` (despiking inline), the **pruner** derives the `km_pruned` LOD archive, and the **h3 ingestor** fills `km_h3_stats` continuously. Progress shows on the Devices page (the Backfill bar).
+2. The **loader** then pages that range from Traccar into `km_positions` (despiking inline), the **pruner** derives the `km_pruned` LOD archive, and the **H3 ingestor** fills the `km_h3_*` statistics continuously. The **Progress** column of the Devices page shows how far loader and pruner are.
 
 ## Going to production
 

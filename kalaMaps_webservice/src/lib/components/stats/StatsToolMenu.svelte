@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { createEventDispatcher } from 'svelte';
-	import { STATS_TOOLS } from './tools';
+	import { visibleStatsTools } from './tools';
+	import { statsAccess } from '$lib/stores/statsAccess';
 
 	/** href of the tool page hosting the menu — picking it just closes the menu. */
 	export let current: string;
@@ -21,7 +22,7 @@
 </div>
 <p class="menu-sub">Pick a tool — opens over the current map.</p>
 
-{#each STATS_TOOLS as t (t.href)}
+{#each visibleStatsTools($statsAccess) as t (t.href)}
 	<a class="tool-row" href={t.href} on:click={(e) => onPick(e, t.href)}>
 		<span class="material-icons icon">{t.icon}</span>
 		<span class="txt">
@@ -38,19 +39,19 @@
 		align-items: center;
 		gap: 8px;
 		padding: 4px 0 2px;
-		color: #eee;
+		color: var(--km-text);
 		font-size: 16px;
 		font-weight: 600;
 	}
 
 	.menu-head .material-icons {
 		font-size: 20px;
-		color: #3b82f6;
+		color: var(--km-accent);
 	}
 
 	.menu-sub {
 		margin: 0 0 12px;
-		color: #888;
+		color: var(--km-text-faint);
 		font-size: 12.5px;
 	}
 
@@ -60,19 +61,19 @@
 		gap: 12px;
 		padding: 12px 14px;
 		margin-bottom: 10px;
-		background-color: #2a2a2a;
-		border: 1px solid #333;
+		background-color: var(--km-surface);
+		border: 1px solid var(--km-divider-soft);
 		border-radius: 6px;
 		text-decoration: none;
 	}
 
 	.tool-row:hover {
-		border-color: #3b82f6;
+		border-color: var(--km-accent);
 	}
 
 	.tool-row .icon {
 		font-size: 22px;
-		color: #3b82f6;
+		color: var(--km-accent);
 	}
 
 	.txt {
@@ -83,19 +84,19 @@
 	}
 
 	.txt .name {
-		color: #eee;
+		color: var(--km-text);
 		font-size: 14px;
 		font-weight: 600;
 	}
 
 	.txt .desc {
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-size: 12.5px;
 	}
 
 	.chev {
 		margin-left: auto;
-		color: #666;
+		color: var(--km-text-faint-3);
 		font-size: 20px;
 	}
 </style>

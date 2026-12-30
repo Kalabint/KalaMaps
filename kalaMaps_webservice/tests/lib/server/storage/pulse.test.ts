@@ -16,10 +16,13 @@ import {
 	zonedMidnight,
 	pulseDayLabels,
 	queryPulseCellDiscovery,
+	pulseWindowBounds,
+	PULSE_FLEET_SQL,
+	PULSE_JIT_ABOVE_COST,
 	SEQ_CTE,
-	PULSE_DAYS_SQL,
 	PULSE_TRIPS_SQL,
-	PULSE_SERIES_SQL
+	PULSE_SERIES_SQL,
+	PULSE_SLOTS_SQL
 } from '$lib/server/storage/pulse';
 
 const kmQueryLongMock = vi.mocked(kmQueryLong);
@@ -157,9 +160,7 @@ describe('pulseDayLabels', () => {
 // Postgres binds and type-checks the parameter list across the WHOLE statement,
 // so a gap in the numbering is a RUNTIME failure, not a compile one: the page
 // 500s with "could not determine data type of parameter $n" and only for the
-// query with the gap. Both statements embed the same SEQ_CTE and share $1-$6,
-// so each tail must continue the run without skipping. This is the one that
-// actually broke: queryPulseTrips passed MOVING_KMH as $7 while using $8/$9.
+// query with the gap.
 describe('pulse SQL parameter numbering', () => {
 	/** Every $n referenced, as integers. */
 	function params(sql: string): number[] {
@@ -171,25 +172,32 @@ describe('pulse SQL parameter numbering', () => {
 	});
 
 	it.each([
-		// PULSE_DAYS_SQL now folds a trip count in (the `trips` field pulse.ts
-		// declares must actually be populated), so it shares MIN_TRIP_EXTENT_M with
-		// PULSE_TRIPS_SQL's own gate: $8 here, $7 there. PULSE_TRIPS_SQL also takes
-		// SPEED_ACC_M as $8.
-		['PULSE_DAYS_SQL', PULSE_DAYS_SQL, 8],
 		['PULSE_TRIPS_SQL', PULSE_TRIPS_SQL, 8],
-		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 7]
+		['PULSE_SERIES_SQL', PULSE_SERIES_SQL, 9],
+		['PULSE_SLOTS_SQL', PULSE_SLOTS_SQL, 7],
+		['PULSE_FLEET_SQL', PULSE_FLEET_SQL, 7]
 	])('%s has a contiguous parameter list with no gap', (_name, sql, expectedMax) => {
 		const used = [...new Set(params(sql))].sort((a, b) => a - b);
 		// Contiguous from 1: a missing $n is exactly the 500 above.
 		expect(used).toEqual(Array.from({ length: expectedMax }, (_, i) => i + 1));
 	});
 
-	it('leaves the shared CTE intact in both statements, byte for byte', () => {
-		// The tails must not re-derive the CTE: a second, edited copy is how
-		// the two queries would drift apart silently.
-		for (const sql of [PULSE_DAYS_SQL, PULSE_TRIPS_SQL, PULSE_SERIES_SQL]) {
-			expect(sql.replace(/\s+/g, ' ').trim().startsWith(SEQ_CTE.replace(/\s+/g, ' ').trim())).toBe(true);
+	it('takes every distance from the one definition of a drive', () => {
+		// The series and the all-devices list must not count what no drive holds,
+		// such as the chord across a silence.
+		const rule = /HAVING CASE WHEN piece = '-infinity' THEN max\(reach_m\)[^$]* >= \$\d/;
+		for (const sql of [PULSE_TRIPS_SQL, PULSE_SERIES_SQL, PULSE_FLEET_SQL]) {
+			expect(sql).toMatch(rule);
 		}
+		expect(PULSE_SERIES_SQL).toMatch(/IN \(SELECT [^)]* FROM drives\)/);
+	});
+
+	it('returns the trip\'s start and end points from the fixes that are not of a stand', () => {
+		// The routine tiles reuse this SQL; a second trip definition would drift.
+		for (const col of ['start_lon', 'start_lat', 'end_lon', 'end_lat']) {
+			expect(PULSE_TRIPS_SQL).toContain(col);
+		}
+		expect(PULSE_TRIPS_SQL).toMatch(/array_agg\(end_lat ORDER BY aside\)/);
 	});
 
 	it('returns each trip\'s own end instant, not a duration the client re-adds', () => {
@@ -204,11 +212,45 @@ describe('pulse SQL parameter numbering', () => {
 	});
 });
 
+describe('pulseWindowBounds', () => {
+	it('covers exactly `days` local days ending today, both bounds local midnights', () => {
+		// Midday UTC 2026-09-26 is afternoon in Zurich (UTC+2 in summer).
+		const b = pulseWindowBounds(ZRH, 7, new Date('2026-09-26T12:00:00Z'));
+		expect(b.today).toBe('2026-09-26');
+		expect(b.firstDay).toBe('2026-09-20');
+		expect(isoDate(ZRH, b.from)).toBe('2026-09-20');
+		expect(isoDate(ZRH, b.to)).toBe('2026-09-27'); // exclusive: today whole
+		expect(pulseDayLabels(ZRH, b.from, b.to)).toEqual([
+			'2026-09-20',
+			'2026-09-21',
+			'2026-09-22',
+			'2026-09-23',
+			'2026-09-24',
+			'2026-09-25',
+			'2026-09-26'
+		]);
+	});
+	it('keeps every label across a DST transition the window spans', () => {
+		// Zurich springs forward 2026-03-29, inside the 7 days ending 2026-03-30.
+		const b = pulseWindowBounds(ZRH, 7, new Date('2026-03-30T10:00:00Z'));
+		const labels = pulseDayLabels(ZRH, b.from, b.to);
+		expect(labels[0]).toBe('2026-03-24');
+		expect(labels[labels.length - 1]).toBe('2026-03-30');
+		expect(labels).toHaveLength(7);
+	});
+	it('cuts the day where the zone says, not where UTC does', () => {
+		// Kathmandu is UTC+05:45: 18:20Z is already 2026-09-27 local.
+		const b = pulseWindowBounds(KATH, 7, new Date('2026-09-26T18:20:00Z'));
+		expect(b.today).toBe('2026-09-27');
+		expect(isoDate(KATH, b.from)).toBe('2026-09-21');
+	});
+});
+
 describe('queryPulseCellDiscovery', () => {
 	beforeEach(() => {
 		kmQueryLongMock.mockReset();
 		kmQueryLongMock.mockResolvedValue({
-			rows: [{ new_today: '3', new_this_week: '12', new_last_week: '9', total_ever: '406' }],
+			rows: [{ new_today: '3', new_range: '12', prev_range: '9', total_ever: '406' }],
 			rowCount: 1
 		} as never);
 	});
@@ -220,23 +262,37 @@ describe('queryPulseCellDiscovery', () => {
 		expect(params?.[1]).toBe(30);
 	});
 
-	it('derives the week and prior-week boundaries as 7-day windows ending on today', async () => {
-		// 2026-09-26 minus 6 days = 2026-09-20 (this week), minus 7 more = 2026-09-13.
+	it('derives the range and prior-range boundaries as equal-length windows ending on today', async () => {
+		// Default 7: 2026-09-26 minus 6 days = 2026-09-20 (the range), minus 7 more = 2026-09-13.
 		await queryPulseCellDiscovery('cf008b929030', 30, 'Europe/Zurich', '2026-09-26');
 		const [, params] = kmQueryLongMock.mock.calls[0];
 		expect(params?.[2]).toBe('2026-09-26'); // today
-		expect(params?.[3]).toBe('2026-09-20'); // week start
-		expect(params?.[4]).toBe('2026-09-13'); // prior week start
+		expect(params?.[3]).toBe('2026-09-20'); // range start
+		expect(params?.[4]).toBe('2026-09-13'); // prior range start
+	});
+
+	it('walks the prior window back by the chosen length, not a fixed 7', async () => {
+		// 14 days ending 2026-09-26: start 2026-09-13, and 14 more days before that = 2026-08-30.
+		await queryPulseCellDiscovery('cf008b929030', 30, 'Europe/Zurich', '2026-09-26', 14);
+		const [, params] = kmQueryLongMock.mock.calls[0];
+		expect(params?.[3]).toBe('2026-09-13');
+		expect(params?.[4]).toBe('2026-08-30');
 	});
 
 	it('maps the row through to the typed result, coercing string counts', async () => {
 		const r = await queryPulseCellDiscovery('cf008b929030', 30, 'Europe/Zurich', '2026-09-26');
-		expect(r).toEqual({ newToday: 3, newThisWeek: 12, newLastWeek: 9, totalEver: 406 });
+		expect(r).toEqual({ newToday: 3, newRange: 12, prevRange: 9, totalEver: 406 });
 	});
 
 	it('defaults to zero when the device has no rows at all', async () => {
 		kmQueryLongMock.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never);
 		const r = await queryPulseCellDiscovery('cf008b929030', 999, 'Europe/Zurich', '2026-09-26');
-		expect(r).toEqual({ newToday: 0, newThisWeek: 0, newLastWeek: 0, totalEver: 0 });
+		expect(r).toEqual({ newToday: 0, newRange: 0, prevRange: 0, totalEver: 0 });
+	});
+});
+
+describe('PULSE_JIT_ABOVE_COST', () => {
+	it('is 30M, the 90 d fleet plan', () => {
+		expect(PULSE_JIT_ABOVE_COST).toBe(30_000_000);
 	});
 });

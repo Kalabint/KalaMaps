@@ -25,7 +25,7 @@ export interface FollowFix {
 export interface FollowSample {
 	latitude: number;
 	longitude: number;
-	course?: number; // resolved heading (interpolated or derived); undefined if unknown
+	course?: number; // resolved heading (interpolated or derived); undefined if unknown or, live, standing
 	speed: number; // km/h
 }
 
@@ -49,6 +49,12 @@ export function bearingBetween(
 export function lerpAngleDeg(a: number, b: number, t: number): number {
 	const diff = ((b - a + 540) % 360) - 180;
 	return (a + diff * t + 360) % 360;
+}
+
+/** Metres between two fixes, flat earth: for distances of a street's length. */
+function metresBetween(a: FollowFix, b: FollowFix): number {
+	const e = (b.lng - a.lng) * Math.cos((a.lat * Math.PI) / 180);
+	return Math.hypot(e, b.lat - a.lat) * 111_195;
 }
 
 /**
@@ -126,95 +132,6 @@ function floorIndex(samples: FollowFix[], ts: number): number {
 	return lo;
 }
 
-/**
- * Velocity at fix i in degrees per ms (lat, lng): the central difference over its
- * neighbours, capped at the slower adjacent segment's mean speed, so a
- * segment's curve stays near its chord and a stop is reached at zero speed.
- */
-function fixVelocity(s: FollowFix[], i: number): [number, number] {
-	const a = s[Math.max(0, i - 1)],
-		b = s[Math.min(s.length - 1, i + 1)];
-	const dt = b.ts - a.ts;
-	if (dt <= 0) return [0, 0];
-	const kx = Math.cos((s[i].lat * Math.PI) / 180);
-	const vLat = (b.lat - a.lat) / dt,
-		vLng = (b.lng - a.lng) / dt;
-	let cap = Infinity;
-	for (let k = Math.max(0, i - 1); k <= Math.min(s.length - 2, i); k++) {
-		const p = s[k],
-			q = s[k + 1],
-			d = q.ts - p.ts;
-		cap = Math.min(cap, d > 0 ? Math.hypot(q.lat - p.lat, (q.lng - p.lng) * kx) / d : 0);
-	}
-	const speed = Math.hypot(vLat, vLng * kx);
-	const f = speed > cap ? cap / speed : 1;
-	return [vLat * f, vLng * f];
-}
-
-/**
- * Cubic Hermite in time on segment i at ts, with fixVelocity at both ends: position
- * and its derivative per unit segment fraction. Null outside [samples[i].ts,
- * samples[i + 1].ts) or on a zero-length segment.
- */
-function hermite(
-	samples: FollowFix[],
-	i: number,
-	ts: number
-): { lat: number; lng: number; vLat: number; vLng: number } | null {
-	const p = samples[i],
-		q = samples[i + 1];
-	if (!q || q.ts <= p.ts || ts < p.ts || ts >= q.ts) return null;
-	const dt = q.ts - p.ts;
-	const u = (ts - p.ts) / dt,
-		u2 = u * u,
-		u3 = u2 * u;
-	const [aLat, aLng] = fixVelocity(samples, i);
-	const [bLat, bLng] = fixVelocity(samples, i + 1);
-	const w = [2 * u3 - 3 * u2 + 1, u3 - 2 * u2 + u, -2 * u3 + 3 * u2, u3 - u2];
-	const d = [6 * u2 - 6 * u, 3 * u2 - 4 * u + 1, -6 * u2 + 6 * u, 3 * u2 - 2 * u];
-	const mix = (h: number[], x0: number, m0: number, x1: number, m1: number) =>
-		h[0] * x0 + h[1] * dt * m0 + h[2] * x1 + h[3] * dt * m1;
-	return {
-		lat: mix(w, p.lat, aLat, q.lat, bLat),
-		lng: mix(w, p.lng, aLng, q.lng, bLng),
-		vLat: mix(d, p.lat, aLat, q.lat, bLat),
-		vLng: mix(d, p.lng, aLng, q.lng, bLng)
-	};
-}
-
-/**
- * Position at ts on a C1 curve through the fixes (see hermite). Passes through every
- * fix at its timestamp; `i` is the segment start fix, clamped to the segment's ends
- * outside it.
- */
-export function splinePoint(
-	samples: FollowFix[],
-	i: number,
-	ts: number
-): { lat: number; lng: number } {
-	const h = hermite(samples, i, ts);
-	if (h) return { lat: h.lat, lng: h.lng };
-	const p = samples[i],
-		q = samples[i + 1];
-	return q && ts >= q.ts ? { lat: q.lat, lng: q.lng } : { lat: p.lat, lng: p.lng };
-}
-
-/** interpolateFix with position and course from the spline: course is the curve's
- *  direction of motion, the fix course only where the curve is at rest. */
-export function splineFix(samples: FollowFix[], ts: number): FollowSample | null {
-	const at = interpolateFix(samples, ts);
-	const n = samples.length;
-	if (!at || n < 2 || ts <= samples[0].ts || ts >= samples[n - 1].ts) return at;
-	const h = hermite(samples, floorIndex(samples, ts), ts);
-	if (!h) return at;
-	return {
-		...at,
-		latitude: h.lat,
-		longitude: h.lng,
-		course: bearingBetween(h.lat, h.lng, h.lat + h.vLat, h.lng + h.vLng) ?? at.course
-	};
-}
-
 export class FollowEngine {
 	// Tunables — adaptive lag = clamp(meanDt * K, MIN, MAX).
 	private static readonly LAG_MIN_MS = 250;
@@ -222,6 +139,7 @@ export class FollowEngine {
 	private static readonly LAG_K = 1.75;
 	private static readonly DT_EMA_ALPHA = 0.1; // smooth abrupt rate shifts
 	private static readonly MAX_BUFFER_MS = 30_000;
+	private static readonly MOVED_M = 25; // beyond the scatter of a device lying still
 
 	private buf: FollowFix[] = [];
 	private dtEmaMs = 0;
@@ -251,9 +169,23 @@ export class FollowEngine {
 		);
 	}
 
-	/** Camera target at sample time `ts` (caller's clock). Null if no data. */
+	/**
+	 * Camera target at sample time `ts` (caller's clock). Null if no data. It has a
+	 * course only while the device covers ground: one that lies still can report a
+	 * driving speed and a course, and that must not turn the map.
+	 */
 	sampleAt(ts: number): FollowSample | null {
-		return interpolateFix(this.buf, ts);
+		const sample = interpolateFix(this.buf, ts);
+		if (sample && !this.coversGround(ts)) sample.course = undefined;
+		return sample;
+	}
+
+	// A standing device adds nothing to the buffer (push), so old driving stays in
+	// it: the latest fix has to be recent too.
+	private coversGround(ts: number): boolean {
+		const last = this.latest;
+		if (!last || ts - last.ts > FollowEngine.MAX_BUFFER_MS) return false;
+		return this.buf.some((f) => metresBetween(f, last) >= FollowEngine.MOVED_M);
 	}
 
 	/** Drop all history — call on follow start/stop and device switch. */

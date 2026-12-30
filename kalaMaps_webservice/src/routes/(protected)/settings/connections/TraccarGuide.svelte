@@ -13,6 +13,7 @@
 	import type { PageData } from './$types';
 	import TokenTestResult from './TokenTestResult.svelte';
 	import { stripApi } from './tokenExpiry';
+	import { lostSubmit } from '$lib/utils/forms';
 
 	type ConnView = PageData['connections'][number];
 
@@ -88,26 +89,28 @@
 		busy = true;
 		return async ({ result, update }) => {
 			busy = false;
+			if (lostSubmit(result)) return;
 			await update({ reset: false });
 			if (result.type === 'success') saved = true;
 		};
 	};
 	const onSync: SubmitFunction = () => {
 		busy = true;
-		return async ({ update }) => {
+		return async ({ result, update }) => {
 			busy = false;
+			if (lostSubmit(result)) return;
 			await update();
 			onclose();
 		};
 	};
 </script>
 
-<section class="guide" aria-label="Connect a Traccar server">
-	<header>
+<section class="card guide" aria-label="Connect a Traccar server">
+	<header class="card-head">
 		<h2>
 			{renew ? `Renew the token of “${conn?.name || serverId}”` : 'Connect a Traccar server'}
 		</h2>
-		<button type="button" class="close" onclick={onclose} aria-label="Close the guide">✕</button>
+		<button type="button" class="card-x" onclick={onclose} aria-label="Close the guide">✕</button>
 	</header>
 	<ol class="steps">
 		{#each STEPS as label, i (label)}
@@ -119,7 +122,7 @@
 
 	{#if step === 1}
 		<form method="POST" action="?/checkTraccar" use:enhance={onCheck}>
-			<label>
+			<label class="fld">
 				<span>Traccar's address, as you open it in your browser</span>
 				<input
 					bind:value={address}
@@ -129,7 +132,7 @@
 				/>
 			</label>
 			{#if !renew && (serverAddress || (probe && !probe.ok))}
-				<label>
+				<label class="fld">
 					<span>
 						Address KalaMaps' server reaches Traccar at, if it differs (with Docker, the container
 						name)
@@ -153,9 +156,9 @@
 			{/if}
 			<div class="acts">
 				{#if probe?.ok}
-					<button type="button" class="primary" onclick={() => (step = 2)}>Next</button>
+					<button type="button" class="btn btn-accent" onclick={() => (step = 2)}>Next</button>
 				{:else}
-					<button type="submit" class="primary" disabled={busy || !asked}
+					<button type="submit" class="btn btn-accent" disabled={busy || !asked}
 						>{busy ? 'Checking…' : 'Check'}</button
 					>
 				{/if}
@@ -180,13 +183,15 @@
 			<li>Create the token and copy it.</li>
 		</ol>
 		<div class="acts">
-			<button type="button" onclick={() => (step = 1)}>Back</button>
-			<button type="button" class="primary" onclick={() => (step = 3)}>I have the token</button>
+			<button type="button" class="btn btn-ghost" onclick={() => (step = 1)}>Back</button>
+			<button type="button" class="btn btn-accent" onclick={() => (step = 3)}
+				>I have the token</button
+			>
 		</div>
 	{:else if step === 3}
 		<form method="POST" action="?/testToken" use:enhance={onTest}>
 			<input type="hidden" name="apiUrl" value={apiUrl} />
-			<label>
+			<label class="fld">
 				<span>Paste the token</span>
 				<input
 					name="serviceToken"
@@ -198,11 +203,11 @@
 			</label>
 			{#if test}<TokenTestResult {test} />{/if}
 			<div class="acts">
-				<button type="button" onclick={() => (step = 2)}>Back</button>
+				<button type="button" class="btn btn-ghost" onclick={() => (step = 2)}>Back</button>
 				{#if test?.ok}
-					<button type="button" class="primary" onclick={() => (step = 4)}>Next</button>
+					<button type="button" class="btn btn-accent" onclick={() => (step = 4)}>Next</button>
 				{:else}
-					<button type="submit" class="primary" disabled={busy || !token.trim()}
+					<button type="submit" class="btn btn-accent" disabled={busy || !token.trim()}
 						>{busy ? 'Testing…' : 'Test'}</button
 					>
 				{/if}
@@ -224,18 +229,21 @@
 				{#if enabled}<input type="hidden" name="enabled" value="on" />{/if}
 				<p>The new token replaces the stored one. Everything else on this connection stays.</p>
 			{:else}
-				<label>
+				<label class="fld">
 					<span>Name</span>
 					<input name="name" bind:value={name} autocomplete="off" />
 				</label>
-				<label class="check">
-					<input type="checkbox" name="enabled" bind:checked={enabled} />
-					<span>Load positions from this server</span>
+				<label class="switch">
+					<span class="toggle sm">
+						<input type="checkbox" name="enabled" bind:checked={enabled} />
+						<span class="track"></span><span class="thumb"></span>
+					</span>
+					Load positions from this server
 				</label>
 			{/if}
 			<div class="acts">
-				<button type="button" onclick={() => (step = 3)}>Back</button>
-				<button type="submit" class="primary" disabled={busy}
+				<button type="button" class="btn btn-ghost" onclick={() => (step = 3)}>Back</button>
+				<button type="submit" class="btn btn-accent" disabled={busy}
 					>{busy ? 'Saving…' : renew ? 'Save the token' : 'Save the connection'}</button
 				>
 			</div>
@@ -243,7 +251,7 @@
 	{:else if renew}
 		<p class="msg ok">The token is saved.</p>
 		<div class="acts">
-			<button type="button" class="primary" onclick={onclose}>Done</button>
+			<button type="button" class="btn btn-accent" onclick={onclose}>Done</button>
 		</div>
 	{:else}
 		<p class="msg ok">The connection is saved.</p>
@@ -251,8 +259,8 @@
 			<input type="hidden" name="serverId" value={serverId} />
 			<p>Sync fetches the devices and users from Traccar. New devices arrive switched off.</p>
 			<div class="acts">
-				<button type="button" onclick={onclose}>Later</button>
-				<button type="submit" class="primary" disabled={busy}
+				<button type="button" class="btn btn-ghost" onclick={onclose}>Later</button>
+				<button type="submit" class="btn btn-accent" disabled={busy}
 					>{busy ? 'Syncing…' : 'Sync devices and users'}</button
 				>
 			</div>
@@ -261,149 +269,79 @@
 </section>
 
 <style>
-	.guide {
-		margin-top: 1.5rem;
-		padding: 1rem 1.25rem 1.25rem;
-		border: 1px solid rgba(128, 128, 128, 0.35);
-		border-radius: 10px;
-	}
-	header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 1rem;
-	}
-	h2 {
-		margin: 0;
-		font-size: 1.1rem;
-	}
+	/* The card, fields, buttons and messages: connections.css. */
 	.steps {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.4rem 1.2rem;
-		margin: 0.9rem 0 1.1rem;
-		padding: 0;
+		margin: 0 0 16px;
+		padding: 0 0 12px;
 		list-style: none;
-		font-size: 0.85rem;
-		opacity: 0.9;
+		font-size: 0.8125rem;
+		border-bottom: 1px solid var(--km-divider-soft);
 	}
 	.steps li {
 		display: flex;
 		align-items: center;
 		gap: 0.45rem;
-		opacity: 0.5;
+		color: var(--km-text-muted);
 	}
 	.steps li.now,
 	.steps li.done {
-		opacity: 1;
+		color: var(--km-text-strong);
 	}
 	.steps .n {
 		display: inline-grid;
 		place-items: center;
-		width: 1.5rem;
-		height: 1.5rem;
+		width: 1.45rem;
+		height: 1.45rem;
 		border-radius: 50%;
-		border: 1px solid rgba(128, 128, 128, 0.6);
-		font-size: 0.8rem;
+		border: 1px solid var(--km-border-strong);
+		font-size: 0.75rem;
+		font-family: ui-monospace, Menlo, monospace;
 	}
 	.steps li.now .n {
-		background: rgba(70, 120, 220, 0.9);
+		background: var(--km-accent);
 		border-color: transparent;
-		color: #fff;
+		color: var(--km-on-accent);
 	}
 	.steps li.done .n {
-		background: rgba(60, 180, 90, 0.35);
+		background: var(--km-wash-green-30);
 		border-color: transparent;
 	}
-	label {
+	form {
 		display: flex;
 		flex-direction: column;
-		gap: 0.2rem;
-		margin: 0.6rem 0;
-		font-size: 0.85rem;
-	}
-	label > span {
-		opacity: 0.8;
-	}
-	label.check {
-		flex-direction: row;
-		align-items: center;
-		gap: 0.5rem;
-	}
-	input:not([type='checkbox']) {
-		padding: 0.45rem 0.6rem;
-		border-radius: 6px;
-		border: 1px solid rgba(128, 128, 128, 0.4);
-		background: rgba(128, 128, 128, 0.08);
-		color: inherit;
-		font: inherit;
+		gap: 12px;
 	}
 	.todo {
 		margin: 0;
 		padding-left: 1.4rem;
 		list-style: decimal;
 		line-height: 1.5;
-		font-size: 0.9rem;
+		font-size: 0.875rem;
 	}
 	.todo li {
 		margin: 0.45rem 0;
 	}
 	a.open {
 		display: inline-block;
-		padding: 0.4rem 0.8rem;
-		border-radius: 6px;
-		border: 1px solid rgba(128, 128, 128, 0.5);
+		padding: 0.35rem 0.8rem;
+		border-radius: var(--km-r-sm);
+		border: 1px solid var(--km-border);
 		color: inherit;
 		text-decoration: none;
 	}
 	a.open:hover {
-		background: rgba(128, 128, 128, 0.15);
+		border-color: var(--km-accent);
+		color: var(--km-text-strong);
 	}
 	p {
-		font-size: 0.9rem;
-		line-height: 1.4;
-	}
-	.msg {
-		padding: 0.5rem 0.75rem;
-		border-radius: 6px;
-		margin: 0.5rem 0;
-	}
-	.msg.err {
-		background: rgba(220, 60, 60, 0.15);
-		color: #e88;
-	}
-	.msg.ok {
-		background: rgba(60, 180, 90, 0.15);
-		color: #8d8;
+		margin: 0;
+		font-size: 0.875rem;
+		line-height: 1.5;
 	}
 	.acts {
-		display: flex;
-		justify-content: flex-end;
-		gap: 0.5rem;
-		margin-top: 1rem;
-	}
-	button {
-		cursor: pointer;
-		padding: 0.4rem 0.9rem;
-		border-radius: 6px;
-		border: 1px solid rgba(128, 128, 128, 0.4);
-		background: transparent;
-		color: inherit;
-		font-size: 0.85rem;
-	}
-	button:disabled {
-		opacity: 0.5;
-		cursor: default;
-	}
-	button.primary {
-		background: rgba(70, 120, 220, 0.9);
-		border-color: transparent;
-		color: #fff;
-	}
-	button.close {
-		border: none;
-		padding: 0.2rem 0.5rem;
-		font-size: 1rem;
-		opacity: 0.7;
+		margin-top: 4px;
 	}
 </style>

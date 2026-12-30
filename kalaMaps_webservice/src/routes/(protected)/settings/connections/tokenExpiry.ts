@@ -11,9 +11,9 @@ export function daysLeft(iso: string | null): number | null {
 	return iso ? Math.ceil((new Date(iso).getTime() - Date.now()) / 86_400_000) : null;
 }
 
-/** A Traccar address without trailing slashes and without the /api suffix. */
+/** A Traccar address without trailing slashes and without the /api or /api/oidc (issuer) suffix. */
 export const stripApi = (url: string): string =>
 	url
 		.trim()
 		.replace(/\/+$/, '')
-		.replace(/\/api$/, '');
+		.replace(/\/api(\/oidc)?$/, '');

@@ -1,13 +1,32 @@
 <script lang="ts">
 	import type { ActionData, PageData } from './$types';
 	import { enhance } from '$app/forms';
-	import { confirmSubmit } from '$lib/utils/forms';
+	import { confirmSubmit, lostSubmit } from '$lib/utils/forms';
+	import type { ActionResult } from '@sveltejs/kit';
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
+	import KmDateInput from '$lib/components/KmDateInput.svelte';
+	import { DATE_CEILING, dateFromDayText } from '$lib/utils/dateField';
+	import { deviceRefKey } from '$lib/deviceRef';
 
 	export let data: PageData;
 	export let form: ActionData;
 
 	type User = PageData['users'][number];
+
+	// The server is named only where a number or a name alone does not say which device.
+	$: numbers = data.devices.map((d) => d.id);
+	$: names = data.devices.map((d) => d.name);
+	const twice = <T,>(all: T[], one: T) => all.indexOf(one) !== all.lastIndexOf(one);
+	$: choices = data.devices.map((d) => ({
+		id: deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
+		number: d.id,
+		name: d.name,
+		disabled: d.disabled,
+		server:
+			twice(numbers, d.id) || twice(names, d.name)
+				? data.serverNames[d.serverId] || d.serverId
+				: undefined
+	}));
 
 	// A row expands into ONE of two panes, never a mixed form: the pencil opens the
 	// attribute editor (written on Save), the Devices link opens access (written as you
@@ -30,9 +49,10 @@
 			result,
 			update
 		}: {
-			result: { type: string };
+			result: ActionResult;
 			update: (o?: { reset?: boolean }) => Promise<void>;
 		}) => {
+			if (lostSubmit(result)) return;
 			// A refused form keeps what was typed; a created user closes it.
 			await update({ reset: false });
 			if (result.type === 'success') creating = false;
@@ -68,9 +88,10 @@
 				result,
 				update
 			}: {
-				result: { type: string };
+				result: ActionResult;
 				update: (o?: { reset?: boolean }) => Promise<void>;
 			}) => {
+				if (lostSubmit(result)) return;
 				if (result.type === 'success') {
 					const pw = formElement.querySelector<HTMLInputElement>('input[name="password"]');
 					if (pw) pw.value = '';
@@ -131,10 +152,15 @@
 			result,
 			update
 		}: {
-			result: { type: string; data?: Record<string, unknown> };
+			result: ActionResult;
 			update: (o?: { reset?: boolean }) => Promise<void>;
 		}) => {
 			devBusy = false;
+			if (lostSubmit(result)) {
+				devState = 'idle';
+				devAgain = false;
+				return;
+			}
 			if (result.type === 'failure') {
 				devError = String(result.data?.devicesError ?? 'Change refused');
 				devState = 'idle';
@@ -261,7 +287,7 @@
 										class="link-button"
 										on:click={() => openPane(user.id, 'devices')}
 									>
-										Show ({user.deviceIds.length})
+										Show ({user.deviceKeys.length})
 									</button>
 								{/if}
 							</td>
@@ -325,10 +351,11 @@
 													</label>
 													<label>
 														Expires (empty = never)
-														<input
+														<KmDateInput
+															dateOnly
 															name="expiresAt"
-															type="date"
-															value={user.expiresAt ? user.expiresAt.slice(0, 10) : ''}
+															value={dateFromDayText(user.expiresAt)}
+															max={DATE_CEILING}
 														/>
 													</label>
 													<div class="flags">
@@ -381,8 +408,8 @@
 														</p>
 													{:else}
 														<DeviceMultiSelect
-															devices={data.devices}
-															selected={user.deviceIds}
+															devices={choices}
+															selected={user.deviceKeys}
 															on:change={onDevicesChange}
 														/>
 													{/if}
@@ -418,7 +445,7 @@
 
 					{#if shown.length === 0}
 						<tr>
-							<td colspan="9" style="color:var(--km-text-dim)">
+							<td colspan="9" style="color:var(--km-text-muted)">
 								{data.users.length === 0 ? 'No users yet.' : `No account matches “${search}”.`}
 							</td>
 						</tr>
@@ -489,7 +516,7 @@
 
 	.edit-grid input::placeholder,
 	.search::placeholder {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.edit-grid input:focus,
@@ -523,7 +550,7 @@
 	button {
 		padding: 0.5rem 1rem;
 		background: var(--km-accent);
-		color: #fff;
+		color: var(--km-on-accent);
 		border: 1px solid transparent;
 		border-radius: 0.25rem;
 		font-size: 0.875rem;
@@ -531,12 +558,12 @@
 	}
 
 	button:hover {
-		background: #2f6dc4;
+		background: var(--km-accent-hover);
 	}
 
 	button.ghost {
 		background: transparent;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		border-color: var(--km-border-strong);
 	}
 
@@ -577,7 +604,7 @@
 		background: none;
 		border: none;
 		border-radius: 0.25rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.iconbtn:hover {
@@ -586,7 +613,7 @@
 	}
 
 	.iconbtn.danger:hover {
-		background: rgba(255, 107, 107, 0.12);
+		background: var(--km-danger-wash);
 		color: var(--km-danger);
 	}
 
@@ -623,7 +650,7 @@
 	}
 
 	.disabled-row td {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.exp {
@@ -650,7 +677,7 @@
 		flex-direction: column;
 		gap: 0.25rem;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.edit-grid input {
@@ -660,8 +687,11 @@
 		font-size: 0.875rem;
 		color: var(--km-text-strong);
 		background: var(--km-surface);
-		/* dark native pickers (the date field's calendar + its indicator icon) */
-		color-scheme: dark;
+	}
+
+	/* The expiry field, on the same ground as the inputs beside it. */
+	.edit-grid {
+		--km-date-background: var(--km-surface);
 	}
 
 	.flags {
@@ -680,7 +710,7 @@
 
 	.devices-fieldset legend {
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		padding: 0 0.375rem;
 	}
 
@@ -708,7 +738,7 @@
 	.devstate {
 		flex: 1 1 auto;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.devstate.err {
@@ -717,7 +747,7 @@
 
 	.hint {
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		margin: 0;
 	}
 

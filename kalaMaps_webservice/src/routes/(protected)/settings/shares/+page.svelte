@@ -1,10 +1,13 @@
 <script lang="ts">
+	import { shareHref } from '$lib/share/labels';
 	import type { ActionData, PageData } from './$types';
 	import { onMount } from 'svelte';
 	import { enhance } from '$app/forms';
-	import { confirmSubmit } from '$lib/utils/forms';
+	import { confirmSubmit, keepPage, lostSubmit } from '$lib/utils/forms';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { searchDevices } from '$lib/utils/deviceSearch';
+	import KmDateInput from '$lib/components/KmDateInput.svelte';
+	import { DATE_CEILING, dateFromIso } from '$lib/utils/dateField';
 
 	export let data: PageData;
 	export let form: ActionData;
@@ -33,50 +36,51 @@
 		return s.expired ? 'expired' : 'active';
 	}
 
-	// Prefill for the datetime-local editor, in browser-local wall-clock — the same tz the
-	// read-only Window column renders in (fmt uses the browser locale), so the editor
-	// shows the admin the same times they see in the row.
-	function toLocalInput(iso: string | null): string {
-		if (!iso) return '';
-		const d = new Date(iso);
-		if (isNaN(d.getTime())) return '';
-		const p = (n: number) => String(n).padStart(2, '0');
-		return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-	}
-
-	// A datetime-local value is a naive wall-clock with no zone; new Date() reads it in the
-	// BROWSER's zone. Convert to an absolute ISO instant here, on the client, before it is
-	// posted — so the server stores the exact instant the admin picked regardless of the
-	// server's own timezone, and the value round-trips with the browser-local prefill/
-	// display above (an unedited save changes nothing).
-	const windowToIso = ({ formData }: { formData: FormData }) => {
-		for (const k of ['viewFrom', 'viewTo', 'expiresAt']) {
-			const v = String(formData.get(k) ?? '').trim();
-			if (v) formData.set(k, new Date(v).toISOString());
-		}
-	};
-
 	// Which row's window / validity is being edited (tokenHash), or null. Both editors
 	// reveal on demand — click the displayed value — instead of sitting in every row, so
 	// the table stays compact.
 	let editWindow: string | null = null;
+	// The open row editor's window (one at a time), prefilled from the stored instants.
+	let editFrom: Date | null = null;
+	let editTo: Date | null = null;
+	function openWindow(s: Share) {
+		editFrom = dateFromIso(s.viewFrom);
+		editTo = dateFromIso(s.viewTo);
+		editWindow = s.tokenHash;
+	}
 	let editValidity: string | null = null;
+	let editSecret: string | null = null;
 	// Close the relevant editor once its submit succeeds (data reloads with the new value).
 	$: if (form && 'windowSet' in form && form.windowSet) editWindow = null;
 	$: if (form && 'validitySet' in form && form.validitySet) editValidity = null;
+	$: if (form && ('secretSet' in form || 'secretCleared' in form)) editSecret = null;
 
 	// The just-created link (null unless the last create action succeeded).
 	$: created = form && 'created' in form && form.created ? form : null;
 
 	// The create form's From: now, set in the browser (its clock and zone, not the server's).
-	let viewFrom = '';
-	const setFrom = (d: Date) => (viewFrom = toLocalInput(d.toISOString()));
+	let viewFrom: Date | null = null;
+	let viewTo: Date | null = null;
+	let expiresAt: Date | null = null;
+	// The field works to the minute, so a preset's seconds are dropped.
+	const setFrom = (d: Date) => {
+		const m = new Date(d);
+		m.setSeconds(0, 0);
+		viewFrom = m;
+	};
 	const startOfToday = () => {
 		const d = new Date();
 		d.setHours(0, 0, 0, 0);
 		return d;
 	};
-	onMount(() => setFrom(new Date()));
+	// "Show place names" for the next link: off at first, then as last chosen.
+	const PLACES_KEY = 'km_share_places';
+	let showPlaces = false;
+	onMount(() => {
+		setFrom(new Date());
+		showPlaces = localStorage.getItem(PLACES_KEY) === '1';
+	});
+	const rememberPlaces = () => localStorage.setItem(PLACES_KEY, showPlaces ? '1' : '0');
 
 	// Validity mode of the create form: '' = unlimited, a number = preset ttl (s),
 	// 'date' = a specific expiry date (reveals the datetime field).
@@ -142,7 +146,8 @@
 			copied = key;
 			setTimeout(() => (copied = copied === key ? null : copied), 1500);
 		} catch {
-			/* clipboard blocked — the link stays clickable/selectable anyway */
+			// Plain http has no clipboard: the link is there to select.
+			window.prompt('Copy the link', text);
 		}
 	}
 </script>
@@ -171,12 +176,12 @@
 						: 'valid indefinitely'}:
 				</span>
 				<a href={created.createdUrl} target="_blank" rel="noopener noreferrer" class="share-url"
-					>{created.createdUrl}</a
+					>{shareHref(created.createdUrl)}</a
 				>
 				<button
 					type="button"
 					class="copy-btn"
-					on:click={() => copyText(created?.createdUrl, 'new')}
+					on:click={() => copyText(created && shareHref(created.createdUrl), 'new')}
 				>
 					{copied === 'new' ? 'Copied' : 'Copy'}
 				</button>
@@ -186,15 +191,18 @@
 		<form
 			method="POST"
 			action="?/create"
-			use:enhance={(input) => {
-				// The picked wall-clock times become instants here, in the browser's zone.
-				windowToIso(input);
+			use:enhance={() => {
 				return async ({ result, update }) => {
+					if (lostSubmit(result)) return;
+					// The form is reset by update; the switch keeps its choice.
 					await update();
+					showPlaces = localStorage.getItem(PLACES_KEY) === '1';
 					setFrom(new Date());
 					if (result.type === 'success') {
 						picked = null;
 						devQuery = '';
+						viewTo = null;
+						expiresAt = null;
 					}
 				};
 			}}
@@ -254,15 +262,15 @@
 				</div>
 				<label class="fld">
 					<span>From</span>
-					<input name="viewFrom" type="datetime-local" required bind:value={viewFrom} />
+					<KmDateInput name="viewFrom" required bind:value={viewFrom} max={DATE_CEILING} />
 				</label>
 				<label class="fld">
 					<span>To <em>(empty = live)</em></span>
-					<input name="viewTo" type="datetime-local" />
+					<KmDateInput name="viewTo" bind:value={viewTo} max={DATE_CEILING} />
 				</label>
 				<label class="fld">
 					<span>Validity</span>
-					<select name="ttlSeconds" bind:value={validity}>
+					<select class="km-select" name="ttlSeconds" bind:value={validity}>
 						<option value="">unlimited</option>
 						<option value="86400">1 day</option>
 						<option value="604800">7 days (default)</option>
@@ -275,9 +283,22 @@
 				{#if validity === 'date'}
 					<label class="fld">
 						<span>Expiry date</span>
-						<input name="expiresAt" type="datetime-local" required />
+						<KmDateInput name="expiresAt" required bind:value={expiresAt} max={DATE_CEILING} />
 					</label>
 				{/if}
+				<label class="fld">
+					<span>Password <em>(optional)</em></span>
+					<input name="secret" type="text" autocomplete="off" placeholder="open link" />
+				</label>
+				<label class="fld places-fld">
+					<span>Show place names</span>
+					<input
+						type="checkbox"
+						name="places"
+						bind:checked={showPlaces}
+						on:change={rememberPlaces}
+					/>
+				</label>
 				<button type="submit" class="create-btn">Create</button>
 			</div>
 			<p class="quick">
@@ -319,6 +340,18 @@
 	{/if}
 	{#if form && 'validitySet' in form && form.validitySet}
 		<p class="form-ok">Validity updated.</p>
+	{/if}
+	{#if form && 'secretError' in form && form.secretError}
+		<p class="form-error">{form.secretError}</p>
+	{/if}
+	{#if form && 'secretSet' in form && form.secretSet}
+		<p class="form-ok">Password set. Viewers of that link have to enter it again.</p>
+	{/if}
+	{#if form && 'placesError' in form && form.placesError}
+		<p class="form-error">{form.placesError}</p>
+	{/if}
+	{#if form && 'secretCleared' in form && form.secretCleared}
+		<p class="form-ok">Password removed.</p>
 	{/if}
 	{#if form && 'deleteError' in form && form.deleteError}
 		<p class="form-error">{form.deleteError}</p>
@@ -371,6 +404,8 @@
 								<span class="dev-name">{s.deviceName ?? 'Unknown device'}</span>
 								<span class="dev-id internal">#{s.deviceId}</span>
 								<span class="tag {statusOf(s)}">{statusOf(s)}</span>
+								{#if s.protected}<span class="tag protected">password</span>{/if}
+								{#if s.madeBy}<span class="dev-id">by {s.madeBy}</span>{/if}
 								{#if data.multiServer && s.serverId}
 									<span class="dev-server">{serverLabel(s.serverId)}</span>
 								{/if}
@@ -384,22 +419,22 @@
 									<form
 										method="POST"
 										action="?/setWindow"
-										use:enhance={windowToIso}
+										use:enhance={keepPage}
 										class="window-edit"
 									>
 										<input type="hidden" name="tokenHash" value={s.tokenHash} />
 										<label>
 											<span>From</span>
-											<input
-												type="datetime-local"
+											<KmDateInput
 												name="viewFrom"
-												value={toLocalInput(s.viewFrom)}
 												required
+												bind:value={editFrom}
+												max={DATE_CEILING}
 											/>
 										</label>
 										<label>
 											<span>To <em>(empty = live)</em></span>
-											<input type="datetime-local" name="viewTo" value={toLocalInput(s.viewTo)} />
+											<KmDateInput name="viewTo" bind:value={editTo} max={DATE_CEILING} />
 										</label>
 										<div class="window-actions">
 											<button type="submit" class="setvalidity">Save</button>
@@ -417,7 +452,7 @@
 										type="button"
 										class="cell-edit"
 										title="Click to edit the window"
-										on:click={() => (editWindow = s.tokenHash)}
+										on:click={() => openWindow(s)}
 									>
 										<span>{fmt(s.viewFrom)}</span>
 										<span class="win-to">– {s.viewTo ? fmt(s.viewTo) : 'live'}</span>
@@ -427,7 +462,12 @@
 
 							<td>
 								{#if editValidity === s.tokenHash}
-									<form method="POST" action="?/setValidity" use:enhance class="validity-edit">
+									<form
+										method="POST"
+										action="?/setValidity"
+										use:enhance={keepPage}
+										class="validity-edit"
+									>
 										<input type="hidden" name="tokenHash" value={s.tokenHash} />
 										<select name="ttlSeconds" aria-label="Change validity" required>
 											<option value="" disabled selected>– choose –</option>
@@ -471,12 +511,29 @@
 								<!-- Flex lives on this wrapper, not the <td>: display:flex on a table cell
 								     drops its table-cell box and the row borders stop lining up. -->
 								<div class="actions">
+									<form method="POST" action="?/setPlaces" use:enhance={keepPage}>
+										<input type="hidden" name="tokenHash" value={s.tokenHash} />
+										<label
+											class="places-switch"
+											title={s.places === 'other'
+												? "Another account's place names are shown"
+												: 'Show your place names on this link'}
+										>
+											<input
+												type="checkbox"
+												name="places"
+												checked={s.places !== null}
+												on:change={(e) => e.currentTarget.form?.requestSubmit()}
+											/>
+											Show place names
+										</label>
+									</form>
 									{#if s.url}
 										<a href={s.url} target="_blank" rel="noopener noreferrer" class="abtn">Open</a>
 										<button
 											type="button"
 											class="abtn"
-											on:click={() => copyText(s.url, s.tokenHash)}
+											on:click={() => copyText(s.url && shareHref(s.url), s.tokenHash)}
 										>
 											{copied === s.tokenHash ? 'Copied' : 'Copy'}
 										</button>
@@ -485,8 +542,40 @@
 											>no link</span
 										>
 									{/if}
+									{#if editSecret === s.tokenHash}
+										<form
+											method="POST"
+											action="?/setSecret"
+											use:enhance={keepPage}
+											class="validity-edit"
+										>
+											<input type="hidden" name="tokenHash" value={s.tokenHash} />
+											<input
+												type="text"
+												name="secret"
+												autocomplete="off"
+												placeholder="New password"
+												aria-label="New password"
+												required
+											/>
+											<button type="submit" class="setvalidity">Set</button>
+											<button type="button" class="setvalidity" on:click={() => (editSecret = null)}
+												>Cancel</button
+											>
+										</form>
+										{#if s.protected}
+											<form method="POST" action="?/clearSecret" use:enhance={keepPage}>
+												<input type="hidden" name="tokenHash" value={s.tokenHash} />
+												<button type="submit" class="setvalidity">Remove password</button>
+											</form>
+										{/if}
+									{:else}
+										<button type="button" class="abtn" on:click={() => (editSecret = s.tokenHash)}>
+											Password
+										</button>
+									{/if}
 									{#if s.revoked}
-										<form method="POST" action="?/reactivate" use:enhance>
+										<form method="POST" action="?/reactivate" use:enhance={keepPage}>
 											<input type="hidden" name="tokenHash" value={s.tokenHash} />
 											<button type="submit" class="abtn reactivate">Reactivate</button>
 										</form>
@@ -544,7 +633,7 @@
 	}
 
 	.empty {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-style: italic;
 	}
 
@@ -568,13 +657,13 @@
 	.quick {
 		margin: 0.5rem 0 0;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.quick button {
 		margin-left: 0.35rem;
 		padding: 0.15rem 0.5rem;
 		border-radius: 999px;
-		border: 1px solid rgba(128, 128, 128, 0.4);
+		border: 1px solid var(--km-grey-40);
 		background: transparent;
 		color: inherit;
 		font-size: inherit;
@@ -585,11 +674,11 @@
 		flex-direction: column;
 		gap: 0.25rem;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.fld > label {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	/* ===== Device choice: the Devices page's search, with a list under it ===== */
@@ -614,7 +703,7 @@
 	}
 	.dev-search .material-icons {
 		font-size: 18px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.fld .dev-search input {
 		flex: 1;
@@ -627,7 +716,7 @@
 		color: var(--km-text-strong);
 	}
 	.dev-search input::placeholder {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dev-list {
 		position: absolute;
@@ -643,7 +732,7 @@
 		background: var(--km-surface-sunk);
 		border: 1px solid var(--km-border);
 		border-radius: 0.25rem;
-		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+		box-shadow: 0 6px 18px var(--km-shadow-35);
 	}
 	.dev-list li {
 		display: flex;
@@ -664,15 +753,15 @@
 	.dev-list .opt-uid {
 		font-family: var(--km-mono, ui-monospace, monospace);
 		font-size: 11px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dev-list .opt-server {
 		margin-left: auto;
 		font-size: 0.78rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.dev-list .opt-none {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		cursor: default;
 	}
 
@@ -682,7 +771,8 @@
 		font-size: 0.75rem;
 	}
 
-	.fld select,
+	/* The form's fields (the datetime inputs); the Validity select wears the
+	   shared .km-select (app.css) instead. */
 	.fld input {
 		padding: 0.5rem;
 		border: 1px solid var(--km-border);
@@ -690,11 +780,8 @@
 		font-size: 0.875rem;
 		color: var(--km-text-strong);
 		background: var(--km-surface-sunk);
-		/* dark native pickers (datetime-local calendar + its indicator icon) */
-		color-scheme: dark;
 	}
 
-	.fld select:focus,
 	.fld input:focus {
 		border-color: var(--km-accent);
 		outline: none;
@@ -703,7 +790,7 @@
 	.create-btn {
 		padding: 0.5rem 1rem;
 		background: var(--km-accent);
-		color: #fff;
+		color: var(--km-on-accent);
 		border: 1px solid transparent;
 		border-radius: 0.25rem;
 		font-size: 0.875rem;
@@ -711,7 +798,7 @@
 	}
 
 	.create-btn:hover {
-		background: #2f6dc4;
+		background: var(--km-accent-hover);
 	}
 
 	.created-box {
@@ -721,14 +808,14 @@
 		gap: 0.5rem;
 		margin-bottom: 1rem;
 		padding: 0.6rem 0.75rem;
-		background: rgba(76, 175, 80, 0.1);
-		border: 1px solid rgba(76, 175, 80, 0.35);
+		background: var(--km-wash-green-11);
+		border: 1px solid var(--km-wash-green-35);
 		border-radius: 0.25rem;
 	}
 
 	.created-label {
 		font-size: 0.8125rem;
-		color: #8d8;
+		color: var(--km-ok-pale);
 	}
 
 	.share-url {
@@ -764,7 +851,7 @@
 
 	.hint {
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		margin: 0.5rem 0 0;
 	}
 
@@ -776,7 +863,7 @@
 	}
 
 	.form-ok {
-		color: #8d8;
+		color: var(--km-ok-pale);
 		font-size: 0.875rem;
 		margin: 0 0 1rem;
 	}
@@ -789,7 +876,7 @@
 		gap: 1rem;
 		margin-bottom: 0.75rem;
 		font-size: 0.8125rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.only-active {
@@ -846,7 +933,7 @@
 
 	.expired-row td,
 	.revoked-row td {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.dev-name {
@@ -859,13 +946,13 @@
 		margin-right: 0.35rem;
 		font-family: ui-monospace, Menlo, monospace;
 		font-size: 0.78rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.dev-server {
 		display: block;
 		font-size: 0.78rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.dev-problem {
@@ -882,7 +969,7 @@
 		white-space: nowrap;
 	}
 	.win-to {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.eternal {
@@ -931,20 +1018,11 @@
 		flex-direction: column;
 		gap: 0.15rem;
 		font-size: 0.68rem;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 	.window-edit label em {
 		font-style: normal;
 		color: var(--km-text-muted);
-	}
-	.window-edit input {
-		padding: 0.2rem 0.3rem;
-		font-size: 0.72rem;
-		border: 1px solid var(--km-border);
-		border-radius: 6px;
-		color: var(--km-text-strong);
-		background: var(--km-surface-sunk);
-		color-scheme: dark; /* dark native datetime picker + indicator */
 	}
 	.window-actions {
 		display: flex;
@@ -958,13 +1036,11 @@
 		border-radius: 6px;
 		color: var(--km-text-strong);
 		background: var(--km-surface-sunk);
-		color-scheme: dark;
 	}
 	/* The native option popup rendered white-on-white — only the row under the cursor
 	   was legible. `color-scheme: dark` on the select alone did NOT fix it: the popup
 	   kept the light system background while the option text inherited the dark
 	   theme's near-white. Paint the options themselves. */
-	.fld select option,
 	.validity-edit select option {
 		background: var(--km-surface-sunk);
 		color: var(--km-text-strong);
@@ -973,14 +1049,14 @@
 	button.setvalidity {
 		font-size: 0.72rem;
 		padding: 0.12rem 0.5rem;
-		border: 1px solid var(--km-border, rgba(128, 128, 128, 0.4));
+		border: 1px solid var(--km-border);
 		border-radius: 6px;
 		background: transparent;
 		color: inherit;
 		cursor: pointer;
 	}
 	button.setvalidity:hover {
-		background: rgba(128, 128, 128, 0.15);
+		background: var(--km-grey-15);
 	}
 
 	.tag {
@@ -992,14 +1068,19 @@
 	}
 
 	.tag.active {
-		color: #7ed492;
-		background: rgba(76, 175, 80, 0.15);
+		color: var(--km-ok-text);
+		background: var(--km-wash-green-15);
+	}
+
+	.tag.protected {
+		color: var(--km-text-muted);
+		background: var(--km-grey-15);
 	}
 
 	.tag.expired,
 	.tag.revoked {
 		color: var(--km-danger);
-		background: rgba(255, 107, 107, 0.14);
+		background: var(--km-wash-red-15);
 	}
 
 	.count {
@@ -1008,7 +1089,7 @@
 	}
 
 	.nolink {
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 		font-size: 0.8rem;
 	}
 
@@ -1040,25 +1121,25 @@
 	}
 
 	.abtn.danger {
-		border-color: rgba(255, 107, 107, 0.4);
-		color: #e08a8a;
+		border-color: var(--km-danger-line);
+		color: var(--km-danger-soft);
 	}
 
 	.abtn.danger:hover {
-		background: rgba(255, 107, 107, 0.12);
-		border-color: rgba(255, 107, 107, 0.6);
+		background: var(--km-danger-wash);
+		border-color: var(--km-wash-red-60);
 		color: var(--km-danger);
 	}
 
 	.abtn.reactivate {
-		border-color: rgba(76, 175, 80, 0.4);
-		color: #7ed492;
+		border-color: var(--km-wash-green-40);
+		color: var(--km-ok-text);
 	}
 
 	.abtn.reactivate:hover {
-		background: rgba(76, 175, 80, 0.12);
-		border-color: rgba(76, 175, 80, 0.6);
-		color: #8fe0a3;
+		background: var(--km-wash-green-11);
+		border-color: var(--km-wash-green-60);
+		color: var(--km-ok-hover);
 	}
 
 	@media (max-width: 1023px) {
@@ -1076,5 +1157,18 @@
 		.create-btn {
 			min-height: 34px;
 		}
+	}
+	.places-fld input {
+		width: 20px;
+		height: 20px;
+		accent-color: var(--km-accent);
+	}
+	.places-switch {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		font-size: 12px;
+		white-space: nowrap;
+		cursor: pointer;
 	}
 </style>

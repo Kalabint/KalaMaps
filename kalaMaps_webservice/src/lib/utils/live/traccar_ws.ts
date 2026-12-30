@@ -1,11 +1,15 @@
 // Imports
-import { LiveData, websocket_connection_lost } from '$lib/stores/shared';
-import type { TraccarDevice, TraccarPosition, TraccarEvent } from '$lib/stores/shared';
+import { LiveData, followDevice, websocket_connection_lost } from '$lib/stores/shared';
+import type { TraccarDevice, TraccarPosition } from '$lib/stores/shared';
+import { deviceRefKey } from '$lib/deviceRef';
+import { get } from 'svelte/store';
+import { liveServerId } from '$lib/stores/deviceInfo';
 
 interface TraccarWSData {
+	/** The relay tags every frame with its upstream's server id. */
+	serverId?: string;
 	devices?: TraccarDevice[];
 	positions?: TraccarPosition[];
-	events?: TraccarEvent[];
 }
 
 // Variables
@@ -29,6 +33,12 @@ export function openTRCWebSocket(): void {
 			if (document.visibilityState === 'visible') wake();
 		});
 		window.addEventListener('online', wake);
+		// The first call is the current value, which the open handler sends.
+		let first = true;
+		followDevice.subscribe((key) => {
+			if (first) first = false;
+			else sendFollow(key);
+		});
 	}
 	if (socket === null || socket.readyState === WebSocket.CLOSED) {
 		gaveUp = false;
@@ -55,11 +65,21 @@ function wake(): void {
 	openTRCWebSocket();
 }
 
+/**
+ * Tell the relay which device is followed: it sends that device's fixes as they
+ * arrive and every other push device at a lower rate. The relay forgets it with
+ * the socket, so every open sends it again.
+ */
+function sendFollow(key: string | null): void {
+	if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ follow: key }));
+}
+
 function onWebSocketOpen(): void {
 	console.log('WebSocket connection opened');
 	// The store is the live open/closed signal: open = works, closed = issue.
 	websocket_connection_lost.set(false);
 	firstAttemptTime = null; // next outage gets a fresh 30-min reconnect window
+	sendFollow(get(followDevice));
 }
 
 function onWebSocketMessage(event: MessageEvent): void {
@@ -92,34 +112,34 @@ function onWebSocketMessage(event: MessageEvent): void {
 
 // Helper function to process the parsed data
 function processParsedData(data: TraccarWSData): void {
+	// A frame from a relay that predates the tag (rolling restart) belongs to the
+	// live Traccar upstream when that is known; without either it cannot be keyed.
+	const serverId = data.serverId ?? get(liveServerId);
+	if (!serverId) return;
 	try {
 		LiveData.update((currentData) => {
 			const currentDevices = currentData?.devices ?? {};
 			const currentPositions = currentData?.positions ?? {}; // Keyed by deviceId
-			const currentEvents = Array.isArray(currentData?.events) ? currentData.events : [];
 
-			const updatedDevices: Record<number, TraccarDevice> = { ...currentDevices };
-			const updatedPositions: Record<number, TraccarPosition> = { ...currentPositions }; // Keyed by deviceId
-			const updatedEvents: TraccarEvent[] = [...currentEvents];
+			const updatedDevices: Record<string, TraccarDevice> = { ...currentDevices };
+			const updatedPositions: Record<string, TraccarPosition> = { ...currentPositions }; // Keyed by deviceRefKey
 
 			if (data.devices) {
 				data.devices.forEach((device) => {
-					updatedDevices[device.id] = { ...(updatedDevices[device.id] || {}), ...device };
+					const key = deviceRefKey({ serverId, deviceId: device.id });
+					updatedDevices[key] = { ...(updatedDevices[key] || {}), ...device, serverId };
 				});
-			}
-
-			if (data.events && Array.isArray(data.events)) {
-				updatedEvents.push(...data.events);
 			}
 
 			if (data.positions) {
 				data.positions.forEach((newPosition) => {
-					// Use deviceId as the key, overwriting previous entry for this device
-					updatedPositions[newPosition.deviceId] = newPosition;
+					// Key by the device's ref, overwriting previous entry for this device
+					const key = deviceRefKey({ serverId, deviceId: newPosition.deviceId });
+					updatedPositions[key] = { ...newPosition, serverId };
 
 					// Update positionId on the corresponding device (if it exists)
-					if (updatedDevices[newPosition.deviceId]) {
-						updatedDevices[newPosition.deviceId].positionId = newPosition.id;
+					if (updatedDevices[key]) {
+						updatedDevices[key].positionId = newPosition.id;
 					}
 				});
 			}
@@ -128,8 +148,7 @@ function processParsedData(data: TraccarWSData): void {
 			const finalUpdatedState = {
 				...(currentData || {}),
 				devices: updatedDevices,
-				positions: updatedPositions,
-				events: updatedEvents
+				positions: updatedPositions
 			};
 			return finalUpdatedState;
 		});

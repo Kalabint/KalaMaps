@@ -74,6 +74,23 @@ export function medianCurve(curves: Curve[], stepH = 0.25): Curve {
 	return out;
 }
 
+/** A day under this reads as 0.0 km: it is no day with distance. */
+const SHOWN_KM = 0.05;
+
+/**
+ * The km the distance chart's scale has to hold: the chosen day, the median's end
+ * and three quarters of the other days that have distance. The longest of four or
+ * more is left to be cut off, so that it does not flatten the rest.
+ */
+export function scaleKm(dayKm: number, typicalKm: number, others: Curve[]): number {
+	const driven = others
+		.map((c) => cumAt(c, 24))
+		.filter((km) => km >= SHOWN_KM)
+		.sort((a, b) => a - b);
+	const most = driven.length ? driven[Math.ceil(driven.length * 0.75) - 1] : 0;
+	return Math.max(dayKm, typicalKm, most);
+}
+
 /** Days with distance, counted back from the last day; a still-empty last day is skipped. */
 export function movingStreak(distanceByDay: number[]): number {
 	let i = distanceByDay.length - 1;
@@ -96,4 +113,9 @@ export function niceStep(max: number, ticks = 4): number {
 /** "4.2" below 100 km, "123" above. */
 export function fmtKm(km: number): string {
 	return km < 100 ? km.toFixed(1) : String(Math.round(km));
+}
+
+/** Plot width inside the margins. A container measured at 0 px (hidden, mid-switch) gives 0, never negative. */
+export function plotWidth(w: number, ml: number, mr: number): number {
+	return Math.max(0, w - ml - mr);
 }

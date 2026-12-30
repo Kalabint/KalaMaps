@@ -1,25 +1,26 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { logger, genReqId } from '$lib/logger';
-import { getUserDeviceRefs, getAllDeviceRefs } from '$lib/server/devices';
-import { parseDeviceRefKey, deviceRefKey, type DeviceRef } from '$lib/deviceRef';
+import { resolvePulseScope } from '$lib/server/pulseScope';
+import { deviceRefKey } from '$lib/deviceRef';
 import {
-	queryPulseDays,
-	queryPulseTrips,
-	queryPulseSeries,
 	queryPulseTail,
 	queryPulseCellDiscovery,
-	queryPulseSpeedBands,
 	pulseDayLabels,
-	zonedMidnight,
-	isoDate
+	pulseWindowBounds
 } from '$lib/server/storage/pulse';
-import {
-	clampDays,
-	groupByDeviceKey,
-	shiftDay,
-	nextLocalDay,
-	sanitiseZone
-} from '$lib/utils/pulseWindow';
+import { queryKeptFleet, queryKeptPulse } from '$lib/server/storage/keptTrips';
+import { clampDays, groupByDeviceKey, sanitiseZone } from '$lib/utils/pulseWindow';
+
+const DETAIL_PARTS = ['speedBands', 'cellDiscovery'] as const;
+
+/** `parts` param -> the set to read. Absent means all of them (the original behaviour). */
+function parseParts(raw: string | null): Set<string> {
+	if (raw === null) return new Set(DETAIL_PARTS);
+	const names = raw.split(',').filter(Boolean);
+	const bad = names.find((n) => !(DETAIL_PARTS as readonly string[]).includes(n));
+	if (bad) throw error(400, `Unknown parts value: ${bad}`);
+	return new Set(names);
+}
 
 /**
  * GET /api/pulse — the activity summary behind /statistics.
@@ -32,8 +33,12 @@ import {
  *   server    qualify the device. Required in practice, because a bare
  *             device_id does not identify a device across servers.
  *   device    narrow to one device. Omitted ⇒ every authorized device, which
- *             is what the page's per-device list needs.
+ *             is what the page's per-device list needs; its byDay rows carry no
+ *             movingS and trips (queryKeptFleet).
  *   days      window length, default 7, capped at 31.
+ *   parts     comma list of the optional detail parts to read: speedBands,
+ *             cellDiscovery. Absent = both; empty = neither; an unknown name is
+ *             a 400. A part not asked for is null in `detail`. Only with `device`.
  *
  * AUTHZ: the scope is the session user's authorized devices (admins see all),
  * intersected with whatever the params ask for — a device the user cannot see
@@ -46,46 +51,18 @@ export async function GET(event: RequestEvent) {
 	const user = event.locals.user;
 	const reqId = genReqId();
 
-	const granted: DeviceRef[] = user!.isAdmin
-		? await getAllDeviceRefs()
-		: await getUserDeviceRefs(user!.id);
-	if (granted.length === 0) {
-		return json({ tz: 'UTC', from: null, to: null, days: [], devices: [], today: null });
-	}
-
 	const timeZone = sanitiseZone(url.searchParams.get('tz'));
-	const serverFilter = url.searchParams.get('server');
+	const parts = parseParts(url.searchParams.get('parts'));
 	const deviceParam = url.searchParams.get('device');
-
-	// Narrow the GRANT, never widen it.
-	let scope = granted;
-	if (serverFilter) scope = scope.filter((d) => d.serverId === serverFilter);
-	if (deviceParam) {
-		const ref = parseDeviceRefKey(deviceParam);
-		// A bare "12" also selects it, matching the other device APIs.
-		const match = ref
-			? scope.filter((d) => d.serverId === ref.serverId && d.deviceId === ref.deviceId)
-			: scope.filter((d) => d.deviceId === Number(deviceParam));
-		if (match.length === 0) throw error(403, 'Not authorised for this device');
-		scope = match;
-	}
+	const scope = await resolvePulseScope(user!, url.searchParams.get('server'), deviceParam);
 	if (scope.length === 0) {
 		return json({ tz: timeZone, from: null, to: null, days: [], devices: [], today: null });
 	}
 
 	const days = clampDays(url.searchParams.get('days'));
-	const now = new Date();
-	// The window covers `days` LOCAL days ending today. Both bounds are local
-	// midnights, so the label walk spans exactly `days` entries: passing the
-	// "now" instant instead would make the last day partial and (as measured)
-	// emit days-1 labels while dropping today entirely.
-	const todayLabel = isoDate(timeZone, now);
-	const firstDay = shiftDay(timeZone, todayLabel, -(days - 1));
-	const from = zonedMidnight(timeZone, firstDay) ?? new Date(now.getTime() - days * 86400_000);
-	// Upper bound is the END of today, not its start: today's data must be in.
-	const to =
-		zonedMidnight(timeZone, nextLocalDay(timeZone, todayLabel)) ??
-		new Date(now.getTime() + 86_400_000);
+	// The window covers `days` LOCAL days ending today; pulseWindowBounds is the
+	// one definition of those bounds, shared with /api/pulse/routine.
+	const { from, to, today: todayLabel } = pulseWindowBounds(timeZone, days);
 
 	logger.debug(`API /api/pulse [${reqId}]`, {
 		userId: user!.id,
@@ -106,8 +83,8 @@ export async function GET(event: RequestEvent) {
 
 	// Per-device detail only for a single requested device.
 	const primary = deviceParam ? scope[0] : null;
-	// Speed bands, new cells and the live tail fail on their own: null, and the
-	// page leaves that card out. Trips and series are the page, so they fail it.
+	// New cells and the live tail fail on their own: null, and the page leaves
+	// that card out. The kept figures are the page, so they fail it.
 	const part = <T>(name: string, p: Promise<T>): Promise<T | null> =>
 		p.catch((e) => {
 			logger.warn(`API /api/pulse [${reqId}] ${name} failed`, { error: String(e) });
@@ -115,33 +92,41 @@ export async function GET(event: RequestEvent) {
 		});
 	const detailP = primary
 		? Promise.all([
-				queryPulseTrips(timeZone, primary.serverId, primary.deviceId, from, to),
-				queryPulseSeries(timeZone, primary.serverId, primary.deviceId, from, to),
-				part(
-					'speedBands',
-					queryPulseSpeedBands(timeZone, primary.serverId, primary.deviceId, from, to)
-				),
-				part(
-					'cellDiscovery',
-					queryPulseCellDiscovery(primary.serverId, primary.deviceId, timeZone, todayLabel)
-				),
+				queryKeptPulse(timeZone, primary.serverId, primary.deviceId, from, to),
+				parts.has('cellDiscovery')
+					? part(
+							'cellDiscovery',
+							queryPulseCellDiscovery(
+								primary.serverId,
+								primary.deviceId,
+								timeZone,
+								todayLabel,
+								days
+							)
+						)
+					: Promise.resolve(null),
 				part('tail', queryPulseTail(primary.serverId, primary.deviceId))
-			]).then(([trips, series, speedBands, cellDiscovery, tail]) => ({
-				trips,
-				series,
-				speedBands,
-				cellDiscovery,
-				tail
-			}))
+			])
 		: Promise.resolve(null);
 
-	const [results, detail] = await Promise.all([
-		Promise.all(
-			[...byServer].map(([serverId, ids]) => queryPulseDays(timeZone, serverId, ids, from, to))
-		),
+	// The list over every device shows no trips or moving time, so it reads without them.
+	const [fleet, read] = await Promise.all([
+		primary
+			? []
+			: Promise.all(
+					[...byServer].map(([serverId, ids]) => queryKeptFleet(timeZone, serverId, ids, from, to))
+				),
 		detailP
 	]);
-	const deviceDays = results.flat();
+	const [kept, cellDiscovery, tail] = read ?? [null, null, null];
+	const detail = kept && {
+		trips: kept.trips,
+		series: kept.series,
+		speedBands: parts.has('speedBands') ? kept.speedBands : null,
+		cellDiscovery,
+		tail
+	};
+	const deviceDays = kept ? kept.byDay : fleet.flat();
 
 	// Re-key the per-device rows onto the COMPOSITE identity before handing them
 	// out — groupByDeviceKey's docstring is the explanation for why this join

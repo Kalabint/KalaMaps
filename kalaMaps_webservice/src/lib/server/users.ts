@@ -1,8 +1,11 @@
-import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { importDevicesForUser } from './devices';
 import { setUserPrefs } from './userPrefs';
 import { prefsFromTraccarUser } from '$lib/userPrefs';
 import type { SessionUser } from '$lib/types';
+import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
+import { endSharesWithoutRight } from '$lib/server/security/shareToken';
+import { publishShareChange } from '$lib/shared/shareBus';
 
 // The admin user list is identity + access only; UI prefs are the user's own
 // business (read via the session, written from /settings/preferences).
@@ -13,7 +16,8 @@ export interface KmUserRecord extends Omit<SessionUser, 'prefs'> {
 	readonly: boolean;
 	hasPassword: boolean;
 	oidcIssuer: string | null;
-	deviceIds: number[];
+	/** The granted devices (the allow set) as deviceRefKey tokens. */
+	deviceKeys: string[];
 	createdAt: string;
 }
 
@@ -30,7 +34,7 @@ interface UserRow {
 	oidc_issuer: string | null;
 	oidc_sub: string | null;
 	created_at: Date;
-	device_ids?: string[];
+	devices?: DeviceRef[];
 }
 
 function rowToRecord(row: UserRow): KmUserRecord {
@@ -46,16 +50,18 @@ function rowToRecord(row: UserRow): KmUserRecord {
 		hasPassword: row.password_hash !== null,
 		oidcIssuer: row.oidc_issuer,
 		oidcSub: row.oidc_sub,
-		deviceIds: (row.device_ids ?? []).map((id) => parseInt(id)),
+		deviceKeys: (row.devices ?? []).map(deviceRefKey),
 		createdAt: row.created_at.toISOString()
 	};
 }
 
 export async function listUsers(): Promise<KmUserRecord[]> {
 	const r = await kmQuery<UserRow>(
-		`SELECT u.*, COALESCE(array_agg(a.device_id) FILTER (WHERE a.device_id IS NOT NULL), '{}') AS device_ids
+		`SELECT u.*, json_agg(json_build_object('serverId', a.server_id, 'deviceId', a.device_id)
+		                     ORDER BY a.server_id, a.device_id)
+		             FILTER (WHERE a.device_id IS NOT NULL) AS devices
 		 FROM km_users u
-		 LEFT JOIN km_device_access a ON a.user_id = u.id
+		 LEFT JOIN km_device_access a ON a.user_id = u.id AND a.kind = 'allow'
 		 WHERE NOT u.service
 		 GROUP BY u.id
 		 ORDER BY u.id`
@@ -107,6 +113,23 @@ export async function getUserForLogin(username: string): Promise<{
 	};
 }
 
+/**
+ * Swaps a password hash for a stronger one of the same password (login-time rehash).
+ * Compare-and-set on the old hash, so a concurrent admin reset or own-password change
+ * wins; no session is touched (updateUser would sign the user out everywhere).
+ */
+export async function upgradePasswordHash(
+	id: number,
+	oldHash: string,
+	newHash: string
+): Promise<void> {
+	await kmQuery('UPDATE km_users SET password_hash = $3 WHERE id = $1 AND password_hash = $2', [
+		id,
+		oldHash,
+		newHash
+	]);
+}
+
 export async function createUser(fields: {
 	username: string;
 	name: string;
@@ -122,6 +145,33 @@ export async function createUser(fields: {
 	return parseInt(r.rows[0].id);
 }
 
+// Serialises "who is the first user": the first-run setup and the first OIDC login both take
+// it while km_users is empty. A single INSERT ... WHERE NOT EXISTS is not enough, because
+// under READ COMMITTED its snapshot predates the lock wait; the lock and the check are
+// separate statements in one transaction, so the check sees the winner's committed row.
+const FIRST_USER_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('km_users:first', 0))";
+
+/**
+ * Creates the initial admin only if km_users is still empty. Returns the new id, or null
+ * when another account already exists (the caller answers "setup already completed").
+ */
+export async function createFirstAdmin(
+	username: string,
+	passwordHash: string
+): Promise<number | null> {
+	return kmTransaction(async (c) => {
+		await c.query(FIRST_USER_LOCK);
+		const r = await c.query<{ id: string }>(
+			`INSERT INTO km_users (username, name, email, password_hash, is_admin)
+			 SELECT $1, $1, '', $2, true
+			 WHERE NOT EXISTS (SELECT 1 FROM km_users)
+			 RETURNING id`,
+			[username, passwordHash]
+		);
+		return r.rowCount ? parseInt(r.rows[0].id) : null;
+	});
+}
+
 export async function updateUser(
 	id: number,
 	fields: {
@@ -134,36 +184,64 @@ export async function updateUser(
 		passwordHash?: string;
 	}
 ): Promise<void> {
-	await kmQuery(
-		`UPDATE km_users SET name = $2, email = $3, is_admin = $4, disabled = $5, expires_at = $6,
-		 readonly = $8, password_hash = COALESCE($7, password_hash)
-		 WHERE id = $1`,
-		[
-			id,
-			fields.name,
-			fields.email,
-			fields.isAdmin,
-			fields.disabled,
-			fields.expiresAt,
-			fields.passwordHash ?? null,
-			fields.readonly
-		]
-	);
-	// A password change must not leave stolen sessions valid for their 7-day
-	// sliding window — revoke all of the user's sessions on a password write.
-	if (fields.passwordHash) {
-		await kmQuery('DELETE FROM km_sessions WHERE user_id = $1', [id]);
-	}
-}
-
-/** Focused flag update for the inline table toggle — leaves all other fields intact
- * (the full updateUser would blank anything not in a partial submission). */
-export async function setUserDisabled(id: number, disabled: boolean): Promise<void> {
-	await kmQuery('UPDATE km_users SET disabled = $2 WHERE id = $1', [id, disabled]);
+	// One transaction: the write and the session deletion become visible together, so no
+	// request is validated between them, and a login's session insert (which waits on the
+	// row lock) lands after the DELETE and sees the new state.
+	await kmTransaction(async (c) => {
+		// `prev` reads the row as it was before this UPDATE (one snapshot for the statement).
+		const r = await c.query<{ was_blocked: boolean | null }>(
+			`WITH prev AS (SELECT disabled, expires_at FROM km_users WHERE id = $1)
+			 UPDATE km_users SET name = $2, email = $3, is_admin = $4, disabled = $5, expires_at = $6,
+			 readonly = $8, password_hash = COALESCE($7, password_hash)
+			 WHERE id = $1
+			 RETURNING (SELECT disabled OR (expires_at IS NOT NULL AND expires_at <= now()) FROM prev)
+			   AS was_blocked`,
+			[
+				id,
+				fields.name,
+				fields.email,
+				fields.isAdmin,
+				fields.disabled,
+				fields.expiresAt,
+				fields.passwordHash ?? null,
+				fields.readonly
+			]
+		);
+		// A password change, disabling the account or setting its expiry in the past must
+		// not leave sessions (stolen ones included) alive to come back when the account is
+		// enabled again: delete all of the user's sessions. validateSession already refuses
+		// them meanwhile; this ends them for good. Every disable path goes through here.
+		// An account that was already disabled or past its expiry before this write (it
+		// lapsed on its own, or was disabled elsewhere, and nothing deleted its sessions)
+		// also loses them, so re-enabling or extending cannot bring an old cookie back.
+		if (
+			fields.passwordHash ||
+			fields.disabled ||
+			(fields.expiresAt && fields.expiresAt.getTime() <= Date.now()) ||
+			r.rows[0]?.was_blocked
+		) {
+			await c.query('DELETE FROM km_sessions WHERE user_id = $1', [id]);
+			// The same for access keys: one made by whoever had the account must not
+			// outlive an administrator's reset.
+			await c.query('DELETE FROM km_api_keys WHERE user_id = $1', [id]);
+		}
+		// Share links end with a disable and a password reset. An expiry only pauses
+		// them (the lookup refuses them), so that a later date brings them back.
+		if (fields.passwordHash || fields.disabled) {
+			await c.query(
+				'UPDATE km_share_tokens SET revoked_at = now() WHERE created_by = $1 AND revoked_at IS NULL',
+				[id]
+			);
+		}
+	});
+	// Also ends those of an administrator who no longer is one.
+	await endSharesWithoutRight(id);
 }
 
 export async function deleteUser(id: number): Promise<void> {
 	await kmQuery('DELETE FROM km_users WHERE id = $1', [id]);
+	// The rows of their links went with the account.
+	publishShareChange();
 }
 
 /**
@@ -179,29 +257,54 @@ export async function upsertOidcUser(
 		email: string;
 	},
 	autoEnable: boolean
-): Promise<{ id: number; disabled: boolean; created: boolean }> {
-	const count = await kmQuery<{ n: number }>('SELECT count(*)::int AS n FROM km_users');
-	const firstUser = count.rows[0].n === 0;
+): Promise<{ id: number; disabled: boolean; expired: boolean; created: boolean }> {
 	// Approval mode: new accounts arrive disabled unless auto-enable is on.
 	// The conflict path never touches disabled - admin decisions stick.
-	const r = await kmQuery<UserRow & { created: boolean }>(
-		`INSERT INTO km_users (username, name, email, is_admin, disabled, oidc_issuer, oidc_sub)
+	const upsert = (
+		q: (text: string, params: unknown[]) => Promise<{ rows: (UserRow & { created: boolean })[] }>,
+		firstUser: boolean
+	) =>
+		q(
+			`INSERT INTO km_users (username, name, email, is_admin, disabled, oidc_issuer, oidc_sub)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)
 		 ON CONFLICT (oidc_issuer, oidc_sub)
 		 DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email
 		 RETURNING *, (xmax = 0) AS created`,
-		[
-			`traccar-${profile.sub}`,
-			profile.name,
-			profile.email,
-			firstUser,
-			!(firstUser || autoEnable),
-			profile.issuer,
-			profile.sub
-		]
-	);
+			[
+				`traccar-${profile.sub}`,
+				profile.name,
+				profile.email,
+				firstUser,
+				!(firstUser || autoEnable),
+				profile.issuer,
+				profile.sub
+			]
+		);
+	let r: { rows: (UserRow & { created: boolean })[] };
+	if ((await userCount()) === 0) {
+		// Possibly the first user (-> admin): count and insert under the same lock as setup.
+		r = await kmTransaction(async (c) => {
+			await c.query(FIRST_USER_LOCK);
+			const n = await c.query<{ n: number }>('SELECT count(*)::int AS n FROM km_users');
+			return upsert(
+				(text, params) => c.query<UserRow & { created: boolean }>(text, params),
+				n.rows[0].n === 0
+			);
+		});
+	} else {
+		r = await upsert(
+			(text, params) => kmQuery<UserRow & { created: boolean }>(text, params),
+			false
+		);
+	}
 	const row = r.rows[0];
-	return { id: parseInt(row.id), disabled: row.disabled, created: row.created };
+	return {
+		id: parseInt(row.id),
+		disabled: row.disabled,
+		// `<=` matches validateSession's `expires_at > now()`
+		expired: row.expires_at != null && row.expires_at.getTime() <= Date.now(),
+		created: row.created
+	};
 }
 
 export interface UserSyncResult {

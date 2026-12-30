@@ -58,6 +58,7 @@
 
 	function build(view: ViewInit): void {
 		const m = createKalaMap(mapContainer, view);
+		if (!m) return;
 		m.on('load', () => m.resize());
 		// MapLibre skips the first size its ResizeObserver reports. The insets
 		// reach the container after the map is made, so that first report is the
@@ -237,7 +238,7 @@
 		inset: 0;
 	}
 	.page-container.docked {
-		background: #111;
+		background: var(--km-surface-deep);
 	}
 
 	/* ≤1023px the TopBar/BottomMenu span the full width (56px each) — shift the

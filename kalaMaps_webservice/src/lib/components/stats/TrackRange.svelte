@@ -8,7 +8,16 @@
 	import { dayLabel } from '$lib/utils/dayLabel';
 	import { matchPreset, PRESETS, type RangePreset } from '$lib/utils/trackRangePreset';
 
-	let { t_start = $bindable(), t_end = $bindable() }: { t_start: Date; t_end: Date } = $props();
+	let {
+		t_start = $bindable(),
+		t_end = $bindable(),
+		presets = true
+	}: {
+		t_start: Date;
+		t_end: Date;
+		/** The presets on the closed line; the date panel has its own. */
+		presets?: boolean;
+	} = $props();
 
 	let open = $state(false);
 	// What the range IS, not what was clicked: a range from the date panel, a shift
@@ -28,7 +37,7 @@
 		title={open ? 'Close the date selector' : 'Exact dates and shifting'}
 		onclick={() => (open = !open)}>{dayLabel(t_start)} – {dayLabel(t_end)}</FoldLine
 	>
-	{#if !open}
+	{#if presets && !open}
 		<div class="km-bar">
 			{#each PRESETS as p (p.key)}
 				<button
@@ -46,7 +55,7 @@
 	/* Same rule as the range line's top border: closes the expanded panel off from
 	   whatever sits below (the device list). */
 	.tr-panel {
-		border-bottom: 1px solid #525252;
+		border-bottom: 1px solid var(--km-border-field);
 	}
 	/* DatePanel is .side-panel: absolute, 300 px, radius, shadow. */
 	.tr-panel > :global(.side-panel) {
@@ -56,7 +65,7 @@
 		max-height: none;
 		overflow: visible;
 		border: none;
-		border-top: 1px solid #525252;
+		border-top: 1px solid var(--km-border-field);
 		border-radius: 0;
 		background: transparent;
 		box-shadow: none;

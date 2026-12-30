@@ -43,16 +43,12 @@ CREATE TABLE IF NOT EXISTS km_device_hour_cells (
     hod       SMALLINT NOT NULL,   -- hour of day, 0-23, UTC
     n_cells   INT      NOT NULL,
     cells     BIGINT[] NOT NULL,   -- distinct res-9 H3 indices touched that hour
+    n_points  INT      NOT NULL DEFAULT 0,  -- fingerprint: count of the hour's beads taken in
+    sum_ids   BIGINT   NOT NULL DEFAULT 0,  -- fingerprint: their ids' sum
     PRIMARY KEY (server_id, deviceid, day, hod)
 );
-ALTER TABLE km_device_hour_cells ADD COLUMN IF NOT EXISTS n_points INT NOT NULL DEFAULT 0;
-ALTER TABLE km_device_hour_cells ADD COLUMN IF NOT EXISTS sum_ids BIGINT NOT NULL DEFAULT 0;
 -- Per-device day-range scan: the read query's WHERE server_id=$1 AND deviceid=$2
 -- AND day < / >= $3 is exactly the PK prefix, so no extra index is needed.
-
--- The separate cell-discovery pass and its cursor are gone (folded into the ingest).
-DROP FUNCTION IF EXISTS km_cell_discovery_chunk(text, bigint, int);
-DELETE FROM system_cursors WHERE worker_name = 'cell_discovery';
 
 -- km_h3_cells9(server, device, lo, hi): the res-9 cells of the beads in the key range
 -- (lo, hi] and of the moving segments ending there, each at the time it is booked at.
@@ -63,7 +59,7 @@ RETURNS TABLE(at timestamp, c bigint) LANGUAGE sql STABLE AS $fn$
   -- (0,0) is a null-island placeholder, never a real fix (matches pulse.ts).
   SELECT fixtime, h3_latlng_to_cell(point(ST_X(geom), ST_Y(geom)), 9)::bigint FROM km_pruned
    WHERE server_id = p_server AND deviceid = p_device
-     AND (p_lo_t IS NULL OR (fixtime, id) > (p_lo_t, p_lo_i))
+     AND (fixtime, id) > (coalesce(p_lo_t, '-infinity'), coalesce(p_lo_i, 0))
      AND (fixtime, id) <= (p_hi_t, p_hi_i)
      AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
   UNION
@@ -89,7 +85,7 @@ BEGIN
                 count(*)::int AS n, sum(id)::bigint AS s
            FROM km_pruned
           WHERE server_id = p_server AND deviceid = p_device
-            AND (p_lo_t IS NULL OR (fixtime, id) > (p_lo_t, p_lo_i))
+            AND (fixtime, id) > (coalesce(p_lo_t, '-infinity'), coalesce(p_lo_i, 0))
             AND (fixtime, id) <= (p_hi_t, p_hi_i)
           GROUP BY 1, 2)
   SELECT p_server, p_device, day, hod, coalesce(cardinality(cl.cells), 0),

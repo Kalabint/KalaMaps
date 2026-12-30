@@ -45,7 +45,22 @@
 >
 	{#if q}
 		<h4 id="km-confirm-title">{q.title}</h4>
+		{#if q.items}
+			<ul class="km-scroll">
+				{#each q.items as item, i (i)}
+					<li>
+						<span>{item.label}</span>
+						{#if item.link}<a href={item.link.href}>{item.link.label}</a>{/if}
+					</li>
+				{/each}
+			</ul>
+		{/if}
 		<p>{q.body}</p>
+		{#if q.links?.length}
+			<div class="links">
+				{#each q.links as l (l.href)}<a href={l.href}>{l.label}</a>{/each}
+			</div>
+		{/if}
 		<div class="actions">
 			<!-- svelte-ignore a11y_autofocus -->
 			<button type="button" class="cancel" autofocus onclick={() => q?.answer(false)}>Cancel</button
@@ -68,27 +83,78 @@
 		width: min(440px, calc(100vw - 32px));
 		box-sizing: border-box;
 		padding: 18px 20px 16px;
-		border: 1px solid #555;
+		border: 1px solid var(--km-border-strong);
 		border-radius: 8px;
-		background: #2a2a2a;
-		color: #eee;
-		box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+		background: var(--km-surface);
+		color: var(--km-text);
+		box-shadow: 0 8px 28px var(--km-shadow-50);
 	}
 	.km-confirm::backdrop {
-		background: rgba(0, 0, 0, 0.55);
+		background: var(--km-backdrop);
 	}
 	h4 {
 		margin: 0 0 8px;
 		font-size: 15px;
 		font-weight: 600;
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 	p {
 		margin: 0 0 16px;
 		font-size: 13.5px;
 		line-height: 1.45;
-		color: #ccc;
+		color: var(--km-text-3);
 		white-space: pre-line;
+	}
+	ul {
+		max-height: min(40vh, 280px);
+		max-height: min(40dvh, 280px);
+		overflow-y: auto;
+		margin: 0 0 12px;
+		padding: 0 10px;
+		list-style: none;
+		font-size: 13px;
+		border: 1px solid var(--km-border);
+		border-radius: 6px;
+	}
+	li {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		min-height: 30px;
+		overflow-wrap: anywhere;
+	}
+	li + li {
+		border-top: 1px solid var(--km-divider-soft);
+	}
+	li a {
+		display: inline-flex;
+		align-items: center;
+		align-self: stretch;
+		padding: 0 6px;
+		color: var(--km-accent);
+	}
+	/* The question's own links (e.g. the export downloads of a delete), above the buttons. */
+	.links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		margin: 0 0 16px;
+	}
+	.links a {
+		font: inherit;
+		font-size: 13px;
+		font-weight: 600;
+		padding: 7px 14px;
+		border-radius: 6px;
+		border: 1px solid var(--km-border-strong);
+		background: var(--km-surface-raised);
+		color: var(--km-text);
+		text-decoration: none;
+	}
+	.links a:hover {
+		border-color: var(--km-border-loud);
+		color: var(--km-text-strong);
 	}
 	.actions {
 		display: flex;
@@ -101,26 +167,35 @@
 		font-weight: 600;
 		padding: 7px 14px;
 		border-radius: 6px;
-		border: 1px solid #555;
+		border: 1px solid var(--km-border-strong);
 		cursor: pointer;
 	}
 	.cancel {
-		background: #3a3a3a;
-		color: #eee;
+		background: var(--km-surface-raised);
+		color: var(--km-text);
 	}
 	.ok {
 		min-width: 9.5em;
-		background: #4caf50;
-		border-color: #4caf50;
-		color: #fff;
+		background: var(--km-cta);
+		border-color: var(--km-cta);
+		color: var(--km-on-accent);
 		font-variant-numeric: tabular-nums;
 	}
 	.ok.danger {
-		background: #c62828;
-		border-color: #c62828;
+		background: var(--km-danger-fill);
+		border-color: var(--km-danger-fill);
 	}
 	.ok:disabled {
 		opacity: 0.5;
 		cursor: not-allowed;
+	}
+	@media (max-width: 1023px) {
+		li {
+			/* the line between two is part of the box */
+			min-height: 45px;
+		}
+		.actions button {
+			min-height: 44px;
+		}
 	}
 </style>

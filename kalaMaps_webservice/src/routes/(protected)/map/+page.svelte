@@ -4,15 +4,16 @@
 	import { page } from '$app/stores';
 
 	import { get } from 'svelte/store';
+	import { invalidate } from '$app/navigation';
 	import maplibregl from 'maplibre-gl';
 	import { viewStateStore } from '$lib/stores/viewState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
-	import { linkedTrip, urlSlice } from '$lib/utils/urlState';
+	import { linkedTrip, parsePeriod, trafficUrl, urlSlice } from '$lib/utils/urlState';
 	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { browser } from '$app/environment';
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
 	import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
-	import { listDevices } from '$lib/components/map/DevicePanel.svelte';
+	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import FogTuner from '$lib/components/stats/FogTuner.svelte';
 	import HeatControls from '$lib/components/stats/HeatControls.svelte';
 	import TrafficControls from '$lib/components/stats/TrafficControls.svelte';
@@ -20,9 +21,16 @@
 	import TravelTimeControls from '$lib/components/stats/TravelTimeControls.svelte';
 	import PassesPanel from '$lib/components/passes/PassesPanel.svelte';
 	import { PassesController } from '$lib/components/passes/passes.svelte';
+	import { afterSpotClick, watchPassesEntry } from '$lib/components/passes/passesFold';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
-	import FuturePositionStats from '$lib/components/map/FuturePositionStats.svelte';
+	import MapRouteStrip from '$lib/components/map/MapRouteStrip.svelte';
 	import { fupostaVisible, passesMode, showDisabledDevices } from '$lib/stores/ui';
+	import { statsAccess } from '$lib/stores/statsAccess';
+	import { nameSpot, places } from '$lib/stores/places';
+	import { mountPlaceLabels, type PlaceLabels } from '$lib/utils/placeLabels';
+	import { onLongPress } from '$lib/utils/longPress';
+	import { activeMapMode } from '$lib/stores/ui';
+	import { setLayerLoading } from '$lib/stores/mapLoading';
 	import {
 		clearPointRoute,
 		destroyPointRoute,
@@ -51,12 +59,12 @@
 		legendMax,
 		legendMeasure,
 		mountTraffic,
-		TURBO_GRADIENT,
 		type Traffic,
 		type TrafficState
 	} from '$lib/utils/trafficLayer';
-	import { accelThresh, colorMode } from '$lib/stores/h3HeatmapStore';
+	import { accelThresh, colorMode, trafficShow } from '$lib/stores/h3HeatmapStore';
 	import { heatScale } from '$lib/utils/heatColor';
+	import { TURBO_GRADIENT } from '$lib/utils/colormap';
 	import {
 		mountTravelTime,
 		type TravelTime,
@@ -64,7 +72,9 @@
 	} from '$lib/utils/travelTimeLayer';
 
 	// *** Live Data Imports ***
-	import { followDevice } from '$lib/stores/shared';
+	import { followDevice, LiveData } from '$lib/stores/shared';
+	import { deviceRefKey } from '$lib/deviceRef';
+	import { createUnknownDeviceWatch } from '$lib/utils/live/unknownDevices';
 	import type { SessionUser } from '$lib/types';
 	import type { ZoomBracketRange } from '$lib/utils/follow/trackLod';
 
@@ -111,6 +121,50 @@
 			for (const d of (data.authorizedDevices ?? []).filter((d) => d.disabled))
 				selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, false);
 		}
+	}
+
+	// A live position for a device this page does not list (added after the layout
+	// loaded) re-runs the layout load once. The list is the FULL authorised one:
+	// a hidden disabled device is known, so it never costs a refresh.
+	const unknownWatch = createUnknownDeviceWatch();
+	let unknownTimer: ReturnType<typeof setTimeout> | null = null;
+	function refreshIfUnknown(): void {
+		if (!browser || unknownTimer) return;
+		const known = new Set(
+			(data.authorizedDevices ?? []).map((d) =>
+				deviceRefKey({ serverId: d.serverId, deviceId: d.id })
+			)
+		);
+		const { refresh, waitMs } = unknownWatch.check(
+			known,
+			Object.keys(get(LiveData).positions ?? {}),
+			Date.now()
+		);
+		if (refresh) void invalidate('app:devices');
+		if (waitMs !== null)
+			unknownTimer = setTimeout(() => {
+				unknownTimer = null;
+				refreshIfUnknown();
+			}, waitMs);
+	}
+	$: if ($LiveData) refreshIfUnknown();
+	onDestroy(() => {
+		if (unknownTimer) clearTimeout(unknownTimer);
+	});
+
+	// MapWorkspace seeds the selection once from the load-time list; a device that
+	// shows up later joins it (enabled ones only, as the seed does). Others keep
+	// the user's choices.
+	let listed = new Set(
+		(data.authorizedDevices ?? []).map((d) =>
+			deviceRefKey({ serverId: d.serverId, deviceId: d.id })
+		)
+	);
+	$: for (const d of data.authorizedDevices ?? []) {
+		const key = deviceRefKey({ serverId: d.serverId, deviceId: d.id });
+		if (listed.has(key)) continue;
+		listed.add(key);
+		if (!d.disabled) selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, true);
 	}
 
 	// Define SAFE fallback defaults (Restore this section)
@@ -170,8 +224,11 @@
 		void selectPointRoute(link.device.deviceId, link.device.serverId, Math.round(w.at / 1000));
 	});
 
+	// A camera in the URL is the user's (menu navigation carries it with the trip,
+	// urlCarry.ts): the card opens, the frame stays out of its way.
+	const hasCamera = Object.values(urlSlice('camera').read(get(page).url)).some((v) => v !== null);
 	const frameDrive = createDriveFramer();
-	$: if (driveOpen) frameDrive(viewport, $pointRouteStats, $pointRoutePath);
+	$: if (driveOpen && !hasCamera) frameDrive(viewport, $pointRouteStats, $pointRoutePath);
 
 	function setupMap(m: maplibregl.Map, container: HTMLDivElement): () => void {
 		map = m;
@@ -193,6 +250,12 @@
 			}, 300);
 		};
 
+		// A long press or right click on the ground names that spot; a mode that
+		// takes the map's clicks keeps them.
+		const offPress = onLongPress(m, (at) => {
+			if (!get(activeMapMode)) void nameSpot(at.lat, at.lng);
+		});
+
 		m.on('load', () => {
 			setTimeout(() => m.resize(), 100);
 			if (browser) {
@@ -208,6 +271,7 @@
 		});
 
 		return () => {
+			offPress();
 			if (resizeTimeout) clearTimeout(resizeTimeout);
 			destroyPointRoute();
 			map = null;
@@ -225,8 +289,22 @@
 	let t_end: Date = new Date();
 	let t_start: Date = subYears(t_end, 1); // Default to last 1 year
 
+	// A link to one device over a period (an import's "Show on map"): its tracks can be
+	// older than the default range, and are shown alone.
+	const period = parsePeriod(urlSlice('range').read(get(page).url).period);
+	if (period) [t_start, t_end] = period;
+	onMount(() => {
+		if (!period || !link || link.window) return;
+		followDevice.set(null);
+		selectedDevices.setAll([link.device]);
+	});
+
+	// ── Place names: the user's own, on unless switched off ──────────────────
+	let placeLabels: PlaceLabels | null = null;
+	$: placeLabels?.set($places);
+
 	// ── Fog of war: an overlay (MapTool) over the map's devices and range ─────
-	const FOG_TUNING_KEY = 'km_fog_tuning';
+	const FOG_TUNING_KEY = 'km_fog_cover_tuning';
 	let fogSettings: FogSettings = { ...FOG_DEFAULTS, ...readSavedTuning(FOG_TUNING_KEY) };
 	$: writeSavedTuning(FOG_TUNING_KEY, fogSettings);
 	let fog: Fog | null = null;
@@ -261,7 +339,8 @@
 	$: travel?.budget(travelMinutes);
 
 	// ── Passes: a mode (MapTool.mode); a click on the empty map is the spot ─────
-	// Scoped to the map's own range (setRange) and selected devices, unless "all devices" is ticked.
+	// Scoped to the map's own range (setRange) and the shared device selection,
+	// which the tab's DevicePanel changes.
 	// Its open drive (card and line) shows while the mode is on: the mode ends with
 	// the click on the tab, the tool's cleanup only after its layers have faded.
 	let passesLayers: unknown[] = [];
@@ -271,19 +350,50 @@
 		viewport: () => viewport,
 		// MapWorkspace draws the open drive (point-route line) while the tool is on.
 		drawSelected: false,
-		onlayers: (l) => (passesLayers = l)
+		onlayers: (l) => (passesLayers = l),
+		onloading: (on) => setLayerLoading('Passes', on),
+		onspot: () => void afterSpotClick(() => (passesDevicesOpen = false))
 	});
 	$: passes.setRange(t_start, t_end);
 	onDestroy(() => passes.destroy());
+	// The tab's device list is folded on entry once devices are selected, and on a
+	// spot click, so the results are in view (passesFold); the fold line keeps the
+	// selection in sight.
+	let passesDevicesOpen = true;
+	onDestroy(watchPassesEntry((open) => (passesDevicesOpen = open)));
 
+	// ── What is loading, for the map's own indicator (MapLoadingChip) ─────────
+	// Each overlay's loading state as it already keeps it, reported by the name
+	// the chip shows. Every line reads only its own layer's state, so it runs
+	// when that changes and nowhere else; Passes says so itself (onloading).
+	$: setLayerLoading('Heatmap', (heatStatus?.loading ?? 0) + (heatStatus?.queued ?? 0) > 0);
+	// Only the foreground prefetches: the warmer runs for minutes over bins no
+	// one is looking at, and the indicator would never come down.
+	// The cells' prefetch, or the flow that is drawn in their place.
+	$: setLayerLoading(
+		'Traffic',
+		(trafficState?.prefetching ?? 0) > 0 || trafficState?.flow?.status === 'loading'
+	);
+	$: setLayerLoading('Travel-time', travelState?.loading ?? false);
+	// The reports end with the page: the store outlives it, and a layer left
+	// mid-load would otherwise name itself on the next map.
+	onDestroy(() => {
+		setLayerLoading('Heatmap', false);
+		setLayerLoading('Traffic', false);
+		setLayerLoading('Travel-time', false);
+	});
+
+	// Their endpoints (h3 cells, reachability) answer 403 without a device grant.
+	const STATS_TOOL_NAMES = new Set(['traffic', 'travel']);
+	const trafficLink = trafficUrl(trafficShow);
 	let tools: MapTool[];
 	$: tools = [
 		{
 			name: 'fog',
 			label: 'Fog of war',
 			icon: 'cloud',
+			ranged: true,
 			buildings3d: false,
-			dim: fogSettings.veil,
 			// The tuner is dev-only: no controls otherwise.
 			controls: import.meta.env.DEV ? fogControls : undefined,
 			onmapready: (m, _container, dark) => {
@@ -299,8 +409,11 @@
 			name: 'heat',
 			label: 'Heatmap',
 			icon: 'local_fire_department',
+			rank: 1,
+			ranged: true,
 			buildings3d: false,
 			dim: heatSettings.dim,
+			darkGround: true,
 			legend: {
 				measure: 'Tracks per pixel',
 				gradient: heatScale(heatSettings.ramp),
@@ -322,13 +435,18 @@
 			name: 'traffic',
 			label: 'Traffic map',
 			icon: 'grid_on',
+			rank: 2,
+			url: trafficLink,
 			buildings3d: false,
+			darkGround: $trafficShow === 'flow',
 			layerConfigs: trafficLayers,
 			legend: {
-				measure: legendMeasure($colorMode),
+				measure: $trafficShow === 'flow' ? 'Usual speed (km/h)' : legendMeasure($colorMode),
 				gradient: TURBO_GRADIENT,
 				minLabel: '0',
-				maxLabel: legendMax($colorMode, $accelThresh)
+				maxLabel:
+					$trafficShow === 'flow' ? legendMax('speed', 0) : legendMax($colorMode, $accelThresh),
+				note: $trafficShow === 'flow' ? 'Strokes move as cars usually drive' : undefined
 			},
 			controls: trafficControls,
 			overlay: trafficOverlay,
@@ -352,6 +470,7 @@
 			name: 'travel',
 			label: 'Travel-time',
 			icon: 'water_drop',
+			rank: 4,
 			mode: 'travelTime',
 			layerConfigs: travelLayers,
 			controls: travelControls,
@@ -390,6 +509,21 @@
 			layerConfigs: passesLayers,
 			controls: passesControls,
 			onmapready: (m) => passes.attach(m, true)
+		},
+		{
+			name: 'places',
+			label: 'Place names',
+			icon: 'label',
+			on: true,
+			onmapready: (m) => {
+				const l = mountPlaceLabels(m);
+				l.set($places);
+				placeLabels = l;
+				return () => {
+					l.destroy();
+					placeLabels = null;
+				};
+			}
 		}
 	];
 </script>
@@ -407,7 +541,7 @@
 	bind:t_end
 	{initialViewState}
 	layers={{ pointRoute: driveOpen || $passesMode }}
-	{tools}
+	tools={$statsAccess ? tools : tools.filter((t) => !STATS_TOOL_NAMES.has(t.name))}
 	bind:viewport
 	onmapready={setupMap}
 >
@@ -416,8 +550,8 @@
 			<p class="no-devices-message">No authorized devices found for this user.</p>
 		{/if}
 		<VehicleGauges />
-		{#if $fupostaVisible}
-			<FuturePositionStats on:hide={() => fupostaVisible.set(false)} />
+		{#if $statsAccess && $fupostaVisible}
+			<MapRouteStrip on:hide={() => fupostaVisible.set(false)} />
 		{/if}
 		<RouteEtaOverlay />
 	{/snippet}
@@ -448,6 +582,18 @@
 {/snippet}
 
 {#snippet passesControls()}
+	<!-- The shared selector, as a fold step of the tab's column: the date range
+	     already tops the panel above it (MapWorkspace), so the panel hides its own. -->
+	<DevicePanel
+		devices={visibleDevices}
+		serverNames={data.serverNames ?? {}}
+		{prefs}
+		{disabledCount}
+		showRange={false}
+		bind:t_start
+		bind:t_end
+		bind:open={passesDevicesOpen}
+	/>
 	<PassesPanel ctrl={passes} />
 {/snippet}
 
@@ -473,12 +619,12 @@
 		top: 50%;
 		left: 50%;
 		transform: translate(-50%, -50%);
-		background: rgba(255, 255, 255, 0.8);
+		background: var(--km-paper-veil);
 		padding: 20px;
 		border-radius: 5px;
 		z-index: 10;
 		font-size: 1.2em;
-		color: #333;
+		color: var(--km-paper-title);
 	}
 
 	:global(.maplibregl-canvas) {
@@ -491,8 +637,8 @@
 	:global(.deck-tooltip) {
 		font-family: Arial, sans-serif;
 		font-size: 12px;
-		background: rgba(0, 0, 0, 0.8);
-		color: white;
+		background: var(--km-glass-black);
+		color: var(--km-text-strong);
 		padding: 5px 8px;
 		border-radius: 4px;
 		pointer-events: none; /* Important */

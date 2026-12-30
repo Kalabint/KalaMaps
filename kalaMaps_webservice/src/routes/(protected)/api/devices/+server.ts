@@ -16,5 +16,7 @@ export async function GET(event: RequestEvent) {
 	const devices = user.isAdmin ? await listDevices() : await listUserDevices(user.id);
 
 	logger.debug(`API /api/devices [${reqId}]: ok`, { count: devices.length });
-	return json(devices);
+	// A phone's uniqueId is what it posts positions with (/api/osmand): a read-only
+	// key must not hand out the means to write.
+	return json(locals.apiKey ? devices.map(({ uniqueId: _, ...d }) => d) : devices);
 }

@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeUserPrefs, prefsFromTraccarUser, USER_PREFS_GUARDS } from '$lib/userPrefs';
+import {
+	normalizeUserPrefs,
+	parsePositionItems,
+	prefsFromTraccarUser,
+	USER_PREFS_GUARDS
+} from '$lib/userPrefs';
 
 describe('mainDevice pref', () => {
 	it('accepts a device key or null, rejects anything else', () => {
@@ -61,5 +66,94 @@ describe('prefsFromTraccarUser', () => {
 		expect(at('motion')).toBeUndefined();
 		expect(at('')).toBeUndefined();
 		expect(prefsFromTraccarUser({}).deviceSecondary).toBeUndefined();
+	});
+});
+
+describe('positionItems pref', () => {
+	it('defaults to Traccar’s items and survives a stored blob', () => {
+		expect(normalizeUserPrefs({}).positionItems).toBe('fixTime,address,speed,parkedSince,totalDistance');
+		expect(normalizeUserPrefs({ positionItems: 'speed,sat' }).positionItems).toBe('speed,sat');
+	});
+	it('rejects anything that is not a plain list of keys', () => {
+		const ok = USER_PREFS_GUARDS.positionItems;
+		expect(ok('')).toBe(true);
+		expect(ok('a.b,c-d, e_f')).toBe(true);
+		expect(ok('<b>')).toBe(false);
+		expect(ok('x'.repeat(301))).toBe(false);
+		expect(ok(['speed'])).toBe(false);
+		expect(normalizeUserPrefs({ positionItems: '<b>' }).positionItems).toBe(
+			'fixTime,address,speed,parkedSince,totalDistance'
+		);
+	});
+	it('parses to ordered unique keys, empty falling back to the default', () => {
+		expect(parsePositionItems(' speed, sat ,,speed')).toEqual(['speed', 'sat']);
+		expect(parsePositionItems('')).toEqual(['fixTime', 'address', 'speed', 'parkedSince', 'totalDistance']);
+		expect(parsePositionItems(null)).toEqual(['fixTime', 'address', 'speed', 'parkedSince', 'totalDistance']);
+	});
+});
+
+describe('pulseWidgets pref', () => {
+	const ok = USER_PREFS_GUARDS.pulseWidgets;
+	it('accepts null or a short list of ids, bare or with a width', () => {
+		expect(ok(null)).toBe(true);
+		expect(ok([])).toBe(true);
+		expect(ok(['records', 'km-per-day', 'a1'])).toBe(true);
+		expect(ok(['records:full', 'km-per-day:col', 'a1'])).toBe(true);
+		expect(ok(Array.from({ length: 50 }, (_, i) => `w-${String.fromCharCode(97 + (i % 26))}${i}`))).toBe(
+			true
+		);
+	});
+	it('rejects duplicate ids (a width does not make an id new), bad entries, too many and non-lists', () => {
+		expect(ok(['a', 'a'])).toBe(false);
+		expect(ok(['a', 'a:full'])).toBe(false);
+		expect(ok(['Records'])).toBe(false);
+		expect(ok(['1a'])).toBe(false);
+		expect(ok(['a_b'])).toBe(false);
+		expect(ok(['a:wide'])).toBe(false);
+		expect(ok(['a:'])).toBe(false);
+		expect(ok(['a:full:col'])).toBe(false);
+		expect(ok(['a'.repeat(41)])).toBe(false);
+		expect(ok([1])).toBe(false);
+		expect(ok(Array.from({ length: 50 }, (_, i) => `w-${i}`))).toBe(true);
+		expect(ok(Array.from({ length: 51 }, (_, i) => `w-${i}`))).toBe(false);
+		expect(ok('records')).toBe(false);
+		expect(ok(undefined)).toBe(false);
+	});
+	it('defaults to null and normalizeUserPrefs keeps old and new arrays, repairs bad ones', () => {
+		expect(normalizeUserPrefs({}).pulseWidgets).toBeNull();
+		expect(normalizeUserPrefs({ pulseWidgets: ['records', 'vehicle'] }).pulseWidgets).toEqual([
+			'records',
+			'vehicle'
+		]);
+		expect(normalizeUserPrefs({ pulseWidgets: ['records:full', 'vehicle:col'] }).pulseWidgets).toEqual([
+			'records:full',
+			'vehicle:col'
+		]);
+		expect(normalizeUserPrefs({ pulseWidgets: ['Bad id'] }).pulseWidgets).toBeNull();
+		expect(normalizeUserPrefs({ pulseWidgets: ['a:wide'] }).pulseWidgets).toBeNull();
+		expect(normalizeUserPrefs({ pulseWidgets: 'records' }).pulseWidgets).toBeNull();
+	});
+});
+
+describe('theme pref', () => {
+	it('accepts the three modes, rejects anything else', () => {
+		const ok = USER_PREFS_GUARDS.theme;
+		for (const v of ['dark', 'auto', 'bright']) expect(ok(v)).toBe(true);
+		for (const v of ['light', 'skeleton', '', null, undefined, 1]) expect(ok(v)).toBe(false);
+	});
+
+	it('defaults to dark, also over an unknown stored value', () => {
+		expect(normalizeUserPrefs({}).theme).toBe('dark');
+		expect(normalizeUserPrefs({ theme: 'light' }).theme).toBe('dark');
+		expect(normalizeUserPrefs({ theme: 'bright' }).theme).toBe('bright');
+	});
+});
+
+describe('map look pref', () => {
+	it('is one of three, like the app unless stored', () => {
+		for (const v of ['app', 'bright', 'dark']) expect(USER_PREFS_GUARDS.mapLook(v)).toBe(true);
+		expect(USER_PREFS_GUARDS.mapLook('auto')).toBe(false);
+		expect(normalizeUserPrefs({}).mapLook).toBe('app');
+		expect(normalizeUserPrefs({ mapLook: 'dark' }).mapLook).toBe('dark');
 	});
 });

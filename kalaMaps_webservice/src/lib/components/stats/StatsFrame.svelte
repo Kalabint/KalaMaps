@@ -10,13 +10,19 @@
 	import BottomDock from '$lib/components/BottomDock.svelte';
 	import StatsMenuSheet from './StatsMenuSheet.svelte';
 	import NavRail, { RAIL_MINI_W, RAIL_W } from '../NavRail.svelte';
-	import { STATS_TOOLS } from './tools';
+	import { visibleStatsTools } from './tools';
+	import { statsAccess } from '$lib/stores/statsAccess';
 
-	const TOOL_GROUPS = [
+	const TOOL_GROUPS = $derived([
 		{
-			items: STATS_TOOLS.map((t) => ({ href: t.href, icon: t.icon, label: t.name, title: t.desc }))
+			items: visibleStatsTools($statsAccess).map((t) => ({
+				href: t.href,
+				icon: t.icon,
+				label: t.name,
+				title: t.desc
+			}))
 		}
-	];
+	]);
 	/** The map sidebar's desktop width (SidebarLayout). */
 	const PANEL_W = 400;
 	const MINI_KEY = 'km_stats_rail_mini';
@@ -46,7 +52,7 @@
 		panel?: Snippet;
 		/** Phone: one line standing in for the filter bar while filtersOpen is false. */
 		summary?: Snippet;
-		/** The selected drive's details: fixed above the bottom menu, outside the scroll. Keeps the rail wide, where the menu is. */
+		/** The selected drive's details: fixed above the bottom menu, outside the scroll. On desktop it sits in the rail and is hidden while the rail is collapsed. */
 		dock?: Snippet;
 		filtersOpen?: boolean;
 		/** A result is on screen; the rail collapses to its icons when this turns true. */
@@ -58,11 +64,14 @@
 		insetBottom?: number;
 	} = $props();
 
+	/** False in the server's markup and until the window has been asked. */
+	let sized = $state(false);
 	let filtersH = $state(0);
 	let dockH = $state(0);
 	let storedMini = $state(false);
-	// The dock sits in the rail above the menu, so a dock page keeps the rail wide.
-	let mini = $derived(storedMini && !dock);
+	// The stored choice rules, dock or not. The desktop dock sits in the rail above
+	// the menu, so it is hidden while the rail is collapsed and back on expanding.
+	let mini = $derived(storedMini);
 	let railW = $derived(isMobile ? 0 : mini ? RAIL_MINI_W : RAIL_W);
 	let hasPanel = $derived(!isMobile && panel !== undefined);
 	let panelHidden = $state(false);
@@ -90,13 +99,15 @@
 		const mq = window.matchMedia('(max-width: 1023px)');
 		const update = () => (isMobile = mq.matches);
 		update();
+		sized = true;
 		mq.addEventListener('change', update);
 		return () => mq.removeEventListener('change', update);
 	});
 
 	let wasBusy = false;
 	$effect(() => {
-		if (busy && !wasBusy) storedMini = true;
+		// A dock page keeps its rail: collapsing would hide the dock the result fills.
+		if (busy && !wasBusy && !dock) storedMini = true;
 		wasBusy = busy;
 	});
 </script>
@@ -156,6 +167,10 @@
 		<StatsMenuSheet {current} on:close={() => (menuOpen = false)} />
 	{/if}
 {:else}
+	{#if !sized}
+		<!-- The server cannot know the window: a phone's menu is in its markup too. -->
+		<div class="sf-first-menu"><BottomMenu /></div>
+	{/if}
 	<div class="sf-rail" style:width="{railW}px">
 		<div class="sf-rail-body km-scroll">
 			<NavRail
@@ -163,11 +178,13 @@
 				groups={TOOL_GROUPS}
 				active={(href) => href === current}
 				{mini}
-				onToggle={dock ? undefined : toggleMini}
+				onToggle={toggleMini}
 			/>
 		</div>
-		{#if dock}<BottomDock>{@render dock()}</BottomDock>{/if}
-		{#if !mini}<BottomMenu anchored />{/if}
+		{#if !mini}
+			{#if dock}<BottomDock>{@render dock()}</BottomDock>{/if}
+			<BottomMenu anchored />
+		{/if}
 	</div>
 {/if}
 
@@ -177,9 +194,9 @@
 		top: 0;
 		right: 0;
 		z-index: 1000;
-		background: #1e1e1e;
-		border-bottom: 1px solid #525252;
-		color: #eee;
+		background: var(--km-surface-sunk);
+		border-bottom: 1px solid var(--km-border-field);
+		color: var(--km-text);
 	}
 	.sf-bar {
 		display: flex;
@@ -196,7 +213,7 @@
 		padding: 10px 14px;
 		background: none;
 		border: none;
-		color: #eee;
+		color: var(--km-text);
 		font-size: 14px;
 		text-align: left;
 		cursor: pointer;
@@ -215,13 +232,13 @@
 		padding: 2px 0;
 		background: none;
 		border: none;
-		border-top: 1px solid #333;
-		color: #aaa;
+		border-top: 1px solid var(--km-divider-soft);
+		color: var(--km-text-5);
 		cursor: pointer;
 	}
 	.sf-summary .material-icons {
 		font-size: 18px;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.sf-panel {
 		position: absolute;
@@ -229,9 +246,9 @@
 		bottom: 0;
 		z-index: 1000;
 		overflow-y: auto;
-		background: #1e1e1e;
-		border-right: 1px solid #525252;
-		color: #eee;
+		background: var(--km-surface-sunk);
+		border-right: 1px solid var(--km-border-field);
+		color: var(--km-text);
 	}
 	/* Tab on the panel's outer edge, over the map (Google Maps' side-panel handle). */
 	.sf-panel-handle {
@@ -245,16 +262,16 @@
 		height: 48px;
 		margin-top: -24px;
 		padding: 0;
-		background: #1e1e1e;
-		border: 1px solid #525252;
+		background: var(--km-surface-sunk);
+		border: 1px solid var(--km-border-field);
 		border-left: none;
 		border-radius: 0 6px 6px 0;
-		color: #ccc;
+		color: var(--km-text-3);
 		cursor: pointer;
 	}
 	.sf-panel-handle:hover {
-		color: #fff;
-		background: #2a2a2a;
+		color: var(--km-text-strong);
+		background: var(--km-surface);
 	}
 	.sf-panel-handle .material-icons {
 		font-size: 20px;
@@ -267,9 +284,9 @@
 		z-index: 1000;
 		display: flex;
 		flex-direction: column;
-		background: #1e1e1e;
-		border-right: 1px solid #525252;
-		color: #eee;
+		background: var(--km-surface-sunk);
+		border-right: 1px solid var(--km-border-field);
+		color: var(--km-text);
 	}
 	/* Phone: directly above the floating BottomMenu. */
 	.sf-dock {
@@ -284,6 +301,24 @@
 		overflow-y: auto;
 	}
 
+	/* The server's markup is the desktop's: until the script has read the window,
+	   a narrow one hides those parts by itself. */
+	@media (max-width: 1023px) {
+		.sf-rail,
+		.sf-panel,
+		.sf-panel-handle {
+			display: none !important;
+		}
+		.sf-filters {
+			left: 0 !important;
+		}
+	}
+	@media (min-width: 1024px) {
+		.sf-first-menu {
+			display: none;
+		}
+	}
+
 	/* Filter bar fields, shared by every statistics page. */
 	:is(.sf-bar, .sf-panel) :global(.seg) {
 		display: flex;
@@ -294,25 +329,25 @@
 		flex-direction: column;
 		gap: 2px;
 		font-size: 11px;
-		color: #999;
+		color: var(--km-text-muted);
 	}
 	:is(.sf-bar, .sf-panel) :global(.fld select) {
 		min-width: 190px;
 		padding: 6px 8px;
-		background: #2a2a2a;
-		color: #eee;
-		border: 1px solid #444;
+		background: var(--km-surface);
+		color: var(--km-text);
+		border: 1px solid var(--km-border);
 		border-radius: 4px;
 		font-size: 13px;
 	}
 	:is(.sf-bar, .sf-panel) :global(.fld input[type='range']) {
 		min-width: 160px;
-		accent-color: #4a90e2;
+		accent-color: var(--km-accent);
 		cursor: pointer;
 	}
 	:is(.sf-bar, .sf-panel) :global(.fhint) {
 		font-size: 12px;
-		color: #aaa;
+		color: var(--km-text-5);
 		padding-bottom: 7px;
 	}
 </style>

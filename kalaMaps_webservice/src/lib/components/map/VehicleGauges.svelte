@@ -1,26 +1,21 @@
-<script context="module" lang="ts">
-	interface JustGageInstance {
-		destroy(): void;
-		refresh(value: number): void;
-	}
-	interface JustGageConstructor {
-		new (config: Record<string, unknown>): JustGageInstance;
-	}
-	// The gauge library (JustGage on Raphael) draws on the DOM, so it is loaded in the
-	// browser only, on mount, from the app's own bundle.
-</script>
-
 <script lang="ts">
 	import { turboHex } from '$lib/utils/colormap';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, tick } from 'svelte';
 	import { browser } from '$app/environment';
 	import { followDevice, LiveData } from '$lib/stores/shared';
+	import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
+	import { RPM_DIAL_START, rpmDialStep, type RpmSample } from '$lib/utils/rpmDial';
+	import Dial from './Dial.svelte';
+	import { cardNode } from '$lib/stores/cardDismissed';
+	import { gaugeLift } from '$lib/utils/cardPlacement';
 
 	// Optional prop: when set, drives the gauge directly (replay mode).
 	// When null/undefined the component falls back to the live-tracking stores.
 	export let speed: number | null = null;
-	// Replay mode's engine state at the playhead (null: no sample there).
+	// Replay mode's engine sample at the playhead: its own fix time (epoch ms; null:
+	// no sample there), and what it sent (null: not sent).
+	export let time: number | null = null;
 	export let rpm: number | null = null;
 	export let ignition: boolean | null = null;
 
@@ -29,21 +24,18 @@
 	$: liveDataValue = $LiveData;
 
 	// --- Component state -------------------------------------------------------
-	/** Null until the library has loaded; the gauges are drawn once it is there. */
-	let JustGage: JustGageConstructor | null = null;
+	/** Nothing is drawn on the server: a dial runs up from zero once it is in the browser. */
+	let mounted = false;
 	let rpmShouldDisplay = false;
 
-	let speedGauge: JustGageInstance | null = null;
-	let rpmGauge: JustGageInstance | null = null;
-	// Skip a gauge refresh when its rounded value is unchanged. Each refresh() kicks
-	// off a 660ms Raphael needle+counter animation that forces a layout reflow every
-	// frame, so redrawing to the SAME value — a stationary device, or a $LiveData tick
-	// for another device — is pure waste. Real value changes still refresh.
-	let lastSpeedVal: number | null = null;
-	let lastRpmVal: number | null = null;
+	// What each dial shows; null until it has had a reading. The RPM dial keeps its last one
+	// while hidden.
+	let speedShown: number | null = null;
+	let rpmShown: number | null = null;
 	let canShowRpm = false;
-	let speedGaugeElement: HTMLDivElement | null = null;
-	let rpmGaugeElement: HTMLDivElement | null = null;
+	let dial = RPM_DIAL_START;
+	/** Whose samples `dial` holds: the replay's, or one followed device's. */
+	let dialSource: string | null = null;
 
 	// Update RPM-gauge visibility depending on screen width
 	function updateDisplayConditions() {
@@ -51,159 +43,151 @@
 		rpmShouldDisplay = window.innerWidth > 800;
 	}
 
+	// --- Clear of the device card ----------------------------------------------
+	/** What the gauges must not cover on their way up: the top bar and the map's buttons. */
+	const BLOCKERS =
+		'.sidebar-header, .strip, .maplibregl-ctrl-top-left > *, .maplibregl-ctrl-top-right > *';
+	let row: HTMLDivElement;
+	/** px above the resting place; null: no room, not drawn. */
+	let lift: number | null = 0;
+
+	function place() {
+		const card = $cardNode;
+		const map = row?.offsetParent;
+		if (!card || !map || !row.offsetHeight) {
+			lift = 0;
+			return;
+		}
+		// offsetTop and offsetLeft leave the lift itself out.
+		const area = map.getBoundingClientRect();
+		const home = {
+			left: area.left + row.offsetLeft,
+			top: area.top + row.offsetTop,
+			right: area.left + row.offsetLeft + row.offsetWidth,
+			bottom: area.top + row.offsetTop + row.offsetHeight
+		};
+		const blockers = [...document.querySelectorAll(BLOCKERS)].map((e) => e.getBoundingClientRect());
+		lift = gaugeLift(home, card.getBoundingClientRect(), blockers, area.top);
+	}
+
+	/** Follows the card: its size, its place in the wrapper and a drag (its style). */
+	function watchCard(card: HTMLElement | null) {
+		unwatch();
+		if (!card || !row) return place();
+		const sizes = new ResizeObserver(place);
+		for (const el of [card, card.parentElement, row, row.offsetParent]) if (el) sizes.observe(el);
+		const moves = new MutationObserver(place);
+		moves.observe(card, { attributes: true, attributeFilter: ['style'] });
+		unwatch = () => {
+			sizes.disconnect();
+			moves.disconnect();
+			unwatch = () => {};
+		};
+		place();
+	}
+	let unwatch = () => {};
+
+	$: if (mounted) watchCard($cardNode);
+	// The map's buttons and the route strip arrive on their own time: looked at with each fix.
+	$: if (mounted && liveDataValue) tick().then(place);
+
 	onMount(() => {
-		import('justgage').then((m) => {
-			JustGage = ((m as { default?: unknown }).default ?? m) as JustGageConstructor;
-		});
+		mounted = true;
 		updateDisplayConditions();
 		window.addEventListener('resize', updateDisplayConditions);
 	});
 
 	onDestroy(() => {
+		unwatch();
 		if (browser) {
 			window.removeEventListener('resize', updateDisplayConditions);
 		}
-		cleanupGauges();
 	});
 
-	// --- JustGage custom sectors (turbo ramp) ----------------------------------
-	const justGaugeTurboRamp = {
-		percents: true,
-		// 1%-step Turbo sectors from the shared colormap (was a 101-entry hex literal)
-		ranges: Array.from({ length: 101 }, (_, i) => ({
-			color: turboHex(i / 100),
-			lo: i,
-			hi: Math.min(i + 1, 100)
-		}))
-	};
+	// --- Speed sectors (turbo ramp), percent of the scale ----------------------
+	// 1%-step Turbo sectors from the shared colormap
+	const speedSectors = Array.from({ length: 101 }, (_, i) => ({
+		color: turboHex(i / 100),
+		lo: i,
+		hi: Math.min(i + 1, 100)
+	}));
 
-	// --- JustGage custom sectors for RPM gauge ----------------------------------
-	const rpmSectors = {
-		ranges: [
-			{ color: '#66cc66', lo: 0, hi: 2000 }, // Normal
-			{ color: '#99cc66', lo: 2000, hi: 3000 }, // Upper-Normal
-			{ color: '#cccc66', lo: 3000, hi: 4000 }, // Approaching Caution
-			{ color: '#ffcc00', lo: 4000, hi: 5000 }, // Caution
-			{ color: '#ff9900', lo: 5000, hi: 5500 }, // Warning
-			{ color: '#ff0000', lo: 5500, hi: 6000 } // Redline
-		]
-	};
+	// --- RPM sectors ------------------------------------------------------------
+	const rpmSectors = [
+		{ color: '#66cc66', lo: 0, hi: 2000 }, // Normal
+		{ color: '#99cc66', lo: 2000, hi: 3000 }, // Upper-Normal
+		{ color: '#cccc66', lo: 3000, hi: 4000 }, // Approaching Caution
+		{ color: '#ffcc00', lo: 4000, hi: 5000 }, // Caution
+		{ color: '#ff9900', lo: 5000, hi: 5500 }, // Warning
+		{ color: '#ff0000', lo: 5500, hi: 6000 } // Redline
+	];
 
-	// --- Cleanup helper -------------------------------------------------------
-	function cleanupGauges() {
-		if (speedGauge) {
-			speedGauge.destroy();
-			speedGauge = null;
-		}
-		if (rpmGauge) {
-			rpmGauge.destroy();
-			rpmGauge = null;
-		}
-	}
-
-	// --- Reactive Logic -----------------------------------------------------
-
-	// --- Gauge handling bound to element availability ---------------------------
-	function renderSpeedGauge(value: number) {
-		if (!speedGaugeElement || !JustGage) return;
-		if (!speedGauge) {
-			speedGauge = new JustGage({
-				id: speedGaugeElement.id,
-				value,
-				min: 0,
-				max: 200,
-				title: 'SPEED',
-				label: 'km/h',
-				customSectors: justGaugeTurboRamp,
-				showMinMax: false,
-				gaugeWidthScale: 1,
-				counter: true,
-				relativeGaugeSize: true,
-				hideInnerShadow: true,
-				pointer: true,
-				pointerOptions: { toplength: 95, bottomlength: 0, bottomwidth: 2, color: '#ff0000' },
-				startAngle: 150,
-				endAngle: 230,
-				startAnimationTime: 660,
-				refreshAnimationTime: 660,
-				valueFontColor: '#ffffff',
-				labelFontColor: '#ffffff',
-				titleFontColor: '#ffffff',
-				textRenderer: (v: number) => `${v} km/h`
-			});
-		} else if (value !== lastSpeedVal) {
-			speedGauge.refresh(value);
-		}
-		lastSpeedVal = value;
-	}
-
-	function renderRpmGauge(value: number) {
-		if (!rpmGaugeElement || !JustGage) return;
-		if (!rpmGauge) {
-			rpmGauge = new JustGage({
-				id: rpmGaugeElement.id,
-				value,
-				min: 0,
-				max: 6000,
-				title: 'RPM',
-				label: '',
-				showMinMax: false,
-				gaugeWidthScale: 1,
-				counter: true,
-				relativeGaugeSize: true,
-				hideInnerShadow: true,
-				pointer: true,
-				pointerOptions: { toplength: 95, bottomlength: 0, bottomwidth: 2, color: '#ff0000' },
-				startAnimationTime: 660,
-				refreshAnimationTime: 660,
-				valueFontColor: '#ffffff',
-				labelFontColor: '#ffffff',
-				titleFontColor: '#ffffff',
-				customSectors: rpmSectors
-			});
-		} else if (value !== lastRpmVal) {
-			rpmGauge.refresh(value);
-		}
-		lastRpmVal = value;
-	}
-	// The one RPM rule, live and replay: only with the screen wide enough, the ignition on and a reading.
-	function applyRpm(wide: boolean, ignitionOn: boolean, rpmVal: number | null) {
-		canShowRpm = wide && ignitionOn && rpmVal !== null;
-		if (canShowRpm && rpmVal !== null) renderRpmGauge(rpmVal);
+	// The RPM rule is rpmDial's; the screen width only decides what is drawn.
+	function applyRpm(source: string | null, sample: RpmSample | null, wide: boolean) {
+		if (source !== dialSource) dial = RPM_DIAL_START;
+		dialSource = source;
+		if (sample) dial = rpmDialStep(dial, sample, source !== 'replay');
+		canShowRpm = wide && dial.show;
+		if (dial.show) rpmShown = dial.rpm;
 	}
 
 	// --- Main Reactive Logic Block -----------------------------------------------
-	$: if (JustGage) {
+	$: if (mounted) {
 		if (speed !== null) {
 			// Replay mode: drive gauge directly from prop
-			renderSpeedGauge(Math.round(speed));
-			applyRpm(rpmShouldDisplay, Boolean(ignition), rpm);
+			speedShown = Math.round(speed);
+			const sample = time === null ? null : { t: time, rpm, ignition };
+			applyRpm(sample && 'replay', sample, rpmShouldDisplay);
 		} else if (followDeviceValue && liveDataValue) {
 			// Live tracking mode: read from stores
-			const latestPosition = Object.values(liveDataValue.positions || {}).find(
-				(pos) => pos.deviceId === followDeviceValue
-			);
+			const latestPosition = liveDataValue.positions?.[followDeviceValue];
 
+			let sample: RpmSample | null = null;
 			if (latestPosition) {
-				const speedKmH = Math.round((latestPosition.speed || 0) * KNOTS_TO_KMH);
-				renderSpeedGauge(speedKmH);
+				speedShown = Math.round((latestPosition.speed || 0) * KNOTS_TO_KMH);
 
-				const ignition = Boolean(latestPosition.attributes?.ignition);
-				const rpmRaw = latestPosition.attributes?.io36 ?? latestPosition.attributes?.rpm;
-				const rpmVal = typeof rpmRaw === 'number' ? rpmRaw : null;
-				applyRpm(rpmShouldDisplay, ignition, rpmVal);
+				const attrs = latestPosition.attributes;
+				const [io, name] = ENGINE_ATTRS.rpm;
+				const rpmRaw = attrs?.[io] ?? attrs?.[name];
+				sample = {
+					t: Date.parse(latestPosition.fixTime ?? ''),
+					rpm: typeof rpmRaw === 'number' ? rpmRaw : null,
+					ignition: typeof attrs?.ignition === 'boolean' ? attrs.ignition : null
+				};
 			}
+			applyRpm(`device ${followDeviceValue}`, sample, rpmShouldDisplay);
 		} else {
-			cleanupGauges();
-			canShowRpm = false;
+			speedShown = rpmShown = null;
+			applyRpm(null, null, rpmShouldDisplay);
 		}
 	}
 </script>
 
 <!-- --------------------------- MARKUP ------------------------------------- -->
-<div class="gauges" class:hidden={speed === null && !$followDevice}>
-	<div id="speed-gauge" bind:this={speedGaugeElement} class="gauge"></div>
-	<div id="rpm-gauge" bind:this={rpmGaugeElement} class="gauge" class:hidden={!canShowRpm}></div>
+<div
+	class="gauges"
+	class:hidden={speed === null && !$followDevice}
+	class:no-room={lift === null}
+	style:translate={lift ? `0 ${-lift}px` : undefined}
+	bind:this={row}
+>
+	<div id="speed-gauge" class="gauge">
+		{#if speedShown !== null}
+			<Dial
+				value={speedShown}
+				max={200}
+				text="{speedShown} km/h"
+				label="km/h"
+				sectors={speedSectors}
+				percents
+			/>
+		{/if}
+	</div>
+	<div id="rpm-gauge" class="gauge" class:away={!canShowRpm}>
+		{#if rpmShown !== null}
+			<Dial value={rpmShown} max={6000} text={rpmShown.toFixed(0)} sectors={rpmSectors} />
+		{/if}
+	</div>
 </div>
 
 <style>
@@ -238,15 +222,30 @@
 		transform: translateY(-15%);
 	}
 
-	/* Ensure the gauge canvas fills its container */
-	:global(.gauge canvas) {
-		width: 100% !important;
-		height: 100% !important;
+	/* A low window (a phone held sideways): small, and left of the map's buttons. */
+	@media (max-height: 500px) {
+		.gauges {
+			right: 56px;
+		}
+		.gauge {
+			width: 130px;
+			height: 130px;
+		}
+	}
+
+	/* Out of sight but measured, so it comes back when there is room. */
+	.no-room {
+		visibility: hidden;
 	}
 
 	/* For single gauge view */
 	.hidden {
 		display: none;
+	}
+	/* Out of the row but still rendered, so a returning dial moves on from its last value */
+	.away {
+		position: absolute;
+		visibility: hidden;
 	}
 	/* removed .single-gauge-container, unified layout */
 	/* .single-gauge-container {
@@ -274,14 +273,5 @@
 			width: 130px;
 			height: 130px;
 		}
-	}
-
-	/* Make gauge text readable on dark background */
-	:global(.gauge .value),
-	:global(.gauge .label),
-	:global(.gauge .title) {
-		fill: #ffffff !important;
-		color: #ffffff !important; /* fallback for some renderers */
-		text-shadow: 0 0 4px rgba(0, 0, 0, 0.8);
 	}
 </style>

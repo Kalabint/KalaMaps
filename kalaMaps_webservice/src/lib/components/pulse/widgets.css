@@ -1,0 +1,149 @@
+/* Card chrome and list/figure styles shared by the Pulse widgets and the All devices tab. */
+.pulse .card {
+	min-width: 0;
+	padding: 12px 14px;
+	background: var(--km-surface-sunk);
+	border: 1px solid var(--km-divider-soft);
+	border-radius: 10px;
+}
+.pulse .card-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+.pulse h3 {
+	margin: 0;
+	color: var(--km-text-muted);
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.6px;
+}
+.pulse .muted {
+	color: var(--km-text-faint-2);
+	font-size: 11px;
+}
+.pulse .hint {
+	margin: 4px 0;
+	color: var(--km-text-faint);
+	font-size: 13px;
+}
+.pulse .list {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+.pulse .row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	padding: 8px 10px;
+	background: var(--km-surface);
+	border: 1px solid var(--km-line-soft);
+	border-radius: 7px;
+	color: var(--km-text);
+	font: inherit;
+	font-size: 12.5px;
+	text-align: left;
+	text-decoration: none;
+	cursor: pointer;
+}
+.pulse .row:hover {
+	border-color: var(--km-accent);
+}
+.pulse .stat {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 8px 10px;
+	background: var(--km-surface);
+	border-radius: 7px;
+}
+.pulse .stat span {
+	color: var(--km-text-muted);
+	font-size: 10.5px;
+}
+.pulse .stat b {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	font-size: 17px;
+	font-variant-numeric: tabular-nums;
+}
+.pulse .explore-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 8px;
+}
+.pulse .explore-row b {
+	font-size: 28px;
+}
+.pulse .kv {
+	display: grid;
+	grid-template-columns: auto 1fr auto;
+	gap: 2px 10px;
+	align-items: baseline;
+	margin-top: 8px;
+	font-size: 13px;
+}
+.pulse .kv.two {
+	grid-template-columns: auto 1fr;
+}
+.pulse .kv b {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+.pulse .kv span,
+.pulse .kv small {
+	color: var(--km-text-muted);
+}
+.pulse .kv.bins {
+	margin-top: 6px;
+}
+.pulse .kv b.hd {
+	color: var(--km-text-muted);
+	font-weight: normal;
+}
+.pulse .cmp {
+	color: var(--km-text-muted);
+	font-size: 12px;
+}
+.pulse .cmp.up {
+	color: var(--km-ok-up);
+}
+.pulse .cmp.down {
+	color: var(--km-danger-pale);
+}
+.pulse .chart-key {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 10px;
+	margin-top: 6px;
+	color: var(--km-text-muted);
+	font-size: 10.5px;
+	font-variant-numeric: tabular-nums;
+}
+.pulse .chart-key span {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.pulse .chart-key i {
+	width: 9px;
+	height: 9px;
+}
+.pulse .chart-key small {
+	color: var(--km-text-faint-2);
+	font-size: inherit;
+}
+.pulse .share-bar {
+	display: flex;
+	height: 14px;
+	margin-top: 8px;
+	background: var(--km-surface);
+	overflow: hidden;
+}

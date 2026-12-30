@@ -9,6 +9,7 @@ import { HeadingSpring } from '$lib/utils/viewport/headingSpring';
 import { CameraRecenter, isOffLeash } from '$lib/utils/viewport/cameraRecenter';
 import { FollowEngine, type FollowFix, type FollowSample } from '$lib/utils/follow/followEngine';
 import { browser } from '$app/environment';
+import { FOLLOW_BAND_PX } from '$lib/utils/cardPlacement';
 
 const TRANSITION_DURATION = {
 	NORMAL: 800
@@ -32,9 +33,55 @@ const WHEEL_YIELD_MS = 250;
 // the wrong move — it would pan across half the world, and at high playback speed
 // the target outruns the pan anyway. Snap instead.
 const SNAP_VIEWPORTS = 1.5;
-// Time constant (s) of the eased change when setFollowFocus moves the target's
-// screen height.
+// The held follow position is re-aimed once it is closer than this to what covers
+// the map or to an edge of the canvas.
+const FOLLOW_MARGIN_PX = 60;
+// Screen height of a looking-ahead follow target on a tilted map, from the top of
+// the canvas: the top two thirds show where it is heading.
+const LOOK_AHEAD_Y = 2 / 3;
+// With a card over the top of the canvas the target sits this far down the free
+// area, flat or tilted: the card must not hide it, and the road ahead stays in view.
+const UNDER_TOP_CARD_Y = 2 / 3;
+// Time constant (s) of the eased change of the target's screen height.
 const FOCUS_EASE_S = 0.4;
+// A follow frame this close to the camera leaves it alone: far below what shows, also
+// in the magnified foreground of a pitched map, and above float round-off.
+const STILL_CENTER_PX = 0.01;
+const STILL_ZOOM = 1e-5;
+const STILL_BEARING_DEG = 0.001;
+
+/** A held follow position along one axis, in px of the `free` uncovered length:
+ *  moved to the fraction `at` of it when `stale`, covered or within the margin of an end. */
+function holdIn(held: number, free: number, at: number, stale: boolean): number {
+	const margin = free >= 2 * FOLLOW_MARGIN_PX ? FOLLOW_MARGIN_PX : free / 4;
+	return stale || held < margin || held > free - margin ? free * at : held;
+}
+
+/** Whether what `wanted` sets is what `have` already shows, at `zoom`. */
+function isStill(have: ViewState, wanted: Partial<ViewState>, zoom: number): boolean {
+	const turn = (deg: number) => deg - 360 * Math.round(deg / 360); // shortest way round
+	const pxPerDeg = (512 * 2 ** zoom) / 360;
+	const x = turn(wanted.longitude! - have.longitude) * pxPerDeg;
+	const y =
+		((wanted.latitude! - have.latitude) * pxPerDeg) / Math.cos((have.latitude * Math.PI) / 180);
+	return (
+		Math.hypot(x, y) < STILL_CENTER_PX &&
+		(wanted.zoom === undefined || Math.abs(wanted.zoom - have.zoom) < STILL_ZOOM) &&
+		(wanted.bearing === undefined ||
+			Math.abs(turn(wanted.bearing - have.bearing)) < STILL_BEARING_DEG)
+	);
+}
+
+/** The canvas's left edge in window x, its size, and how much of its width (from the
+ *  left) and height (from the bottom and from the top) is covered. */
+interface FreeArea {
+	left: number;
+	width: number;
+	covered: number;
+	height: number;
+	under: number;
+	above: number;
+}
 
 enum ViewportState {
 	IDLE,
@@ -73,7 +120,7 @@ export interface ViewportManagerOptions {
  * - live feed: `beginFollow()` + `pushFix()` per fix — the internal FollowEngine
  *   buffers and the loop samples it at (now - adaptive lag);
  * - playback/scrub: `beginFollow(source)` — the source returns the per-frame
- *   target from the page's own clock (interpolateFix over a playhead);
+ *   target from the page's own clock (trackSample at a playhead);
  * - /map's session is driven by the followDevice store (subscription below).
  *
  * Disengage is two-tier, uniform for all consumers: a casual gesture
@@ -104,17 +151,28 @@ export class ViewportManager {
 	private headingSpring = new HeadingSpring(); // smooths the camera bearing toward the target heading
 	private recenter = new CameraRecenter(); // eased catch-up onto the target on engage/resume
 	private lastFollowMs = 0;
-	private focusY = 0.5; // target's screen height while following, fraction of the canvas from the top
-	private focusYNow = 0.5; // applied value, eased toward focusY
+	private redrawQueued = false; // see queueRedraw
+	private aheadRequested = false; // see lookAhead
+	private focusYNow = 0.5; // target's screen height as a fraction of the canvas from the top, eased
+	private holdY = 0.5; // wanted, see followY
+	private holdFocus = 0.5; // the focus holdY was chosen for
+	private holdTop = 0; // the covered top holdY was chosen for
+	// The target's x while following, in window px: a panel floating in or out, or
+	// resizing the map container, does not move it. See followX.
+	private holdX = 0; // wanted
+	private xNow = 0; // applied value, eased toward holdX
+	private holdWindowW = 0; // window width holdX was chosen at
 
 	// ── Follow session ──────────────────────────────────────────────────────
 	private engine = new FollowEngine(); // live buffer for pushFix-fed sessions
 	private followSource: FollowSource | null = null;
 	private followActive = false;
 	private followRaf: number | null = null;
+	private pageDriven = false; // followNow ran since the loop's last callback
 	private storeDriven = false; // session came from the followDevice store
-	private storeDeviceId: number | null = null; // subscription dedupe
+	private storeDeviceId: string | null = null; // subscription dedupe
 	private pendingEngageZoom: number | undefined;
+	private requestedZoom: number | undefined; // see zoomFollow
 	// Map pointer is pressed. The per-frame jumpTo calls _stop(false) →
 	// handlers.stop() → handler.reset(), which wipes a not-yet-threshold gesture
 	// every frame, so `dragstart` never fires and the camera can't be grabbed. While
@@ -141,7 +199,7 @@ export class ViewportManager {
 		viewStateStore.set(initialViewState);
 
 		this.unsubscribers.push(
-			followDevice.subscribe((deviceId: number | null) => {
+			followDevice.subscribe((deviceId: string | null) => {
 				if (deviceId === this.storeDeviceId) return;
 				// Tear down the previous follow before starting a new one, so a direct
 				// switch A→B behaves like A→null→B (no stale follow state from A).
@@ -197,10 +255,30 @@ export class ViewportManager {
 		this.followRaf = requestAnimationFrame(this.followTick);
 	}
 
-	/** Screen height, as a fraction of the canvas from the top, where the follow target sits
-	 *  while the map is pitched past TILT_ROTATION_THRESHOLD; 0.5 below it. */
-	public setFollowFocus(y: number): void {
-		this.focusY = y;
+	/**
+	 * Ease the running follow to `zoom`, in or out (engageZoomMin only zooms in). A
+	 * user gesture drops the request, and none is taken while one is in progress.
+	 */
+	public zoomFollow(zoom: number): void {
+		if (this.followActive && this.state !== ViewportState.USER_INTERACTION) {
+			this.requestedZoom = zoom;
+		}
+	}
+
+	/** The zoom the follow is on its way to: requested, engaging or being eased to,
+	 *  else the camera's own. */
+	public get followZoom(): number {
+		if (this.requestedZoom !== undefined) return this.requestedZoom;
+		if (this.pendingEngageZoom !== undefined) {
+			return Math.max((get(viewStateStore) as ViewState).zoom, this.pendingEngageZoom);
+		}
+		return this.recenter.targetZoom ?? this.map.getZoom();
+	}
+
+	/** Ask for the follow target below the middle (LOOK_AHEAD_Y) while the map is
+	 *  pitched past TILT_ROTATION_THRESHOLD. Off, or on a flatter map, it is centred. */
+	public lookAhead(on: boolean): void {
+		this.aheadRequested = on;
 	}
 
 	/** End the follow session: stop the loop, drop buffers, release transitions. */
@@ -209,6 +287,8 @@ export class ViewportManager {
 			cancelAnimationFrame(this.followRaf);
 			this.followRaf = null;
 		}
+		this.redrawQueued = false;
+		this.pageDriven = false;
 		const wasActive = this.followActive;
 		this.followActive = false;
 		this.followSource = null;
@@ -250,28 +330,38 @@ export class ViewportManager {
 	private resetFollowSmoothing(): void {
 		this.headingSpring.reset();
 		this.recenter.cancel();
+		this.requestedZoom = undefined;
 		this.lastFollowMs = 0;
 	}
 
-	// The one follow loop, shared by every consumer. Ask the session source for
-	// a target (playback/scrub), fall back to the live buffer sampled at
-	// (now - adaptive lag), and animate one frame toward it.
+	// The one follow loop, shared by every consumer. It stays out while a page drives
+	// with followNow: two follow frames in one browser frame draw the map twice.
 	private followTick = (): void => {
 		if (!this.followActive) {
 			this.followRaf = null;
 			return;
 		}
 		this.followRaf = requestAnimationFrame(this.followTick);
-		this.followNow();
+		if (this.pageDriven) this.pageDriven = false;
+		else this.runFollowFrame();
 	};
 
 	/**
 	 * Run one follow frame now. A playback page calls it from its clock's frame
-	 * callback, so the camera and the marker are set from the same playhead in the
-	 * same callback, whatever order the animation-frame callbacks run in.
+	 * callback, after setting the playhead, so the camera and the marker come from
+	 * the same playhead in the same callback. The loop skips its own frame for it,
+	 * whichever of the two callbacks runs first, and takes over again once the calls
+	 * stop. The map is drawn once that callback's page updates are done (queueRedraw).
 	 */
 	public followNow(): void {
 		if (!this.followActive) return;
+		this.pageDriven = true;
+		this.runFollowFrame();
+	}
+
+	// Ask the session source for a target (playback/scrub), fall back to the live
+	// buffer sampled at (now - adaptive lag), and animate one frame toward it.
+	private runFollowFrame(): void {
 		const target =
 			(this.followSource ? this.followSource() : null) ??
 			this.engine.sampleAt(Date.now() - this.engine.lagMs);
@@ -341,16 +431,24 @@ export class ViewportManager {
 
 		// Engage/resume: ease onto the target — unless it is off-leash, in which case
 		// snap (recenter stays closed and the tight follow below lands on it directly).
-		const focus = pitch > TILT_ROTATION_THRESHOLD ? this.focusY : 0.5;
-		this.focusYNow = resuming
-			? focus
-			: this.focusYNow +
-				(focus - this.focusYNow) *
-					(1 - Math.exp(-Math.min(rawDt, FOLLOW_FRAME_DT_MAX_S) / FOCUS_EASE_S));
-		const aim = this.aimAt(target, bearing);
+		const focus = this.aheadRequested && pitch > TILT_ROTATION_THRESHOLD ? LOOK_AHEAD_Y : 0.5;
+		const ease = 1 - Math.exp(-Math.min(rawDt, FOLLOW_FRAME_DT_MAX_S) / FOCUS_EASE_S);
+		const area = this.freeArea(); // one layout read for both axes
+		const x = this.followX(area, resuming, ease);
+		this.followY(area, focus, resuming, ease);
+		let aim = this.aimAt(target, bearing, x);
 
 		let snapZoom: number | undefined;
-		if (resuming) snapZoom = this.openRecenter(aim, now);
+		if (resuming || this.requestedZoom !== undefined) snapZoom = this.openRecenter(aim, now);
+		if (snapZoom !== undefined) {
+			// The snap changes the zoom in this frame: the offset is a screen distance,
+			// so its ground length scales with it.
+			const k = 2 ** (this.map.getZoom() - snapZoom);
+			aim = {
+				lng: target.longitude + (aim.lng - target.longitude) * k,
+				lat: target.latitude + (aim.lat - target.latitude) * k
+			};
+		}
 
 		const frame = this.recenter.step(aim, now);
 		this.driveFollow(
@@ -371,21 +469,63 @@ export class ViewportManager {
 	}
 
 	/**
-	 * Camera centre that puts the target at focusYNow of the canvas height. The offset
-	 * is the ground vector between the canvas centre and that height in the current
-	 * camera, rotated to `bearing` when this frame sets one, so it follows pitch, zoom
-	 * and bearing.
+	 * Canvas x for the target in this follow frame. On a resume it is the middle of
+	 * the part of the canvas no panel covers; after that it is held in window px. It
+	 * moves to the free middle again, eased, when the held x is under the panel or
+	 * within FOLLOW_MARGIN_PX of it or of a side, or the window's width changed.
 	 */
-	private aimAt(target: FollowSample, bearing?: number): { lng: number; lat: number } {
+	private followX(area: FreeArea, resuming: boolean, ease: number): number {
+		const { left, width, covered } = area;
+		const from = covered < width ? covered : 0;
+		const windowW = browser ? window.innerWidth : 0;
+		const stale = resuming || windowW !== this.holdWindowW;
+		this.holdX = left + from + holdIn(this.holdX - left - from, width - from, 0.5, stale);
+		this.holdWindowW = windowW;
+		this.xNow = resuming ? this.holdX : this.xNow + (this.holdX - this.xNow) * ease;
+		return this.xNow - left;
+	}
+
+	/**
+	 * Set focusYNow, the target's height for this follow frame. On a resume, or when
+	 * `focus` or the covered top changes, it is that fraction of the canvas between its
+	 * covered top and bottom; after that it is held. It moves there again, eased, when
+	 * the held height is under a cover or within FOLLOW_MARGIN_PX of it. A covered top
+	 * puts the target at UNDER_TOP_CARD_Y of that height, whatever `focus` is.
+	 */
+	private followY(area: FreeArea, focus: number, resuming: boolean, ease: number): void {
+		const { height, under } = area;
+		const bottom = under < height ? under : 0;
+		// Covers that overlap, or leave too little room, fall back to the bottom one alone.
+		const top = area.above > 0 && height - bottom - area.above >= FOLLOW_BAND_PX ? area.above : 0;
+		const free = height - bottom - top;
+		const at = top > 0 ? UNDER_TOP_CARD_Y : focus;
+		if (free > 0) {
+			const stale = resuming || at !== this.holdFocus || top !== this.holdTop;
+			this.holdY = (top + holdIn(this.holdY * height - top, free, at, stale)) / height;
+			this.holdFocus = at;
+			this.holdTop = top;
+		}
+		this.focusYNow = resuming ? this.holdY : this.focusYNow + (this.holdY - this.focusYNow) * ease;
+	}
+
+	/**
+	 * Camera centre that puts the target at canvas x `x` (default: the middle) and
+	 * focusYNow of the canvas height. The offset is the ground vector between the
+	 * canvas centre and that point in the current camera, rotated to `bearing` when
+	 * this frame sets one, so it follows pitch, zoom and bearing.
+	 */
+	private aimAt(target: FollowSample, bearing?: number, x?: number): { lng: number; lat: number } {
 		const aim = { lng: target.longitude, lat: target.latitude };
-		if (Math.abs(this.focusYNow - 0.5) < 1e-3) return aim;
 		const { clientWidth: w, clientHeight: h } = this.map.getCanvas();
 		if (!w || !h) return aim;
+		const atX = x ?? w / 2;
+		if (Math.abs(atX - w / 2) < 0.5 && Math.abs(this.focusYNow - 0.5) < 1e-3) return aim;
 		const c = this.map.unproject([w / 2, h / 2]);
-		const f = this.map.unproject([w / 2, h * this.focusYNow]);
+		const f = this.map.unproject([atX, h * this.focusYNow]);
 		const k = Math.cos((aim.lat * Math.PI) / 180);
 		let e = (c.lng - f.lng) * k,
 			n = c.lat - f.lat;
+		if (!Number.isFinite(e) || !Number.isFinite(n)) return aim;
 		if (bearing !== undefined) {
 			const d = ((bearing - this.map.getBearing()) * Math.PI) / 180;
 			[e, n] = [e * Math.cos(d) + n * Math.sin(d), n * Math.cos(d) - e * Math.sin(d)];
@@ -409,6 +549,10 @@ export class ViewportManager {
 			targetZoom = Math.max(targetZoom, this.pendingEngageZoom);
 			this.pendingEngageZoom = undefined;
 		}
+		if (this.requestedZoom !== undefined) {
+			targetZoom = this.requestedZoom;
+			this.requestedZoom = undefined;
+		}
 
 		const center = this.map.getCenter();
 		const camera = {
@@ -428,7 +572,7 @@ export class ViewportManager {
 
 	/**
 	 * Tight per-frame follow drive: snap the camera to the already-smooth target
-	 * (FollowEngine adaptive lag for live, interpolateFix over the playhead for
+	 * (FollowEngine adaptive lag for live, trackSample at the playhead for
 	 * playback) with jumpTo — deliberately NO easeTo. A fixed-duration easeTo is a
 	 * low-pass whose lag grows with on-screen speed, so the camera trailed further
 	 * the higher the playback multiplier, and its cubic ease restarted every frame
@@ -436,23 +580,56 @@ export class ViewportManager {
 	 * centre; the bearing stays spring-smoothed by the caller. Store/URL stay in
 	 * sync as goTo would, minus the transition state machine (follow is one
 	 * continuous state, not a train of transitions).
+	 *
+	 * A camera already there is not moved or redrawn. The test is against the map, not
+	 * the last frame's target, so a slow creep adds up and a camera moved from outside
+	 * is put back.
 	 */
 	private driveFollow(viewState: Partial<ViewState>): void {
-		const next = { ...(get(viewStateStore) as ViewState), ...viewState };
-		this.map.jumpTo({
-			center: [next.longitude, next.latitude],
-			...(viewState.bearing !== undefined ? { bearing: next.bearing } : {}),
-			...(viewState.zoom !== undefined ? { zoom: next.zoom } : {})
-		});
-		// Draw this camera now, in the frame that moves the DOM markers to it. Left to
-		// the map's own frame callback, the canvas came one frame later: that
-		// callback is queued ahead of this loop's, so it drew the previous camera
-		// and the markers twitched against the map with every uneven frame.
-		this.map.redraw();
+		const stored = get(viewStateStore) as ViewState;
+		const next = { ...stored, ...viewState };
+		const center = this.map.getCenter();
+		const zoom = this.map.getZoom();
+		const camera = {
+			longitude: center.lng,
+			latitude: center.lat,
+			zoom,
+			pitch: this.map.getPitch(),
+			bearing: this.map.getBearing()
+		};
+		if (isStill(camera, viewState, zoom)) {
+			// The store can still hold the destination of a flight (goTo) that never
+			// moved the camera; only then is it written without a camera move.
+			if (isStill(stored, viewState, zoom)) return;
+		} else {
+			this.map.jumpTo({
+				center: [next.longitude, next.latitude],
+				...(viewState.bearing !== undefined ? { bearing: next.bearing } : {}),
+				...(viewState.zoom !== undefined ? { zoom: next.zoom } : {})
+			});
+			this.queueRedraw();
+		}
 		this.isUpdatingFromManager = true;
 		viewStateStore.set(next);
 		this.isUpdatingFromManager = false;
 		if (browser) updateURL(next);
+	}
+
+	/**
+	 * Draw the moved camera in the browser frame that moved it: DOM markers follow
+	 * jumpTo at once, and left to the map's own frame callback, which is queued ahead
+	 * of the follow's, the canvas would show them over the previous camera. Drawn in
+	 * a microtask, not at once: a playback page's marker is a deck.gl layer, which
+	 * Svelte hands over in a microtask of the same callback, queued before this one.
+	 */
+	private queueRedraw(): void {
+		if (this.redrawQueued) return;
+		this.redrawQueued = true;
+		queueMicrotask(() => {
+			if (!this.redrawQueued) return; // the follow ended meanwhile
+			this.redrawQueued = false;
+			this.map.redraw();
+		});
 	}
 
 	/**
@@ -465,9 +642,15 @@ export class ViewportManager {
 		bounds: [[number, number], [number, number]],
 		opts: { padding?: number; maxZoom?: number; pitch?: number } = {}
 	): void {
-		const pad = opts.padding ?? 60;
+		const room = this.freeArea();
+		// A short or narrow map takes less: cameraForBounds answers nothing when the
+		// paddings leave no room, and the camera would stay where it was.
+		const side = Math.min(room.height, room.width - room.covered);
+		const wanted = opts.padding ?? 60;
+		const pad = side > 0 ? Math.min(wanted, Math.round(side / 5)) : wanted;
+		if (room.above + 2 * pad >= room.height) room.above = 0;
 		const cam = this.map.cameraForBounds(bounds, {
-			padding: { top: pad, bottom: pad, right: pad, left: pad + this.coveredLeft() },
+			padding: { top: pad + room.above, bottom: pad, right: pad, left: pad + room.covered },
 			...(opts.maxZoom !== undefined ? { maxZoom: opts.maxZoom } : {})
 		});
 		if (!cam || !cam.center) return;
@@ -488,10 +671,40 @@ export class ViewportManager {
 	}
 
 	/**
-	 * Pixels of the canvas, from its left edge, under a panel that floats over the
-	 * map. Read at each fit, so what is framed lands beside the panel, not under it.
+	 * Pixels of the canvas, from its left edge (window x `canvasLeft`), under a panel
+	 * that floats over the map. Read when the camera is framed (each fit, each follow
+	 * frame), so what is framed lands beside the panel. A panel opening or closing
+	 * does not itself move the camera.
 	 */
-	public coveredLeft: () => number = () => 0;
+	public coveredLeft: (canvasLeft: number) => number = () => 0;
+
+	/**
+	 * Pixels of the canvas, from its bottom edge up, under a card that floats over the
+	 * map; `canvas` is its box in window px. Read by each follow frame, so the followed
+	 * device stays above the card. A card opening or closing moves the camera only
+	 * when it would hide the device.
+	 */
+	public coveredBottom: (canvas: DOMRect) => number = () => 0;
+
+	/**
+	 * Pixels of the canvas, from its top edge down, under a card that floats over the
+	 * map; `canvas` is its box in window px. Read like `coveredBottom`. Zero for a
+	 * page with no such card.
+	 */
+	public coveredTop: (canvas: DOMRect) => number = () => 0;
+
+	private freeArea(): FreeArea {
+		const canvas = this.map.getCanvas();
+		const box = canvas.getBoundingClientRect();
+		return {
+			left: box.left,
+			width: canvas.clientWidth,
+			covered: this.coveredLeft(box.left),
+			height: canvas.clientHeight,
+			under: this.coveredBottom(box),
+			above: Math.max(0, this.coveredTop(box))
+		};
+	}
 
 	/** The user-input count an automated fit compares against; see fitBoundsSettled. */
 	public get userMoveCount(): number {
@@ -579,7 +792,6 @@ export class ViewportManager {
 			this.isTransitioning = false;
 			this.currentPriority = null;
 			this.isUpdatingFromManager = false;
-
 			if (this.followActive) {
 				this.state = ViewportState.FOLLOWING;
 			} else {

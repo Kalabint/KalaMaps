@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { BRIDGE_DEFAULT_MS, LIVE_TRAIL_MAX_AGE_MS, bridgeWindow } from '$lib/shared/liveTrail';
+import {
+	BRIDGE_DEFAULT_MS,
+	LIVE_TRAIL_MAX_AGE_MS,
+	bridgeWindow,
+	trailAgeMs
+} from '$lib/shared/liveTrail';
 
 // /api/live-bridge hands this window to fetchTraccarWindow as its only bound
 // (never a `limit`), so every input must come out bounded and never inverted.
@@ -43,5 +48,23 @@ describe('bridgeWindow', () => {
 		expect(span('123abc')).toBe(BRIDGE_DEFAULT_MS);
 		expect(span('NaN')).toBe(BRIDGE_DEFAULT_MS);
 		expect(span('Infinity')).toBe(BRIDGE_DEFAULT_MS);
+	});
+});
+
+describe('trailAgeMs', () => {
+	it('the full length up to five moving devices', () => {
+		for (const n of [0, 1, 5]) expect(trailAgeMs(n)).toBe(LIVE_TRAIL_MAX_AGE_MS);
+	});
+
+	it('above five it falls with the square of the count', () => {
+		expect(trailAgeMs(6)).toBeCloseTo(2_500_000, 3); // 41.7 min
+		expect(trailAgeMs(10)).toBeCloseTo(15 * 60_000, 3);
+		expect(trailAgeMs(25)).toBeCloseTo(144_000, 3); // 2.4 min
+	});
+
+	it('never under a minute', () => {
+		expect(trailAgeMs(38)).toBeGreaterThan(60_000);
+		expect(trailAgeMs(39)).toBe(60_000);
+		expect(trailAgeMs(200)).toBe(60_000);
 	});
 });

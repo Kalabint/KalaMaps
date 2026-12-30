@@ -3,7 +3,10 @@ import { env } from '$env/dynamic/private';
 import { dbConfig } from '$lib/server/config';
 import { logger } from '$lib/logger';
 import { hashPassword } from '$lib/server/security/password';
+import { migrationsSql } from '$lib/server/storage/migrations';
 import { fetchTraccarWindow, type RelayTarget, type TraccarPosition } from '$lib/shared/relayDb';
+import { addWayPoints } from '$lib/server/storage/wayPoints';
+import { movingGap } from '$lib/server/storage/movingGap';
 
 /**
  * kalamaps_db — the KalaMaps-owned database, mixed contents
@@ -39,7 +42,6 @@ CREATE TABLE IF NOT EXISTS km_users (
 	created_at timestamptz NOT NULL DEFAULT now(),
 	UNIQUE (oidc_issuer, oidc_sub)
 );
-ALTER TABLE km_users ADD COLUMN IF NOT EXISTS prefs jsonb NOT NULL DEFAULT '{}'::jsonb;
 
 -- Append-only audit of auth and admin actions (actor_username denormalized so
 -- rows survive user deletion)
@@ -61,6 +63,21 @@ CREATE TABLE IF NOT EXISTS km_sessions (
 	expires_at timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS km_sessions_expires_idx ON km_sessions (expires_at);
+
+-- Access keys for programs (security/apiKeys.ts): read only, acting as their owner.
+-- Only the sha256 of the key is stored; hint is its last 4 characters, to tell keys
+-- apart. expires_at NULL = never expires. Deleting a key deletes the row.
+CREATE TABLE IF NOT EXISTS km_api_keys (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
+	name text NOT NULL,
+	token_hash text NOT NULL UNIQUE,
+	hint text NOT NULL,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	expires_at timestamptz,
+	last_used_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS km_api_keys_user_idx ON km_api_keys (user_id);
 
 -- Read-only share tokens: a scoped grant to view ONE device's track, clamped to
 -- a fixed viewable window. Same sha256-hash-at-rest scheme as km_sessions (raw
@@ -86,28 +103,47 @@ CREATE TABLE IF NOT EXISTS km_share_tokens (
 	-- per-visit stats for the admin panel; bumped once per /w page open (not per poll)
 	visit_count integer NOT NULL DEFAULT 0,
 	last_visit_at timestamptz,
-	created_at timestamptz NOT NULL DEFAULT now()
+	created_at timestamptz NOT NULL DEFAULT now(),
+	-- a share link belongs to one connection: device_id repeats across servers.
+	-- NULL = a link from before this column; it is served by the sole enabled
+	-- connection (resolveShareRelay)
+	server_id text,
+	-- optional per-link secret (scrypt hash); NULL = the link is open to anyone holding it
+	secret_hash text,
+	-- whose place names the link shows; NULL = none
+	places_user_id bigint REFERENCES km_users(id) ON DELETE SET NULL,
+	-- who made the link; it works only while that account holds the device.
+	-- NULL = no account (a phone's Traccar token, or a link from before)
+	created_by bigint REFERENCES km_users(id) ON DELETE CASCADE,
+	-- the maker's switches (shared/shareRules.ts parseShows); NULL = none were made
+	shows jsonb
 );
 CREATE INDEX IF NOT EXISTS km_share_tokens_expires_idx ON km_share_tokens (expires_at);
--- Backfill the token/visit columns onto a km_share_tokens created before they
--- existed (the table predates this migration on already-bootstrapped databases).
-ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS token text NOT NULL DEFAULT '';
-ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS visit_count integer NOT NULL DEFAULT 0;
-ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS last_visit_at timestamptz;
--- Eternal-validity migration: expires_at was mandatory (NOT NULL); now NULL =
--- never expires. Guarded so it only fires while the column is still NOT NULL.
-DO $$
-BEGIN
-	IF EXISTS (
-		SELECT 1 FROM information_schema.columns
-		WHERE table_name = 'km_share_tokens'
-		  AND column_name = 'expires_at' AND is_nullable = 'NO'
-	) THEN
-		ALTER TABLE km_share_tokens ALTER COLUMN expires_at DROP NOT NULL;
-	END IF;
-END $$;
--- Soft-delete revoke column for already-bootstrapped databases.
-ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS revoked_at timestamptz;
+
+-- Places a user has named (storage/places.ts). Each is its namer's alone.
+CREATE TABLE IF NOT EXISTS km_user_places (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
+	name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 40),
+	icon text NOT NULL DEFAULT 'place',
+	lat double precision NOT NULL,
+	lon double precision NOT NULL,
+	radius_m integer NOT NULL DEFAULT 300 CHECK (radius_m BETWEEN 50 AND 1000),
+	created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS km_user_places_user_idx ON km_user_places (user_id);
+
+-- Found spots a user has dismissed. Apart from km_user_places, whose readers must
+-- never meet one.
+CREATE TABLE IF NOT EXISTS km_dismissed_places (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	user_id bigint NOT NULL REFERENCES km_users(id) ON DELETE CASCADE,
+	lat double precision NOT NULL,
+	lon double precision NOT NULL,
+	radius_m integer NOT NULL CHECK (radius_m BETWEEN 50 AND 1000),
+	created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS km_dismissed_places_user_idx ON km_dismissed_places (user_id);
 
 -- Device registry, keyed (server_id, device_id). server_id is the km_connections
 -- slug — the multi-server key.
@@ -132,6 +168,51 @@ CREATE TABLE IF NOT EXISTS km_devices (
 	priority boolean NOT NULL DEFAULT false,
 	created_at timestamptz NOT NULL DEFAULT now(),
 	PRIMARY KEY (server_id, device_id)
+);
+
+-- Deleted-device markers: the admin Delete removes the km_devices row and leaves this
+-- marker so the device does not come back while the source still has it. The big
+-- tables are NOT deleted in that request: the loader's reconcile_deleted walks each
+-- marker whose purged_at IS NULL, purges the device's km_positions / km_pruned rows in
+-- capped batches per tick, and stamps purged_at (dropping the loader/pruner cursors)
+-- once both are empty. The Traccar sync (upsertDevices) skips marked (server_id,
+-- device_id) pairs; the OsmAnd auto-registration skips markers whose unique_id the
+-- phone sends (an id is never reused). Traccar itself is never written to. An admin
+-- lifts a marker (DELETE /api/devices/deleted/[serverId]/[deviceId]) once purged_at is
+-- stamped; the next sync then re-imports the device as a new, disabled one.
+CREATE TABLE IF NOT EXISTS km_deleted_devices (
+	server_id text NOT NULL,
+	device_id bigint NOT NULL,
+	-- the device's unique_id at deletion: the OsmAnd auto-registration matches
+	-- markers by identifier, the device_id alone would not (a new phone gets a new id)
+	unique_id text,
+	deleted_at timestamptz NOT NULL DEFAULT now(),
+	deleted_by bigint REFERENCES km_users(id) ON DELETE SET NULL,
+	-- NULL = the loader's purge of the device's km_positions / km_pruned rows is
+	-- pending; stamped when it finishes (undo only after the stamp)
+	purged_at timestamptz,
+	PRIMARY KEY (server_id, device_id)
+);
+-- Monotonic device_id source for OsmAnd phones: a dismissed id is never handed to another
+-- phone (allocation is GREATEST(max+1, nextval), under the register lock).
+CREATE SEQUENCE IF NOT EXISTS km_osmand_device_seq;
+
+-- What is drawn from finished days of km_pruned, so that it is computed once
+-- (storage/keptDays.ts; rebuilt by the next reader, so it may be emptied at any time).
+CREATE TABLE IF NOT EXISTS km_kept_days (
+	server_id text NOT NULL,
+	device_id bigint NOT NULL,
+	kind text NOT NULL,
+	-- the part that starts a window, whose start is the caller's
+	head boolean NOT NULL,
+	part_to timestamp NOT NULL,
+	part_from timestamp NOT NULL,
+	prev timestamp,
+	stamp text NOT NULL,
+	version text NOT NULL,
+	made_at timestamptz NOT NULL,
+	value json NOT NULL,
+	PRIMARY KEY (server_id, device_id, kind, head, part_to)
 );
 
 -- Per-user device authz. kind = allow | block; effective access = allow MINUS
@@ -182,20 +263,49 @@ CREATE TABLE IF NOT EXISTS km_connections (
 	created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- A share link belongs to one connection: device_id repeats across servers.
--- NULL = a link from before this column; it is served by the sole enabled
--- connection (resolveShareRelay). Such rows are given that connection while
--- exactly one enabled data connection exists, the only unambiguous case;
--- otherwise they stay NULL.
-ALTER TABLE km_share_tokens ADD COLUMN IF NOT EXISTS server_id text;
-UPDATE km_share_tokens
-   SET server_id = (SELECT c.server_id FROM km_connections c
-                     WHERE c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
-                       AND COALESCE(c.internal_base, c.api_url) IS NOT NULL)
- WHERE server_id IS NULL
-   AND (SELECT count(*) FROM km_connections c
-         WHERE c.enabled AND c.service_token IS NOT NULL AND c.service_token <> ''
-           AND COALESCE(c.internal_base, c.api_url) IS NOT NULL) = 1;
+-- Track files to import, one row each, kept after the import: what takes it out and puts it
+-- in again, and what the list downloads. The webservice stores the file; the loader parses it
+-- and writes km_positions (loader/track_import.py, which owns the status values and
+-- content). Lists never read the file column.
+CREATE TABLE IF NOT EXISTS km_file_import (
+	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	server_id text NOT NULL,
+	deviceid bigint NOT NULL,
+	name text NOT NULL,
+	-- 'gpx' or 'json' by its first bytes
+	kind text,
+	-- of the file as chosen, not of the gzip; NULL while the pieces arrive
+	sha256 text,
+	size bigint NOT NULL DEFAULT 0,
+	stored_size bigint NOT NULL DEFAULT 0,
+	file bytea NOT NULL DEFAULT '',
+	-- tracks, points, span, distance, bounds, new / there / left out and why, seams
+	content jsonb NOT NULL DEFAULT '{}',
+	status text NOT NULL DEFAULT 'uploading',
+	-- fixes worked through in the running step
+	progress bigint NOT NULL DEFAULT 0,
+	attempts integer NOT NULL DEFAULT 0,
+	error text,
+	-- the span of the file's rows in km_positions, once a load began
+	first_fix timestamp,
+	last_fix timestamp,
+	uploaded_by bigint REFERENCES km_users(id) ON DELETE SET NULL,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	updated_at timestamptz NOT NULL DEFAULT now(),
+	started_at timestamptz,
+	finished_at timestamptz,
+	UNIQUE (server_id, deviceid, sha256),
+	-- deleting a device drops its files with it
+	FOREIGN KEY (server_id, deviceid) REFERENCES km_devices(server_id, device_id) ON DELETE CASCADE
+);
+
+-- An upload in progress: the gzipped file in pieces, under the request size limit.
+CREATE TABLE IF NOT EXISTS km_file_import_pieces (
+	file_id bigint NOT NULL REFERENCES km_file_import(id) ON DELETE CASCADE,
+	at bigint NOT NULL,
+	data bytea NOT NULL,
+	PRIMARY KEY (file_id, at)
+);
 
 -- LOD pyramid (zoom -> tier + pruner D/T per tier). log2_m = log2(distance_m):
 -- 15 = 32768 m coarsest .. 3 = 8 m finest, so HIGH is coarse.
@@ -333,7 +443,8 @@ async function bootstrap(): Promise<pg.Pool> {
 	// Idle clients emit here when the DB goes away; without a handler that is a
 	// fatal Unhandled 'error' event (crashed the whole webservice on DB restart).
 	pool.on('error', (err) => logger.error('kalamapsDb pool error', { error: err.message }));
-	await pool.query(SCHEMA_SQL);
+	// One query: the multi-statement simple protocol runs it as a single transaction
+	await pool.query(migrationsSql('before-schema') + SCHEMA_SQL + migrationsSql('after-schema'));
 	await seedAdmin(pool);
 	await seedTiers(pool);
 	logger.info(`kalamapsDb: ready (${APP_DB_NAME})`);
@@ -371,6 +482,31 @@ export async function kmQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(
 ): Promise<pg.QueryResult<R>> {
 	const pool = await getAppPool();
 	return pool.query<R>(text, params);
+}
+
+/**
+ * Runs fn on one pooled client inside BEGIN/COMMIT (ROLLBACK on a throw). For work that
+ * needs several statements to see each other, e.g. a lock followed by a conditional insert;
+ * single statements belong on kmQuery.
+ */
+export async function kmTransaction<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+	const pool = await getAppPool();
+	const client = await pool.connect();
+	let broken: Error | undefined;
+	try {
+		await client.query('BEGIN');
+		const result = await fn(client);
+		await client.query('COMMIT');
+		return result;
+	} catch (e) {
+		// A failed ROLLBACK leaves the connection in an unknown state: destroy it.
+		await client.query('ROLLBACK').catch((r: Error) => {
+			broken = r;
+		});
+		throw e;
+	} finally {
+		client.release(broken);
+	}
 }
 
 interface KmTier {
@@ -442,13 +578,18 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 	text: string,
 	params?: unknown[],
 	/**
-	 * jit: false sets `jit = off` for this query only. signal: an abort cancels the
+	 * jit: false sets `jit = off` for this query only (wins over jitAboveCost).
+	 * jitAboveCost raises jit_above_cost for this query only (non-negative integer). signal: an abort cancels the
 	 * running statement on the server (pg_cancel_backend) and rejects with an AbortError;
 	 * without it a client gone away left the query running to its end.
 	 */
-	opts: { jit?: boolean; signal?: AbortSignal } = {}
+	opts: { jit?: boolean; jitAboveCost?: number; signal?: AbortSignal } = {}
 ): Promise<pg.QueryResult<R>> {
 	const { signal } = opts;
+	const { jitAboveCost } = opts;
+	if (jitAboveCost !== undefined && !(Number.isInteger(jitAboveCost) && jitAboveCost >= 0)) {
+		throw new RangeError(`jitAboveCost must be a non-negative integer, got ${jitAboveCost}`);
+	}
 	if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 	const pool = await getAppPool();
 	const client = await pool.connect();
@@ -466,10 +607,11 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 			.catch(() => {});
 	};
 	signal?.addEventListener('abort', cancel, { once: true });
+	let broken: Error | undefined;
 	try {
 		// One round trip: a simple query may carry several statements.
 		await client.query(
-			`BEGIN; SET LOCAL statement_timeout = '30s'; SET LOCAL application_name = '${tag}'${opts.jit === false ? '; SET LOCAL jit = off' : ''}`
+			`BEGIN; SET LOCAL statement_timeout = '30s'; SET LOCAL application_name = '${tag}'${opts.jit === false ? '; SET LOCAL jit = off' : jitAboveCost !== undefined ? `; SET LOCAL jit_above_cost = ${jitAboveCost}` : ''}`
 		);
 		// An abort before the name was set found nothing to cancel.
 		if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -482,12 +624,15 @@ export async function kmQueryLong<R extends pg.QueryResultRow = pg.QueryResultRo
 		await client.query('COMMIT');
 		return r;
 	} catch (e) {
-		await client.query('ROLLBACK').catch(() => {});
+		// A failed ROLLBACK leaves the connection in an unknown state: destroy it.
+		await client.query('ROLLBACK').catch((r: Error) => {
+			broken = r;
+		});
 		if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 		throw e;
 	} finally {
 		signal?.removeEventListener('abort', cancel);
-		client.release();
+		client.release(broken);
 	}
 }
 
@@ -543,19 +688,25 @@ const BBOX_ROW_CAP = 60_000;
 // as well, a window is bounded only by how long someone drove.
 const WINDOW_ROW_CAP = 10_000;
 
+// Ceiling on the rows below the level that the window mode reads to choose its
+// timing points (addWayPoints). 1,025 of 1,028 two-day windows of real devices
+// hold fewer; a window with more is a long one and gets the level's points alone.
+const WAY_ROWS_MAX = 50_000;
+
 /**
  * LOD-thinned track for one device+range from km_pruned — the single query
  * behind both trip-replay and the public tripshare track. A row shows at this
  * zoom when its distance axis qualifies (d_log2 >= level) — same predicate as
  * the map MVT. level is a validated integer, inlined to match the per-tier
- * partial indexes; the (deviceid, d_log2, fixtime) btree serves the range scan.
+ * partial indexes; the (server_id, deviceid, fixtime) btree serves the range scan.
  *
  * TWO modes on one query:
  *  - No bbox (overview / playhead loads): the range's true first/last fix are
  *    always included regardless of LOD — at coarse levels (the overview load
  *    uses the coarsest tier) the real start/end fixes carry a LOW d_log2 and get
  *    dropped, which would start the overview/playhead mid-trip and short the
- *    timeline.
+ *    timeline. Points from below the level are added where an even pace between
+ *    two of them would misplace the car in time (addWayPoints).
  *  - bbox (viewport patch): an exact-geometry filter riding the per-level
  *    partial GiST index (km_pruned_geom_dN). MapLibre hands an UNWRAPPED bbox
  *    (west < east; either may exceed ±180 across the antimeridian); it is
@@ -608,16 +759,20 @@ export async function queryLodTrack(
 	from: Date,
 	to: Date,
 	zoom: number,
-	bbox?: { west: number; south: number; east: number; north: number } | null
+	bbox?: { west: number; south: number; east: number; north: number } | null,
+	/** An abort cancels the running statement (see kmQueryLong). */
+	signal?: AbortSignal
 ): Promise<{ positions: LodTrackPoint[]; level: number; detail: string }> {
 	const { level, tolerance } = await resolvePrunedTier(zoom, null);
 	if (!Number.isInteger(level)) throw new Error('tier resolution failed');
 
 	if (!bbox) {
-		// The two anchor subqueries survive a step-down deliberately: they are why
-		// an overview/playhead window starts and ends on the range's REAL first and
-		// last fix rather than mid-trip, and that is true at every tier.
-		const runWindowAtLevel = (lvl: number) =>
+		const inWindow = `server_id = $1
+			  AND deviceid = $2
+			  AND fixtime >= $3::timestamptz
+			  AND fixtime <= $4::timestamptz
+			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)`;
+		const readWindow = (levelSql: string, limit: number) =>
 			kmQueryLong<LodTrackPoint>(
 				`
 			SELECT
@@ -628,33 +783,43 @@ export async function queryLodTrack(
 				COALESCE(course, 0)::float                    AS course,
 				COALESCE(altitude, 0)::float                  AS alt
 			FROM km_pruned
-			WHERE server_id = $1
-			  AND deviceid = $2
-			  AND fixtime >= $3::timestamptz
-			  AND fixtime <= $4::timestamptz
-			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
-			  AND (
-			    d_log2 >= ${lvl}
-			    OR fixtime = (SELECT min(fixtime) FROM km_pruned
-			                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
-			                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
-			    OR fixtime = (SELECT max(fixtime) FROM km_pruned
-			                  WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
-			                    AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0))
-			  )
+			WHERE ${inWindow}
+			  AND ${levelSql}
 			ORDER BY fixtime
-			LIMIT ${WINDOW_ROW_CAP + 1}
+			LIMIT ${limit}
 		`,
-				[serverId, deviceId, from.toISOString(), to.toISOString()]
+				[serverId, deviceId, from.toISOString(), to.toISOString()],
+				{ signal }
+			);
+		// The two anchor subqueries survive a step-down deliberately: they are why
+		// an overview/playhead window starts and ends on the range's REAL first and
+		// last fix rather than mid-trip, and that is true at every tier.
+		const runWindowAtLevel = (lvl: number) =>
+			readWindow(
+				`(
+			    d_log2 >= ${lvl}
+			    OR fixtime = (SELECT min(fixtime) FROM km_pruned WHERE ${inWindow})
+			    OR fixtime = (SELECT max(fixtime) FROM km_pruned WHERE ${inWindow})
+			  )`,
+				WINDOW_ROW_CAP + 1
 			);
 
 		const { rows, achievedLevel } = await stepDownToCap(runWindowAtLevel, level, WINDOW_ROW_CAP, {
 			mode: 'window',
 			deviceId
 		});
-		const achieved = (await getTiers()).find((t) => t.log2_m === achievedLevel);
+		const tiers = await getTiers();
+		let positions = rows;
+		// Tiers are DESC-sorted: below the last one there is nothing to read.
+		if (achievedLevel > tiers[tiers.length - 1].log2_m) {
+			const rest = await readWindow(`d_log2 < ${achievedLevel}`, WAY_ROWS_MAX + 1);
+			if (rest.rows.length <= WAY_ROWS_MAX) {
+				positions = addWayPoints(rows, rest.rows, WINDOW_ROW_CAP);
+			}
+		}
+		const achieved = tiers.find((t) => t.log2_m === achievedLevel);
 		return {
-			positions: rows,
+			positions,
 			level: achievedLevel,
 			// The ACHIEVED tier, not the requested one — the client renders this string
 			// and its bracket bookkeeping keys off `level`, so a silent step-down would
@@ -719,7 +884,8 @@ export async function queryLodTrack(
 			ORDER BY fixtime
 			LIMIT ${BBOX_ROW_CAP + 1}
 		`,
-			baseParams
+			baseParams,
+			{ signal }
 		);
 
 	const { rows, achievedLevel } = await stepDownToCap(runAtLevel, level, BBOX_ROW_CAP, {
@@ -789,9 +955,10 @@ export async function queryWindowDistanceKm(
  * own edge as its start. Both clip a real trip and neither can tell that it did.
  *
  * Here a gap is an absence of fixes at FULL detail, which is what "stopped"
- * actually means. Dwell beads carry t_log2 only and the d_log2 axis is what all
- * these reads filter on, so a parked vehicle produces no rows and reads as the
- * silence it is.
+ * actually means. A parked vehicle still leaves dwell beads (t_log2 set), so
+ * gaps are measured over every row, as PULSE_TRIPS_SQL does; but the extent
+ * returned is the run's first and last row that is not a bead, as the Drives
+ * row reports it (a bead less than the gap before departure is not the start).
  *
  * Scans expand outward (SPAN_STEPS) rather than opening one wide window: the
  * (server_id, deviceid, fixtime) index makes a bounded range cheap, and most
@@ -821,8 +988,7 @@ export interface TripStats {
  * a 22.5 km trip reported avg 96 km/h against max 78. Totals answered here change
  * only when the trip changes, never when the camera moves.
  *
- * `movingS` sums the gap ENDING at each fix above MOVING_KMH, matching what the
- * client computed before, so the panel's Moving/Stopped split is unchanged.
+ * `movingS` sums the gap ENDING at each fix above MOVING_KMH (movingGap).
  */
 const MOVING_KMH = 3;
 
@@ -843,7 +1009,7 @@ export async function queryTripStats(
 		WITH s AS (
 			SELECT fixtime, geom,
 			       COALESCE(speed, 0)::float * 1.852 AS kmh,
-			       lag(geom) OVER (ORDER BY fixtime)    AS prev_geom,
+			       ST_DistanceSphere(geom, lag(geom) OVER (ORDER BY fixtime)) AS chord,
 			       lag(fixtime) OVER (ORDER BY fixtime) AS prev_ft
 			FROM km_pruned
 			WHERE server_id = $1 AND deviceid = $2
@@ -851,10 +1017,10 @@ export async function queryTripStats(
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 		)
 		SELECT count(*)::int                                        AS points,
-		       sum(ST_DistanceSphere(geom, prev_geom))              AS distance_m,
-		       extract(epoch FROM max(fixtime) - min(fixtime))      AS duration_s,
-		       sum(CASE WHEN kmh >= ${MOVING_KMH}
-		                THEN extract(epoch FROM fixtime - prev_ft) END) AS moving_s,
+		       sum(chord)                                           AS distance_m,
+		       extract(epoch FROM max(fixtime) - min(fixtime))::float8 AS duration_s,
+		       (sum(CASE WHEN kmh >= ${MOVING_KMH}
+		                 THEN extract(epoch FROM ${movingGap('kmh', 'chord')}) END))::float8 AS moving_s,
 		       max(kmh)                                             AS max_kmh
 		FROM s`,
 		[serverId, deviceId, from.toISOString(), to.toISOString()]
@@ -886,14 +1052,21 @@ export async function resolveTripExtent(
 ): Promise<{ from: Date; to: Date; truncated: boolean } | null> {
 	const sql = `
 		WITH w AS (
-			SELECT fixtime,
+			SELECT fixtime, t_log2,
 			       fixtime - lag(fixtime) OVER (ORDER BY fixtime) AS gap
 			FROM km_pruned
 			WHERE server_id = $1 AND deviceid = $2
 			  AND fixtime >= $3::timestamptz AND fixtime <= $4::timestamptz
 		)
 		SELECT b.*,
-		       (SELECT max(fixtime) FROM w WHERE b.next_start IS NULL OR fixtime < b.next_start) AS run_end
+		       (SELECT max(fixtime) FROM w WHERE b.next_start IS NULL OR fixtime < b.next_start) AS run_end,
+		       -- First / last row of the run that is not a dwell bead (null: beads only).
+		       (SELECT min(fixtime) FROM w WHERE t_log2 IS NULL
+		          AND (b.run_start IS NULL OR fixtime >= b.run_start)
+		          AND (b.next_start IS NULL OR fixtime < b.next_start)) AS first_move,
+		       (SELECT max(fixtime) FROM w WHERE t_log2 IS NULL
+		          AND (b.run_start IS NULL OR fixtime >= b.run_start)
+		          AND (b.next_start IS NULL OR fixtime < b.next_start)) AS last_move
 		FROM (SELECT
 			-- a row whose preceding gap exceeds the threshold STARTS a run
 			(SELECT max(fixtime) FROM w WHERE fixtime <= $5::timestamptz AND gap > $6 * interval '1s') AS run_start,
@@ -911,6 +1084,8 @@ export async function resolveTripExtent(
 			win_first: Date | null;
 			win_last: Date | null;
 			run_end: Date | null;
+			first_move: Date | null;
+			last_move: Date | null;
 		}>(sql, [serverId, deviceId, lo.toISOString(), hi.toISOString(), at.toISOString(), gapS]);
 		const row = r.rows[0];
 		if (!row?.win_first || !row.win_last) return null;
@@ -927,9 +1102,13 @@ export async function resolveTripExtent(
 		const last = i === EXTENT_SPAN_STEPS_H.length - 1;
 		if (!last && !(startResolved && endResolved)) continue;
 
+		// The run edges decide `truncated` above; the answer is trimmed to the
+		// non-bead rows inside them, falling back to the edge for a beads-only run.
+		const runFrom = row.run_start ? new Date(row.run_start) : winFirst;
+		const runTo = row.run_end ? new Date(row.run_end) : winLast;
 		return {
-			from: row.run_start ? new Date(row.run_start) : winFirst,
-			to: row.run_end ? new Date(row.run_end) : winLast,
+			from: row.first_move ? new Date(row.first_move) : runFrom,
+			to: row.last_move ? new Date(row.last_move) : runTo,
 			truncated: !startResolved || !endResolved
 		};
 	}
@@ -993,12 +1172,21 @@ export function projectTraccarTail(raw: TraccarPosition[], afterTs: number): Lod
 }
 
 /**
+ * Where the raw leg of the live tail starts: at the pruned front, but never before
+ * `afterTs`. A device whose front is older than the window of a share link would
+ * otherwise send the fixes from before it.
+ */
+export function rawTailFrom(afterTs: number, prunedFront: number | null, toMs: number): number {
+	return Math.max(afterTs, prunedFront ?? afterTs, toMs - LIVE_TAIL_MAX_MS);
+}
+
+/**
  * Live-edge filler for (afterTs, to], where afterTs is the LOD result's LAST
  * point — the fixes newer than what queryLodTrack already returned. TWO legs,
  * concatenated ascending then stride-downsampled (downsampleTail) to
  * LIVE_TAIL_MAX_POINTS:
  *
- *   Leg A — km_pruned, ALL depths, (afterTs, prunedFront]. The LOD result is
+ *   Leg A — km_pruned, ALL depths, (afterTs, min(prunedFront, to)]. The LOD result is
  *     anchored at the COARSE tier; a DWELLING device barely moves, so the pruner
  *     emits only fine-level keepalive beads and the coarse front can trail the
  *     true pruned front by days. Leg A closes that coarse-front → pruned-front
@@ -1057,7 +1245,12 @@ export async function queryLiveTail(
 			  AND NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)
 			ORDER BY fixtime DESC
 			LIMIT ${LIVE_TAIL_MAX_PRUNED}`,
-			[serverId, deviceId, new Date(afterTs).toISOString(), new Date(prunedFront).toISOString()]
+			[
+				serverId,
+				deviceId,
+				new Date(afterTs).toISOString(),
+				new Date(Math.min(prunedFront, to.getTime())).toISOString()
+			]
 		);
 		legA = rA.rows.reverse();
 	}
@@ -1065,7 +1258,7 @@ export async function queryLiveTail(
 	// Leg B — raw fixes fresher than the pruned front. When prunedFront is null
 	// (device has no pruned rows) fall back to afterTs; the 6 h clamp then bites
 	// as the outer bound, matching the old single-leg behaviour.
-	const legBFromMs = Math.max(prunedFront ?? afterTs, to.getTime() - LIVE_TAIL_MAX_MS);
+	const legBFromMs = rawTailFrom(afterTs, prunedFront, to.getTime());
 	let legB: LodTrackPoint[] = [];
 	if (legBFromMs < to.getTime()) {
 		const rB = await kmQuery<LodTrackPoint>(

@@ -13,6 +13,27 @@
 
 CREATE EXTENSION IF NOT EXISTS h3;
 CREATE EXTENSION IF NOT EXISTS tdigest;
+-- An existing database keeps the extension version it was created with; a rebuilt postgis
+-- image only brings the new files. Update to them here (a no-op when current), then insist
+-- on the h3 the SQL below calls (h3_latlng_to_cell(point, int), 4.2.3), with a plain message
+-- instead of a missing-function error. Without the rights to update: a warning, then the check.
+DO $$
+DECLARE e record; v text;
+BEGIN
+  FOR e IN SELECT x.extname FROM pg_extension x JOIN pg_available_extensions a ON a.name = x.extname
+            WHERE x.extname IN ('h3', 'tdigest') AND x.extversion IS DISTINCT FROM a.default_version LOOP
+    BEGIN
+      EXECUTE format('ALTER EXTENSION %I UPDATE', e.extname);
+      RAISE NOTICE 'extension % updated', e.extname;
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE WARNING 'extension % is not at the image''s version and this user may not update it', e.extname;
+    END;
+  END LOOP;
+  SELECT extversion INTO v FROM pg_extension WHERE extname = 'h3';
+  IF string_to_array(split_part(v, '-', 1), '.')::int[] < ARRAY[4, 2, 3] THEN
+    RAISE EXCEPTION 'h3 % in the database, 4.2.3 needed: rebuild the postgis image (docker compose up -d --build kalamaps_postgis)', v;
+  END IF;
+END $$;
 
 -- ── Heavy head (heavy mode only) ────────────────────────────────────────────
 -- Fine per-(server,device) grain: time_bin[168] + direction. server_id keeps overlapping
@@ -35,6 +56,11 @@ CREATE TABLE IF NOT EXISTS km_h3_stats (
     highest_fixtime TIMESTAMP   NOT NULL,
     highest_pos_id  BIGINT      NOT NULL,             -- audit; cursor is system_cursors
     t_digest_state  tdigest,
+    sum_dist        FLOAT8      NOT NULL DEFAULT 0,   -- line-hex occupancy + acceleration, see below
+    sum_a_dt        FLOAT8      NOT NULL DEFAULT 0,
+    sum_a2_dt       FLOAT8      NOT NULL DEFAULT 0,
+    brake_t         FLOAT8      NOT NULL DEFAULT 0,
+    a_digest_state  tdigest,                          -- signed accel, see ingestor.sql
     PRIMARY KEY (server_id, h3_index, time_bin, direction_bin, device_id)
 );
 
@@ -56,6 +82,11 @@ CREATE TABLE IF NOT EXISTS km_h3_agg (
     lowest_fixtime  TIMESTAMP   NOT NULL,
     highest_fixtime TIMESTAMP   NOT NULL,
     t_digest_state  tdigest,
+    sum_dist        FLOAT8      NOT NULL DEFAULT 0,
+    sum_a_dt        FLOAT8      NOT NULL DEFAULT 0,
+    sum_a2_dt       FLOAT8      NOT NULL DEFAULT 0,
+    brake_t         FLOAT8      NOT NULL DEFAULT 0,
+    a_digest_state  tdigest,
     PRIMARY KEY (h3_index, hour_of_day, direction_bin)
 );
 -- day-view viewport reads at the fast zooms (z8/z10): hour filter + parent-cell match
@@ -78,7 +109,26 @@ CREATE TABLE IF NOT EXISTS km_h3_agg_all (
     sum_speed       FLOAT8      NOT NULL DEFAULT 0,
     m2              FLOAT8      NOT NULL DEFAULT 0,   -- speed-lookup cv²
     t_digest_state  tdigest,
+    sum_dist        FLOAT8      NOT NULL DEFAULT 0,
+    sum_a_dt        FLOAT8      NOT NULL DEFAULT 0,
+    sum_a2_dt       FLOAT8      NOT NULL DEFAULT 0,
+    brake_t         FLOAT8      NOT NULL DEFAULT 0,
+    a_digest_state  tdigest,                          -- signed accel, rolled up too
     PRIMARY KEY (resolution, cell)
+);
+--   km_h3_agg_by_hour — Σ over dir, keep the hour (res 2/4/6): the map's hour view zoomed far out,
+--                       with only what that tile reads. Its comment says whether it may be read:
+--                       'ready', or 'filling <res-6 cell>' while an existing database is filled.
+CREATE TABLE IF NOT EXISTS km_h3_agg_by_hour (
+    resolution      SMALLINT    NOT NULL,        -- 2,4,6
+    hour_of_day     SMALLINT    NOT NULL,        -- 0-23
+    cell            BIGINT      NOT NULL,
+    n               INT         NOT NULL DEFAULT 0,
+    t               FLOAT8      NOT NULL DEFAULT 0,
+    sum_speed       FLOAT8      NOT NULL DEFAULT 0,
+    t_digest_state  tdigest,
+    a_digest_state  tdigest,
+    PRIMARY KEY (resolution, hour_of_day, cell)
 );
 CREATE TABLE IF NOT EXISTS km_h3_agg_by_dir (
     resolution      SMALLINT    NOT NULL,        -- 10 for now
@@ -87,27 +137,16 @@ CREATE TABLE IF NOT EXISTS km_h3_agg_by_dir (
     n               INT         NOT NULL DEFAULT 0,
     t               FLOAT8      NOT NULL DEFAULT 0,
     sum_speed       FLOAT8      NOT NULL DEFAULT 0,
+    sum_dist        FLOAT8      NOT NULL DEFAULT 0,
     PRIMARY KEY (resolution, direction_bin, cell)
 );
 
 -- ── Forward-compat accumulators (line-hex occupancy + acceleration) ──────────
 -- Additive (merge by '+', like sum_speed), default 0 so they are INERT until the
--- line-integrated ingestor path populates them — adding them now means that path never
--- needs a schema rebuild. Idempotent ADD COLUMN IF NOT EXISTS = fast metadata-only add on
--- the existing tables. Derivations: Edie space-mean = sum_dist / t; mean accel =
--- sum_a_dt / t; accel var = sum_a2_dt / t − (sum_a_dt / t)^2; brake_t = Σ Δt with accel below
--- the hard-brake threshold. sum_dist also lets by_dir report a space-mean.
-DO $$
-DECLARE tbl text;
-BEGIN
-    FOREACH tbl IN ARRAY ARRAY['km_h3_stats','km_h3_agg','km_h3_agg_all'] LOOP
-        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS sum_dist  FLOAT8 NOT NULL DEFAULT 0', tbl);
-        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS sum_a_dt  FLOAT8 NOT NULL DEFAULT 0', tbl);
-        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS sum_a2_dt FLOAT8 NOT NULL DEFAULT 0', tbl);
-        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS brake_t   FLOAT8 NOT NULL DEFAULT 0', tbl);
-    END LOOP;
-    EXECUTE 'ALTER TABLE km_h3_agg_by_dir ADD COLUMN IF NOT EXISTS sum_dist FLOAT8 NOT NULL DEFAULT 0';
-END $$;
+-- line-integrated ingestor path populates them. Derivations: Edie space-mean = sum_dist / t;
+-- mean accel = sum_a_dt / t; accel var = sum_a2_dt / t − (sum_a_dt / t)^2; brake_t = Σ Δt with
+-- accel below the hard-brake threshold. sum_dist also lets by_dir report a space-mean.
+-- (Columns sum_dist .. brake_t, a_digest_state: the tables above, after t_digest_state.)
 
 -- ── Per-(server,device) ingestion cursor ────────────────────────────────────
 -- Per device (Traccar ids are a fleet-wide serial → one global mark strands a device's
@@ -119,5 +158,22 @@ CREATE TABLE IF NOT EXISTS system_cursors (
     server_id       TEXT        NOT NULL DEFAULT 'traccar',
     device_id       BIGINT      NOT NULL DEFAULT 0,
     last_pos_id     BIGINT      NOT NULL DEFAULT 0,
+    last_fixtime    TIMESTAMP,                        -- the cursor's time half, see ingestor.sql
     PRIMARY KEY (worker_name, server_id, device_id)
 );
+
+-- The stretches of a kilometre and more that a car drove on without positions (a tunnel): one
+-- row per pass, entry and exit as res-12 cells, the time and the distance between them. The
+-- cells book nothing for such a stretch; speed_lookup.py reads its time here. Written and
+-- removed per device by km_h3_jumps_set (ingestor.sql).
+CREATE TABLE IF NOT EXISTS km_h3_jumps (
+    server_id text             NOT NULL,
+    device_id bigint           NOT NULL,
+    t         timestamp        NOT NULL,  -- the entry fix
+    cell      bigint           NOT NULL,  -- the exit fix
+    from_cell bigint           NOT NULL,
+    seconds   double precision NOT NULL,
+    metres    double precision NOT NULL,
+    PRIMARY KEY (server_id, device_id, t)
+);
+CREATE INDEX IF NOT EXISTS km_h3_jumps_cell ON km_h3_jumps (cell);

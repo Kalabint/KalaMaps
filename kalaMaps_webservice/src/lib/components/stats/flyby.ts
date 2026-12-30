@@ -25,6 +25,22 @@ export const SPEED_EDGES: number[] = Array.from({ length: 96 }, (_, k) => k * 2)
 export const OCCUPIED_MASS = 0.02;
 /** Guard against a pathological route/resolution pair building a huge canvas. */
 export const MAX_STRIP_COLUMNS = 20000;
+/** Where `now` sits across a followed window. 0.5 = the middle. */
+export const ANCHOR = 0.5;
+/** Width of a followed window until it is zoomed, km. */
+export const FOLLOW_SPAN_KM = 4;
+/** Narrowest window a zoom reaches, km. */
+export const MIN_SPAN_KM = 0.2;
+/** A wheel pixel scales the window by exp(WHEEL_ZOOM). */
+export const WHEEL_ZOOM = 0.0015;
+/** Steps of the km axis, and how far apart its labels stay at least. */
+export const TICK_STEPS_KM = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+export const TICK_MIN_PX = 44;
+
+/** A followed span scaled by `f` (<1 zooms in), no wider than the route. */
+export function zoomedSpan(spanKm: number, f: number, routeKm: number): number {
+	return Math.max(MIN_SPAN_KM, Math.min(routeKm, spanKm * f));
+}
 
 export interface ColumnStats {
 	/** Speed at the 10th/50th/90th percentile of the column's distribution, km/h. */
@@ -42,6 +58,11 @@ export interface Corridor {
 	stats: ColumnStats;
 	colM: number;
 	routeKm: number;
+	/**
+	 * Axis km of column 0; absent = 0. The live corridor sits on the feed's distance
+	 * axis, so its columns start wherever the trail does.
+	 */
+	originKm?: number;
 	/** Top of the speed axis this grid's rows span, km/h. */
 	topKmh: number;
 	/** Speed edges the column CDFs are sampled at, km/h. */
@@ -208,13 +229,10 @@ export function buildCorridor(
  * inline this same loop.
  *
  * Row 0 of the grid is 0 km/h and row 0 of the image is the top, so the rows are
- * emitted upside down. Empty columns take the panel background, not a colour, so
+ * emitted upside down. Empty columns stay transparent, so the panel shows through and
  * a corridor with no history stays a hole.
  */
-export function bakeStrip(
-	grid: Grid,
-	background: [number, number, number] = [30, 30, 30]
-): HTMLCanvasElement {
+export function bakeStrip(grid: Grid): HTMLCanvasElement {
 	const { values, nCols, nRows } = grid;
 	const canvas = document.createElement('canvas');
 	canvas.width = nCols;
@@ -232,12 +250,8 @@ export function bakeStrip(
 				img.data[o] = cr;
 				img.data[o + 1] = cg;
 				img.data[o + 2] = cb;
-			} else {
-				img.data[o] = background[0];
-				img.data[o + 1] = background[1];
-				img.data[o + 2] = background[2];
+				img.data[o + 3] = 255;
 			}
-			img.data[o + 3] = 255;
 		}
 	}
 	ctx.putImageData(img, 0, 0);

@@ -6,7 +6,8 @@ import {
 	fadeAlpha,
 	fadePaint,
 	fadeTo,
-	layerScope
+	layerScope,
+	stackedAlpha
 } from '$lib/utils/fade';
 import { fakeMap } from './fakeMap';
 
@@ -15,6 +16,12 @@ describe('fade', () => {
 		expect(fadeAlpha(-5)).toBe(0);
 		expect(fadeAlpha(FADE.ms / 2)).toBe(0.5);
 		expect(fadeAlpha(FADE.ms * 3)).toBe(1);
+	});
+
+	it('ramps stacked points by a power, so a turned fade stays continuous', () => {
+		expect([stackedAlpha(0), stackedAlpha(1)]).toEqual([0, 1]);
+		expect(stackedAlpha(0.5)).toBe(0.25);
+		expect(stackedAlpha(0.8) * stackedAlpha(0.5)).toBeCloseTo(stackedAlpha(0.4));
 	});
 
 	it('hides a layer and sets how its opacity moves', () => {
@@ -98,6 +105,34 @@ describe('layerScope', () => {
 			s.out(() => done++);
 			vi.advanceTimersByTime(FADE.ms);
 			expect(done).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('tells a layer that draws itself how to fade, out, back, and added while fading', () => {
+		vi.useFakeTimers();
+		try {
+			const f = fakeMap(true);
+			const s = layerScope(f.map);
+			const own = (id: string) => ({ id, type: 'custom' as const, render: () => {}, fadeTo: vi.fn() });
+			const a = own('a');
+			s.map.addLayer(a as never);
+			expect(a.fadeTo).not.toHaveBeenCalled();
+			s.out(() => {});
+			expect(a.fadeTo.mock.calls).toEqual([[0, FADE.ms]]);
+			const late = own('late');
+			s.map.addLayer(late as never);
+			expect(late.fadeTo.mock.calls).toEqual([[0, 0]]);
+			s.back();
+			expect(a.fadeTo).toHaveBeenLastCalledWith(1, FADE.ms);
+			expect(late.fadeTo).toHaveBeenLastCalledWith(1, FADE.ms);
+			s.map.removeLayer('a');
+			s.out(() => {});
+			expect(a.fadeTo).toHaveBeenCalledTimes(2);
+			// It has no paint: nothing is set on it.
+			expect(f.layers.get('late')).toEqual({});
+			s.cancel();
 		} finally {
 			vi.useRealTimers();
 		}

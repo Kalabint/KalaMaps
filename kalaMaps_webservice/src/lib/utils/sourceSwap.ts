@@ -28,6 +28,13 @@ export interface SourceSwapOptions {
 	opacity: string;
 	minzoom?: number;
 	maxzoom?: number;
+	/**
+	 * Tiles of the rounded zoom, as deck.gl asks; MapLibre floors it for vector sources. It takes no such
+	 * setting for them when the source is made, and reads the source's at every use.
+	 */
+	roundZoom?: boolean;
+	/** The layer each one goes under; undefined: on top. */
+	before?: string;
 	/** Called when a layer starts or stops being shown. */
 	onshown?: (shown: boolean) => void;
 }
@@ -35,6 +42,8 @@ export interface SourceSwapOptions {
 export interface SourceSwap {
 	/** The tile URL to show; '' fades the layer out (fade.ts) and removes it. */
 	set(url: string): void;
+	/** The layer being shown; null while there is none. */
+	readonly shown: string | null;
 	paint(p: Paint): void;
 	destroy(): void;
 }
@@ -66,15 +75,20 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 			minzoom: o.minzoom ?? 0,
 			maxzoom: o.maxzoom ?? 22
 		});
-		map.addLayer({
-			...o.layer,
-			id: s.id,
-			source: s.id,
-			paint: {
-				...paint,
-				...fadePaint(o.opacity, 0)
-			}
-		} as maplibregl.LayerSpecification);
+		// Before the map's next picture, which asks for the first tile.
+		if (o.roundZoom) (map.getSource(s.id) as unknown as { roundZoom: boolean }).roundZoom = true;
+		map.addLayer(
+			{
+				...o.layer,
+				id: s.id,
+				source: s.id,
+				paint: {
+					...paint,
+					...fadePaint(o.opacity, 0)
+				}
+			} as maplibregl.LayerSpecification,
+			o.before
+		);
 		return s;
 	}
 
@@ -84,30 +98,39 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 		if (map.getSource(s.id)) map.removeSource(s.id);
 	}
 
+	// Removing a source fires sourcedata at once, which runs settle in the middle of the caller:
+	// the slots are updated before any map call.
 	function dropLeaving(): void {
 		if (!leaving) return;
-		clearTimeout(leaving.timer);
-		drop(leaving.slot);
+		const { slot, timer } = leaving;
 		leaving = null;
+		clearTimeout(timer);
+		drop(slot);
 	}
 
 	function settle(): void {
-		if (!pending || !map.isSourceLoaded(pending.id)) return;
-		map.setPaintProperty(pending.id, o.opacity, paint[o.opacity] ?? 1);
-		drop(shown);
-		dropLeaving();
-		shown = pending;
+		const next = pending;
+		if (!next || !map.isSourceLoaded(next.id)) return;
+		const old = shown;
 		pending = null;
+		shown = next;
+		map.setPaintProperty(next.id, o.opacity, paint[o.opacity] ?? 1);
+		drop(old);
+		dropLeaving();
 		o.onshown?.(true);
 	}
 	map.on('sourcedata', settle);
 	map.on('idle', settle);
 
 	return {
+		get shown() {
+			return shown?.id ?? null;
+		},
 		set(url) {
 			if (url === (pending ?? shown)?.url) return;
-			drop(pending);
+			const stale = pending;
 			pending = null;
+			drop(stale);
 			if (url === shown?.url) return;
 			if (url) {
 				pending = add(url);
@@ -130,10 +153,10 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 		destroy() {
 			map.off('sourcedata', settle);
 			map.off('idle', settle);
-			drop(pending);
-			drop(shown);
-			dropLeaving();
+			const slots = [pending, shown];
 			pending = shown = null;
+			slots.forEach(drop);
+			dropLeaving();
 		}
 	};
 }

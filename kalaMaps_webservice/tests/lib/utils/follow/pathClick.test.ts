@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { buildTrackSegments, nearestEndpointIndex } from '$lib/utils/follow/pathClick';
+import {
+	buildTrackSegments,
+	nearestEndpointIndex,
+	nearestTsIndex,
+	clickedFixTs,
+	viewChordGate
+} from '$lib/utils/follow/pathClick';
 import { type TrackPoint } from '$lib/utils/follow/trackLod';
 
 /**
@@ -111,5 +117,53 @@ describe('nearestEndpointIndex', () => {
 		const s = seg[1]; // spans lng 1..2, idx 1
 		const nearEnd = [s.path[1][0] - 0.01, s.path[1][1]];
 		expect(nearestEndpointIndex(pos, s.idx, nearEnd)).toBe(s.idx + 1);
+	});
+});
+
+describe('nearestTsIndex', () => {
+	const list = [{ ts: 100 }, { ts: 200 }, { ts: 400 }];
+
+	it('is -1 for an empty list', () => {
+		expect(nearestTsIndex([], 100)).toBe(-1);
+	});
+
+	it('clamps a time before the first or after the last fix', () => {
+		expect(nearestTsIndex(list, 0)).toBe(0);
+		expect(nearestTsIndex(list, 999)).toBe(2);
+	});
+
+	it('picks the closer neighbour between two fixes', () => {
+		expect(nearestTsIndex(list, 200)).toBe(1);
+		expect(nearestTsIndex(list, 290)).toBe(1);
+		expect(nearestTsIndex(list, 310)).toBe(2);
+	});
+
+	it('takes the earlier fix on a tie', () => {
+		expect(nearestTsIndex(list, 300)).toBe(1);
+	});
+});
+
+describe('clickedFixTs', () => {
+	const fixes = [0, 1].map((i) => ({ ts: 100 + i, lat: 0, lng: i, speed: 0, course: 0, alt: 0 }));
+	const click = { feature: { idx: 0 }, coordinate: [0.9, 0], layer: { id: 'track' } };
+
+	it('gives the time of the nearer end of the clicked segment', () => {
+		expect(clickedFixTs(fixes, click, ['trail', 'track'])).toBe(101);
+	});
+
+	it('ignores other layers and a segment the track no longer has', () => {
+		expect(clickedFixTs(fixes, click, ['trail'])).toBeNull();
+		expect(clickedFixTs(fixes, { ...click, feature: { idx: 7 } }, ['track'])).toBeNull();
+		expect(clickedFixTs(fixes, { layer: { id: 'track' } }, ['track'])).toBeNull();
+	});
+});
+
+describe('viewChordGate', () => {
+	const view = { west: 0, south: 0, east: 3, north: 4 };
+
+	it('is twice the diagonal, and holds through a pan', () => {
+		expect(viewChordGate(Infinity, view)).toBe(10);
+		expect(viewChordGate(9, view)).toBe(9);
+		expect(viewChordGate(20, view)).toBe(10);
 	});
 });

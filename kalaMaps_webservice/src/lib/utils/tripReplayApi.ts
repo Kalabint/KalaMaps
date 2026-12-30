@@ -2,13 +2,13 @@ import type { LodResult, Rect } from '$lib/utils/follow/trackLod';
 
 /**
  * `/api/trip-replay/<id>[<sub>]?<params>[&server=]`: one builder for the track
- * endpoint and its /extent sibling, so the optional ?server= cannot end up on the
+ * endpoint and its /extent and /quality siblings, so the optional ?server= cannot end up on the
  * wrong side of a subpath.
  */
 export function tripReplayUrl(
 	deviceId: number,
 	serverId: string,
-	sub: '' | '/extent',
+	sub: '' | '/extent' | '/quality',
 	params: Record<string, string>
 ): string {
 	const qs = new URLSearchParams(params);

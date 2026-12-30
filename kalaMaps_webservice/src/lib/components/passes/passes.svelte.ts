@@ -12,9 +12,12 @@
  * over rows marks drives, and all marked drives are drawn and framed together.
  *
  * The host owns what the query is scoped to: the time range (setRange) and,
- * through the `selectedDevices` store, the devices. attach() binds a map: the
- * click that sets the spot or picks a drawn drive, and the moveend refinement of
- * the loaders. Nothing is queried or loaded while no map is attached.
+ * through the `selectedDevices` store (the shared DevicePanel selection), the
+ * devices; a burst of selection changes commits once (passesScope). With no
+ * device selected there is no scope and nothing is queried. attach() binds a
+ * map: the click that sets the spot or picks a drawn drive, and the moveend
+ * refinement of the loaders. Nothing is queried or loaded while no map is
+ * attached.
  */
 import { tick, untrack } from 'svelte';
 import { fromStore, get } from 'svelte/store';
@@ -38,9 +41,11 @@ import {
 	type TrackSegment
 } from '$lib/utils/follow/pathClick';
 import { casingLayer, coreLayer } from '$lib/utils/trackLine';
+import { chevronConfig } from '$lib/utils/chevronLayer';
 import { markerLayer } from '$lib/utils/mapMarker';
 import { deviceCss } from '$lib/utils/deviceColor';
-import { deviceRefKey } from '$lib/deviceRef';
+import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
+import { createScopeDebouncer } from '$lib/components/passes/passesScope';
 import { applySweep, type DriveMarks } from '$lib/utils/driveMarks';
 import { FIT_ZOOM, fetchTrackWindow } from '$lib/utils/tripReplayApi';
 import { LodTrackLoader } from '$lib/utils/follow/trackLod';
@@ -76,7 +81,13 @@ const BUCKETS = 12;
 const bucketOf = (key: string) =>
 	[...key].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0) % BUCKETS;
 
-type Track = { base: TrackPoint[]; casing: number[][]; segments: TrackSegment[] };
+type Track = {
+	base: TrackPoint[];
+	/** What the segments were built from: the base and the refined patches. */
+	pos: TrackPoint[];
+	casing: number[][];
+	segments: TrackSegment[];
+};
 type Bucket = { casing: { path: number[][] }[]; core: TrackSegment[] };
 const emptyBuckets = (): Bucket[] =>
 	Array.from({ length: BUCKETS }, () => ({ casing: [], core: [] }));
@@ -91,12 +102,15 @@ export interface PassesOptions {
 	drawSelected?: boolean;
 	/** Called with the deck layer configs whenever they change (for a host that cannot read `layers`). */
 	onlayers?: (configs: unknown[]) => void;
+	/** Called whenever the search's loading state changes (for a host that shows it somewhere else). */
+	onloading?: (on: boolean) => void;
+	/** Called once for each map click that sets the spot (not for a picked drive or a re-search). */
+	onspot?: () => void;
 }
 
 export class PassesController {
 	// ── Query inputs ──────────────────────────────────────────────────────────
 	radius = $state(15);
-	allDevices = $state(false);
 	spot = $state<{ lng: number; lat: number } | null>(null);
 	range = $state({ from: new Date(), to: new Date() });
 
@@ -118,6 +132,10 @@ export class PassesController {
 
 	#opts: PassesOptions;
 	#devices = fromStore(selectedDevices);
+	// The query's device scope: the shared selection as a `device_ids` CSV,
+	// committed after a burst of selection changes quiets (see passesScope).
+	#scope = $state(encodeDeviceRefs(this.#devices.current));
+	#scopePush = createScopeDebouncer((ids) => (this.#scope = ids));
 	#path = fromStore(pointRoutePath);
 	#stats = fromStore(pointRouteStats);
 	#loadingRoute = fromStore(pointRouteLoading);
@@ -128,6 +146,7 @@ export class PassesController {
 	constructor(opts: PassesOptions) {
 		this.#opts = opts;
 		this.#stop = $effect.root(() => {
+			$effect(() => this.#scopePush.push(this.#devices.current));
 			$effect(() => this.#requery());
 			$effect(() => this.#syncLoaders());
 			$effect(() => this.#frameMarks());
@@ -135,6 +154,10 @@ export class PassesController {
 			$effect(() => {
 				const l = this.layers;
 				untrack(() => this.#opts.onlayers?.(l));
+			});
+			$effect(() => {
+				const on = this.loading;
+				untrack(() => this.#opts.onloading?.(on));
 			});
 		});
 	}
@@ -149,9 +172,9 @@ export class PassesController {
 		`Device ${r.deviceId}`;
 	colorOf = (r: Row) => deviceCss(r);
 
-	/** No scope to search in: nothing selected and "all devices" off. */
+	/** No scope to search in: the shared selection is empty. */
 	get noScope(): boolean {
-		return !this.allDevices && this.#devices.current.length === 0;
+		return this.#scope === '';
 	}
 
 	// One row per drive: passes of the same run resolve to the same one.
@@ -189,8 +212,9 @@ export class PassesController {
 			limit: String(PAGE),
 			offset: String(offset)
 		});
-		// No device_ids = everything the viewer may see (authorizeDevices).
-		if (!this.allDevices) q.set('device_ids', this.#devices.current.map(deviceRefKey).join(','));
+		// Always scoped to the shared selection; an empty selection is noScope, and
+		// the query does not run.
+		q.set('device_ids', this.#scope);
 		return fetch(`/api/passes?${q}`, { cache: 'no-store', signal });
 	}
 
@@ -264,6 +288,8 @@ export class PassesController {
 	/** Opens the drive in the point-route panel: the extent endpoint resolves it from a time inside the pass. */
 	open = (r: Row): void => {
 		this.chosen = r.key;
+		// The track loaded now is not the one being asked for: a new load brings a new array.
+		this.#framed = this.#path.current;
 		void selectPointRoute(r.deviceId, r.serverId, r.at);
 	};
 
@@ -330,7 +356,10 @@ export class PassesController {
 			if (mode && (!get(passesMode) || get(editingEndpoint) !== null)) return;
 			const hit = this.#driveAt(e);
 			if (hit) void this.#selectDrive(hit);
-			else this.spot = { lng: e.lngLat.lng, lat: e.lngLat.lat };
+			else {
+				this.spot = { lng: e.lngLat.lng, lat: e.lngLat.lat };
+				this.#opts.onspot?.();
+			}
 		};
 		m.on('click', onClick);
 		// Camera settled: refine the marked drives to what the map shows (as trip-replay does).
@@ -465,6 +494,7 @@ export class PassesController {
 			onData: (pos, _detail, base) =>
 				this.#setTrack(m.key, {
 					base,
+					pos,
 					casing: pos.map((pt) => [pt.lng, pt.lat]),
 					segments: buildTrackSegments(pos)
 				})
@@ -532,7 +562,9 @@ export class PassesController {
 	#frameOpened(): void {
 		const path = this.#path.current;
 		const vm = this.#opts.viewport();
-		if (
+		// No drive chosen (a new search): the loaded track is left from an earlier pick, never to be framed.
+		if (this.chosen === null) this.#framed = path;
+		else if (
 			this.active &&
 			vm &&
 			this.marks.length < 2 &&
@@ -553,7 +585,7 @@ export class PassesController {
 	 * apart from the buckets, so selecting never touches their data.
 	 */
 	#selected = $derived.by(() => {
-		let track: { casing: number[][]; segments: TrackSegment[] } | null;
+		let track: Track | null;
 		if (this.marks.length > 1) {
 			void this.#buckets; // a flush may have replaced the track
 			void this.#trackVersion;
@@ -567,10 +599,15 @@ export class PassesController {
 			const path = this.#path.current;
 			track =
 				path.length > 1
-					? { casing: path.map((pt) => [pt.lng, pt.lat]), segments: buildTrackSegments(path) }
+					? {
+							base: path,
+							pos: path,
+							casing: path.map((pt) => [pt.lng, pt.lat]),
+							segments: buildTrackSegments(path)
+						}
 					: null;
 		}
-		return track && { casing: [{ path: track.casing }], segments: track.segments };
+		return track && { ...track, casing: [{ path: track.casing }] };
 	});
 
 	/** The deck layer configs: the spot, the marked drives (casings under cores), the open drive on top. */
@@ -593,7 +630,12 @@ export class PassesController {
 			...(sel
 				? [
 						casingLayer('passes-selected-casing', sel.casing),
-						coreLayer('passes-selected-core', sel.segments)
+						coreLayer('passes-selected-core', sel.segments),
+						chevronConfig('passes-selected-chevrons', {
+							data: sel.segments,
+							positions: sel.pos,
+							base: sel.base
+						})
 					]
 				: []),
 			...(spot
@@ -622,8 +664,12 @@ export class PassesController {
 	/** Stops the effects and everything in flight (the host page going). */
 	destroy(): void {
 		this.#stop();
+		this.#scopePush.cancel();
 		this.#more?.abort();
 		this.#refineScheduler.cancel();
 		this.#dropLoaders();
+		// The effects that would have said so are stopped, and a search left in
+		// flight ends after them: nothing is loading any more.
+		this.#opts.onloading?.(false);
 	}
 }

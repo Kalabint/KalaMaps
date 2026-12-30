@@ -10,8 +10,10 @@ Run host-side:  .venv/bin/python -m pytest future_position_stats/tests/ -q
 import os
 import random
 import sys
+import time
 
 import h3
+import h3_utils
 import psycopg2
 import pytest
 
@@ -39,7 +41,7 @@ def test_child_range_spans_exactly_the_children():
     cells.append(h3.cell_to_center_child(h3.get_pentagons(0)[3], 8))  # a pentagon tile
     for t in cells:
         ch = [h3.str_to_int(c) for c in h3.cell_to_children(t, F.CELL_RES)]
-        assert F._child_range(t) == (min(ch), max(ch)), t
+        assert h3_utils.child_range(t, F.CELL_RES) == (min(ch), max(ch)), t
 
 
 class _Cursor:
@@ -57,8 +59,6 @@ def test_cached_ring_tiles_are_not_queried():
     F._cache.clear()
     disk = h3.grid_disk(BERN, 1)
     cached = [t for t in disk if t != BERN][:4]
-    import time
-
     for t in cached:
         F._cache[(t, 8)] = (time.monotonic() + 60, {})
     cur = _Cursor()
@@ -70,6 +70,39 @@ def test_cached_ring_tiles_are_not_queried():
     assert field.tiles_loaded == len(disk) - len(cached)
     assert field.loaded == set(disk)
     F._cache.clear()
+
+
+def _entry(n_rows, ttl=60):
+    return (time.monotonic() + ttl, dict.fromkeys(range(n_rows)))
+
+
+def test_cache_holds_no_more_rows_than_its_bound():
+    c = F._Cache(10)
+    for k in "abc":
+        c[k] = _entry(3)  # 4 with the entry itself
+    assert (c.get("a"), len(c), c.rows) == (None, 2, 8)
+    c["b"] = _entry(1)  # put again: counted once, and the youngest
+    assert c.rows == 6
+    c["d"] = _entry(4)
+    assert (c.get("c"), len(c), c.rows) == (None, 2, 7)
+    c["huge"] = _entry(50)  # over the bound on its own: the request that loaded it still reads it
+    assert (len(c), c.rows) == (1, 51)
+
+
+def test_cache_bounds_empty_entries():
+    c = F._Cache(10)
+    for k in range(100):
+        c[k] = _entry(0)
+    assert (len(c), c.rows) == (10, 10)
+
+
+def test_cache_drops_expired_entries():
+    c = F._Cache(1000)
+    c["a"] = _entry(3, ttl=-1)
+    c["b"] = _entry(2)
+    assert (c.get("a"), len(c), c.rows) == (None, 1, 3)
+    c.clear()
+    assert (len(c), c.rows) == (0, 0)
 
 
 @pytest.fixture()
@@ -93,8 +126,9 @@ def db():
 
 
 def _rows(cur, sql, params):
+    """The eight sums per (cell, bin); the tile query adds the bin's centre after them."""
     cur.execute(sql, params)
-    return {(int(r[0]), int(r[1])): [float(x or 0) for x in r[2:]] for r in cur.fetchall()}
+    return {(int(r[0]), int(r[1])): [float(x or 0) for x in r[2:10]] for r in cur.fetchall()}
 
 
 def test_range_query_returns_the_hour_index_rows(db):

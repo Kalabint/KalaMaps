@@ -3,9 +3,13 @@
  * Validation lives here (where the API lives); the actual default lives in
  * the consuming worker. Adding a setting = one entry here + one worker default.
  */
+import { DEFAULT_QR_PARAMS, validateQrParams } from '$lib/shared/phoneQr';
+import { DEFAULT_SPEED_MARKS, parseSpeedMarks, SPEED_MARKS_RULE } from '$lib/shared/speedMarks';
+
 export interface SettingSchema {
 	key: string;
-	type: 'boolean' | 'number' | 'string' | 'enum';
+	/** object: a JSON object, checked by its validator in VALIDATORS. */
+	type: 'boolean' | 'number' | 'string' | 'enum' | 'object';
 	default: unknown;
 	enum?: string[];
 	min?: number;
@@ -99,6 +103,15 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		consumer: 'webservice'
 	},
 	{
+		key: 'webservice.speed_marks_kmh',
+		label: 'Speed marks',
+		help: 'Speeds in km/h drawn as lines across the speed charts, for everyone without a list of their own. Empty: no lines.',
+		type: 'string',
+		default: DEFAULT_SPEED_MARKS.join(', '),
+		description: `${SPEED_MARKS_RULE}. Route analysis and the Drive view draw them; a user's speedMarks preference wins.`,
+		consumer: 'webservice'
+	},
+	{
 		key: 'loader.coverage_window_days',
 		label: 'N of “Last N days”',
 		help: 'Days a device with History “Last N days” is loaded and kept in the input cache. Applies when a device is next set to it.',
@@ -163,8 +176,35 @@ export const SETTINGS_REGISTRY: SettingSchema[] = [
 		description:
 			'May users move the h3 gate on their own devices, in either direction. Off = admin-only: users can neither opt in nor opt out (the ingestor is data-heavy and opting out purges). Admins are never bound by it.',
 		consumer: 'fuposta'
+	},
+	{
+		key: 'osmand.auto_register',
+		label: 'Let unknown phones register',
+		help: 'Off: phones are added by an administrator under Connections. On: an unknown phone id appears as a pending device under Devices until you enable it.',
+		type: 'boolean',
+		default: false,
+		description:
+			'OsmAnd receiver (/api/osmand): create a pending (disabled) device for an unknown unique id, capped by OSMAND_MAX_PENDING. Off = an unknown id is refused and no row is created. Read per unknown-id request, not cached.',
+		consumer: 'webservice'
+	},
+	{
+		key: 'osmand.qr_params',
+		label: 'Phone setup QR',
+		help: 'The Traccar Client settings a phone takes over when it scans its setup QR.',
+		type: 'object',
+		default: DEFAULT_QR_PARAMS,
+		description:
+			'Query parameters of the Traccar Client setup QR besides url and id (configuration_service.dart applyParameters): accuracy, distance, interval, angle, heartbeat, wakelock, stop_detection, buffer, prefer_platform_providers. Only buffer and prefer_platform_providers may be left out (the client keeps its own value); the other seven are required; unknown keys are refused.',
+		consumer: 'webservice'
 	}
 ];
+
+/** Validators beyond the type; plain functions stay out of the registry, which is sent to pages as data. */
+const VALIDATORS: Record<string, (value: unknown) => string | null> = {
+	'osmand.qr_params': validateQrParams,
+	'webservice.speed_marks_kmh': (v) =>
+		parseSpeedMarks(v) === null ? `Expected: ${SPEED_MARKS_RULE}` : null
+};
 
 export function getSettingSchema(key: string): SettingSchema | undefined {
 	return SETTINGS_REGISTRY.find((s) => s.key === key);
@@ -183,10 +223,15 @@ export function validateSettingValue(schema: SettingSchema, value: unknown): str
 			return null;
 		case 'string':
 			if (typeof value !== 'string') return 'Expected a string';
-			return null;
+			return VALIDATORS[schema.key]?.(value) ?? null;
 		case 'enum':
 			if (typeof value !== 'string' || !schema.enum?.includes(value))
 				return `Expected one of: ${schema.enum?.join(', ')}`;
 			return null;
+		case 'object': {
+			const check = VALIDATORS[schema.key];
+			if (!check) return `No validator for ${schema.key}`;
+			return check(value);
+		}
 	}
 }

@@ -7,16 +7,31 @@ import {
 	deleteConnection,
 	getDataSource
 } from '$lib/server/connections';
-import { syncServerDevices, setCoverage, setProcessingFlag } from '$lib/server/devices';
+import {
+	syncServerDevices,
+	setCoverage,
+	setProcessingFlag,
+	countPhones
+} from '$lib/server/devices';
 import { syncServerUsers, type UserSyncResult } from '$lib/server/users';
+import { getOidcDiscovery } from '$lib/server/config';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
+import { autoRegister, serverId } from '$lib/server/osmand';
 import { probeTraccar, testTraccarToken } from '$lib/server/traccarToken';
+import type { QrParams } from '$lib/shared/phoneQr';
 
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);
-	return { connections: await listConnections(), duplicates: await duplicateServerPairs() };
+	return {
+		connections: await listConnections(),
+		duplicates: await duplicateServerPairs(),
+		autoRegister: await autoRegister(),
+		phoneServerId: serverId(),
+		phoneCount: await countPhones(),
+		qrParams: (await getEffectiveSetting('osmand.qr_params')) as QrParams
+	};
 };
 
 const SLUG = /^[a-z0-9][a-z0-9_-]*$/;
@@ -35,24 +50,39 @@ export const actions: Actions = {
 				saveError: 'Server hash must be lowercase: a-z, 0-9, - or _ (start alphanumeric)'
 			});
 
+		const internalBase = String(form.get('internalBase') ?? '').trim() || null;
+		const oidcIssuer = String(form.get('oidcIssuer') ?? '').trim() || null;
+		const oidcEnabled = form.get('oidcEnabled') === 'on';
+
 		await upsertConnection({
 			serverId,
 			name: String(form.get('name') ?? '').trim(),
 			apiUrl: String(form.get('apiUrl') ?? '').trim() || null,
-			internalBase: String(form.get('internalBase') ?? '').trim() || null,
+			internalBase,
 			serviceToken: String(form.get('serviceToken') ?? ''),
-			oidcIssuer: String(form.get('oidcIssuer') ?? '').trim() || null,
+			oidcIssuer,
 			oidcClientId: String(form.get('oidcClientId') ?? '').trim() || null,
 			oidcClientSecret: String(form.get('oidcClientSecret') ?? ''),
 			oidcRedirectUri: String(form.get('oidcRedirectUri') ?? '').trim() || null,
-			oidcEnabled: form.get('oidcEnabled') === 'on',
+			oidcEnabled,
 			enabled: form.get('enabled') === 'on'
 		});
 		await audit(admin, 'connection-save', `connection:${serverId}`, {
 			enabled: form.get('enabled') === 'on',
-			oidcEnabled: form.get('oidcEnabled') === 'on'
+			oidcEnabled
 		});
-		return { saved: serverId };
+
+		// The login page hides the button when discovery fails, so say it here, while the
+		// admin is still signed in. The save stands: the provider may only be down.
+		let oidcError: string | null = null;
+		if (oidcEnabled && oidcIssuer) {
+			try {
+				await getOidcDiscovery(internalBase || oidcIssuer, oidcIssuer);
+			} catch (err) {
+				oidcError = err instanceof Error ? err.message : 'OIDC discovery failed';
+			}
+		}
+		return { saved: serverId, oidcError };
 	},
 
 	// The guide's first step: does a Traccar answer at this address, seen from

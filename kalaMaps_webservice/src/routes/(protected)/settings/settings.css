@@ -1,6 +1,6 @@
 /* Settings area styles.
-   Tokens subset + component classes, global to the
-   /settings routes via the layout import. */
+   Radii and durations + component classes, global to the
+   /settings routes via the layout import. Colours: lib/styles/theme.css. */
 
 @import '../../../lib/styles/nav-rail.css';
 
@@ -13,22 +13,6 @@
 .settings-layout {
 	flex: 1;
 	min-height: 0;
-	--km-bg: #333;
-	--km-surface: #2a2a2a;
-	--km-surface-raised: #3a3a3a;
-	--km-surface-sunk: #1e1e1e;
-	--km-border: #444;
-	--km-border-strong: #555;
-	--km-divider: #374151;
-	--km-divider-soft: #333;
-	--km-text: #eee;
-	--km-text-strong: #fff;
-	--km-text-muted: #9e9e9e;
-	--km-text-dim: #999;
-	--km-cta: #4caf50;
-	--km-cta-hover: #45a049;
-	--km-accent: #3b82f6;
-	--km-danger: #ff6b6b;
 	--km-r-xs: 3px;
 	--km-r-sm: 4px;
 	--km-r-md: 6px;
@@ -42,12 +26,16 @@
 		'Helvetica Neue', sans-serif;
 }
 
+/* The rail's active icon: the settings accent; nav-rail.css has the statistics one. */
+.settings-layout .nav-item.active .material-icons {
+	color: var(--km-accent);
+}
 .settings-layout .mono {
 	font-family: ui-monospace, Menlo, monospace;
 }
 .settings-layout code {
 	font-family: ui-monospace, Menlo, monospace;
-	background: rgba(255, 255, 255, 0.06);
+	background: var(--km-tint-05);
 	padding: 1px 5px;
 	border-radius: 3px;
 	color: var(--km-text-strong);
@@ -70,23 +58,32 @@
 }
 /* ===== Main content ===== */
 .settings-main {
+	/* Everything in the area is a card or lies in one: the panel roles name the card
+	   colours here. */
+	--km-surface: var(--km-card);
+	--km-surface-sunk: var(--km-card-sunk);
+	--km-border: var(--km-card-border);
+	--km-divider: var(--km-card-divider);
+	--km-divider-soft: var(--km-card-divider-soft);
 	flex: 1;
-	background: var(--km-bg);
+	background: var(--km-ground);
 	overflow-y: auto;
 	display: flex;
 	flex-direction: column;
 }
 .settings-content {
-	max-width: 1000px;
+	/* The one switch for the width of every settings page and every section on it:
+	   1000px = limited column, none = full width. Pages do not set their own. */
+	--settings-width: 1000px;
+	max-width: var(--settings-width);
 	width: 100%;
 	margin: 32px auto 0;
 	padding: 0 32px 48px;
 	box-sizing: border-box;
 }
 /* Wide tables (users, share-links) scroll inside their own wrapper instead of
-   forcing page-level horizontal scroll — pages wrap their table in .tscroll. This
-   was mobile-only, so on desktop the tables spilled straight out of the centred
-   content column and ran off the right of the page. */
+   forcing page-level horizontal scroll. Pages wrap every table in .tscroll, on desktop
+   too, so a wide table scrolls inside its box instead of spilling out of the column. */
 .tscroll {
 	overflow-x: auto;
 	-webkit-overflow-scrolling: touch;
@@ -105,7 +102,7 @@
 	letter-spacing: -0.2px;
 }
 .ch h3 .dim {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	font-weight: 400;
 }
 .ch-sub {
@@ -143,14 +140,14 @@
 }
 .blk-head .src {
 	font-size: 11px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .blk-head .rhs {
 	display: flex;
 	align-items: center;
 	gap: 12px;
 	font-size: 11.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .reset-link {
 	display: inline-flex;
@@ -160,7 +157,7 @@
 	border: 1px solid var(--km-border);
 	border-radius: var(--km-r-xs);
 	background: transparent;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	font-family: inherit;
 	font-size: 11.5px;
 	font-weight: 600;
@@ -213,14 +210,14 @@
 	letter-spacing: 0.4px;
 	text-transform: uppercase;
 	color: var(--km-text-muted);
-	background: rgba(255, 255, 255, 0.05);
+	background: var(--km-tint-05);
 	border: 1px solid var(--km-divider);
 	padding: 2px 7px;
 	border-radius: 9px;
 }
 .set-info .desc {
 	font-size: 12px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	line-height: 1.5;
 }
 .set-ctl {
@@ -231,13 +228,13 @@
 }
 .set-ctl .state {
 	font-size: 11px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	display: flex;
 	align-items: center;
 	gap: 8px;
 }
 .set-ctl .state .override {
-	color: #7fb4ff;
+	color: var(--km-accent);
 }
 .set-ctl .state .revert {
 	color: var(--km-text-muted);
@@ -271,7 +268,7 @@
 }
 .set-ctl .unit {
 	font-size: 11px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 
 /* Toggle */
@@ -306,7 +303,7 @@
 	width: 15px;
 	height: 15px;
 	border-radius: 50%;
-	background: #b9b9b9;
+	background: var(--km-thumb-off);
 	transition:
 		transform var(--km-dur-fast),
 		background var(--km-dur-fast);
@@ -317,7 +314,7 @@
 }
 .settings-shell .toggle input:checked + .track + .thumb {
 	transform: translateX(17px);
-	background: #fff;
+	background: var(--km-on-accent);
 }
 .settings-shell .toggle.sm {
 	transform: scale(0.82);
@@ -395,7 +392,7 @@
 .trow-x {
 	background: transparent;
 	border: none;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	cursor: pointer;
 	display: inline-flex;
 	align-items: center;
@@ -405,7 +402,7 @@
 	border-radius: var(--km-r-xs);
 }
 .trow-x:hover {
-	background: rgba(255, 107, 107, 0.12);
+	background: var(--km-danger-wash);
 	color: var(--km-danger);
 }
 .trow-x .material-icons {
@@ -454,57 +451,57 @@
 	flex-shrink: 0;
 }
 .pill-queued {
-	color: var(--km-text-dim);
-	background: rgba(255, 255, 255, 0.06);
+	color: var(--km-text-muted);
+	background: var(--km-tint-05);
 }
 .pill-queued .dot {
-	background: var(--km-text-dim);
+	background: var(--km-text-muted);
 }
 .pill-running {
-	color: #7fb4ff;
-	background: rgba(59, 130, 246, 0.15);
+	color: var(--km-accent);
+	background: var(--km-accent-15);
 }
 .pill-running .dot {
-	background: #7fb4ff;
+	background: var(--km-accent);
 	animation: km-pulse 1.5s infinite;
 }
 .pill-done {
-	color: #7ed492;
-	background: rgba(76, 175, 80, 0.15);
+	color: var(--km-ok-text);
+	background: var(--km-wash-green-15);
 }
 .pill-done .dot {
-	background: #7ed492;
+	background: var(--km-ok-text);
 }
 .pill-failed {
 	color: var(--km-danger);
-	background: rgba(255, 107, 107, 0.13);
+	background: var(--km-danger-wash);
 }
 .pill-failed .dot {
 	background: var(--km-danger);
 }
 .pill-cancel_requested {
-	color: #e3b341;
-	background: rgba(227, 179, 65, 0.13);
+	color: var(--km-warn-text);
+	background: var(--km-wash-amber-135);
 }
 .pill-cancel_requested .dot {
-	background: #e3b341;
+	background: var(--km-warn-text);
 }
 .pill-cancelled {
 	color: var(--km-text-muted);
-	background: rgba(255, 255, 255, 0.04);
+	background: var(--km-tint-05);
 }
 .pill-cancelled .dot {
 	background: var(--km-text-muted);
 }
 @keyframes km-pulse {
 	0% {
-		box-shadow: 0 0 0 0 rgba(127, 180, 255, 0.5);
+		box-shadow: 0 0 0 0 var(--km-accent-50);
 	}
 	70% {
-		box-shadow: 0 0 0 5px rgba(127, 180, 255, 0);
+		box-shadow: 0 0 0 5px transparent;
 	}
 	100% {
-		box-shadow: 0 0 0 0 rgba(127, 180, 255, 0);
+		box-shadow: 0 0 0 0 transparent;
 	}
 }
 
@@ -530,7 +527,7 @@
 .job-id {
 	font-family: ui-monospace, Menlo, monospace;
 	font-size: 12px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .job-kind {
 	font-family: ui-monospace, Menlo, monospace;
@@ -556,7 +553,7 @@
 	gap: 16px;
 	margin-top: 9px;
 	font-size: 11.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	flex-wrap: wrap;
 }
 .job-meta .worker {
@@ -629,7 +626,7 @@
 }
 .act-desc {
 	font-size: 12px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	margin-top: 5px;
 	line-height: 1.45;
 }
@@ -661,10 +658,12 @@
 	font-size: 11.5px;
 	color: var(--km-text-muted);
 }
-.act-params .pdate .paramctl {
-	flex: none;
-	width: 150px;
-	color-scheme: dark; /* dark native date picker and calendar icon */
+/* The date fields take the shape of the other job inputs (.paramctl). */
+.act-params .pdate {
+	--km-date-background: var(--km-surface);
+	--km-date-padding: 7px 10px;
+	--km-date-font: 12px;
+	--km-date-radius: var(--km-r-sm);
 }
 .act-params .pdevices {
 	flex: 1 1 240px;
@@ -694,7 +693,7 @@
 	outline: none;
 }
 .paramctl::placeholder {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .act-ctl {
 	display: flex;
@@ -709,7 +708,7 @@
 	align-items: center;
 	gap: 7px;
 	font-size: 11.5px;
-	color: #9ec3f0;
+	color: var(--km-accent);
 	font-family: ui-monospace, Menlo, monospace;
 }
 .run-now .dot {
@@ -718,6 +717,34 @@
 	border-radius: 50%;
 	background: var(--km-accent);
 	animation: km-pulse-b 1.6s infinite;
+}
+.run-now.other {
+	color: var(--km-text-muted);
+}
+.run-now .for,
+.job-line .for {
+	color: var(--km-text-muted);
+	font-family: inherit;
+}
+.run-now .for::before,
+.job-line .for::before {
+	content: '· ';
+}
+.job-line {
+	font-size: 11.5px;
+	font-family: ui-monospace, Menlo, monospace;
+	color: var(--km-text-muted);
+	text-align: right;
+}
+.job-line.done {
+	color: var(--km-ok-pale-muted);
+}
+.job-line.failed,
+.job-note {
+	color: var(--km-danger-pale);
+}
+.job-note {
+	font-size: 11.5px;
 }
 @keyframes km-pulse-b {
 	0% {
@@ -745,7 +772,7 @@
 	border-radius: 0;
 	background: var(--km-surface-sunk);
 	border: none;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	font-family: ui-monospace, Menlo, monospace;
 	font-size: 12px;
 	font-weight: 600;
@@ -754,7 +781,7 @@
 }
 .settings-shell .seg button.on {
 	background: var(--km-accent);
-	color: #fff;
+	color: var(--km-on-accent);
 }
 .settings-shell .seg button + button {
 	border-left: 1px solid var(--km-border);
@@ -789,10 +816,10 @@
 }
 .settings-shell .btn-accent {
 	background: var(--km-accent);
-	color: #fff;
+	color: var(--km-on-accent);
 }
 .settings-shell .btn-accent:hover {
-	background: #2f6dc4;
+	background: var(--km-accent-hover);
 }
 .settings-shell .btn-run {
 	background: var(--km-surface-raised);
@@ -805,7 +832,7 @@
 .settings-shell .btn-run:hover {
 	background: var(--km-accent);
 	border-color: var(--km-accent);
-	color: #fff;
+	color: var(--km-on-accent);
 }
 .settings-shell .btn-run.disabled,
 .settings-shell .btn-run:disabled {
@@ -814,11 +841,11 @@
 }
 .settings-shell .btn-danger-ghost {
 	background: transparent;
-	color: #e08a8a;
-	border-color: rgba(255, 107, 107, 0.4);
+	color: var(--km-danger-soft);
+	border-color: var(--km-danger-line);
 }
 .settings-shell .btn-danger-ghost:hover {
-	background: rgba(255, 107, 107, 0.12);
+	background: var(--km-danger-wash);
 	color: var(--km-danger);
 }
 
@@ -829,8 +856,8 @@
 	gap: 8px;
 	font-size: 12px;
 	line-height: 1.5;
-	color: var(--km-text-dim);
-	background: rgba(255, 255, 255, 0.03);
+	color: var(--km-text-muted);
+	background: var(--km-tint-05);
 	border: 1px solid var(--km-divider-soft);
 	border-radius: var(--km-r-sm);
 	padding: 10px 12px;
@@ -843,12 +870,12 @@
 	margin-top: 1px;
 }
 .notice.warn {
-	background: rgba(227, 179, 65, 0.07);
-	border-color: rgba(227, 179, 65, 0.25);
-	color: #d9be7e;
+	background: var(--km-wash-amber-07);
+	border-color: var(--km-wash-amber-25);
+	color: var(--km-warn-soft);
 }
 .notice.warn .material-icons {
-	color: #e3b341;
+	color: var(--km-warn-text);
 }
 
 /* Footer */
@@ -865,7 +892,7 @@
 }
 .set-footer .dirty {
 	font-size: 12px;
-	color: #d9be7e;
+	color: var(--km-warn-soft);
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
@@ -884,10 +911,10 @@
 	font-size: 11.5px;
 }
 .freshpill.ok {
-	color: #7ed492;
+	color: var(--km-ok-text);
 }
 .freshpill.stale {
-	color: #e3b341;
+	color: var(--km-warn-text);
 }
 .envval {
 	font-family: ui-monospace, Menlo, monospace;
@@ -895,7 +922,7 @@
 	color: var(--km-text-strong);
 }
 .envval.masked {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	letter-spacing: 1px;
 }
 .activepill {
@@ -910,16 +937,16 @@
 	border-radius: 50%;
 }
 .activepill.on .dot {
-	background: #4cc46a;
+	background: var(--km-ok-dot);
 }
 .activepill.on {
-	color: #7ed492;
+	color: var(--km-ok-text);
 }
 .activepill.off .dot {
-	background: var(--km-text-dim);
+	background: var(--km-text-muted);
 }
 .activepill.off {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 
 /* Device policy */
@@ -943,7 +970,7 @@
 }
 .defcard-top .src {
 	font-size: 11px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .defgrid {
 	display: grid;
@@ -964,7 +991,7 @@
 .defgate-name .tbl {
 	font-family: ui-monospace, Menlo, monospace;
 	font-size: 10.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	font-weight: 400;
 	display: block;
 	margin-top: 3px;
@@ -980,7 +1007,7 @@
 	align-items: center;
 	justify-content: space-between;
 	font-size: 11.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .mini-badge {
 	font-size: 10px;
@@ -989,39 +1016,16 @@
 	border-radius: 9px;
 }
 .mini-badge.on {
-	color: #7ed492;
-	background: rgba(76, 196, 106, 0.14);
+	color: var(--km-ok-text);
+	background: var(--km-wash-leaf-14);
 }
 .mini-badge.off {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	background: var(--km-surface-raised);
 }
 .mini-badge.opt {
-	color: #9ec3f0;
-	background: rgba(59, 130, 246, 0.14);
-}
-.gate-th {
-	text-align: center;
-}
-.gate-th .gname {
-	display: block;
-	font-size: 11px;
-	color: var(--km-text-strong);
-}
-.gate-th .gdef {
-	display: block;
-	font-size: 9.5px;
-	color: var(--km-text-dim);
-	font-weight: 400;
-	text-transform: none;
-	letter-spacing: 0;
-	margin-top: 2px;
-}
-.gate-th .lockbtn {
-	margin-top: 4px;
-}
-.pol-cell {
-	text-align: center;
+	color: var(--km-accent);
+	background: var(--km-accent-15);
 }
 .lockbtn {
 	background: transparent;
@@ -1038,7 +1042,7 @@
 	font-size: 15px;
 }
 .lockbtn.open {
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .lockbtn.open:hover {
 	background: var(--km-surface-raised);
@@ -1048,7 +1052,7 @@
 	color: var(--km-danger);
 }
 .lockbtn.closed:hover {
-	background: rgba(255, 107, 107, 0.12);
+	background: var(--km-danger-wash);
 }
 .dev-name {
 	font-size: 13px;
@@ -1058,7 +1062,7 @@
 .dev-id {
 	font-family: ui-monospace, Menlo, monospace;
 	font-size: 10.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 	margin-left: 8px;
 }
 .settings-shell .legend {
@@ -1067,7 +1071,7 @@
 	flex-wrap: wrap;
 	margin-top: 16px;
 	font-size: 11.5px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }
 .settings-shell .legend-item {
 	display: inline-flex;
@@ -1162,6 +1166,9 @@
 	.paramctl {
 		padding: 9px 10px;
 	}
+	.act-params .pdate {
+		--km-date-padding: 9px 10px;
+	}
 	.settings-shell .toggle.sm {
 		transform: none;
 	}
@@ -1178,5 +1185,5 @@
 .act-info .ikey {
 	font-family: var(--km-mono, ui-monospace, monospace);
 	font-size: 11px;
-	color: var(--km-text-dim);
+	color: var(--km-text-muted);
 }

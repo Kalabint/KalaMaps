@@ -7,7 +7,9 @@ import {
 	localMidnight,
 	medianCurve,
 	movingStreak,
-	niceStep
+	niceStep,
+	plotWidth,
+	scaleKm
 } from '$lib/utils/pulseCurves';
 
 const H = 3_600_000;
@@ -83,5 +85,39 @@ describe('niceStep / fmtKm', () => {
 	it('formats km', () => {
 		expect(fmtKm(4.24)).toBe('4.2');
 		expect(fmtKm(123.4)).toBe('123');
+	});
+});
+
+describe('plotWidth', () => {
+	it('is never negative: a 0 px container is a legitimate transient', () => {
+		expect(plotWidth(640, 34, 52)).toBe(554);
+		expect(plotWidth(0, 34, 52)).toBe(0);
+		expect(plotWidth(40, 34, 52)).toBe(0);
+	});
+});
+
+describe('scaleKm', () => {
+	const to = (km: number): [number, number][] => [
+		[0, 0],
+		[24, km]
+	];
+	const others = [to(0), to(37), to(59), to(0), to(0), to(0)];
+
+	it('holds the chosen day and the median where they reach farther', () => {
+		expect(scaleKm(80, 0, others)).toBe(80);
+		expect(scaleKm(0, 70, others)).toBe(70);
+		expect(scaleKm(65, 70, others)).toBe(70);
+	});
+
+	it('holds three quarters of the days with distance, the one very long day aside', () => {
+		const days = [to(0), to(0), to(0.02), to(12), to(15), to(20), to(400)];
+		expect(scaleKm(0, 0, days)).toBe(20);
+		expect(scaleKm(30, 0, days)).toBe(30);
+	});
+
+	it('holds all of up to three days with distance', () => {
+		expect(scaleKm(0, 0, others)).toBe(59);
+		expect(scaleKm(0, 0, [to(0)])).toBe(0);
+		expect(scaleKm(0, 0, [])).toBe(0);
 	});
 });

@@ -2,8 +2,21 @@
 -- Idempotent: bootstrapped on every start. The loader owns km_positions and
 -- km_loader_state; km_connections / km_devices / km_settings / km_jobs /
 -- km_workers belong to the webservice, km_pruned / km_pruner_state to the pruner.
+-- This file is the current shape only; what converts an older database is migrations.sql,
+-- applied just before it.
 
 CREATE EXTENSION IF NOT EXISTS postgis;  -- kalamaps_db needs geometry for geom
+-- A rebuilt postgis image brings new PostGIS files, but the database keeps the version it
+-- was created with until updated: a no-op when current. Without the rights: a warning.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_extension x JOIN pg_available_extensions a ON a.name = x.extname
+              WHERE x.extname = 'postgis' AND x.extversion IS DISTINCT FROM a.default_version) THEN
+    PERFORM postgis_extensions_upgrade();
+  END IF;
+EXCEPTION WHEN insufficient_privilege THEN
+  RAISE WARNING 'postgis is not at the image''s version and this user may not update it';
+END $$;
 
 -- The raw position copy from Traccar — the 1-year rolling buffer. VERBATIM:
 -- speed in KNOTS, fixtime naive UTC, no conversion (nothing computed at the door),
@@ -59,9 +72,10 @@ CREATE TABLE IF NOT EXISTS km_loader_state (
     PRIMARY KEY (server_id, deviceid)
 );
 
--- grow_floor: the lowest coverage floor a bottom sweep was ever launched from.
+-- grow_floor: the lowest coverage floor swept from whose rows are still held. A bottom
+-- sweep stamps it down (LEAST); trim_windows raises it to the bound it reaped below
+-- (GREATEST), so widening coverage after a trim fires one grow. retention() never raises it.
 -- The grow reset (_resolve_cursor) fires only when coverage extends BELOW this
 -- mark. Without it, a window floor inside a data gap re-fires the grow every
 -- tick forever: the re-sweep inserts nothing, so MIN(fixtime) never drops to
 -- the floor and the level-triggered check never settles.
-ALTER TABLE km_loader_state ADD COLUMN IF NOT EXISTS grow_floor timestamp without time zone;

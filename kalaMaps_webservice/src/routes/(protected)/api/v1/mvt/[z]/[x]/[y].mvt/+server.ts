@@ -2,6 +2,7 @@ import { error, isHttpError } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import { kmQueryLong, resolvePrunedTier } from '$lib/server/storage/kalamapsDb';
+import { clientGone } from '$lib/server/clientGone';
 import { authorizeDevices } from '$lib/server/security/permissions';
 import { buildPrunedMvtQuery } from '$lib/server/storage/queries/mvt';
 
@@ -10,6 +11,7 @@ import { buildPrunedMvtQuery } from '$lib/server/storage/queries/mvt';
 const SOURCE_TABLE = 'km_pruned';
 
 export async function GET(event: RequestEvent) {
+	const gone = clientGone(event);
 	try {
 		const { params, url } = event;
 
@@ -77,7 +79,7 @@ export async function GET(event: RequestEvent) {
 		const result = await kmQueryLong(
 			buildPrunedMvtQuery(level),
 			[z, x, y, serverIds, deviceIds, t_start.toISOString(), t_end.toISOString(), tolerance],
-			{ jit: false }
+			{ jit: false, signal: gone.signal }
 		);
 
 		if (result.rows.length === 0) {
@@ -111,6 +113,8 @@ export async function GET(event: RequestEvent) {
 			}
 		});
 	} catch (err) {
+		// The client dropped the tile; nobody reads the answer.
+		if (gone.signal.aborted) return new Response(null, { status: 499 });
 		// Handle errors thrown by error() helper or other unexpected errors
 		if (isHttpError(err)) {
 			logger.error(`MVT Generation Error (${err.status}):`, { body: err.body });
@@ -124,5 +128,7 @@ export async function GET(event: RequestEvent) {
 			});
 			throw error(500, `Failed to generate map tile: ${message || 'Unknown internal error'}`);
 		}
+	} finally {
+		gone.done();
 	}
 }

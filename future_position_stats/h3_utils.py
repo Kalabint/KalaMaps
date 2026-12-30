@@ -1,8 +1,8 @@
 """
 h3_utils.py — shared H3 geometry for fuposta and ingestor.
 
-All functions are pure (no side effects) except cell_bin_centers which
-maintains a module-level LRU cache to avoid redundant neighbor lookups.
+All functions are pure (no side effects). The direction bins are not here: they come from the
+database with each cell's geometry (dir_bins.py).
 """
 
 import math
@@ -39,11 +39,6 @@ def circ_diff(a: float, b: float) -> float:
     return min(d, 360 - d)
 
 
-def circ_mid(a: float, b: float) -> float:
-    """Circular midpoint: midpoint of shortest arc from a toward b."""
-    return (a + ((b - a) % 360) / 2) % 360
-
-
 def advance_position(
     lat: float, lon: float, bearing_deg: float, distance_m: float
 ) -> tuple[float, float]:
@@ -62,53 +57,6 @@ def advance_position(
     return math.degrees(new_lat_r), math.degrees(new_lon_r)
 
 
-# ── H3 direction-bin geometry ──────────────────────────────────────────────────
-#
-# Each H3 hexagonal cell has 6 neighbors.  We define 12 direction bins:
-#   6 edge bins   = bearing from this cell's centroid to each neighbor centroid
-#   6 vertex bins = circular midpoint between consecutive edge bearings
-#
-# This gives bins that follow the hexagonal grid geometry rather than
-# cardinal compass directions.  The ingestor uses the same scheme, so
-# queries on direction_bin match what was stored.
-
-_bin_cache: dict[str, list[float]] = {}
-
-
-def cell_bin_centers(cell_str: str) -> list[float]:
-    """12 H3-aligned direction bin centre bearings for cell (module-level cache).
-
-    Returns a sorted list of 12 floats in [0, 360).
-    """
-    if cell_str in _bin_cache:
-        return _bin_cache[cell_str]
-    clat, clon = h3.cell_to_latlng(cell_str)
-    edge_b = sorted(
-        bearing(clat, clon, *h3.cell_to_latlng(n))
-        for n in (set(h3.grid_disk(cell_str, 1)) - {cell_str})
-    )
-    vertex_b = [circ_mid(edge_b[i], edge_b[(i + 1) % 6]) for i in range(6)]
-    centers = sorted(edge_b + vertex_b)
-    _bin_cache[cell_str] = centers
-    return centers
-
-
-def bin_pair(course: float, centers: list[float]) -> tuple[int, int]:
-    """Return (primary, secondary) bin indices for a GPS course.
-
-    GPS course noise (~±10°) means the adjacent bin is also relevant
-    when the course falls near a bin boundary.  SQL queries use
-    direction_bin IN (primary, secondary) to cover both cases.
-    When the course is well inside a bin the two values are the same.
-    """
-    n = len(centers)
-    nearest = min(range(n), key=lambda i: circ_diff(course, centers[i]))
-    prev = (nearest - 1) % n
-    nxt = (nearest + 1) % n
-    secondary = prev if circ_diff(course, centers[prev]) < circ_diff(course, centers[nxt]) else nxt
-    return nearest, secondary
-
-
 def next_cell(cell_str: str, course: float) -> str:
     """Return the H3 ring-1 neighbor whose centroid bearing best matches course."""
     clat, clon = h3.cell_to_latlng(cell_str)
@@ -120,5 +68,20 @@ def next_cell(cell_str: str, course: float) -> str:
 
 
 def neighbor_ints(cell_str: str) -> list[int]:
-    """Integer h3_index values for ring-1 neighbors (excluding center)."""
-    return [int(n, 16) for n in (set(h3.grid_disk(cell_str, 1)) - {cell_str})]
+    """Integer h3_index values for ring-1 neighbors (excluding center), in ascending order: the
+    order a set of strings comes in differs between processes, and sums and merges follow it."""
+    return sorted(int(n, 16) for n in h3.grid_disk(cell_str, 1) if n != cell_str)
+
+
+def child_range(tile: str, res: int) -> tuple[int, int]:
+    """First and last h3 index at res under a tile. The child digits sit below the tile's
+    digits, so all children lie in this range; indexes in it that are not children (digit 7) do not
+    occur in km_h3_agg."""
+    v = h3.str_to_int(tile)
+    top = (v >> 52) & 0xF
+    lo = hi = (v & ~(0xF << 52)) | (res << 52)
+    for r in range(top + 1, res + 1):
+        sh = (15 - r) * 3
+        lo &= ~(7 << sh)
+        hi = (hi & ~(7 << sh)) | (6 << sh)
+    return lo, hi

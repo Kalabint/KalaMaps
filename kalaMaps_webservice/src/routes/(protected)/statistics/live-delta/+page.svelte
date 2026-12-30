@@ -1,5 +1,29 @@
+<script module lang="ts">
+	import type { Fix } from '$lib/utils/flybyCorridor';
+	import type { Ledger } from '$lib/utils/liveDelta';
+	import type { Fix as GrooveFix, GrooveResult } from '$lib/utils/liveGroove';
+
+	// The hour is the newest fix's UTC hour (km_h3_agg.hour_of_day is UTC), so a
+	// replayed drive is priced at its own hour, not at the wall clock's. One
+	// function for every visit: the engine rebuilds when the statistics change.
+	const deltaStats = (fix: Fix) => ({
+		accel: true,
+		hour: new Date(fix.t).getUTCHours(),
+		hour_fallback: true
+	});
+
+	/** The drive as this page had it when left; `resets` says which trail it belongs to. */
+	let kept: {
+		resets: number;
+		ledger: Ledger;
+		grooveFixes: GrooveFix[];
+		groove: GrooveResult | null;
+		back: { drive: number; departT: number | null } | null;
+	} | null = null;
+</script>
+
 <script lang="ts">
-	// Prototype. A followed device on the move against all history on the road it
+	// A followed device on the move against all history on the road it
 	// is on: the stretch behind (this drive vs the usual), the stretch ahead along
 	// fuposta's predicted path (usual timing, projected arrival), the running
 	// delta, and speed and acceleration now against the usual here. The fly-by
@@ -10,56 +34,79 @@
 	import { page } from '$app/stores';
 	import {
 		STATS_TOOLS,
-		lastStatsTool,
+		statsMenuOnArrival,
 		rememberStatsTool,
 		statsMenuRequest
 	} from '$lib/components/stats/tools';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import { isMobile, showDisabledDevices } from '$lib/stores/ui';
-	import { linkedFollow } from '$lib/utils/urlState';
-	import { LiveData, followDevice, liveBridge } from '$lib/stores/shared';
-	import { createFlyBy } from '$lib/utils/flybyEngine';
-	import { mergeByTime } from '$lib/utils/flybyCorridor';
+	import { LiveData, followDevice } from '$lib/stores/shared';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import {
+		createLiveFeed,
+		followedRow,
+		followedName,
+		followLinked,
+		sharedFlyBy
+	} from '$lib/utils/liveFollow';
+	import {
+		anchorPrediction,
+		corridorEndKm,
+		mergeByTime,
+		NO_TRACK,
+		NOT_MOVING
+	} from '$lib/utils/flybyCorridor';
 	import { setFuturePathHorizon } from '$lib/utils/future_path.js';
-	import { predictionLayers, trackLineLayers, NO_DATA_COLOR } from '$lib/utils/trackLine';
-	import { SPEED_SCALE_KMH } from '$lib/utils/colormap';
-	import { TURBO_GRADIENT } from '$lib/utils/trafficLayer';
+	import {
+		drivenLineLayers,
+		drivenSegments,
+		predictionLayers,
+		NO_DATA_COLOR
+	} from '$lib/utils/trackLine';
+	import { SPEED_SCALE_KMH, TURBO_GRADIENT } from '$lib/utils/colormap';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import {
 		accelHere,
 		accelSeries,
 		advanceLedger,
 		cellsFrom,
+		clock,
+		departureIn,
+		displacementM,
 		driveState,
 		emptyLedger,
 		kmAtTime,
 		ledgerTotals,
+		mmss,
+		openPath,
 		paceRatio,
 		pathBetween,
 		projectAhead,
 		segmentsBetween,
 		speedHere,
+		standingShown,
 		usualOver,
 		MIN_PIECE_COVER,
 		type DriveState,
+		type Piece,
 		STOP_S,
-		type Ledger
+		type Outlook
 	} from '$lib/utils/liveDelta';
 	import {
 		anchorsFrom,
 		circDiff,
 		clockAt,
 		MIN_GROOVE_N,
-		type Anchor as GrooveAnchor,
-		type Fix as GrooveFix,
-		type GrooveResult
+		type Anchor as GrooveAnchor
 	} from '$lib/utils/liveGroove';
 	import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
+	import { LIVE_TRAIL_MAX_AGE_MS } from '$lib/shared/liveTrail';
+	import { fetchBridge } from '$lib/utils/live/liveBackfill';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
-	import { liveServerId } from '$lib/stores/deviceInfo';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
+	import TrackProgress from '$lib/components/stats/TrackProgress.svelte';
 	import LiveDeltaChart, {
 		type Band,
 		type RiverPoint
@@ -75,8 +122,6 @@
 	}
 	export let data: PageData;
 
-	/** buildCorridorState's error for under MIN_CORRIDOR_KM of track. */
-	const NO_TRACK = 'not enough track yet';
 	/** Seconds the predicted path reaches ahead (fuposta's maximum). */
 	const HORIZON_S = 300;
 
@@ -93,7 +138,7 @@
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/live-delta')!;
 	let menuOpen = false;
 	if (browser) {
-		menuOpen = lastStatsTool() === null;
+		menuOpen = statsMenuOnArrival(get(page).url, data.authorizedDevices ?? []);
 		rememberStatsTool(TOOL.href);
 	}
 	$: if (browser && $statsMenuRequest > 0) {
@@ -111,39 +156,27 @@
 	});
 
 	// ── The live source: route analysis's fly-by, asked for acceleration and the hour ──
-	// The hour is the newest fix's UTC hour (km_h3_agg.hour_of_day is UTC), so a
-	// replayed drive is priced at its own hour, not at the wall clock's.
-	const fly = createFlyBy({
-		statsBody: (fix) => ({ accel: true, hour: new Date(fix.t).getUTCHours(), hour_fallback: true })
-	});
+	const fly = sharedFlyBy();
 	const flyStatus = fly.status;
-	let flyDevice: number | null = null;
-	/** The live-bridge batch last fed to the fly-by; 0: none since the device was picked. */
-	let seededSeq = 0;
-	let ledger: Ledger = emptyLedger();
+	const resumed = kept?.resets === fly.resets ? kept : null;
+	let ledger: Ledger = resumed?.ledger ?? emptyLedger();
+	const feed = createLiveFeed(fly, {
+		statsBody: deltaStats,
+		onDeviceChange: () => {
+			ledger = emptyLedger();
+			resetGroove();
+		}
+	});
 
-	$: if (browser && $followDevice !== flyDevice) {
-		flyDevice = $followDevice;
-		fly.reset();
-		seededSeq = 0;
-		ledger = emptyLedger();
-		resetGroove();
-	}
-	// Every batch: the load window, then each stretch the page missed while away.
-	$: if (browser && flyDevice !== null && $liveBridge.seq !== seededSeq) {
-		seededSeq = $liveBridge.seq;
-		fly.seed($liveBridge.positions.filter((p) => p.deviceId === flyDevice));
-	}
-	$: if (browser && $LiveData && $followDevice !== null)
-		fly.tick($LiveData.positions[$followDevice]);
-
-	/** The followed device's row: the live server's when known (ids collide across servers). */
-	$: followed = data.authorizedDevices?.find(
-		(d) => d.id === $followDevice && ($liveServerId === null || d.serverId === $liveServerId)
-	);
+	// Declared apart: with a module script, svelte-check moves a snippet that reads
+	// an undeclared `$:` name out of this script.
+	let liveLabel: string | null;
+	/** The followed device's row: the one whose own (server, id) is the follow. */
+	$: followed = followedRow(data.authorizedDevices, $followDevice);
 	$: liveLabel =
 		$followDevice !== null
-			? (followed?.name ?? $LiveData.devices?.[$followDevice]?.name ?? `Device ${$followDevice}`)
+			? (followedName(followed, $followDevice, $LiveData.devices) ??
+				`Device ${parseDeviceRefKey($followDevice)?.deviceId ?? $followDevice}`)
 			: null;
 
 	// ── Derived: cells, the drive so far, now, ahead ───────────────────────────
@@ -154,7 +187,6 @@
 		cells = cellsFrom($fly.positions, $fly.edges);
 	}
 	$: trail = $fly.trail;
-	$: geom = { coords: $fly.coords, cumM: $fly.cumM };
 	// On a drive or standing, from displacement over time: standing banks nothing,
 	// shows no delta, prediction or verdict, and moving off starts a new ledger.
 	let drive: DriveState = { moving: false, departT: null, arriveT: null };
@@ -162,10 +194,14 @@
 		// One block: the departure search is bounded by the ledger's start, and the
 		// ledger moves on with the state found.
 		drive = driveState(trail, ledger.startT ?? -Infinity);
-		if ($fly.corridor && trail.length > 1)
-			ledger = advanceLedger(ledger, cells, trail, geom, drive);
+		// Only on this page's own statistics: a banked piece is not priced again.
+		if ($fly.corridor && $fly.accelEdges && trail.length > 1)
+			ledger = advanceLedger(ledger, cells, trail, drive, corridorEndKm($fly.corridor));
 	}
 	$: moving = drive.moving;
+	/** Axis km where the priced corridor ends; the chart's right edge, or the device if it has outrun it. */
+	$: endKm = $fly.corridor ? corridorEndKm($fly.corridor) : 0;
+	$: originKm = $fly.corridor?.originKm ?? 0;
 	$: lastFix = trail.length ? trail[trail.length - 1] : null;
 
 	/** From the ledger's end to the device: not a whole piece yet, counted in the totals. */
@@ -190,7 +226,7 @@
 	$: pace = paceRatio(ledger.pieces);
 	$: ahead =
 		moving && $fly.corridor && $fly.predictionFromKm !== null
-			? projectAhead(cells, $fly.positionKm, $fly.corridor.routeKm, pace.ratio)
+			? projectAhead(cells, $fly.positionKm, endKm, pace.ratio)
 			: null;
 	$: arrival = ahead && lastFix ? lastFix.t + ahead.projectedS * 1000 : null;
 	$: deltaAtArrival = ahead ? totals.deltaS + (ahead.projectedS - ahead.usualS) : null;
@@ -205,14 +241,18 @@
 		moving && $fly.corridor && $fly.accelEdges
 			? accelHere(cells, $fly.accelEdges, $fly.positionKm, accelLatest?.a ?? null)
 			: null;
-	/** Not on a drive, by driveState: it needs a corridor, whose trail it reads. */
-	$: standing = $followDevice !== null && !!$fly.corridor && !moving;
+	/** Not on a drive, and the trail shows it; it needs a corridor, whose trail it reads. */
+	$: standing = $followDevice !== null && !!$fly.corridor && standingShown(trail, drive);
 	/**
-	 * No corridor yet: no fix, or too little track for one (the engine's 'not enough
-	 * track yet', under MIN_CORRIDOR_KM of trail and prediction). Nothing is known
-	 * about the travel then, so nothing is said about it.
+	 * Nothing is known about the travel yet, so nothing is said about it: no fix, too
+	 * little track for a corridor (the engine's 'not enough track yet'), or a corridor
+	 * (a predicted path makes one early) on a trail that shows neither a drive nor a stop.
 	 */
-	$: waiting = $followDevice !== null && !$fly.corridor && (!$fly.error || $fly.error === NO_TRACK);
+	$: waiting =
+		$followDevice !== null &&
+		($fly.corridor
+			? !moving && !standing
+			: !$fly.error || $fly.error === NO_TRACK || $fly.error === NOT_MOVING);
 	$: hasFix = $followDevice !== null && !!$LiveData.positions?.[$followDevice];
 	/** Since when; a device that never left in the trail has stood at least as long as the trail. */
 	$: standingSince =
@@ -232,15 +272,24 @@
 	// ── Groove: the drive against this device's own clock times on the path ────
 	// The fly-by keeps TRAIL_KM of trail; the groove needs the drive from its start,
 	// so the fixes are kept here from the drive's start on. Asked again per new anchor.
-	let grooveFixes: GrooveFix[] = [];
-	let groove: GrooveResult | null = null;
+	// A ledger that began mid-drive (the trail is trimmed) has no departure: the
+	// last hour is asked once for it, and the groove alone starts there.
+	/** The answer for the ledger that started at `drive`. */
+	let back: { drive: number; departT: number | null } | null = resumed?.back ?? null;
+	let backAsked: number | null = back?.drive ?? null;
+	let backCtl: AbortController | null = null;
+	let grooveFixes: GrooveFix[] = resumed?.grooveFixes ?? [];
+	let groove: GrooveResult | null = resumed?.groove ?? null;
 	let grooveErr: string | null = null;
-	let grooveStart: number | null = null;
+	let grooveStart: number | null =
+		(back && back.drive === resumed?.ledger.startT ? back.departT : null) ??
+		resumed?.ledger.startT ??
+		null;
 	// Request bookkeeping, read only inside functions so that it re-runs no $: block:
 	// one request at a time, the newest anchors asked for next.
 	let grooveCtl: AbortController | null = null;
 	let grooveAskedN = 0;
-	let grooveWant: { key: string; anchors: GrooveAnchor[] } | null = null;
+	let grooveWant: { key: string; anchors: GrooveAnchor[]; departed: boolean } | null = null;
 	function dropGrooveRequest() {
 		grooveCtl?.abort();
 		grooveCtl = null;
@@ -249,13 +298,59 @@
 		groove = null;
 		grooveErr = null;
 	}
+	function dropBack() {
+		backCtl?.abort();
+		backCtl = null;
+		back = null;
+		backAsked = null;
+	}
 	function resetGroove() {
 		dropGrooveRequest();
+		dropBack();
 		grooveFixes = [];
 		grooveStart = null;
 	}
-	$: if (ledger.startT !== grooveStart) {
-		grooveStart = ledger.startT;
+	$: backT = back && back.drive === ledger.startT ? back.departT : null;
+	$: grooveFrom = backT ?? ledger.startT;
+	$: departed = backT !== null || ledger.departed;
+	$: if (moving && $followDevice !== null && ledger.startT !== null && !ledger.departed)
+		void askBack($followDevice, ledger.startT);
+	async function askBack(ref: string, drive: number) {
+		if (drive === backAsked) return;
+		backCtl?.abort();
+		const ctl = new AbortController();
+		backCtl = ctl;
+		backAsked = drive;
+		try {
+			const { positions } = await fetchBridge(
+				`?device=${encodeURIComponent(ref)}&from=${Date.now() - LIVE_TRAIL_MAX_AGE_MS}`,
+				ctl.signal
+			);
+			if (backCtl !== ctl || ledger.startT !== drive) return;
+			const fixes = positions
+				.filter((p) => deviceRefKey({ serverId: p.serverId, deviceId: p.deviceId }) === ref)
+				.flatMap((p) =>
+					p.fixTime && p.longitude != null && p.latitude != null
+						? [{ t: Date.parse(p.fixTime), lon: p.longitude, lat: p.latitude }]
+						: []
+				)
+				.sort((a, b) => a.t - b.t);
+			const departT = departureIn(fixes, grooveFixes);
+			if (departT !== null) {
+				// Before `back`, whose start would otherwise find nothing earlier to keep.
+				grooveFixes = mergeByTime(
+					grooveFixes,
+					fixes.filter((f) => f.t >= departT)
+				);
+				dropGrooveRequest();
+			}
+			back = { drive, departT };
+		} catch {
+			// The drive as held stays; this one is not asked again.
+		}
+	}
+	$: if (grooveFrom !== grooveStart) {
+		grooveStart = grooveFrom;
 		dropGrooveRequest();
 		if (grooveStart !== null) grooveFixes = grooveFixes.filter((f) => f.t >= grooveStart!);
 	}
@@ -271,15 +366,15 @@
 	}
 	$: grooveAnchors = moving && grooveStart !== null ? anchorsFrom(grooveFixes) : [];
 	$: grooveKey = followed ? `${followed.serverId}:${followed.id}` : null;
-	$: if (grooveKey && grooveAnchors.length >= 2) wantGroove(grooveKey, grooveAnchors);
-	function wantGroove(key: string, anchors: GrooveAnchor[]) {
+	$: if (grooveKey && grooveAnchors.length >= 2) wantGroove(grooveKey, grooveAnchors, departed);
+	function wantGroove(key: string, anchors: GrooveAnchor[], departed: boolean) {
 		if (anchors.length === grooveAskedN) return;
-		grooveWant = { key, anchors };
+		grooveWant = { key, anchors, departed };
 		if (!grooveCtl) void askGroove();
 	}
 	async function askGroove() {
 		if (!grooveWant) return;
-		const { key, anchors } = grooveWant;
+		const { key, anchors, departed } = grooveWant;
 		grooveWant = null;
 		const ctl = new AbortController();
 		grooveCtl = ctl;
@@ -288,7 +383,7 @@
 			const res = await fetch(`/api/groove?device=${encodeURIComponent(key)}`, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ anchors }),
+				body: JSON.stringify({ anchors, departed }),
 				signal: ctl.signal
 			});
 			if (!res.ok) throw new Error(`groove: HTTP ${res.status}`);
@@ -372,19 +467,40 @@
 		if (lastFix && open) out.push({ km: lastFix.km, v: totals.deltaS });
 		return out;
 	})();
-	$: projection =
-		ahead && $fly.corridor
+	$: outlook = (
+		ahead
 			? {
-					km0: $fly.positionKm,
-					v0: totals.deltaS,
-					km1: $fly.corridor.routeKm,
-					v1: deltaAtArrival!
+					cells,
+					fromKm: $fly.positionKm,
+					toKm: endKm,
+					ratio: pace.ratio,
+					deltaS: totals.deltaS
 				}
-			: null;
+			: null
+	) satisfies Outlook | null;
+
+	// ── Map: the place the pointer is on in the chart ──────────────────────────
+	// Behind the newest fix from the device's own fixes, past it from the corridor.
+	let hoverKm: number | null = null;
+	function placeAt(km: number): [number, number] | undefined {
+		if (!lastFix || !$fly.corridor) return;
+		if (km > lastFix.km)
+			return km <= endKm ? pathBetween($fly.coords, $fly.cumM, km, km)[0] : undefined;
+		if (km < trail[0].km) return;
+		return pathBetween(
+			trail.map((f): [number, number] => [f.lon, f.lat]),
+			trail.map((f) => f.km * 1000),
+			km,
+			km
+		)[0];
+	}
+	// trail and endKm are named so that a new fix or corridor moves the marker.
+	$: hoverPoint = hoverKm !== null && trail && endKm >= 0 ? placeAt(hoverKm) : undefined;
 
 	// ── Map: the drive so far coloured by its pace against the usual ────────────
 	/** log2(mine / usual), ±LOG_SPAN saturates: green faster, amber usual, red slower. */
 	const LOG_SPAN = 0.6;
+	const NO_PACE = { mineS: 0, usualS: null };
 	function paceColor(mine: number, usual: number | null): [number, number, number, number] {
 		if (usual === null || !(usual > 0)) return NO_DATA_COLOR;
 		const t = Math.max(-1, Math.min(1, Math.log2(mine / usual) / LOG_SPAN));
@@ -398,44 +514,48 @@
 	// end marker and the arrival read, in predict-path's speeds from the build.
 	// $futurePathData is refetched every MIN_MOVE_M (future_path.js) and the
 	// corridor every REFRESH_M, so the map's prediction layer would draw a
-	// different path beside these.
+	// different path beside these. It is cut at the newest fix by projection over
+	// the whole predicted half, not by km: the geometry is older than the fix.
 	$: aheadSegments =
-		moving && $fly.corridor && $fly.predictionFromKm !== null
-			? segmentsBetween(
-					$fly.coords,
-					$fly.cumM,
-					$fly.predictedKmh,
-					$fly.positionKm,
-					$fly.corridor.routeKm
+		moving && lastFix && $fly.corridor && $fly.predictionFromKm !== null
+			? anchorPrediction(
+					segmentsBetween($fly.coords, $fly.cumM, $fly.predictedKmh, $fly.predictionFromKm, endKm),
+					[lastFix.lon, lastFix.lat]
 				)
 			: [];
 	$: endPoint =
-		ahead && $fly.corridor
-			? pathBetween($fly.coords, $fly.cumM, $fly.corridor.routeKm, $fly.corridor.routeKm)[0]
-			: null;
-	$: deckLayerConfigs = [
-		...(ledger.pieces.length
-			? trackLineLayers({
-					idPrefix: 'live-delta-pieces',
-					casingPath: ledger.pieces.flatMap((p) => p.path),
-					segments: ledger.pieces.map((p, i) => ({ idx: i, path: p.path, speed: 0 })),
-					getColor: (d) => paceColor(ledger.pieces[d.idx].mineS, ledger.pieces[d.idx].usualS)
-				})
-			: []),
+		ahead && $fly.corridor ? pathBetween($fly.coords, $fly.cumM, endKm, endKm)[0] : null;
+	// The banked pieces, then the stretch still open up to the newest fix, in the
+	// pace of that stretch, or of the last piece while it has none (standing).
+	let runs: Pick<Piece, 'mineS' | 'usualS' | 'path'>[];
+	$: runs = [
+		...ledger.pieces,
+		{ ...(open ?? ledger.pieces.at(-1) ?? NO_PACE), path: openPath(ledger, trail) }
+	];
+	$: driveLayers = [
+		// Coloured by the run's pace, so the speed the segments carry is unused.
+		...drivenLineLayers(
+			'live-delta-pieces',
+			runs.flatMap((p, i) =>
+				drivenSegments(p.path.map(([lon, lat]) => ({ lon, lat, kmh: 0 }))).map((s) => ({
+					...s,
+					idx: i
+				}))
+			),
+			(d) => paceColor(runs[d.idx].mineS, runs[d.idx].usualS)
+		),
 		// Drawn as /map draws a prediction: speed colours, translucent. Turbo shares
 		// greens, amber and reds with the pace colours; what tells the two apart is
 		// the side of the device, the opacity, the end marker and the legend.
 		...predictionLayers('live-delta-ahead', aheadSegments),
 		...(endPoint ? [markerLayer('live-delta-arrival', endPoint, 'cursor')] : [])
 	];
+	// Apart from the rest: the pointer moves it without rebuilding the drive's lines.
+	$: deckLayerConfigs = hoverPoint
+		? [...driveLayers, markerLayer('live-delta-hover', hoverPoint, 'hover')]
+		: driveLayers;
 
 	// ── Formatting ──────────────────────────────────────────────────────────────
-	const clock = (ms: number) =>
-		new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-	const mmss = (s: number) => {
-		const a = Math.round(Math.abs(s));
-		return `${Math.floor(a / 60)}:${String(a % 60).padStart(2, '0')}`;
-	};
 	const signedMmss = (s: number) => `${s >= 0 ? '+' : '−'}${mmss(s)}`;
 	/** Minutes into the hour → ":mm:ss". */
 	const minuteOfHour = (m: number) => {
@@ -470,29 +590,31 @@
 		: 'no acceleration history at this spot';
 
 	// ── Lifecycle ───────────────────────────────────────────────────────────────
+	let stopFeed = () => {};
 	onMount(() => {
 		setFuturePathHorizon(HORIZON_S);
-		// ?device=server:id, the app-wide device selection, is followed here once the
-		// live server is known, unless a device is followed already (the map's
-		// follow comes along).
-		const url = get(page).url;
-		let decided = false;
-		return liveServerId.subscribe((live) => {
-			if (decided || live === null) return;
-			decided = true;
-			const id = linkedFollow(url, data.authorizedDevices ?? [], live);
-			if (id !== null && get(followDevice) === null) followDevice.set(id);
-		});
+		stopFeed = feed.start();
+		// ?device=server:id, the app-wide device selection, is followed here unless a
+		// device is followed already (the map's follow comes along).
+		return followLinked(get(page).url, data.authorizedDevices ?? []);
 	});
 	onDestroy(() => {
-		fly.destroy();
-		if (browser) setFuturePathHorizon(null);
+		stopFeed();
+		grooveCtl?.abort();
+		grooveCtl = null;
+		grooveWant = null;
+		backCtl?.abort();
+		backCtl = null;
+		if (browser) {
+			kept = { resets: fly.resets, ledger, grooveFixes, groove, back };
+			setFuturePathHorizon(null);
+		}
 	});
 	$: if ($isMobile && $followDevice !== null) filtersOpen = false;
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Statistics · Live delta (prototype)</title>
+	<title>KalaMaps - Statistics · Live delta</title>
 </svelte:head>
 
 <MapWorkspace
@@ -522,7 +644,6 @@
 {#snippet controlPanel()}
 	<StatsPanel>
 		<div class="cp-head">
-			<span class="proto">Prototype</span>
 			<span class="fhint"
 				>Click a device to follow it. Its travel is compared with all history on the same road, in
 				the same direction.</span
@@ -547,9 +668,15 @@
 			{#if standing}
 				<span class="muted">no travel now: no delta, prediction or verdict</span>
 			{:else if waiting}
-				<span class="muted"
-					>{hasFix ? 'waiting for enough track' : 'waiting for the first fix'}</span
-				>
+				{#if $fly.error === NOT_MOVING}
+					<span class="muted">{NOT_MOVING}</span>
+				{:else if hasFix || trail.length}
+					<span class="muted"
+						><TrackProgress {trail} metres={trail.length ? displacementM(trail) : 0} /></span
+					>
+				{:else}
+					<span class="muted">waiting for the first fix</span>
+				{/if}
 			{:else if $fly.error}
 				<span class="err">{$fly.error}</span>
 			{:else}
@@ -565,9 +692,13 @@
 			{/if}
 			{#if $fly.corridor && moving}<span class="legend">
 					<span class="lead">so far</span>
+					<!-- theme-lint: data colour (legend of the delta colours on the map) -->
 					<span class="sw" style="background:#22c55e"></span>faster
+					<!-- theme-lint: data colour (legend of the delta colours on the map) -->
 					<span class="sw" style="background:#facc15"></span>usual
+					<!-- theme-lint: data colour (legend of the delta colours on the map) -->
 					<span class="sw" style="background:#ef4444"></span>slower than usual, per 100 m on the map
+					<!-- theme-lint: data colour (legend of the delta colours on the map) -->
 					<span class="sw" style="background:#828282"></span>no history
 					<span class="lead">ahead, translucent, to the end marker: predicted speed</span>
 					0<span class="sw ramp" style="background:{TURBO_GRADIENT}"></span>{SPEED_SCALE_KMH}+ km/h
@@ -589,7 +720,7 @@
 					</div>
 				</div>
 			</div>
-		{:else if $fly.corridor}
+		{:else if $fly.corridor && !waiting}
 			<div class="ld-nums">
 				<!-- d. LIVE DELTA -->
 				<div class="num" data-k="delta" data-start={ledger.startT}>
@@ -665,14 +796,19 @@
 				{speedBand}
 				speed={trail.map((f) => ({ km: f.km, v: f.kmh }))}
 				delta={deltaSeries}
-				{projection}
+				{trail}
+				{outlook}
+				bind:hoverKm
 				positionKm={$fly.positionKm}
 				aheadFromKm={$fly.predictionFromKm}
-				routeKm={$fly.corridor.routeKm}
+				{originKm}
+				routeKm={Math.max(endKm, $fly.positionKm) - originKm}
+				playback={fly.playback}
 				{river}
 				{riverToday}
 				{riverLabel}
 				{riverNote}
+				fill
 			/>
 		{/if}
 	</div>
@@ -680,24 +816,11 @@
 
 <style>
 	.cp-head {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
 		padding: 14px;
-	}
-	.proto {
-		align-self: flex-start;
-		font-size: 11px;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		padding: 2px 8px;
-		border-radius: 3px;
-		background: #7c3aed;
-		color: #fff;
 	}
 	.fhint {
 		font-size: 12px;
-		color: #999;
+		color: var(--km-text-muted);
 	}
 	@media (max-width: 1023px) {
 		.cp-head {
@@ -717,7 +840,7 @@
 		flex-wrap: wrap;
 		gap: 4px 12px;
 		font-size: 12px;
-		color: #ccc;
+		color: var(--km-text-3);
 	}
 	.ld-status .dev {
 		font-weight: 600;
@@ -729,14 +852,14 @@
 	}
 	.num .k {
 		font-size: 11px;
-		color: #999;
+		color: var(--km-text-muted);
 		text-transform: uppercase;
 		letter-spacing: 0.03em;
 	}
 	.num .v {
 		font-size: 22px;
 		font-weight: 600;
-		color: #eee;
+		color: var(--km-text);
 		line-height: 1.15;
 		font-variant-numeric: tabular-nums;
 	}
@@ -746,17 +869,17 @@
 	.num .v small {
 		font-size: 12px;
 		font-weight: 400;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.num .v.lost {
-		color: #f87171;
+		color: var(--km-danger);
 	}
 	.num .v.gained {
-		color: #4ade80;
+		color: var(--km-ok-up);
 	}
 	.num .s {
 		font-size: 11.5px;
-		color: #aaa;
+		color: var(--km-text-5);
 		font-variant-numeric: tabular-nums;
 	}
 	.legend {
@@ -766,7 +889,7 @@
 		align-items: center;
 		gap: 4px;
 		font-size: 11px;
-		color: #999;
+		color: var(--km-text-muted);
 	}
 	.legend .sw {
 		display: inline-block;
@@ -774,10 +897,12 @@
 		height: 10px;
 		border-radius: 2px;
 		margin-left: 6px;
+		/* a swatch stands for a colour on the map and can be faint on a bright panel */
+		outline: 1px solid var(--km-line-swatch);
 	}
 	.legend .lead {
 		margin-left: 10px;
-		color: #ccc;
+		color: var(--km-text-3);
 	}
 	.legend .sw.ramp {
 		width: 48px;
@@ -785,10 +910,10 @@
 		margin-left: 2px;
 	}
 	.muted {
-		color: #777;
+		color: var(--km-text-faint-2);
 	}
 	.err {
-		color: #f87171;
+		color: var(--km-danger);
 	}
 	@media (max-width: 1023px) {
 		.ld-nums {

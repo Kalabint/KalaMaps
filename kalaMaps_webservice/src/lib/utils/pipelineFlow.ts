@@ -5,13 +5,14 @@
  * sampled from it.
  */
 import { ago, agoSeconds } from '$lib/utils/settingsPage';
+import { h3LagS, prunerLagS, reported, workerOf } from '$lib/utils/stageLag';
 
 export interface FlowWorker {
 	name: string;
 	version: string;
 	ageS: number;
 	alive: boolean;
-	health?: 'fresh' | 'behind' | 'stale';
+	health?: 'fresh' | 'behind' | 'idle';
 	detail: Record<string, unknown>;
 }
 export interface FlowTable {
@@ -24,6 +25,8 @@ export interface PipelineStatus {
 	workers: FlowWorker[];
 	tables: FlowTable[];
 	connections: { working: number; failing: number };
+	/** OsmAnd phones: enabled ones, and registered-but-disabled ones that never sent a fix. */
+	phones: { enabled: number; pending: number };
 	devices: {
 		/** Devices that are not disabled. */
 		enabled: number;
@@ -35,6 +38,13 @@ export interface PipelineStatus {
 		prunedFrac: number;
 		h3Enabled: number;
 		h3Behind: number;
+	};
+	/** The statistics' cell queue and the rules it is remaking with (nulls: unknown). */
+	h3?: {
+		rules: string | null;
+		state: 'done' | 'rolling' | 'preparing' | null;
+		queue: number | null;
+		failed: number | null;
 	};
 }
 
@@ -73,15 +83,33 @@ export interface FlowStation {
 export interface FlowSample {
 	t: number;
 	written: Record<string, number>;
+	/** Cells in the statistics' queue at the sample. */
+	queue?: number | null;
 }
 /** The rate is taken over this window, so one busy tick does not jump it about. */
 export const RATE_WINDOW_MS = 60_000;
 
 /** Adds the tables' write counters as a sample and drops those older than the window. */
-export function pushSample(samples: FlowSample[], tables: FlowTable[], now: number): FlowSample[] {
+export function pushSample(
+	samples: FlowSample[],
+	tables: FlowTable[],
+	now: number,
+	queue: number | null = null
+): FlowSample[] {
 	const written: Record<string, number> = {};
 	for (const t of tables) if (t.written !== null) written[t.name] = t.written;
-	return [...samples.filter((s) => now - s.t <= RATE_WINDOW_MS), { t: now, written }];
+	return [...samples.filter((s) => now - s.t <= RATE_WINDOW_MS), { t: now, written, queue }];
+}
+
+/** Queue cells done per second over the samples; null until two samples tell, or while it grows. */
+export function drainRate(samples: FlowSample[]): number | null {
+	const known = samples.filter((s) => s.queue != null);
+	if (known.length < 2) return null;
+	const first = known[0];
+	const last = known[known.length - 1];
+	const done = first.queue! - last.queue!;
+	if (done <= 0 || last.t <= first.t) return null;
+	return (done / (last.t - first.t)) * 1000;
 }
 
 /** Rows written per minute to `table` over the samples; null until two samples tell. */
@@ -139,9 +167,10 @@ interface Verdict {
  * A worker in a word. It reports at every run, so the age of its last report
  * tells: delayed once a run is overdue, not responding once the server gives it up.
  */
-function schedule(w: FlowWorker | null, switchedOff = false): Verdict {
+function schedule(w: FlowWorker | null, switchedOff = false, idleWord?: string): Verdict {
 	if (!w) return { state: 'off', word: 'not started', overdue: false };
 	if (!w.alive) return { state: 'off', word: 'not responding', overdue: true };
+	if (idleWord) return { state: 'off', word: idleWord, overdue: false };
 	if (switchedOff) return { state: 'warn', word: 'switched off', overdue: false };
 	const t = Number(w.detail.tick_s);
 	return Number.isFinite(t) && t > 0 && w.ageS > 2 * t
@@ -155,15 +184,22 @@ interface Stage {
 	worker: FlowWorker | null;
 	table: FlowTable | null;
 	store: string;
-	unit: string;
 	rate: number | null;
 	switchedOff?: boolean;
+	/** Alive but with nothing to do: grey, with this word. */
+	idleWord?: string;
 	history: FlowRow | null;
 	remaining: FlowRow;
 	devices: number;
 	detail?: string;
 	/** How far behind the stage before it this one's newest may be, and why. */
-	lag?: { from: FlowTable | null; limitS: number; why: string } | null;
+	lag?: {
+		from: FlowTable | null;
+		limitS: number;
+		why: string;
+		/** Judged on the work done, not the age: devices whose processing lags their input. */
+		behindDevices?: number;
+	} | null;
 	feeds: string | null;
 }
 
@@ -177,10 +213,53 @@ function span(s: number): string {
 	return `${Math.round(min / 1440)} d`;
 }
 
-/** Seconds a worker reports in its heartbeat; null when it does not report it. */
-function reported(w: FlowWorker | null, key: string): number | null {
-	const v = Number(w?.detail[key]);
-	return w && w.detail[key] !== undefined && Number.isFinite(v) ? v : null;
+/**
+ * The Workers row: busy slots of all, from the heartbeat. Once the oldest unit runs past the
+ * worker's own stall limit it shows how long, in the warning colour: a hang does not stop
+ * the heartbeat, so this is where it shows.
+ */
+function workersRow(w: FlowWorker | null): FlowRow {
+	const busy = reported(w, 'busy');
+	const slots = reported(w, 'slots');
+	if (busy === null || slots === null) return { label: 'Workers', value: '—' };
+	const row: FlowRow = { label: 'Workers', value: `${busy} of ${slots} busy` };
+	const oldest = reported(w, 'oldest_s');
+	const stall = reported(w, 'stall_s');
+	if (oldest !== null && stall !== null) {
+		row.title = `A unit running over ${span(stall)} counts as stalled.`;
+		if (oldest > stall) {
+			row.value += `, one for ${span(oldest)}`;
+			row.tone = 'warn';
+		}
+	}
+	return row;
+}
+
+/**
+ * The statistics' Remaking row: a rules change being set up or merged in, cell by cell, with
+ * the cells left and the time left at the current pace; ordinary queue work as a count;
+ * cells set aside after failing, in the error colour. Empty when there is nothing to do.
+ */
+function remakingRow(h3: PipelineStatus['h3'], rate: number | null): FlowRow | null {
+	if (!h3 || h3.queue === null) return null;
+	const left = `${count(h3.queue)} cells left`;
+	const eta = rate ? `, about ${span(h3.queue / rate)}` : '';
+	const aside = h3.failed ? `, ${count(h3.failed)} set aside` : '';
+	const tone: FlowState | undefined = h3.failed ? 'off' : undefined;
+	if (h3.state === 'preparing')
+		return {
+			label: 'Remaking',
+			value: `setting up rules ${h3.rules}${aside}`,
+			tone: tone ?? 'warn'
+		};
+	if (h3.state === 'rolling')
+		return {
+			label: 'Remaking',
+			value: `rules ${h3.rules}: ${left}${eta}${aside}`,
+			tone: tone ?? 'warn'
+		};
+	if (h3.queue > 0 || h3.failed) return { label: 'Remaking', value: `${left}${eta}${aside}`, tone };
+	return null;
 }
 
 /**
@@ -191,6 +270,16 @@ function reported(w: FlowWorker | null, key: string): number | null {
 function newestRow(table: FlowTable | null, lag: Stage['lag']): FlowRow {
 	const own = table?.latestFixtime ?? null;
 	const row: FlowRow = { label: 'Newest', value: ago(own) };
+	if (lag?.behindDevices !== undefined) {
+		// The newest kept point of a parked device legitimately trails its newest fix, so
+		// the age says nothing about lag; the devices whose processing trails do.
+		row.title = lag.why;
+		if (lag.behindDevices > 0) {
+			row.value = `${ago(own)}, ${devices(lag.behindDevices)} behind`;
+			row.tone = 'warn';
+		}
+		return row;
+	}
 	const up = lag?.from?.latestFixtime ?? null;
 	if (!lag || !own || !up) return row;
 	const behind = (Date.parse(up) - Date.parse(own)) / 1000;
@@ -198,6 +287,9 @@ function newestRow(table: FlowTable | null, lag: Stage['lag']): FlowRow {
 	if (behind > lag.limitS) {
 		row.value = `${ago(own)}, ${span(behind)} behind`;
 		row.tone = 'warn';
+	} else {
+		// its age is the hold-back the workers keep on purpose, not lag
+		row.value = `${ago(own)}, on time`;
 	}
 	return row;
 }
@@ -206,7 +298,7 @@ function station(s: Stage): FlowStation {
 	const job = s.worker?.detail.current_job;
 	const busy = job !== null && job !== undefined && job !== '';
 	const t = Number(s.worker?.detail.tick_s);
-	const { state, word, overdue } = schedule(s.worker, s.switchedOff);
+	const { state, word, overdue } = schedule(s.worker, s.switchedOff, s.idleWord);
 	return {
 		state,
 		word,
@@ -232,13 +324,14 @@ function station(s: Stage): FlowStation {
 			{ label: 'Rate', value: rateText(s.rate) },
 			{
 				label: s.store,
-				value: `${count(s.table?.rows ?? null)} ${s.unit}`,
+				value: count(s.table?.rows ?? null),
 				internal: s.table?.name
 			},
 			newestRow(s.table, s.lag),
 			s.history ?? EMPTY,
 			s.remaining,
 			{ label: 'Devices', value: String(s.devices) },
+			workersRow(s.worker),
 			s.detail !== undefined ? { label: 'Detail', value: s.detail } : EMPTY,
 			busy ? { label: 'Job', value: `#${job}` } : EMPTY
 		],
@@ -247,8 +340,7 @@ function station(s: Stage): FlowStation {
 }
 
 export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowStation[] {
-	const worker = (svc: string) =>
-		status.workers.find((w) => w.name === svc || w.name.startsWith(svc + '-')) ?? null;
+	const worker = (svc: string) => workerOf(status.workers, svc);
 	const table = (name: string) => status.tables.find((t) => t.name === name) ?? null;
 	const loader = worker('loader');
 	const pruner = worker('pruner');
@@ -256,66 +348,69 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 	const { working, failing } = status.connections;
 	const d = status.devices;
 
-	const traccar: FlowStation = {
+	const { enabled: phones, pending } = status.phones;
+	const sources: FlowStation = {
 		id: 'traccar',
-		title: 'Traccar',
+		title: 'Data sources',
 		internal: '',
-		state: working + failing === 0 || failing > 0 ? (working > 0 ? 'warn' : 'off') : 'ok',
-		word: working + failing === 0 ? 'no connection' : '',
+		state: working + phones === 0 ? 'off' : failing > 0 ? 'warn' : 'ok',
+		word: working + phones > 0 ? '' : failing > 0 ? 'failing' : 'none connected',
 		busy: false,
 		flowing: false,
 		href: '/settings/connections',
 		rows: [
-			{ label: 'Working', value: String(working) },
-			{ label: 'Failing', value: String(failing), tone: failing > 0 ? 'off' : undefined }
+			{ label: 'Traccar', value: String(working) },
+			...(failing > 0 ? [{ label: 'Failing', value: String(failing), tone: 'off' as const }] : []),
+			{ label: 'Phones', value: String(phones) },
+			...(pending > 0 ? [{ label: 'Pending', value: String(pending) }] : [])
 		],
 		feeds: null
 	};
 
 	const switchedOff = pruner?.alive === true && pruner.detail.enabled === false;
 
-	// How far each stage may lag the one before it, from what the workers report: the
-	// pruner keeps a point at least every keepalive_s, holdback_s after the fix at the
-	// earliest, once per run; the ingestor reads kept points once per run. Two runs of
-	// slack, since a run may be under way.
-	const keep = reported(pruner, 'keepalive_s');
-	const hold = reported(pruner, 'holdback_s');
-	const pTick = reported(pruner, 'tick_s');
+	// How far each stage may lag the one before it, from what the workers report (stageLag).
+	// The pruner is judged on the work it has processed (km_pruner_state front against the
+	// loader's), not on its newest kept point: a parked device keeps one only every keepalive.
+	// prunerDone implies loaderDone, so the gap is the loaded devices the pruner trails.
+	const pLimit = prunerLagS(pruner);
 	const prunerLag =
-		keep !== null && hold !== null && pTick !== null
+		pLimit !== null
 			? {
 					from: table('km_positions'),
-					limitS: keep + hold + 2 * pTick,
+					limitS: pLimit,
+					behindDevices: Math.max(d.loaderDone - d.prunerDone, 0),
 					why:
-						`On time up to ${span(keep + hold + 2 * pTick)} behind the input cache: ` +
-						`a point is kept at least every ${span(keep)}, ${span(hold)} after the fix ` +
-						`at the earliest, by a run every ${span(pTick)}.`
+						`Newest kept point: a device standing still keeps one only every ` +
+						`${span(reported(pruner, 'keepalive_s') ?? 0)}, so its age is not lag. Behind is a ` +
+						`device whose processed fixes trail the loader's by more than ` +
+						`${span(pLimit)} (hold-back ${span(reported(pruner, 'holdback_s')!)}, ` +
+						`a run every ${span(reported(pruner, 'tick_s')!)}).`
 				}
 			: null;
 	// Only while every device with data takes part: otherwise the newest pruned point can
 	// belong to a device the ingestor never reads.
-	const iTick = d.h3Enabled >= d.withData ? reported(ingestor, 'tick_s') : null;
+	const iLimit = d.h3Enabled >= d.withData ? h3LagS(ingestor) : null;
 	const h3Lag =
-		iTick !== null
+		iLimit !== null
 			? {
 					from: table('km_pruned'),
-					limitS: 2 * iTick,
+					limitS: iLimit,
 					why:
-						`On time up to ${span(2 * iTick)} behind the pruned positions: the ingestor ` +
-						`reads them once per run, every ${span(iTick)}.`
+						`On time up to ${span(iLimit)} behind the thinned positions: the ingestor ` +
+						`reads them once per run, every ${span(reported(ingestor, 'tick_s')!)}.`
 				}
 			: null;
 	const noH3 = d.h3Enabled === 0;
 
 	return [
-		traccar,
+		sources,
 		station({
 			svc: 'loader',
 			title: 'Loader',
 			worker: loader,
 			table: table('km_positions'),
 			store: 'Input cache',
-			unit: 'positions',
 			rate: writeRate(samples, 'km_positions'),
 			...progress(d.loaderDone, d.withData, d.loadedFrac, 'loaded'),
 			devices: d.enabled,
@@ -326,8 +421,7 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			title: 'Pruner',
 			worker: pruner,
 			table: table('km_pruned'),
-			store: 'Pruned positions',
-			unit: 'positions',
+			store: 'Thinned positions',
 			rate: writeRate(samples, 'km_pruned'),
 			lag: prunerLag,
 			switchedOff,
@@ -341,10 +435,10 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 			worker: ingestor,
 			table: table('km_h3_agg'),
 			store: 'H3 database',
-			unit: 'rows',
 			rate: writeRate(samples, 'km_h3_agg'),
 			lag: h3Lag,
-			history: null,
+			idleWord: noH3 ? 'Statistics off' : undefined,
+			history: remakingRow(status.h3, drainRate(samples)),
 			remaining:
 				d.h3Behind > 0
 					? { label: 'Remaining', value: devices(d.h3Behind), tone: 'warn' }

@@ -1,6 +1,6 @@
 <!--
   The foot of a list that pages itself: it loads the next page once it scrolls
-  into view (loadOnVisible), shows a spinner while that runs or the error that
+  into view, or within `ahead` scroller heights of it (loadOnVisible), shows a spinner while that runs or the error that
   stopped it, else the fallback button (`label`, a click loads too) or the
   caller's closing note (`children`).
 -->
@@ -14,6 +14,7 @@
 		loading,
 		err,
 		label = null,
+		ahead,
 		children
 	}: {
 		load: () => void;
@@ -23,11 +24,13 @@
 		err: string | null;
 		/** The fallback button's text; null: no button. */
 		label?: string | null;
+		/** Scroller heights to load ahead of the foot; 0 opts out. Default: loadOnVisible's. */
+		ahead?: number;
 		children?: Snippet;
 	} = $props();
 </script>
 
-<div class="sentinel" use:loadOnVisible={{ load, allowed }}>
+<div class="sentinel" use:loadOnVisible={{ load, allowed, ahead }}>
 	{#if loading}<span class="spinner"></span>{:else if err}<span class="err">{err}</span>
 	{:else if label}<button class="more" onclick={load}>{label}</button>
 	{:else}{@render children?.()}{/if}
@@ -35,14 +38,14 @@
 
 <style>
 	.err {
-		color: #f87171;
+		color: var(--km-danger);
 		font-size: 12px;
 	}
 	.spinner {
 		width: 14px;
 		height: 14px;
-		border: 2px solid #555;
-		border-top-color: #3b82f6;
+		border: 2px solid var(--km-border-strong);
+		border-top-color: var(--km-accent);
 		border-radius: 50%;
 		animation: spin 0.7s linear infinite;
 	}
@@ -58,10 +61,10 @@
 		min-height: 20px;
 	}
 	.more {
-		background: #232323;
-		border: 1px solid #3a3a3a;
+		background: var(--km-surface-sunk);
+		border: 1px solid var(--km-line-soft);
 		border-radius: 8px;
-		color: #ccc;
+		color: var(--km-text-3);
 		padding: 6px 12px;
 		font: inherit;
 		font-size: 13px;

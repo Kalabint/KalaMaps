@@ -2,6 +2,10 @@ import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { env } from '$env/dynamic/private';
 import { logger } from '$lib/logger';
 import type { PipelineStatus } from '$lib/utils/pipelineFlow';
+import { h3LagS, stageLags, workerOf, type StageLags } from '$lib/utils/stageLag';
+import { DEVICE_POLL_S } from '$lib/server/devicePoller';
+import type { DevicePoints } from '$lib/utils/pointCount';
+import type { DeviceRef } from '$lib/deviceRef';
 
 export interface WorkerStatus {
 	name: string;
@@ -13,8 +17,8 @@ export interface WorkerStatus {
 	// Data-freshness axis, SEPARATE from liveness (alive/lastSeen). Set on the fuposta
 	// ingestor — overlaid on its km_workers heartbeat, or synthesised if it is down — to
 	// show how far its h3 output trails the live edge: 'fresh' → green, 'behind' → orange,
-	// 'stale' → grey. Other workers leave it undefined (heartbeat liveness is enough).
-	health?: 'fresh' | 'behind' | 'stale';
+	// 'idle' → grey (nothing to ingest: no device has Statistics on). Other workers leave it undefined (heartbeat liveness is enough).
+	health?: 'fresh' | 'behind' | 'idle';
 }
 
 export async function workerStatus(): Promise<WorkerStatus[]> {
@@ -35,11 +39,11 @@ export async function workerStatus(): Promise<WorkerStatus[]> {
 
 	// The fuposta (h3) ingestor heartbeats km_workers for LIVENESS (last_seen / alive).
 	// Its output can legitimately trail the live edge during a backfill, so overlay that
-	// data-lag as a SEPARATE `health` axis (green/orange/grey) — "behind" must never read
+	// data-lag as a SEPARATE `health` axis (green/orange/grey; undefined if it cannot be read) — "behind" must never read
 	// as "last seen". If no heartbeat exists (ingestor down) synthesise a row whose
 	// liveness is unknown (alive=false) but still surface the data-lag.
-	const lag = await fupostaDataLag();
-	const fup = workers.find((w) => w.name === 'fuposta' || w.name.startsWith('fuposta-'));
+	const fup = workerOf(workers, 'fuposta');
+	const lag = await fupostaDataLag(h3LagS(fup));
 	if (fup) {
 		fup.health = lag.health;
 		fup.detail = { ...fup.detail, ...lag.detail };
@@ -67,32 +71,33 @@ export async function workerStatus(): Promise<WorkerStatus[]> {
 const H3_FRONT_SQL = `(SELECT max(c.last_fixtime) FROM system_cursors c WHERE c.worker_name = 'h3')`;
 
 // fuposta DATA-LAG (not liveness): compare the newest fix the h3 ingestor has processed
-// against the newest pruned bead of the h3-enabled devices (its source). Not against
+// against the newest pruned bead of the devices it ingests (h3 on, not disabled: its source). Not against
 // km_devices.last_fixtime: that is Traccar's lastUpdate, the last contact, which can be
-// later than any fix. fresh = within a day of that target; behind = lagging; stale = no
-// enabled devices or no h3 output. The newest processed fix comes from H3_FRONT_SQL.
-// Mirrors backfillProgress' FRESH_S window. Returned as a `health` axis to overlay on
-// the ingestor's km_workers heartbeat — liveness is the heartbeat's job, not this.
-async function fupostaDataLag(): Promise<{
-	health: 'fresh' | 'behind' | 'stale';
+// later than any fix. fresh = within limitS of that target (stageLag: the ingestor's own
+// runs); behind = lagging, or devices on but no h3 output yet; idle = no enabled devices. The newest processed
+// fix comes from H3_FRONT_SQL. Returned as a `health` axis to overlay on the ingestor's
+// km_workers heartbeat — liveness is the heartbeat's job, not this.
+export async function fupostaDataLag(limitS: number | null): Promise<{
+	health: 'fresh' | 'behind' | 'idle' | undefined;
 	detail: Record<string, unknown>;
 }> {
-	const FRESH_S = 86400;
 	try {
 		const r = await kmQuery<{ h3_front: string | null; target: string | null; n: string }>(
 			`SELECT EXTRACT(EPOCH FROM ${H3_FRONT_SQL}) AS h3_front,
 			        EXTRACT(EPOCH FROM max((SELECT max(p.fixtime) FROM km_pruned p
 			          WHERE p.server_id = d.server_id AND p.deviceid = d.device_id))) AS target,
-			        count(*) FILTER (WHERE d.h3_enabled) AS n
-			 FROM km_devices d WHERE d.h3_enabled`
+			        count(*) AS n
+			 FROM km_devices d WHERE d.h3_enabled AND NOT d.disabled`
 		);
 		const h3Front = r.rows[0]?.h3_front != null ? parseFloat(r.rows[0].h3_front) : null;
 		const target = r.rows[0]?.target != null ? parseFloat(r.rows[0].target) : null;
 		const enabled = parseInt(r.rows[0]?.n ?? '0');
-		let health: 'fresh' | 'behind' | 'stale';
-		if (enabled === 0 || h3Front == null) {
-			health = 'stale';
-		} else if (target != null && target - h3Front <= FRESH_S) {
+		let health: 'fresh' | 'behind' | 'idle';
+		if (enabled === 0) {
+			health = 'idle';
+		} else if (h3Front == null) {
+			health = 'behind';
+		} else if (target != null && target - h3Front <= (limitS ?? 0)) {
 			health = 'fresh';
 		} else {
 			health = 'behind';
@@ -109,7 +114,7 @@ async function fupostaDataLag(): Promise<{
 		logger.warn('fupostaDataLag failed', {
 			message: err instanceof Error ? err.message : String(err)
 		});
-		return { health: 'stale', detail: { source: 'derived · h3 ingest cursors' } };
+		return { health: undefined, detail: { source: 'derived · h3 ingest cursors' } };
 	}
 }
 
@@ -171,21 +176,54 @@ export interface TableStatus {
 // (km_h3_stats is heavy-mode only and would read empty in light).
 const KM_HEALTH_TABLES = ['km_positions', 'km_pruned', 'km_h3_agg'];
 
+export interface TableStatRow {
+	n_live_tup: string | number;
+	reltuples: number;
+	relpages: number;
+	/** Current heap size in blocks (pg_relation_size / block_size). */
+	pages: number;
+	/** No vacuum or analyse timestamp survives: the statistics were wiped. */
+	counters_reset: boolean;
+	written: string;
+}
+
+/**
+ * The table's live row count. n_live_tup is kept current as rows are written, while
+ * pg_class.reltuples moves only on vacuum/analyse (weeks on a large table). Crash recovery
+ * wipes the cumulative statistics (n_live_tup, n_tup_ins, every last_* timestamp); n_live_tup
+ * then counts only net inserts since, a tiny positive number, so it is not trusted until a
+ * vacuum or analyse has run. Meanwhile the planner's own extrapolation stands in:
+ * reltuples / relpages x current pages. A never-analysed table (reltuples -1) has no
+ * estimate, so it keeps n_live_tup.
+ */
+export function estimateRows(r: TableStatRow): number {
+	const live = Number(r.n_live_tup);
+	if (r.counters_reset && r.reltuples > 0 && r.relpages > 0)
+		return Math.round((r.reltuples / r.relpages) * r.pages);
+	return live > 0 ? live : Math.max(Math.round(r.reltuples), 0);
+}
+
+/** The statistics row estimateRows reads for one km table; null where there is no such table. */
+export async function tableStatRow(name: string): Promise<TableStatRow | null> {
+	// `written` is the insert counter the rate is taken from; a reset shows as a drop,
+	// which writeRate (pipelineFlow) already treats as no rate.
+	const est = await kmQuery<TableStatRow>(
+		`SELECT s.n_live_tup, c.reltuples::float8 AS reltuples, c.relpages,
+		        pg_relation_size(c.oid) / current_setting('block_size')::float8 AS pages,
+		        (s.last_vacuum IS NULL AND s.last_autovacuum IS NULL
+		         AND s.last_analyze IS NULL AND s.last_autoanalyze IS NULL) AS counters_reset,
+		        s.n_tup_ins + CASE WHEN c.relname = 'km_h3_agg' THEN s.n_tup_upd ELSE 0 END AS written
+		 FROM pg_class c JOIN pg_stat_user_tables s ON s.relid = c.oid
+		 WHERE c.relname = $1`,
+		[name]
+	);
+	return est.rows[0] ?? null;
+}
+
 async function oneKmTableStatus(name: string): Promise<TableStatus> {
 	try {
-		// The live row count, kept current as rows are written. pg_class.reltuples moves
-		// only when the table is vacuumed or analysed (weeks on a large table); it stands
-		// in only when the counters were reset (an unclean database restart reads 0).
-		// `written` is the insert counter the rate is taken from.
-		const est = await kmQuery<{ rows: string; written: string }>(
-			`SELECT CASE WHEN s.n_live_tup > 0 THEN s.n_live_tup
-			             ELSE greatest(c.reltuples, 0)::bigint END AS rows,
-			        s.n_tup_ins + CASE WHEN c.relname = 'km_h3_agg' THEN s.n_tup_upd ELSE 0 END AS written
-			 FROM pg_class c JOIN pg_stat_user_tables s ON s.relid = c.oid
-			 WHERE c.relname = $1`,
-			[name]
-		);
-		if (est.rowCount === 0) return { name, rows: null, latestFixtime: null, written: null };
+		const est = await tableStatRow(name);
+		if (!est) return { name, rows: null, latestFixtime: null, written: null };
 		let latest: string | null = null;
 		try {
 			// km_h3_agg has no row fixtime: its front is the ingestor's cursor
@@ -204,9 +242,9 @@ async function oneKmTableStatus(name: string): Promise<TableStatus> {
 		}
 		return {
 			name,
-			rows: parseInt(est.rows[0].rows),
+			rows: estimateRows(est),
 			latestFixtime: latest,
-			written: parseInt(est.rows[0].written)
+			written: parseInt(est.written)
 		};
 	} catch (err) {
 		logger.warn('kmTableStatus failed', {
@@ -238,6 +276,8 @@ export interface DeviceProgress {
 	// Aggregate-pipeline health dots (no % — a lagging aggregate isn't a defect):
 	// 'off' = not opted in; 'behind' = a real backlog of un-ingested clean rows; 'fresh' = caught up.
 	h3: 'off' | 'behind' | 'fresh';
+	/** Stored positions (devicePoints.ts); absent where they could not be read. */
+	points?: DevicePoints;
 }
 
 export interface BackfillProgress {
@@ -258,9 +298,19 @@ export interface BackfillProgress {
 // (km_loader_state.backfill_at, or now once merged) and the pruner's historical
 // front (km_pruner_state.backfill_at), each as a fraction of [earliest, now].
 // This is what the tick-driven pipeline is *doing* — the progress bar.
-export async function backfillProgress(
-	deviceIds: number[] | null = null
-): Promise<BackfillProgress> {
+/**
+ * Where the loader's opt-in retention cuts raw (loader.py retention): rows older than its
+ * retention_days are deleted while km_pruned keeps them, so raw missing below it is by design.
+ * The loader publishes retention_days in its heartbeat (null while the cap is off), so its
+ * env fallback is not re-derived here. A naive UTC timestamp string, like km_positions.fixtime.
+ */
+export function retentionCutoff(days: unknown, now = Date.now()): string | null {
+	const d = days == null || days === '' ? NaN : Number(days);
+	if (!Number.isFinite(d) || d <= 0) return null;
+	return new Date(now - d * 86400_000).toISOString().replace('Z', '');
+}
+
+export async function backfillProgress(only: DeviceRef[] | null = null): Promise<BackfillProgress> {
 	// Catch-up model: a device's coverage is [floor, target].
 	//   floor  = now − coverage_window (now-window) or earliest_fixtime probe (now-all)
 	//   target = km_devices.last_fixtime (the device's last known point)
@@ -276,12 +326,44 @@ export async function backfillProgress(
 	//     pruner_front alone stops short of the target for good. Once the device is
 	//     fully loaded, what the pruner has processed counts as pruned.
 	let r;
+	let lags: StageLags;
 	try {
-		r = await kmQuery(
-			`SELECT d.server_id, d.device_id, d.name, d.disabled, d.coverage_window,
-		        d.h3_enabled,
+		const workers = await kmQuery<{ name: string; detail: Record<string, unknown> }>(
+			`SELECT name, detail FROM km_workers`
+		);
+		lags = stageLags(workers.rows, DEVICE_POLL_S);
+		const cutoff = retentionCutoff(workerOf(workers.rows, 'loader')?.detail.retention_days);
+		[r] = await Promise.all([
+			kmQuery(
+				`SELECT d.server_id, d.device_id, d.name, d.disabled, d.coverage_window,
+		        d.h3_enabled, d.source,
 		        EXTRACT(EPOCH FROM d.last_fixtime)              AS target,
 		        EXTRACT(EPOCH FROM ls.earliest_fixtime)         AS earliest,
+		        -- a pushed device (nothing to fetch, so no loader state) with whole-history
+		        -- coverage: its oldest stored fix. Two index-ordered LIMIT 1 probes on
+		        -- (server_id, deviceid, fixtime); Traccar devices skip them.
+		        CASE WHEN d.source <> 'traccar' AND d.coverage_window IS NULL THEN
+		          EXTRACT(EPOCH FROM least(
+		            (SELECT a.fixtime FROM km_positions a
+		              WHERE a.server_id = d.server_id AND a.deviceid = d.device_id
+		              ORDER BY a.fixtime LIMIT 1),
+		            (SELECT b.fixtime FROM km_pruned b
+		              WHERE b.server_id = d.server_id AND b.deviceid = d.device_id
+		              ORDER BY b.fixtime LIMIT 1)))
+		        END                                             AS push_earliest,
+		        -- the oldest raw row, and whether the archive reaches below it inside the
+		        -- coverage: then raw positions are missing there (trimmed in window mode,
+		        -- say) whatever the loader cursor says. With loader retention on, raw below its
+		        -- cutoff is deleted by design: $2 lifts the floor to it (null: off). Two LIMIT 1 / EXISTS probes on
+		        -- (server_id, deviceid, fixtime); pushed devices skip them.
+		        EXTRACT(EPOCH FROM raw.raw_min)                 AS raw_min,
+		        (raw.raw_min IS NOT NULL AND EXISTS (SELECT 1 FROM km_pruned g
+		          WHERE g.server_id = d.server_id AND g.deviceid = d.device_id
+		            AND g.fixtime >= greatest($2::timestamp,
+		                  CASE WHEN d.coverage_window IS NOT NULL
+		                  THEN (now() AT TIME ZONE 'UTC') - d.coverage_window
+		                  ELSE ls.earliest_fixtime END)
+		            AND g.fixtime < raw.raw_min))               AS pruned_below_raw,
 		        EXTRACT(EPOCH FROM (now() - d.coverage_window)) AS window_floor,
 		        EXTRACT(EPOCH FROM ls.backfill_at)              AS loader_front,
 		        EXTRACT(EPOCH FROM (
@@ -320,12 +402,24 @@ export async function backfillProgress(
 		 FROM km_devices d
 		 LEFT JOIN km_loader_state ls ON ls.server_id = d.server_id AND ls.deviceid = d.device_id
 		 LEFT JOIN km_pruner_state ps ON ps.server_id = d.server_id AND ps.deviceid = d.device_id
+		 LEFT JOIN LATERAL (
+		   SELECT CASE WHEN d.source = 'traccar' THEN
+		     (SELECT a.fixtime FROM km_positions a
+		       WHERE a.server_id = d.server_id AND a.deviceid = d.device_id
+		         AND a.fixtime >= coalesce(greatest($2::timestamp,
+		               CASE WHEN d.coverage_window IS NOT NULL
+		               THEN (now() AT TIME ZONE 'UTC') - d.coverage_window
+		               ELSE ls.earliest_fixtime END), '-infinity')
+		       ORDER BY a.fixtime LIMIT 1) END AS raw_min
+		 ) raw ON true
 		 LEFT JOIN system_cursors sc ON sc.worker_name = 'h3'
 		   AND sc.server_id = d.server_id AND sc.device_id = d.device_id
-		 WHERE ($1::bigint[] IS NULL OR d.device_id = ANY($1::bigint[]))
+		 WHERE ($1::text[] IS NULL OR (d.server_id, d.device_id) IN (
+		   SELECT s, n FROM unnest($1::text[], $3::bigint[]) AS pairs(s, n)))
 		 ORDER BY d.server_id, d.device_id`,
-			[deviceIds]
-		);
+				[only?.map((d) => d.serverId) ?? null, cutoff, only?.map((d) => d.deviceId) ?? null]
+			)
+		]);
 	} catch (err) {
 		// 42P01 undefined_table: fresh volume, the pruner/fuposta bootstraps haven't
 		// created their tables yet (km_pruned/km_loader_state/system_cursors are
@@ -339,7 +433,7 @@ export async function backfillProgress(
 		}
 		throw err;
 	}
-	const devices = r.rows.map(deviceProgress);
+	const devices = r.rows.map((row) => deviceProgress(row, lags));
 
 	const withData = devices.filter((d) => d.hasData);
 	const n = withData.length || 1;
@@ -359,17 +453,39 @@ const clamp = (x: number) => Math.max(0, Math.min(1, x));
 const iso = (e: number | null) => (e != null ? new Date(e * 1000).toISOString() : null);
 const num = (v: unknown) => (v != null ? parseFloat(v as string) : null);
 
-/** One device's progress from its backfillProgress row (epoch seconds as numbers or strings). */
+/**
+ * One device's progress from its backfillProgress row (epoch seconds as numbers or strings).
+ * Each stage is done once it is within its lag limit of its input (stageLag); a limit the
+ * services do not report counts as 0.
+ */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function deviceProgress(row: Record<string, any>): DeviceProgress {
+export function deviceProgress(row: Record<string, any>, lags: StageLags): DeviceProgress {
 	const target = num(row.target);
-	const floor = row.coverage_window == null ? num(row.earliest) : num(row.window_floor);
+	// A pushed device (position source other than Traccar) has nothing to fetch and no
+	// loader state: whatever is stored is loaded. Its whole-history floor is its oldest fix.
+	const pushed = row.source != null && row.source !== 'traccar';
+	const floor =
+		row.coverage_window != null
+			? num(row.window_floor)
+			: pushed
+				? num(row.push_earliest)
+				: num(row.earliest);
 	const hasData = floor != null && target != null && target > floor;
 	const span = hasData ? Math.max(target! - floor!, 1) : 0;
 	// loader frontier, never below the floor; null state = nothing loaded yet = floor
 	const lf = num(row.loader_front);
-	const loaderFront = hasData ? Math.max(lf != null ? lf : floor!, floor!) : null;
-	const loaderDone = hasData && loaderFront! >= target!;
+	const loaderFront = hasData
+		? pushed
+			? target!
+			: Math.max(lf != null ? lf : floor!, floor!)
+		: null;
+	// Raw positions missing below the oldest one kept while the archive holds rows there
+	// (probed in backfillProgress): the cursor claims coverage the cache no longer has.
+	const rawMin = num(row.raw_min);
+	const rawMissing = hasData && !!row.pruned_below_raw && rawMin != null;
+	// A live device is always a little behind its last contact: the device poll moves the
+	// target, the loader takes it on its next run. Within that it is loaded.
+	const loaderDone = hasData && !rawMissing && loaderFront! >= target! - (lags.loaderS ?? 0);
 	const seen = loaderDone ? num(row.pruner_seen) : null;
 	const pf = Math.max(num(row.pruner_front) ?? -Infinity, Math.min(seen ?? -Infinity, target ?? 0));
 	// The target is Traccar's lastUpdate: the last contact, which can be later than the
@@ -377,23 +493,37 @@ export function deviceProgress(row: Record<string, any>): DeviceProgress {
 	// is pruned, however far that front stays short of the target.
 	const prunedOut = loaderDone && !row.unpruned;
 	const prunerFront = hasData ? Math.max(pf, prunedOut ? (seen ?? floor!) : floor!) : null;
-	const loadedFrac = hasData ? clamp((loaderFront! - floor!) / span) : 0;
-	const prunedFrac = hasData ? (prunedOut ? 1 : clamp((prunerFront! - floor!) / span)) : 0;
+	// A live device's newest positions wait out the pruner's hold-back: within its limit of
+	// the loader's front, the device is pruned.
+	const prunerDone =
+		prunedOut || (loaderDone && loaderFront! - prunerFront! <= (lags.prunerS ?? 0));
+	const loadedFrac = !hasData
+		? 0
+		: loaderDone
+			? 1
+			: rawMissing
+				? clamp((Math.min(loaderFront!, target!) - rawMin!) / span)
+				: clamp((loaderFront! - floor!) / span);
+	// never above loaded: with raw missing, loaded counts from raw_min, pruned from the floor
+	const prunedFrac = hasData
+		? prunerDone
+			? 1
+			: Math.min(loadedFrac, clamp((prunerFront! - floor!) / span))
+		: 0;
 	// h3 freshness in TIME: how far the ingest frontier lags the device's last fix. The
 	// frontier = the oldest clean row not yet ingested (ingestor marks oldest-id first,
 	// contiguously). Stationary/below-MIN_SPEED points get marked too, so a parked device
 	// has nothing pending and reads fresh (lag 0) — this is the MARKER frontier, not the
 	// emitted-cell frontier, so it won't refire the old false-'behind' on stationary tails.
-	// >2min behind the last fix = a stall; in steady state it never should be.
-	const H3_LAG_BEHIND_S = 120;
-	// Measured against the ingest's source (the newest pruned bead), not lastUpdate.
+	// Behind once it lags its source (the newest pruned bead, not lastUpdate) by more than
+	// its limit.
 	const h3OldestPending = num(row.h3_oldest_pending);
 	const prunedNewest = num(row.pruned_newest);
 	const h3Status: 'off' | 'behind' | 'fresh' = !row.h3_enabled
 		? 'off'
 		: h3OldestPending == null
 			? 'fresh'
-			: prunedNewest != null && prunedNewest - h3OldestPending > H3_LAG_BEHIND_S
+			: prunedNewest != null && prunedNewest - h3OldestPending > (lags.h3S ?? 0)
 				? 'behind'
 				: 'fresh';
 	return {
@@ -409,13 +539,13 @@ export function deviceProgress(row: Record<string, any>): DeviceProgress {
 		loadedFrac,
 		prunedFrac,
 		loaderDone,
-		prunerDone: hasData && prunedFrac >= 0.999,
+		prunerDone,
 		h3: h3Status
 	};
 }
 
 /** Enabled position sources (the loader's own gate), by whether Traccar accepts the token. */
-async function connectionHealth(): Promise<PipelineStatus['connections']> {
+export async function connectionHealth(): Promise<PipelineStatus['connections']> {
 	const r = await kmQuery<{ working: string; failing: string }>(
 		`SELECT count(*) FILTER (WHERE last_auth_error IS NULL) AS working,
 		        count(*) FILTER (WHERE last_auth_error IS NOT NULL) AS failing
@@ -425,19 +555,56 @@ async function connectionHealth(): Promise<PipelineStatus['connections']> {
 	return { working: parseInt(r.rows[0].working), failing: parseInt(r.rows[0].failing) };
 }
 
+/** OsmAnd phones (km_devices.source): the enabled ones, and the pending ones the auto-register
+ *  switch added (disabled, no fix yet: the test dismissPhone uses). km_devices is small. */
+export async function phoneHealth(): Promise<PipelineStatus['phones']> {
+	const r = await kmQuery<{ enabled: string; pending: string }>(
+		`SELECT count(*) FILTER (WHERE NOT disabled) AS enabled,
+		        count(*) FILTER (WHERE disabled AND last_fixtime IS NULL) AS pending
+		 FROM km_devices WHERE source = 'osmand'`
+	);
+	return { enabled: parseInt(r.rows[0].enabled), pending: parseInt(r.rows[0].pending) };
+}
+
+/** The statistics' cell queue: the rules note on km_h3_agg ('rules N', 'rules N rolling',
+ *  'rules N preparing'), the cells waiting and those set aside after failing. Nulls while
+ *  the ingestor's tables are missing (a fresh volume, an older ingestor). */
+async function h3Queue(): Promise<PipelineStatus['h3']> {
+	try {
+		const r = await kmQuery<{ note: string | null; queue: string; failed: string }>(
+			`SELECT obj_description('km_h3_agg'::regclass) AS note,
+			        (SELECT count(*) FROM km_h3_todo) AS queue,
+			        (SELECT count(*) FROM km_h3_todo_failed) AS failed`
+		);
+		const row = r.rows[0];
+		const m = /^rules (\S+)(?: (rolling|preparing))?$/.exec(row?.note ?? '');
+		return {
+			rules: m ? m[1] : null,
+			state: m ? ((m[2] as 'rolling' | 'preparing' | undefined) ?? 'done') : null,
+			queue: Number(row.queue),
+			failed: Number(row.failed)
+		};
+	} catch {
+		return { rules: null, state: null, queue: null, failed: null };
+	}
+}
+
 /** Everything the pipeline panel shows, in one read: counts only, no names. */
 export async function pipelineStatus(): Promise<PipelineStatus> {
-	const [workers, tables, connections, progress] = await Promise.all([
+	const [workers, tables, connections, phones, progress, h3] = await Promise.all([
 		workerStatus(),
 		tableStatus(),
 		connectionHealth(),
-		backfillProgress()
+		phoneHealth(),
+		backfillProgress(),
+		h3Queue()
 	]);
 	const active = progress.devices.filter((d) => !d.disabled);
 	return {
 		workers,
 		tables,
 		connections,
+		phones,
 		devices: {
 			enabled: active.length,
 			withData: progress.aggregate.devices,
@@ -447,7 +614,8 @@ export async function pipelineStatus(): Promise<PipelineStatus> {
 			prunedFrac: progress.aggregate.prunedFrac,
 			h3Enabled: active.filter((d) => d.h3 !== 'off').length,
 			h3Behind: active.filter((d) => d.h3 === 'behind').length
-		}
+		},
+		h3
 	};
 }
 
@@ -468,8 +636,8 @@ const ENV_KEYS = [
 	'OIDC_CLIENT_SECRET',
 	'OIDC_ISSUER_URL',
 	'KM_REGISTRATION',
-	'KM_ADMIN_USERNAME',
-	'KM_ADMIN_PASSWORD'
+	'OSMAND_SERVER_ID',
+	'OSMAND_MAX_PENDING'
 ];
 const REDACT = /SECRET|PASSWORD|TOKEN|KEY/i;
 

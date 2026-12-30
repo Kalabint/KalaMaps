@@ -10,9 +10,9 @@ export const KNOWN_KINDS: Record<string, { service: string }> = {
 	// wipes km_pruned (selected devices or all) and re-prunes — manual only
 	'pruner.rebuild': { service: 'pruner' },
 	// wipes ALL derived h3 state (agg tables + h3 cursors, one tx); the ingestor's live
-	// loop then re-ingests from km_pruned. Auto-queued by the ingestor's devscan
-	// reconcile whenever a device leaves the h3 set (the device-blind agg cannot
-	// subtract a device's contribution); also creatable manually for a full rebuild.
+	// loop then re-ingests from km_pruned. Created by hand only: a device that
+	// leaves the h3 set is worked off by the ingestor's cell queue instead
+	// (reconcile_dropped).
 	'fuposta.rebuild': { service: 'fuposta' }
 };
 
@@ -97,7 +97,7 @@ export async function createJob(
 	kind: string,
 	params: Record<string, unknown>,
 	userId: number
-): Promise<{ job?: Job; conflict?: string; invalid?: string }> {
+): Promise<{ job?: Job; conflict?: string; existing?: Job; invalid?: string }> {
 	if (!KNOWN_KINDS[kind]) return { invalid: `Unknown job kind: ${kind}` };
 	const dup = await kmQuery<JobRow>(
 		`SELECT * FROM km_jobs WHERE kind = $1 AND params = $2::jsonb
@@ -105,7 +105,10 @@ export async function createJob(
 		[kind, JSON.stringify(params)]
 	);
 	if ((dup.rowCount ?? 0) > 0) {
-		return { conflict: `Job #${dup.rows[0].id} (${kind}) is already ${dup.rows[0].status}` };
+		return {
+			conflict: `Job #${dup.rows[0].id} (${kind}) is already ${dup.rows[0].status}`,
+			existing: rowToJob(dup.rows[0])
+		};
 	}
 	const r = await kmQuery<JobRow>(
 		`INSERT INTO km_jobs (kind, params, requested_by) VALUES ($1, $2, $3) RETURNING *`,

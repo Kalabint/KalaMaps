@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { linkedFollow, linkedTrip, rowAt, tripHref } from '$lib/utils/urlState';
+import {
+	deviceHref, linkedFollow, linkedTrip, rowAt, tripHref } from '$lib/utils/urlState';
 import { deviceRefKey } from '$lib/deviceRef';
 
 const DEVICES = [
@@ -52,12 +53,20 @@ describe('tripHref and linkedTrip', () => {
 describe('linkedFollow: the device a live page follows on arrival', () => {
 	const devices = [...DEVICES, { serverId: 'c3d4', id: 1 }];
 
-	it('follows the URL device of the live server by its bare id', () => {
-		expect(linkedFollow(at('/statistics/live-delta?device=a1b2:30'), devices, 'a1b2')).toBe(30);
+	it('follows the URL device of the live server, as its ref key', () => {
+		expect(linkedFollow(at('/statistics/live-delta?device=a1b2:30'), devices, 'a1b2')).toBe('a1b2:30');
 	});
 
-	it('follows nobody for a device of another server, although the id exists on the live one', () => {
+	it('follows nobody for a device of another server without live data', () => {
 		expect(linkedFollow(at('/statistics/live-delta?device=c3d4:1'), devices, 'a1b2')).toBeNull();
+	});
+
+	it('follows a device of another server once it has live data, keeping its own server', () => {
+		const live = { 'c3d4:1': {} };
+		expect(linkedFollow(at('/statistics/live-delta?device=c3d4:1'), devices, 'a1b2', live)).toBe(
+			'c3d4:1'
+		);
+		expect(linkedFollow(at('/statistics/live-delta?device=a1b2:1'), devices, 'x', live)).toBeNull();
 	});
 
 	it('follows nobody without a device, or with one the viewer is not authorised for', () => {
@@ -92,5 +101,18 @@ describe('rowAt: the row holding a linked window midpoint', () => {
 	it('a window touching no drive returns none', () => {
 		expect(rowAt(rows, mid(h(12, 0), h(13, 0)))).toBeUndefined();
 		expect(rowAt([], mid(h(8, 20), h(9, 0)))).toBeUndefined();
+	});
+});
+
+describe('deviceHref', () => {
+	const drive = { serverId: 'srv', deviceId: 7, from: 0, to: 60_000 };
+
+	it("leads to the device's selected drive", () => {
+		expect(deviceHref('/trip-replay', 'srv:7', drive)).toBe(tripHref('/trip-replay', drive));
+	});
+	it('follows the device with no drive, or with the drive of another', () => {
+		expect(deviceHref('/trip-replay', 'srv:7', null)).toBe('/trip-replay?device=srv%3A7');
+		expect(deviceHref('/trip-replay', 'srv:8', drive)).toBe('/trip-replay?device=srv%3A8');
+		expect(deviceHref('/trip-replay', 'other:7', drive)).toBe('/trip-replay?device=other%3A7');
 	});
 });

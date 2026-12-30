@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Route analysis on a drive: the band's Drive view (DriveChart) for a recorded
-// trip with engine rows (the phone has none: no Drive button), pressing on it follows that point on the map until a map drag (also with every frame over 0.5 s), and the
+// trip with a value besides speed (engine, body or height), pressing on it follows that point on the map until a map drag (also with every frame over 0.5 s), and the
 // map pointer near the trip line reads that point on the band's charts. Runs for
 // a phone and a car,
 // at a desktop and a phone viewport; the map-hover checks on desktop only, as a
@@ -12,8 +12,9 @@ const VIEWPORTS = [
 	['desktop', { width: 1440, height: 900 }],
 	['phone', { width: 390, height: 700, isMobile: true, hasTouch: true }]
 ];
-/** DriveChart's side margins (ML, MR), px: where its time axis starts and ends. */
-const CHART_M = 6;
+/** DriveChart's side margins (ML, MR with speed marks), px: where its time axis starts and ends. */
+const CHART_ML = 6;
+const CHART_MR = 26;
 /** The page's NEAR_LINE_PX: how near the line the map pointer has to come. */
 const NEAR_PX = 16;
 /** A loaded host's frame, ms: over the follow's 0.5 s resume gap. */
@@ -49,7 +50,7 @@ async function readout(page, series) {
 	}));
 	const box = await chartBox(page);
 	const t = series.t;
-	const ms = t[0] + ((r.x1 - CHART_M) / (box.width - 2 * CHART_M)) * (t[t.length - 1] - t[0]);
+	const ms = t[0] + ((r.x1 - CHART_ML) / (box.width - CHART_ML - CHART_MR)) * (t[t.length - 1] - t[0]);
 	return { clock: r.clock ?? null, ms: Number.isFinite(ms) ? ms : null };
 }
 
@@ -93,10 +94,11 @@ async function pinchCheck(page, tag, check) {
 		const [a, b] = v.split(',').map(Number);
 		return { a, b, w: b - a };
 	};
-	const touch = (type, xs) =>
+	const touch = (type, xs, timestamp) =>
 		cdp.send('Input.dispatchTouchEvent', {
 			type,
-			touchPoints: xs.map((x, id) => ({ x, y, id }))
+			touchPoints: xs.map((x, id) => ({ x, y, id })),
+			timestamp
 		});
 	const spread = async (from, to) => {
 		await touch('touchStart', [mid - from, mid + from]);
@@ -128,13 +130,16 @@ async function pinchCheck(page, tag, check) {
 		void centre;
 	}
 	await spread(20, 80);
-	const tap = async () => {
-		await touch('touchStart', [mid]);
-		await touch('touchEnd', []);
-		await ui.sleep(60);
-	};
-	await tap();
-	await tap();
+	// The page takes two taps within 300 ms of their event times. Stamped here: a
+	// loaded renderer acknowledges each CDP event too late to pace them by waiting.
+	const t0 = Date.now() / 1000;
+	for (const [type, at] of [
+		['touchStart', 0],
+		['touchEnd', 0.04],
+		['touchStart', 0.1],
+		['touchEnd', 0.14]
+	])
+		await touch(type, type === 'touchEnd' ? [] : [mid], t0 + at);
 	await ui.sleep(300);
 	check(!(await span()), `${tag}: a double tap shows the whole route again`);
 	await cdp.detach();
@@ -265,9 +270,12 @@ ui.run(async ({ page, check, base, token }) => {
 					})}`
 				);
 
-				// The Drive view needs engine rows: the phone has no button.
+				// The Drive view needs a column besides speed; ignition is not drawn.
+				const drawn = Object.keys(series).some(
+					(k) => !['t', 'kmh', 'ignition', 'others'].includes(k)
+				);
 				// The button follows the series fetch: give it a moment before reading its absence.
-				if (id !== 1)
+				if (drawn)
 					await page.waitForFunction(
 						() =>
 							[...document.querySelectorAll('.map-dock .dock-bar button')].some(
@@ -279,10 +287,10 @@ ui.run(async ({ page, check, base, token }) => {
 				const buttons = await page.$$eval('.map-dock .dock-bar button', (bs) =>
 					bs.map((b) => b.textContent.trim())
 				);
-				if (id === 1) {
+				if (!drawn) {
 					check(
 						!buttons.includes('Drive'),
-						`${tag}: no engine data, so the band has no Drive view`,
+						`${tag}: speed alone, so the band has no Drive view`,
 						buttons.join(', ')
 					);
 					await page.waitForSelector('.map-dock .flyby canvas', { timeout: 45000 });
@@ -298,7 +306,7 @@ ui.run(async ({ page, check, base, token }) => {
 				);
 				check(
 					labels[0] === 'Speed' && labels.length > 1,
-					`${tag}: the Drive view shows speed and engine rows`,
+					`${tag}: the Drive view shows speed and value rows`,
 					labels.join(', ')
 				);
 
@@ -359,7 +367,7 @@ ui.run(async ({ page, check, base, token }) => {
 
 				// Pressing on the chart: the map follows that point.
 				const box = await chartBox(page);
-				await page.mouse.move(box.left + CHART_M + 0.6 * (box.width - 2 * CHART_M), box.y);
+				await page.mouse.move(box.left + CHART_ML + 0.6 * (box.width - CHART_ML - CHART_MR), box.y);
 				await page.mouse.down();
 				await ui.sleep(2500);
 				const picked = await readout(page, series);
@@ -377,11 +385,34 @@ ui.run(async ({ page, check, base, token }) => {
 				const dockTop = await page.evaluate(
 					() => document.querySelector('.map-dock').getBoundingClientRect().top
 				);
-				const x0 = r.left + r.width * 0.7;
-				const y0 = r.top + (Math.min(r.bottom, dockTop) - r.top) * 0.4;
+				// Bare map at both ends: a live device's marker keeps a press to itself, and
+				// a release outside the map leaves the drag running. Where the markers lie
+				// changes from run to run.
+				const [dx, dy] = [-150, 80];
+				const bare = await page.evaluate(
+					(r, bottom, dx, dy) => {
+						const map = (x, y) =>
+							!!document.elementFromPoint(x, y)?.matches('canvas.maplibregl-canvas');
+						for (const fy of [0.4, 0.3, 0.5, 0.2, 0.1])
+							for (const fx of [0.7, 0.6, 0.8, 0.5]) {
+								const x = r.left + r.width * fx;
+								const y = r.top + (bottom - r.top) * fy;
+								if (map(x, y) && map(x + dx, y + dy)) return { x, y };
+							}
+						return null;
+					},
+					r,
+					Math.min(r.bottom, dockTop),
+					dx,
+					dy
+				);
+				if (!check(!!bare, `${tag}: a bare map spot to drag from`, bare ? `${Math.round(bare.x)},${Math.round(bare.y)}` : ''))
+					continue;
+				const { x: x0, y: y0 } = bare;
 				await page.mouse.move(x0, y0);
 				await page.mouse.down();
-				for (let i = 1; i <= 10; i++) await page.mouse.move(x0 - 15 * i, y0 + 8 * i);
+				for (let i = 1; i <= 10; i++)
+					await page.mouse.move(x0 + (dx * i) / 10, y0 + (dy * i) / 10);
 				await page.mouse.up();
 				await ui.cameraSettled(page);
 				const left = await screenOf(page, p);
@@ -407,7 +438,7 @@ ui.run(async ({ page, check, base, token }) => {
 					};
 					requestAnimationFrame(frame);
 				}, SLOW_FRAME_MS);
-				await page.mouse.move(box.left + CHART_M + 0.6 * (box.width - 2 * CHART_M), box.y);
+				await page.mouse.move(box.left + CHART_ML + 0.6 * (box.width - CHART_ML - CHART_MR), box.y);
 				await page.mouse.down();
 				await ui.sleep(2500);
 				const slow = await screenOf(page, p);

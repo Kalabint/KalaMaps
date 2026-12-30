@@ -1,0 +1,153 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { get } from 'svelte/store';
+
+// The relay tags each frame with its upstream's server id; LiveData is keyed by
+// (serverId, deviceId), so one id on two servers stays two entries.
+
+let stores: typeof import('$lib/stores/shared');
+let info: typeof import('$lib/stores/deviceInfo');
+let deliver: (frame: unknown) => void;
+let sockets: FakeSocket[];
+let ws: typeof import('$lib/utils/live/traccar_ws');
+
+class FakeSocket {
+	static CLOSED = 3;
+	static OPEN = 1;
+	readyState = 1;
+	sent: string[] = [];
+	onmessage: ((e: { data: string }) => void) | null = null;
+	onopen: (() => void) | null = null;
+	onerror = null;
+	onclose: ((e?: { code: number }) => void) | null = null;
+	constructor() {
+		deliver = (frame) => this.onmessage?.({ data: JSON.stringify(frame) });
+		sockets.push(this);
+	}
+	send(m: string) {
+		this.sent.push(m);
+	}
+}
+
+beforeEach(async () => {
+	vi.resetModules();
+	sockets = [];
+	vi.stubGlobal('WebSocket', FakeSocket);
+	stores = await import('$lib/stores/shared');
+	info = await import('$lib/stores/deviceInfo');
+	ws = await import('$lib/utils/live/traccar_ws');
+	ws.openTRCWebSocket();
+});
+
+const pos = (deviceId: number, speed: number) => ({
+	id: speed,
+	deviceId,
+	latitude: 47,
+	longitude: 8,
+	speed
+});
+
+describe('traccar_ws frames to LiveData keys', () => {
+	it('keeps the same device id on two servers apart', () => {
+		deliver({ serverId: 'trc', devices: [{ id: 1, name: 'A', status: 'online' }], positions: [pos(1, 1)] });
+		deliver({ serverId: 'osm', devices: [{ id: 1, name: 'B' }], positions: [pos(1, 2)] });
+		const live = get(stores.LiveData);
+		expect(Object.keys(live.devices).sort()).toEqual(['osm:1', 'trc:1']);
+		expect(live.devices['trc:1'].name).toBe('A');
+		expect(live.devices['osm:1'].name).toBe('B');
+		expect(live.positions['trc:1'].speed).toBe(1);
+		expect(live.positions['osm:1'].speed).toBe(2);
+		expect(live.positions['osm:1'].serverId).toBe('osm');
+		expect(live.devices['trc:1'].positionId).toBe(1);
+		expect(live.devices['osm:1'].positionId).toBe(2);
+	});
+
+	it('drops a frame without serverId while the live server is unknown', () => {
+		deliver({ positions: [pos(1, 1)] });
+		expect(get(stores.LiveData).positions).toEqual({});
+	});
+
+	it('falls back to the live server for a frame without serverId once it is known', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => new Response(JSON.stringify({ serverId: 'trc', devices: [] })))
+		);
+		await info.loadDeviceDetails();
+		deliver({ positions: [pos(1, 3)] });
+		expect(Object.keys(get(stores.LiveData).positions)).toEqual(['trc:1']);
+	});
+
+	it('merges the device snapshot and the live frames per ref in deviceInfo', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(
+				async () =>
+					new Response(
+						JSON.stringify({
+							serverId: 'trc',
+							devices: [{ deviceId: 1, status: 'offline', lastUpdate: null }]
+						})
+					)
+			)
+		);
+		await info.loadDeviceDetails();
+		deliver({ serverId: 'osm', devices: [{ id: 1, status: 'online' }] });
+		const byDevice = get(info.deviceInfo).byDevice;
+		expect(byDevice['trc:1'].status).toBe('offline');
+		expect(byDevice['osm:1'].status).toBe('online');
+	});
+
+	it('an osmand frame keeps its device card fields across position-only frames', () => {
+		deliver({ serverId: 'trc', devices: [{ id: 1, name: 'T', status: 'online' }], positions: [pos(1, 1)] });
+		deliver({
+			serverId: 'osmand',
+			devices: [{ id: 1, name: 'Phone', status: 'online', lastUpdate: '2025-01-01T00:00:00.000Z' }],
+			positions: [{ ...pos(1, 5), attributes: { batteryLevel: 80 } }]
+		});
+		deliver({ serverId: 'osmand', positions: [pos(1, 7)] });
+		const live = get(stores.LiveData);
+		expect(live.devices['osmand:1']).toMatchObject({ name: 'Phone', status: 'online', serverId: 'osmand' });
+		expect(live.devices['osmand:1'].positionId).toBe(7);
+		expect(live.positions['osmand:1'].speed).toBe(7);
+		expect(live.positions['trc:1'].speed).toBe(1);
+		expect(live.devices['trc:1'].name).toBe('T');
+	});
+});
+
+describe('traccar_ws follow frame', () => {
+	const follows = (s: FakeSocket) => s.sent.map((m) => JSON.parse(m));
+
+	it('is sent on open, on every followDevice change, and again after a reconnect', () => {
+		vi.useFakeTimers();
+		try {
+			// Connecting: a change before the open is not sent, the open sends the value.
+			sockets[0].readyState = 0;
+			stores.followDevice.set('osmand:3');
+			sockets[0].readyState = FakeSocket.OPEN;
+			sockets[0].onopen?.();
+			expect(follows(sockets[0])).toEqual([{ follow: 'osmand:3' }]);
+			stores.followDevice.set('osmand:4');
+			stores.followDevice.set(null);
+			expect(follows(sockets[0])).toEqual([
+				{ follow: 'osmand:3' },
+				{ follow: 'osmand:4' },
+				{ follow: null }
+			]);
+			stores.followDevice.set('osmand:5');
+			sockets[0].readyState = FakeSocket.CLOSED;
+			sockets[0].onclose?.({ code: 1006 });
+			vi.advanceTimersByTime(1000);
+			expect(sockets).toHaveLength(2);
+			sockets[1].readyState = FakeSocket.OPEN;
+			sockets[1].onopen?.();
+			expect(follows(sockets[1])).toEqual([{ follow: 'osmand:5' }]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('is not sent while the socket is not open', () => {
+		sockets[0].readyState = 0;
+		stores.followDevice.set('osmand:3');
+		expect(sockets[0].sent).toEqual([]);
+	});
+});

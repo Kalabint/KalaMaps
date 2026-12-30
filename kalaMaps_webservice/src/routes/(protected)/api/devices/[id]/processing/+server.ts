@@ -8,10 +8,8 @@ import { audit } from '$lib/server/security/audit';
  * Per-device processing consent (h3). fuposta.opt_in_allowed is the admin's lock
  * on user mutability: while it is off, only an admin may move the gate — in
  * EITHER direction, so a user cannot opt out any more than they can opt in.
- * Admins always bypass it. Turning OFF needs no job from here — the h3 ingestor
- * detects the exit on its next devscan and self-enqueues a fuposta.rebuild (its
- * reconcile is the single choke point ALL exits funnel through, including device
- * disable/delete).
+ * Admins always bypass it. Turning OFF needs no job from here: the h3 ingestor's
+ * reconcile remakes the device's cells without it (km_h3_drop).
  */
 
 async function optInAllowed(): Promise<{ h3: boolean }> {

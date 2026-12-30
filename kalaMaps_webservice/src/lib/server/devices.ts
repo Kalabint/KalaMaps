@@ -1,6 +1,9 @@
-import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { getEffectiveSetting } from '$lib/server/settings';
 import type { DeviceRef } from '$lib/deviceRef';
+import { isImportId } from '$lib/shared/trackImport';
+import { endSharesWithoutRight } from '$lib/server/security/shareToken';
+import { publishShareChange } from '$lib/shared/shareBus';
 
 export interface KmDevice {
 	// device_id is unique only WITHIN a server; the real identity is (serverId, id).
@@ -34,6 +37,10 @@ export interface KmDevicePolicy extends KmDevice {
 	h3: boolean;
 	coverage: CoverageMode;
 	coverageDays: number | null; // window length when coverage === 'window'
+	/** A pending OsmAnd device with no fix time: the Devices page offers Dismiss (the server re-checks for data). */
+	dismissable: boolean;
+	/** km_devices.source: 'osmand' phones and 'import' (tracks from files) have no Traccar. */
+	source: string;
 }
 
 interface DeviceRow {
@@ -44,6 +51,8 @@ interface DeviceRow {
 	h3_enabled?: boolean;
 	unique_id?: string | null;
 	coverage_days?: number | null;
+	dismissable?: boolean;
+	source?: string;
 	last_fixtime?: string | Date | null;
 }
 
@@ -53,7 +62,7 @@ function rowToDevice(row: DeviceRow): KmDevice {
 		id: parseInt(row.device_id),
 		name: row.name,
 		disabled: row.disabled,
-		...(row.unique_id ? { uniqueId: row.unique_id } : {}),
+		...(row.unique_id && !isImportId(row.unique_id) ? { uniqueId: row.unique_id } : {}),
 		lastFixtime:
 			row.last_fixtime === null || row.last_fixtime === undefined
 				? null
@@ -69,6 +78,14 @@ export async function listDevices(): Promise<KmDevice[]> {
 		'SELECT server_id, device_id, name, disabled, last_fixtime, unique_id FROM km_devices ORDER BY server_id, device_id'
 	);
 	return r.rows.map(rowToDevice);
+}
+
+/** How many phones there are: devices that send over the OsmAnd protocol. */
+export async function countPhones(): Promise<number> {
+	const r = await kmQuery<{ n: string }>(
+		"SELECT count(*) AS n FROM km_devices WHERE source = 'osmand'"
+	);
+	return parseInt(r.rows[0].n);
 }
 
 export async function listUserDevices(userId: number): Promise<KmDevice[]> {
@@ -113,41 +130,46 @@ export async function getAllDeviceRefs(): Promise<DeviceRef[]> {
 
 /**
  * Replaces a user's ALLOW set with the given devices (admin UI). Scoped to
- * kind='allow' so KalaMaps-owned blocks are preserved; server_id is taken from
- * each device's km_devices row.
+ * kind='allow' so KalaMaps-owned blocks are preserved; a pair without a km_devices
+ * row gets no grant.
  */
-export async function setUserDevices(userId: number, deviceIds: number[]): Promise<void> {
+export async function setUserDevices(userId: number, devices: DeviceRef[]): Promise<void> {
 	await kmQuery(`DELETE FROM km_device_access WHERE user_id = $1 AND kind = 'allow'`, [userId]);
-	if (deviceIds.length > 0) {
+	if (devices.length > 0) {
 		await kmQuery(
 			`INSERT INTO km_device_access (server_id, user_id, device_id, kind)
 			 SELECT d.server_id, $1, d.device_id, 'allow'
-			 FROM km_devices d WHERE d.device_id = ANY($2::bigint[])
+			 FROM km_devices d
+			 WHERE (d.server_id, d.device_id) IN (
+			 	SELECT s, n FROM unnest($2::text[], $3::bigint[]) AS pairs(s, n))
 			 ON CONFLICT DO NOTHING`,
-			[userId, deviceIds]
+			[userId, devices.map((d) => d.serverId), devices.map((d) => d.deviceId)]
 		);
 	}
+	await endSharesWithoutRight(userId);
 }
 
 /** Set or clear a per-user block on a device (deny-override; non-admin only). */
 export async function setUserDeviceBlock(
 	userId: number,
-	deviceId: number,
+	{ serverId, deviceId }: DeviceRef,
 	blocked: boolean
 ): Promise<void> {
 	if (blocked) {
 		await kmQuery(
 			`INSERT INTO km_device_access (server_id, user_id, device_id, kind)
 			 SELECT d.server_id, $1, d.device_id, 'block'
-			 FROM km_devices d WHERE d.device_id = $2 ON CONFLICT DO NOTHING`,
-			[userId, deviceId]
+			 FROM km_devices d WHERE d.server_id = $2 AND d.device_id = $3 ON CONFLICT DO NOTHING`,
+			[userId, serverId, deviceId]
 		);
 	} else {
 		await kmQuery(
-			`DELETE FROM km_device_access WHERE user_id = $1 AND device_id = $2 AND kind = 'block'`,
-			[userId, deviceId]
+			`DELETE FROM km_device_access
+			 WHERE user_id = $1 AND server_id = $2 AND device_id = $3 AND kind = 'block'`,
+			[userId, serverId, deviceId]
 		);
 	}
+	await endSharesWithoutRight(userId);
 }
 
 /**
@@ -157,6 +179,10 @@ export async function setUserDeviceBlock(
  * operator's coverage decision and is NEVER written from Traccar's device flag. Both the
  * admin/scheduled sync and the per-user OIDC import funnel through here so the invariant
  * lives in one place (the divergence between the two paths was the disabled-clobber bug).
+ * A device the admin DELETED is skipped: its (server_id, device_id) marker in
+ * km_deleted_devices filters the insert itself (not a pre-check, so a sync racing a
+ * delete cannot re-create the row), and a marked device is never refreshed either —
+ * the deletion is final until an admin lifts the marker.
  * Returns the rows this call CREATED (xmax = 0), so callers can offer the coverage
  * onboarding choice for exactly the devices that just entered disabled.
  */
@@ -167,7 +193,12 @@ export async function upsertDevices(
 	if (devices.length === 0) return [];
 	const r = await kmQuery<{ device_id: string; name: string; created: boolean }>(
 		`INSERT INTO km_devices (server_id, device_id, name, unique_id, disabled, last_fixtime)
-		 SELECT $1, unnest($2::bigint[]), unnest($3::text[]), unnest($4::text[]), true, unnest($5::timestamptz[])
+		 SELECT $1, ids.id, ids.name, ids.unique_id, true, ids.last_update
+		 FROM unnest($2::bigint[], $3::text[], $4::text[], $5::timestamptz[])
+		 	AS ids(id, name, unique_id, last_update)
+		 WHERE NOT EXISTS (
+		 	SELECT 1 FROM km_deleted_devices m
+		 	WHERE m.server_id = $1 AND m.device_id = ids.id)
 		 ON CONFLICT (server_id, device_id)
 		 DO UPDATE SET name = EXCLUDED.name,
 		               unique_id = COALESCE(EXCLUDED.unique_id, km_devices.unique_id),
@@ -244,13 +275,14 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 	const r =
 		userId === null
 			? await kmQuery<DeviceRow>(
-					`SELECT server_id, device_id, name, disabled, h3_enabled, unique_id,
-					        (EXTRACT(EPOCH FROM coverage_window) / 86400)::int AS coverage_days
+					`SELECT server_id, device_id, name, disabled, h3_enabled, unique_id, last_fixtime,
+					        (EXTRACT(EPOCH FROM coverage_window) / 86400)::int AS coverage_days,
+					        (source = 'osmand' AND disabled AND last_fixtime IS NULL) AS dismissable, source
 					 FROM km_devices ORDER BY server_id, device_id`
 				)
 			: await kmQuery<DeviceRow>(
-					`SELECT m.server_id, m.device_id, m.name, m.disabled, m.h3_enabled, m.unique_id,
-					        (EXTRACT(EPOCH FROM m.coverage_window) / 86400)::int AS coverage_days
+					`SELECT m.server_id, m.device_id, m.name, m.disabled, m.h3_enabled, m.unique_id, m.last_fixtime,
+					        (EXTRACT(EPOCH FROM m.coverage_window) / 86400)::int AS coverage_days, m.source
 					 FROM km_devices m
 					 JOIN km_device_access a
 					   ON a.server_id = m.server_id AND a.device_id = m.device_id
@@ -268,7 +300,9 @@ export async function listDevicePolicies(userId: number | null): Promise<KmDevic
 		serverId: row.server_id!,
 		h3: row.h3_enabled!,
 		coverage: row.disabled ? 'disabled' : row.coverage_days == null ? 'all' : 'window',
-		coverageDays: row.coverage_days ?? null
+		coverageDays: row.coverage_days ?? null,
+		dismissable: row.dismissable === true,
+		source: row.source ?? 'traccar'
 	}));
 }
 
@@ -298,6 +332,11 @@ export async function setProcessingFlag(
 	]);
 }
 
+/** Length of the rolling coverage window in days (loader.coverage_window_days, 180 when unset). */
+export async function coverageWindowDays(): Promise<number> {
+	return Math.floor(Number(await getEffectiveSetting('loader.coverage_window_days'))) || 180;
+}
+
 // Set the device's coverage demand. 'all' = full history (coverage_window NULL);
 // 'window' = rolling last N days; 'disabled' = off. The loader/pruner reconcile
 // to this on their next tick — this is the declarative demand, no job needed.
@@ -319,8 +358,7 @@ export async function setCoverage(
 	} else {
 		// window = a fixed rolling length, configurable via loader.coverage_window_days
 		// (no per-device picker). Baked into coverage_window at set-time.
-		const days =
-			Math.floor(Number(await getEffectiveSetting('loader.coverage_window_days'))) || 180;
+		const days = await coverageWindowDays();
 		await kmQuery(
 			`UPDATE km_devices SET disabled = false, coverage_window = make_interval(days => $3)
 			 WHERE server_id = $1 AND device_id = $2`,
@@ -335,4 +373,197 @@ export async function serverNames(): Promise<Record<string, string>> {
 		'SELECT server_id, name FROM km_connections'
 	);
 	return Object.fromEntries(r.rows.map((x) => [x.server_id, x.name]));
+}
+
+// ── delete a device ────────────────────────────────────────────────────────────
+
+/**
+ * Rows deleted per table by deleteDevice. km_jobs_cancelled counts jobs the device
+ * referenced that were cancelled (queued) or asked to stop (running), not deleted.
+ * The device's big tables and the loader/pruner cursors are NOT in here: they are
+ * purged by the worker after this transaction (see deleteDevice).
+ */
+export interface DeleteDeviceCounts {
+	km_jobs_cancelled: number;
+	km_device_access: number;
+	km_share_tokens: number;
+	km_devices: number;
+}
+
+export interface DeleteDeviceResult {
+	name: string;
+	/** km_devices.source at deletion: 'traccar', 'osmand' or 'import'. */
+	source: string;
+	deleted: DeleteDeviceCounts;
+	/** The loader still owes the device's km_positions / km_pruned purge. */
+	purge: 'pending';
+}
+
+/**
+ * Delete a device for good. This SHORT transaction locks the registry row, cancels
+ * its queued/running jobs the way the Jobs page cancels them (queued -> cancelled,
+ * running -> cancel_requested, the job row stays), deletes the device's access grants
+ * and share tokens, deletes the km_devices row and writes the deleted-device marker
+ * with purged_at NULL, so a Traccar sync (upsertDevices) or an OsmAnd
+ * auto-registration does not bring it back while the source still has it. Traccar
+ * itself is never written to.
+ *
+ * The device's raw and archive rows are deliberately NOT deleted here: one device can
+ * hold tens of millions of km_positions and km_pruned rows, and one transaction that
+ * deleted them all would hold row locks and the WAL for the length of the request,
+ * blocking the loader and the pruner on the device row. Instead the loader's
+ * reconcile_deleted takes each marker whose purged_at is NULL and purges the device's
+ * km_positions and km_pruned rows in capped ctid batches, one commit per tick (the
+ * reconcile_disabled shape), dropping its km_loader_state / km_pruner_state rows and
+ * stamping purged_at once both tables are empty. The h3 tables are the ingestor's:
+ * deleting the km_devices row takes the device out of the ingestor's desired set
+ * (h3_enabled and not disabled), and its reconcile_dropped frees the cursor and
+ * queues the remake of the device-blind aggregates. For an OsmAnd device the id
+ * sequence is also lifted, so the id is never handed to another phone (the same rule
+ * as dismissPhone).
+ *
+ * Returns null when the device is unknown (already deleted, or never existed).
+ */
+export async function deleteDevice(
+	serverId: string,
+	deviceId: number,
+	actor: { id: number | null }
+): Promise<DeleteDeviceResult | null> {
+	const done = await kmTransaction<DeleteDeviceResult | null>(async (db) => {
+		const dev = await db.query(
+			'SELECT name, source, unique_id FROM km_devices WHERE server_id = $1 AND device_id = $2 FOR UPDATE',
+			[serverId, deviceId]
+		);
+		if (dev.rowCount === 0) return null;
+		const { name } = dev.rows[0] as { name: string };
+		const source = (dev.rows[0] as { source: string }).source;
+		const uniqueId = (dev.rows[0] as { unique_id: string | null }).unique_id;
+		const deleted: DeleteDeviceCounts = {
+			km_jobs_cancelled: 0,
+			km_device_access: 0,
+			km_share_tokens: 0,
+			km_devices: 0
+		};
+
+		// Cancel the device's queued/running jobs. Same cooperative shape as
+		// jobs.cancelJob (the row is never deleted): a job references the device in
+		// params.device_ids and may pin it with params.server_id; an unpinned job runs
+		// against every connection, so it matches too (the loader's coalesce rule).
+		const jobs = await db.query(
+			`UPDATE km_jobs SET
+			   status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE 'cancel_requested' END,
+			   finished_at = CASE WHEN status = 'queued' THEN now() ELSE finished_at END
+			 WHERE status IN ('queued', 'running')
+			   AND params->'device_ids' @> to_jsonb($2::bigint)
+			   AND coalesce(params->>'server_id', $1) = $1`,
+			[serverId, deviceId]
+		);
+		deleted.km_jobs_cancelled = jobs.rowCount ?? 0;
+
+		// Drawn from the device's positions; no reader is left for them.
+		await db.query('DELETE FROM km_kept_days WHERE server_id = $1 AND device_id = $2', [
+			serverId,
+			deviceId
+		]);
+
+		// The bounded rows: one statement each. km_share_tokens keys on device_id
+		// alone; only rows pinned to THIS server are removed — a legacy NULL-server
+		// row is ambiguous across servers and left alone (it 404s on its own once no
+		// connection carries the device).
+		const bounded: [keyof DeleteDeviceCounts, string][] = [
+			['km_device_access', 'DELETE FROM km_device_access WHERE server_id = $1 AND device_id = $2'],
+			['km_share_tokens', 'DELETE FROM km_share_tokens WHERE server_id = $1 AND device_id = $2']
+		];
+		for (const [key, sql] of bounded) {
+			const r = await db.query(sql, [serverId, deviceId]);
+			deleted[key] = r.rowCount ?? 0;
+		}
+
+		// The registry row, then the marker (purged_at stays NULL: the loader's
+		// purge is pending): the sync skips this pair from here on.
+		const gone = await db.query('DELETE FROM km_devices WHERE server_id = $1 AND device_id = $2', [
+			serverId,
+			deviceId
+		]);
+		deleted.km_devices = gone.rowCount ?? 0;
+		await db.query(
+			`INSERT INTO km_deleted_devices (server_id, device_id, unique_id, deleted_by)
+			 VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+			[serverId, deviceId, uniqueId, actor.id]
+		);
+		if (source !== 'traccar') {
+			// the id must never come back: lift the allocation sequence to at least this id
+			await db.query(
+				`SELECT setval('km_osmand_device_seq', GREATEST($1::bigint, (SELECT last_value FROM km_osmand_device_seq)))`,
+				[deviceId]
+			);
+		}
+		return { name, source, deleted, purge: 'pending' };
+	});
+	publishShareChange();
+	return done;
+}
+
+/** A deleted-device marker row (why the sync skips this pair, and who deleted it). */
+export interface DeletedDeviceMarker {
+	serverId: string;
+	deviceId: number;
+	uniqueId: string | null;
+	deletedAt: string;
+	deletedBy: string | null;
+	/** null while the loader still owes the device's km_positions / km_pruned purge. */
+	purgedAt: string | null;
+}
+
+/** All deleted-device markers, for the admin's undo list. */
+export async function listDeletedMarkers(): Promise<DeletedDeviceMarker[]> {
+	const r = await kmQuery<{
+		server_id: string;
+		device_id: string;
+		unique_id: string | null;
+		deleted_at: Date;
+		deleted_by_username: string | null;
+		purged_at: Date | null;
+	}>(
+		`SELECT m.server_id, m.device_id, m.unique_id, m.deleted_at, m.purged_at,
+		        u.username AS deleted_by_username
+		 FROM km_deleted_devices m
+		 LEFT JOIN km_users u ON u.id = m.deleted_by
+		 ORDER BY m.server_id, m.device_id`
+	);
+	return r.rows.map((row) => ({
+		serverId: row.server_id,
+		deviceId: parseInt(row.device_id),
+		uniqueId: row.unique_id,
+		deletedAt: row.deleted_at.toISOString(),
+		deletedBy: row.deleted_by_username,
+		purgedAt: row.purged_at ? row.purged_at.toISOString() : null
+	}));
+}
+
+/**
+ * What lifting a marker answered: 'lifted', 'purging' (the marker exists but the
+ * loader's purge of the device's rows has not finished) or 'absent' (no marker).
+ */
+export type LiftMarkerResult = 'lifted' | 'purging' | 'absent';
+
+/**
+ * Lift a marker so the next sync re-imports the device. Only a marker whose purge
+ * finished (purged_at stamped) may be lifted: lifting mid-purge would re-import the
+ * device while the old rows are still going, so 'purging' answers without deleting.
+ */
+export async function removeDeletedMarker(
+	serverId: string,
+	deviceId: number
+): Promise<LiftMarkerResult> {
+	const r = await kmQuery(
+		'DELETE FROM km_deleted_devices WHERE server_id = $1 AND device_id = $2 AND purged_at IS NOT NULL',
+		[serverId, deviceId]
+	);
+	if ((r.rowCount ?? 0) > 0) return 'lifted';
+	const m = await kmQuery(
+		'SELECT 1 FROM km_deleted_devices WHERE server_id = $1 AND device_id = $2',
+		[serverId, deviceId]
+	);
+	return (m.rowCount ?? 0) > 0 ? 'purging' : 'absent';
 }

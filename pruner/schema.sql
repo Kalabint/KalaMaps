@@ -1,31 +1,11 @@
 -- kalamaps_pruner owned tables (kalamaps_db). Idempotent: bootstrapped on every
--- start. km_positions belongs to the loader, not here.
+-- start. km_positions belongs to the loader, not here. This file is the current shape
+-- only; what converts an older database is migrations.sql, applied just before it.
 
 CREATE EXTENSION IF NOT EXISTS postgis;
 -- btree_gist lets the composite tile indexes below carry deviceid/fixtime
 -- alongside geom in one GiST.
 CREATE EXTENSION IF NOT EXISTS btree_gist;
-
--- Migration: an old-shape km_pruned / km_pruner_state (no server_id, integer
--- deviceid, keyed (deviceid,id)) is DROPPED and recreated below in the composite
--- (server_id, deviceid, id) shape. km_pruned regenerates from km_positions on the
--- next pruner run and the cursor re-derives, so no data-preserving migration is
--- needed. Runs once (skips when server_id already present).
-DO $$
-BEGIN
-    IF to_regclass('km_pruned') IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_name = 'km_pruned' AND column_name = 'server_id'
-    ) THEN
-        DROP TABLE km_pruned;
-    END IF;
-    IF to_regclass('km_pruner_state') IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_name = 'km_pruner_state' AND column_name = 'server_id'
-    ) THEN
-        DROP TABLE km_pruner_state;
-    END IF;
-END $$;
 
 -- The pruned visual archive — replaces the 9 legacy kalaMaps_<D>m_<T>min tables.
 -- A 1:1 copy of the KEPT km_positions rows (every value verbatim — the pruner only
@@ -56,52 +36,59 @@ CREATE TABLE IF NOT EXISTS km_pruned (
     skipped_points integer,                              -- input fixes this keep represents
                                                          -- (legacy plpgsql `skipped_points`): density + completeness
     skipped_idsum  bigint,                               -- sum of those fixes' ids; NULL = written before it existed
+    -- Value notes (pruner/value_notes.py): the min/max extremes of the numeric attributes of the
+    -- dropped fixes this row's skipped_points counts, plus their event/alarm values. Declared
+    -- here ONLY: no ALTER TABLE, no migration. A km_pruned made without it keeps working, the
+    -- pruner then writes no notes and no gap-close keep; it gets the column when it is dropped
+    -- and remade. Format: docs/design/contracts.md, "Value notes".
+    att_compressed jsonb,
     PRIMARY KEY (server_id, deviceid, id)
-);
-CREATE INDEX IF NOT EXISTS km_pruned_d_idx    ON km_pruned (server_id, deviceid, d_log2, fixtime);
-CREATE INDEX IF NOT EXISTS km_pruned_t_idx    ON km_pruned (server_id, deviceid, t_log2, fixtime);
+    -- A tile is index-only (below) on pages a vacuum has marked all-visible. The table is all
+    -- but insert-only, and at the default of a fifth the newest rows would be read from it for
+    -- months. A vacuum costs little more than reading the GiST indexes.
+) WITH (autovacuum_vacuum_insert_scale_factor = 0.02);
+-- The drive timeline, the review track and the farthest point read one device's beads of
+-- a level and coarser (literals, 7 and up). Partial: the finer beads are five rows in
+-- six and none of those reads wants them, and a read below 7 goes by km_pruned_fix_idx.
+-- geom is in it so that a track or a farthest point is read from the index alone. The
+-- track names its tiers (d_log2 = ANY): with d_log2 >= N the planner takes a GiST index.
+CREATE INDEX IF NOT EXISTS km_pruned_d7_i     ON km_pruned (server_id, deviceid, d_log2, fixtime) INCLUDE (geom) WHERE d_log2 >= 7;
 -- coverage gap-scan: lead(fixtime) over the per-device pruned timeline without a sort
--- (km_pruned_d/t_idx lead with the LOD level, so a pure fixtime order falls back to an
--- external sort — see the data-driven completeness detector in pruner.py).
+-- (an index that leads with the LOD level gives no pure fixtime order, which falls back to
+-- an external sort: see the data-driven completeness detector in pruner.py).
 CREATE INDEX IF NOT EXISTS km_pruned_fix_idx  ON km_pruned (server_id, deviceid, fixtime);
 CREATE INDEX IF NOT EXISTS km_pruned_geom_idx ON km_pruned USING GIST (geom);
 
--- Per-tier partial GiST indexes — the single-table analogue of the 9 legacy
--- physical LOD tables. Each holds only the rows at or coarser than its tier, so a
--- low-zoom MVT tile scans a small slice instead of the full table. The pruned MVT
--- query inlines `d_log2 >= N` as a LITERAL so the planner matches these. Tier 3
--- (8 m) is the whole table, so km_pruned_geom_idx already serves the finest.
--- Naming is the threshold's exponent, so adding a tier adds an index instead of
--- renumbering the existing ones.
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d15 ON km_pruned USING GIST (geom) WHERE d_log2 >= 15;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d14 ON km_pruned USING GIST (geom) WHERE d_log2 >= 14;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d13 ON km_pruned USING GIST (geom) WHERE d_log2 >= 13;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d12 ON km_pruned USING GIST (geom) WHERE d_log2 >= 12;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d11 ON km_pruned USING GIST (geom) WHERE d_log2 >= 11;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d10 ON km_pruned USING GIST (geom) WHERE d_log2 >= 10;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d9  ON km_pruned USING GIST (geom) WHERE d_log2 >= 9;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d8  ON km_pruned USING GIST (geom) WHERE d_log2 >= 8;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d7  ON km_pruned USING GIST (geom) WHERE d_log2 >= 7;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d6  ON km_pruned USING GIST (geom) WHERE d_log2 >= 6;
+-- Partial GiST indexes, the single-table analogue of the 9 legacy physical LOD tables.
+-- Each holds only the rows at or coarser than its tier, so a low-zoom MVT tile scans a
+-- small slice instead of the full table. The pruned MVT query inlines `d_log2 >= N` as a
+-- LITERAL so the planner matches these, and a tier without an index of its own is served
+-- by the next finer one. Tier 3 (8 m) is the whole table: km_pruned_geom_idx. Naming is
+-- the threshold's exponent, so adding a tier adds an index instead of renumbering.
+-- Not every tier has one of each kind: each index costs disk and a write per bead it
+-- holds, so add one only for a read that a measurement shows to need it.
+--
+-- Geometry alone: the box of a zoomed-in track patch (d4, d5).
 CREATE INDEX IF NOT EXISTS km_pruned_geom_d5  ON km_pruned USING GIST (geom) WHERE d_log2 >= 5;
 CREATE INDEX IF NOT EXISTS km_pruned_geom_d4  ON km_pruned USING GIST (geom) WHERE d_log2 >= 4;
 
--- Composite tile indexes for the zooms the map serves hottest (z6-z13 resolve to
--- tiers 12/10/8/7/6). The MVT query filters device + time + bbox together; a
--- geom-only partial answers just the bbox, so the planner BitmapAnds it against a
--- btree and pays for the btree's full device+time slice - measured at z8, all
--- devices: km_pruned_t_idx scanned many entries in 1.6 s of a 2.0 s tile.
--- With deviceid+fixtime inside the GiST (btree_gist) all three predicates resolve
--- in one scan: same tiles measured 1,998 -> 376 ms (z8), 586 -> 79 ms (z11),
--- 291 -> 135 ms (z6), 311 -> 177 ms (z10), 66 -> 30 ms (z12). +1,033 MB across
--- the five, on rows at d_log2 >= 6 only, so the pruner's fine-end writes touch
--- none of them. Plain CREATE INDEX blocks writes while building; on a running instance
--- build them CONCURRENTLY by hand first and these lines no-op.
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d12_c ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 12;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d10_c ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 10;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d8_c  ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 8;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d7_c  ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 7;
-CREATE INDEX IF NOT EXISTS km_pruned_geom_d6_c  ON km_pruned USING GIST (geom, deviceid, fixtime) WHERE d_log2 >= 6;
+-- Place, device and time (btree_gist), and in INCLUDE every other column a tile reads, so
+-- that a tile is an index-only scan. A coarse tier's rows are strewn over the whole table,
+-- about one a page: fetched from the table, a tile over all time costs as many page reads
+-- as it has points, and ran into the statement timeout on an archive larger than memory.
+-- geom is there twice because the key holds only its box. The pruner's UPDATEs touch no
+-- column of these, so they stay HOT. A column the MVT query selects from km_pruned has to
+-- be added to all five.
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d12_i ON km_pruned USING GIST (geom, deviceid, fixtime)
+    INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 12;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d10_i ON km_pruned USING GIST (geom, deviceid, fixtime)
+    INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 10;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d8_i  ON km_pruned USING GIST (geom, deviceid, fixtime)
+    INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 8;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d7_i  ON km_pruned USING GIST (geom, deviceid, fixtime)
+    INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 7;
+CREATE INDEX IF NOT EXISTS km_pruned_geom_d6_i  ON km_pruned USING GIST (geom, deviceid, fixtime)
+    INCLUDE (geom, server_id, id, speed, course, altitude, d_log2) WHERE d_log2 >= 6;
 
 -- Per-(server, device) resume cursor + carried state.
 CREATE TABLE IF NOT EXISTS km_pruner_state (
@@ -128,11 +115,3 @@ CREATE TABLE IF NOT EXISTS km_tiers (
     min_zoom    int NOT NULL,
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
-
--- km_archive_gaps, a database function some builds created for the archive check, is
--- gone: the pruner runs that query itself (archive_gaps in pruner.py).
-DROP FUNCTION IF EXISTS km_archive_gaps(text, bigint, timestamp, timestamp);
-
--- The ids' sum beside the count: the same number of different rows (rows deleted, as many
--- others arrived) changes it. Beads written before it existed keep NULL, checked by count.
-ALTER TABLE km_pruned ADD COLUMN IF NOT EXISTS skipped_idsum bigint;

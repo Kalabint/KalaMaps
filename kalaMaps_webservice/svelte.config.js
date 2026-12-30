@@ -5,13 +5,19 @@ const config = {
 	preprocess: vitePreprocess(),
 	kit: {
 		adapter: adapter(),
+		// Small stylesheets travel in the page: each as its own file is one more
+		// request the first paint waits for. 4096 takes in the sheets' styles.
+		inlineStyleThreshold: 4096,
 		// A tab open across a deploy asks for the old build's hashed CSS, which is
 		// gone (404: pages render unstyled). Once a new version is seen, the next
 		// navigation is a full page load.
 		version: { pollInterval: 30000 },
-		// Origin check off: behind a reverse proxy without ORIGIN/PROTOCOL_HEADER the
-		// server's own origin is not the browser's, and every form POST would be refused.
-		// '*' is the replacement for the deprecated `checkOrigin: false`, same behaviour.
+		// SvelteKit's own origin check is off ('*' replaces the deprecated
+		// `checkOrigin: false`). It compares against the server-side origin, which
+		// adapter-node derives as https://<Host> unless ORIGIN is set, and one fixed
+		// ORIGIN cannot serve direct http and proxied https at once. The
+		// replacement is the Origin == Host guard in src/hooks.server.ts
+		// (src/lib/server/security/csrfGuard.ts), same request set, host-relative.
 		csrf: {
 			trustedOrigins: ['*']
 		}

@@ -21,3 +21,14 @@ describe('groupPoints', () => {
 		expect(groupPoints(pts, 40, new Set([3]))).toEqual([[1, 4], [2], [3]]);
 	});
 });
+
+describe('groupPoints with ref keys', () => {
+	it('orders one server\'s keys by numeric device id, so grouping matches bare ids', () => {
+		const pts = [
+			{ id: 's:10', x: 0, y: 0 },
+			{ id: 's:2', x: 30, y: 0 },
+			{ id: 's:3', x: 60, y: 0 }
+		];
+		expect(groupPoints(pts, 40, new Set())).toEqual([['s:2', 's:3', 's:10']]);
+	});
+});

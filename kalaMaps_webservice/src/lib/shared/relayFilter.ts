@@ -73,6 +73,30 @@ export function filterFrame(
 	return any ? JSON.stringify(out) : null;
 }
 
+/**
+ * Tag a forwarded frame with the upstream's server id: `{"serverId":"…", ...frame}`.
+ * A device id is unique only within one server, so the client keys by (serverId,
+ * deviceId). A frame that is a JSON object (starts with `{`) is tagged by string
+ * splice, so an admin's unparsed fast path stays unparsed; anything else is parsed
+ * once and tagged if it turns out to be an object, else forwarded unchanged.
+ */
+export function tagFrame(raw: string, serverId: string): string {
+	const tag = `"serverId":${JSON.stringify(serverId)}`;
+	if (raw.startsWith('{')) {
+		const rest = raw.slice(1);
+		return /^\s*\}/.test(rest) ? `{${tag}${rest}` : `{${tag},${rest}`;
+	}
+	try {
+		const data: unknown = JSON.parse(raw);
+		if (data !== null && typeof data === 'object' && !Array.isArray(data)) {
+			return JSON.stringify({ serverId, ...(data as Record<string, unknown>) });
+		}
+	} catch {
+		// not JSON: forward as received
+	}
+	return raw;
+}
+
 const SHARE_POSITION_KEYS = [
 	'fixTime',
 	'latitude',
@@ -87,14 +111,15 @@ const SHARE_POSITION_KEYS = [
  * Only positions of the share's device inside the [minFixTimeMs, maxFixTimeMs]
  * window (the same clamp as filterFrame, which owns it), each projected to
  * fixTime/latitude/longitude/speed/course/altitude. No devices, events or ids
- * leave the relay. A key absent in the source stays absent. Returns null when no
+ * leave the relay; speed only when the link shows it. A key absent in the source stays absent. Returns null when no
  * position survives or the input is not valid JSON.
  */
 export function filterShareFrame(
 	raw: string,
 	deviceId: number,
 	maxFixTimeMs?: number,
-	minFixTimeMs?: number
+	minFixTimeMs?: number,
+	showSpeed: boolean = true
 ): string | null {
 	const clamped = filterFrame(raw, new Set([deviceId]), maxFixTimeMs, minFixTimeMs);
 	if (clamped === null) return null;
@@ -103,7 +128,8 @@ export function filterShareFrame(
 	const out = positions.map((p) => {
 		const src = p as Record<string, unknown>;
 		const o: Record<string, unknown> = {};
-		for (const k of SHARE_POSITION_KEYS) if (src[k] !== undefined) o[k] = src[k];
+		for (const k of SHARE_POSITION_KEYS)
+			if (src[k] !== undefined && (showSpeed || k !== 'speed')) o[k] = src[k];
 		return o;
 	});
 	return JSON.stringify({ positions: out });

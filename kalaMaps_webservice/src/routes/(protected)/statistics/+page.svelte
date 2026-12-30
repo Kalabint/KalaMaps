@@ -1,37 +1,61 @@
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
-	import PulseChart from '$lib/components/stats/PulseChart.svelte';
-	import VehiclePanel from '$lib/components/stats/VehiclePanel.svelte';
+	import DevicePicker from '$lib/components/stats/DevicePicker.svelte';
+	import '$lib/components/pulse/widgets.css';
+	import { WIDGET_DEFS, widgetComponent } from '$lib/components/pulse/registry';
+	import {
+		addWidget,
+		buildPlan,
+		columnCount,
+		hiddenWidgets,
+		dropIndexFor,
+		revealScroll,
+		shouldMeasureOnMount,
+		measureState,
+		remeasureNeeded,
+		moveWidget,
+		needsRoutine,
+		partsParam,
+		removeWidget,
+		reorderWidget,
+		resolveLayout,
+		toggleWidgetWidth,
+		unionNeeds
+	} from '$lib/components/pulse/layout';
+	import { persistLayout } from '$lib/components/pulse/save';
+	import type { MeasureState } from '$lib/components/pulse/layout';
+	import type {
+		DayCell,
+		Detail,
+		FleetDayCell,
+		PulseWidgetCtx,
+		PulseShownWidget,
+		Routine,
+		Trip
+	} from '$lib/components/pulse/types';
 	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/stats/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { LiveData } from '$lib/stores/shared';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
-	import { liveSeries, mergeSeries, type LiveFix } from '$lib/utils/pulseLive';
-	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
+	import { extendSeries, liveSeries, mergeSeries, type LiveFix } from '$lib/utils/pulseLive';
+	import { fmtDistance } from '$lib/utils/route_eta.js';
 	import { ago } from '$lib/utils/settingsPage';
 	import { urlSlice } from '$lib/utils/urlState';
-	import { defaultPulseDevice, fleetFigures } from '$lib/utils/pulseWindow';
-	import { clockAt, dayLabel, longDay, whenLabel } from '$lib/utils/dateLabels';
-	import { SPEED_BANDS, speedBandColor } from '$lib/utils/speedBands';
-	import {
-		cumAt,
-		dayCurves,
-		fmtKm,
-		localMidnight,
-		medianCurve,
-		movingStreak
-	} from '$lib/utils/pulseCurves';
+	import { defaultPulseDevice, fleetFigures, fleetLoadWanted } from '$lib/utils/pulseWindow';
+	import { fmtKm } from '$lib/utils/pulseCurves';
+	import type { FrontendDevice } from '../layout-helpers';
 
 	let {
 		data
 	}: {
 		data: {
 			serverNames?: Record<string, string>;
-			user?: { prefs?: { mainDevice?: string | null } };
+			authorizedDevices?: FrontendDevice[];
+			user?: { prefs?: { mainDevice?: string | null; pulseWidgets?: string[] | null } };
 		};
 	} = $props();
 
@@ -53,41 +77,11 @@
 	let insetLeft = $state(0);
 	let insetBottom = $state(0);
 
-	interface DayCell {
-		day: string;
-		distanceM: number;
-		movingS: number;
-		rows: number;
-		trips: number;
-		lastFixMs: number | null;
-	}
-	interface Trip {
-		day: string;
-		startedAt: number;
-		endedAt: number;
-		durationS: number;
-		distanceM: number;
-		maxKmh: number;
-	}
-	interface DeviceRow {
+	interface DeviceRow<C extends FleetDayCell = DayCell> {
 		key: string;
 		deviceId: number;
-		byDay: DayCell[];
+		byDay: C[];
 		lastFixMs: number | null;
-	}
-	interface Detail {
-		trips: Trip[];
-		series: [number, number][];
-		/** [epoch ms, lon, lat, km/h] from the last pruned row on; null when it failed. */
-		tail?: [number, number, number, number][] | null;
-		/** null when that query failed: the card is left out. */
-		speedBands: { label: string; seconds: number }[] | null;
-		cellDiscovery: {
-			newToday: number;
-			newThisWeek: number;
-			newLastWeek: number;
-			totalEver: number;
-		} | null;
 	}
 
 	const tz = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
@@ -107,67 +101,125 @@
 
 	let fleetLoading = $state(true);
 	let fleetError = $state<string | null>(null);
+	/** The fleet read has landed once, so opening the All devices tab again does not repeat it. */
+	let fleetLoaded = $state(false);
 	let fleetDays = $state<string[]>([]);
 	let todayLabel = $state<string | null>(null);
-	let fleet = $state<DeviceRow[]>([]);
+	let fleet = $state<DeviceRow<FleetDayCell>[]>([]);
 
 	let devLoading = $state(false);
 	let devError = $state<string | null>(null);
 	let devDays = $state<string[]>([]);
 	let devRow = $state<DeviceRow | null>(null);
 	let detail = $state<Detail | null>(null);
+	/** Its own request: the routine's multi-week trip query must not hold up the other cards. */
+	let routine = $state<Routine | null>(null);
 	let day = $state<string | null>(null);
 	let hoverTrip = $state<Trip | null>(null);
 	let nowMs = $state(Date.now());
 
-	function lastFixOf(byDay: DayCell[]): number | null {
+	// Layout: `saved` is the persisted list (null = default), `draft` the one being edited.
+	let saved = $state<string[] | null>(untrack(() => data.user?.prefs?.pulseWidgets ?? null));
+	let editing = $state(false);
+	let draft = $state<string[] | null>(null);
+	let saving = $state(false);
+	let saveError = $state<string | null>(null);
+	const shown = $derived(resolveLayout(editing ? draft : saved, WIDGET_DEFS));
+	const hidden = $derived(hiddenWidgets(shown, WIDGET_DEFS));
+	const needs = $derived(unionNeeds(shown));
+	// A string, so the effects below only re-run when the wanted parts change.
+	const wantedParts = $derived(partsParam(needs));
+	const wantsRoutine = $derived(needsRoutine(needs));
+	/** The `parts` the last detail load asked for, set when it starts: a failed load must not retry by itself. */
+	let attemptedParts: string | null = null;
+
+	function lastFixOf(byDay: FleetDayCell[]): number | null {
 		const last = byDay.reduce((a, c) => Math.max(a, c.lastFixMs ?? 0), 0);
 		return last > 0 ? last : null;
 	}
 
-	async function fetchPulse(days: number, device?: string) {
+	async function fetchPulse(days: number, device?: string, parts?: string) {
 		const qs = new URLSearchParams({ tz, days: String(days) });
 		if (device) qs.set('device', device);
+		if (device && parts !== undefined) qs.set('parts', parts);
 		const res = await fetch(`/api/pulse?${qs}`);
 		if (!res.ok) throw new Error(`HTTP ${res.status}`);
 		return res.json();
 	}
 
+	/** Plain, not state: blocks a second read while one is in flight (the same guard shape as loadRoutine). */
+	let fleetBusy = false;
 	async function loadFleet() {
+		if (fleetBusy || fleetLoaded) return;
+		fleetBusy = true;
 		fleetLoading = true;
 		fleetError = null;
 		try {
 			const body = await fetchPulse(7);
 			fleetDays = body.days ?? [];
 			todayLabel = body.today ?? null;
-			fleet = (body.devices ?? []).map((d: DeviceRow) => ({
+			fleet = (body.devices ?? []).map((d: DeviceRow<FleetDayCell>) => ({
 				...d,
 				lastFixMs: lastFixOf(d.byDay)
 			}));
+			fleetLoaded = true;
 		} catch (e) {
 			fleetError = e instanceof Error ? e.message : String(e);
 		} finally {
+			fleetBusy = false;
 			fleetLoading = false;
 		}
 	}
 
 	let devReq = 0;
+	// The tiles follow the page's range: keyed on device AND range, so a pair
+	// already loaded is not fetched again when either alone repeats.
+	let routineBusy = $state(false);
+	let routineReq = 0;
+	let routineKey: string | null = null;
+	async function loadRoutine(key: string, days: number) {
+		const rk = `${key}|${days}`;
+		if (routineKey === rk) return;
+		routineKey = rk;
+		routine = null;
+		const req = ++routineReq;
+		routineBusy = true;
+		try {
+			const res = await fetch(
+				`/api/pulse/routine?${new URLSearchParams({ tz, device: key, days: String(days) })}`
+			);
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			const body = (await res.json()) as Routine;
+			if (req === routineReq) routine = body;
+		} catch {
+			// The five cards stay hidden; a later load may retry.
+			if (req === routineReq) routineKey = null;
+		} finally {
+			if (req === routineReq) routineBusy = false;
+		}
+	}
 	async function loadDevice() {
 		const key = selected;
 		if (!key) return;
 		const req = ++devReq;
 		devLoading = true;
-		liveFixes = [];
+		liveExtra = [];
+		liveLast = null;
 		devError = null;
+		if (wantsRoutine) void loadRoutine(key, range);
+		const parts = wantedParts;
+		attemptedParts = parts;
 		try {
-			const body = await fetchPulse(range, key);
+			const body = await fetchPulse(range, key, parts);
 			if (req !== devReq) return;
 			devDays = body.days ?? [];
 			todayLabel = body.today ?? todayLabel;
 			const row = (body.devices ?? [])[0] as DeviceRow | undefined;
 			devRow = row ? { ...row, lastFixMs: lastFixOf(row.byDay) } : null;
 			detail = body.detail ?? null;
-			liveFixes = (detail?.tail ?? []).map(([t, lon, lat, kmh]) => ({ t, lon, lat, kmh }));
+			const tail = (detail?.tail ?? []).map(([t, lon, lat, kmh]) => ({ t, lon, lat, kmh }));
+			liveExtra = liveSeries(tail);
+			liveLast = tail[tail.length - 1] ?? null;
 			nowMs = Date.now();
 			if (!day || !devDays.includes(day)) day = todayLabel;
 		} catch (e) {
@@ -177,49 +229,102 @@
 		}
 	}
 
+	/** The picker's devices, from the page's own load or from a fresh read. */
+	function takeDevices(list: readonly FrontendDevice[]) {
+		devices = new Map(
+			list
+				.filter((d) => !d.disabled)
+				.map((d) => [
+					deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
+					{
+						name: d.name,
+						serverId: d.serverId,
+						serverName: data.serverNames?.[d.serverId] ?? d.serverId,
+						lastFixMs: d.lastFixtime ? Date.parse(d.lastFixtime) : null
+					}
+				])
+		);
+	}
+
+	/** The link's device, else the user's own main one, if the list has it. */
+	const namedDevice = () =>
+		[linked, mainDevice].find((key): key is string => !!key && devices.has(key)) ?? null;
+
 	onMount(async () => {
 		openTRCWebSocket();
+		mainDevice = data.user?.prefs?.mainDevice ?? null;
+		// The page's load has listed the devices: the figures are asked for beside the
+		// fresh list, not after it.
+		takeDevices(data.authorizedDevices ?? []);
+		const early = namedDevice();
+		let fleetRead: Promise<void> | null = null;
+		if (early) {
+			selected = early;
+			deviceChecked = true;
+			void loadDevice();
+		} else {
+			fleetRead = loadFleet();
+		}
 		try {
 			const res = await fetch('/api/devices');
-			const list: {
-				serverId: string;
-				id: number;
-				name: string;
-				disabled?: boolean;
-				lastFixtime?: string | null;
-			}[] = res.ok ? await res.json() : [];
-			devices = new Map(
-				list
-					.filter((d) => !d.disabled)
-					.map((d) => [
-						deviceRefKey({ serverId: d.serverId, deviceId: d.id }),
-						{
-							name: d.name,
-							serverId: d.serverId,
-							serverName: data.serverNames?.[d.serverId] ?? d.serverId,
-							lastFixMs: d.lastFixtime ? Date.parse(d.lastFixtime) : null
-						}
-					])
-			);
+			if (res.ok) takeDevices(await res.json());
 		} catch {
-			/* ids still arrive from /api/pulse */
+			/* the list of the page's load stays */
 		}
 		deviceChecked = true;
-		mainDevice = data.user?.prefs?.mainDevice ?? null;
-		if (linked && devices.has(linked)) selected = linked;
-		else if (mainDevice && devices.has(mainDevice)) selected = mainDevice;
-		const fleetP = loadFleet();
-		if (selected) void loadDevice();
-		await fleetP;
-		if (!selected) {
-			selected = defaultPulseDevice(ranked)?.key ?? null;
+		// Changed by the user in between, or the named device is still there: done.
+		if (early && (selected !== early || devices.has(early))) {
+			if (fleetLoadWanted(selected, tab === 'general', fleetLoaded)) void loadFleet();
+			return;
+		}
+		const named = namedDevice();
+		if (named) {
+			selected = named;
 			void loadDevice();
 		}
+		// The fleet read waits for the moment it is read: with no device selected it
+		// picks the default, and the All devices tab lists it. A Device tab load with
+		// a selected device does not pay for it (fleetLoadWanted).
+		if (!named) {
+			await (fleetRead ?? loadFleet());
+			selected = defaultPulseDevice(ranked)?.key ?? null;
+			if (selected) void loadDevice();
+		} else if (fleetLoadWanted(selected, tab === 'general', fleetLoaded)) {
+			void loadFleet();
+		}
 	});
+
+	/** Tab switch: opening All devices reads the fleet list once, if it is not read yet. */
+	function showTab(t: 'personal' | 'general') {
+		tab = t;
+		if (fleetLoadWanted(selected, t === 'general', fleetLoaded)) void loadFleet();
+	}
 
 	$effect(() => {
 		if (!deviceChecked) return;
 		pulseUrl.write({ device: selected });
+	});
+
+	// Query cost follows the layout: the routine is read only while a shown widget
+	// needs it, for the current range, and the detail is read again only when a
+	// part it lacks becomes wanted.
+	$effect(() => {
+		const [key, days] = [selected, range];
+		if (key && wantsRoutine && deviceChecked) untrack(() => void loadRoutine(key, days));
+	});
+	$effect(() => {
+		// All reactive state is read first, so the check runs again when a load lands.
+		const parts = wantedParts;
+		const [key, ready, loading] = [selected, deviceChecked, devLoading];
+		if (!key || !ready || loading || attemptedParts === null) return;
+		const have = new Set(attemptedParts.split(',').filter(Boolean));
+		if (
+			parts
+				.split(',')
+				.filter(Boolean)
+				.some((p) => !have.has(p))
+		)
+			untrack(() => void loadDevice());
 	});
 
 	const ranked = $derived(
@@ -252,146 +357,370 @@
 		void loadDevice();
 	}
 
-	async function toggleMain() {
-		const next = mainDevice === selected ? null : selected;
-		const res = await fetch('/api/user/prefs', {
-			method: 'PUT',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ mainDevice: next })
-		});
-		if (res.ok) mainDevice = next;
-	}
-
-	/** Per server, the most recently active device first. */
-	const deviceGroups = $derived.by(() => {
-		const m = new Map<
-			string,
-			{ label: string; devices: { key: string; name: string; lastFixMs: number | null }[] }
-		>();
-		for (const [key, d] of devices) {
-			const label = d.serverName || d.serverId;
-			const g = m.get(label) ?? { label, devices: [] };
-			g.devices.push({ key, name: d.name, lastFixMs: d.lastFixMs });
-			m.set(label, g);
-		}
-		for (const g of m.values()) g.devices.sort((a, b) => (b.lastFixMs ?? 0) - (a.lastFixMs ?? 0));
-		return [...m.values()].sort((a, b) => a.label.localeCompare(b.label));
-	});
-
-	/** The select's options in display order, for the < > steppers. */
-	const deviceOrder = $derived(deviceGroups.flatMap((g) => g.devices.map((d) => d.key)));
-	const selIdx = $derived(selected ? deviceOrder.indexOf(selected) : -1);
-
 	// ── Device tab ──────────────────────────────────────────────────────────
-	const cells = $derived.by(() => {
-		const by = new Map((devRow?.byDay ?? []).map((c) => [c.day, c]));
-		return devDays.map((d) => by.get(d) ?? null);
-	});
 	const selDay = $derived(day ?? todayLabel ?? '');
-	const selCell = $derived(cells[devDays.indexOf(selDay)] ?? null);
 	const isToday = $derived(selDay === todayLabel);
-	const dayTrips = $derived((detail?.trips ?? []).filter((t) => t.day === selDay));
 
 	// Live: the tail from the last pruned row, then every relay fix for the
-	// selected device. The relay feed is keyed by device id only (one Traccar
-	// source), so the server is not checked.
-	let liveFixes = $state<LiveFix[]>([]);
+	// selected device. LiveData is keyed by deviceRefKey, so the selected
+	// (server, device) reads its own entry.
+	// Of those fixes only the newest and the series they sum to are kept.
+	let liveLast = $state.raw<LiveFix | null>(null);
+	let liveExtra = $state.raw<[number, number][]>([]);
 	$effect(() => {
 		const ref = selected ? parseDeviceRefKey(selected) : null;
-		const p = ref ? $LiveData.positions?.[ref.deviceId] : undefined;
+		const p = ref ? $LiveData.positions?.[deviceRefKey(ref)] : undefined;
 		const t = p?.fixTime ? Date.parse(p.fixTime) : NaN;
 		if (!p || !Number.isFinite(t) || devLoading) return;
-		const last = untrack(() => liveFixes[liveFixes.length - 1]?.t ?? devRow?.lastFixMs ?? 0);
-		if (t <= last) return;
-		liveFixes.push({
-			t,
-			lon: p.longitude,
-			lat: p.latitude,
-			kmh: (p.speed ?? 0) * KNOTS_TO_KMH
-		});
+		const prev = untrack(() => liveLast);
+		if (t <= (prev?.t ?? untrack(() => devRow?.lastFixMs) ?? 0)) return;
+		const fix = { t, lon: p.longitude, lat: p.latitude, kmh: (p.speed ?? 0) * KNOTS_TO_KMH };
+		if (prev)
+			liveExtra = extendSeries(
+				untrack(() => liveExtra),
+				prev,
+				fix
+			);
+		liveLast = fix;
 		nowMs = Date.now();
 	});
-	const liveExtra = $derived(liveSeries(liveFixes));
 	const series = $derived(mergeSeries(detail?.series ?? [], liveExtra));
-	const liveTodayM = $derived(
-		todayLabel
-			? liveExtra.reduce((a, [t, m]) => (t >= localMidnight(todayLabel!) ? a + m : a), 0)
-			: 0
-	);
-
-	const curves = $derived(dayCurves(devDays, series, todayLabel ? nowMs : null));
-	const selCurve = $derived(curves.get(selDay) ?? []);
-	const otherCurves = $derived(
-		devDays.filter((d) => d !== selDay && d !== todayLabel).map((d) => curves.get(d) ?? [])
-	);
-	const typical = $derived(otherCurves.length >= 2 ? medianCurve(otherCurves) : []);
-
-	/** km vs the other days' median at the same time of day; at 24:00 for a past day. */
-	const vsTypical = $derived.by(() => {
-		if (!typical.length || !selCurve.length) return null;
-		const h = isToday ? (nowMs - localMidnight(selDay)) / 3_600_000 : 24;
-		return { delta: cumAt(selCurve, h) - cumAt(typical, h), typ: cumAt(typical, h) };
-	});
-
 	const lastFix = $derived(
-		Math.max(
-			devRow?.lastFixMs ?? devices.get(selected ?? '')?.lastFixMs ?? 0,
-			liveFixes[liveFixes.length - 1]?.t ?? 0
-		) || null
+		Math.max(devRow?.lastFixMs ?? devices.get(selected ?? '')?.lastFixMs ?? 0, liveLast?.t ?? 0) ||
+			null
 	);
-	const stale = $derived(isToday && (lastFix ?? 0) < nowMs - 48 * 3_600_000);
 
-	const closedCells = $derived(
-		devDays.map((d, i) => ({ d, c: cells[i] })).filter((x) => x.d !== todayLabel)
-	);
-	const rangeTotals = $derived({
-		km: closedCells.reduce((a, x) => a + (x.c?.distanceM ?? 0), 0) / 1000,
-		active: closedCells.filter((x) => (x.c?.distanceM ?? 0) > 0).length,
-		days: closedCells.length,
-		trips: closedCells.reduce((a, x) => a + (x.c?.trips ?? 0), 0),
-		movingS: closedCells.reduce((a, x) => a + (x.c?.movingS ?? 0), 0)
-	});
-	const streak = $derived(movingStreak(cells.map((c) => c?.distanceM ?? 0)));
-	const peakM = $derived(Math.max(1000, ...cells.map((c) => c?.distanceM ?? 0)));
-	const dayTripMax = $derived(Math.max(1, ...dayTrips.map((t) => t.distanceM)));
-
-	const records = $derived.by(() => {
-		const trips = detail?.trips ?? [];
-		let longest: Trip | null = null;
-		let fastest: Trip | null = null;
-		for (const t of trips) {
-			if (!longest || t.distanceM > longest.distanceM) longest = t;
-			if (!fastest || t.maxKmh > fastest.maxKmh) fastest = t;
-		}
-		let busiest: { day: string; m: number } | null = null;
-		for (let i = 0; i < devDays.length; i++) {
-			const m = cells[i]?.distanceM ?? 0;
-			if (m > 0 && (!busiest || m > busiest.m)) busiest = { day: devDays[i], m };
-		}
-		return { longest, fastest, busiest };
-	});
-
-	const bandTotal = $derived((detail?.speedBands ?? []).reduce((a, b) => a + b.seconds, 0));
-	function bandCss(label: string): string {
-		const band = SPEED_BANDS.find((b) => b.label === label);
-		if (!band) return '#3b82f6';
-		const [r, g, b] = speedBandColor(band);
-		return `rgb(${r}, ${g}, ${b})`;
-	}
-
-	function replayHref(from: number, to: number): string {
-		const p = new URLSearchParams({
-			device: selected ?? '',
-			from: new Date(from).toISOString(),
-			to: new Date(to).toISOString()
-		});
-		return `/trip-replay?${p}`;
-	}
-	const dayReplay = $derived(
-		dayTrips.length
-			? replayHref(dayTrips[0].startedAt, dayTrips[dayTrips.length - 1].endedAt)
+	/** The one prop every widget gets. */
+	const ctx = $derived<PulseWidgetCtx | null>(
+		selected
+			? {
+					device: { key: selected, name: devices.get(selected)?.name ?? selected },
+					tz,
+					range,
+					days: devDays,
+					byDay: devRow?.byDay ?? [],
+					todayLabel,
+					day: selDay,
+					isToday,
+					nowMs,
+					lastFixMs: lastFix,
+					detail,
+					routine,
+					series,
+					liveExtra,
+					hoverTrip,
+					selectDay: (d: string) => (day = d),
+					setHoverTrip: (t: Trip | null) => (hoverTrip = t)
+				}
 			: null
 	);
+
+	// ── Columns ─────────────────────────────────────────────────────────────
+	let mainEl = $state<HTMLElement>();
+	let widgetsEl = $state<HTMLElement>();
+	let widgetsWidth = $state(0);
+	/** Before the container is measured: the page's own cap and padding. */
+	const estimatedWidth = () =>
+		mainEl ? Math.min(1240, mainEl.clientWidth) - (window.innerWidth <= 900 ? 20 : 36) : 0;
+	const colCount = $derived(columnCount(widgetsWidth || estimatedWidth()));
+	/**
+	 * Card heights as last measured. They change only at the events below, so the column split
+	 * stays put while the page is read: a day pick, a hover or a live fix re-flows cards inside
+	 * their column and never moves one to another.
+	 */
+	let heights = $state<Record<string, number>>({});
+	const plan = $derived(buildPlan(shown, heights, colCount));
+
+	function measureHeights() {
+		// While the container is unmounted (another tab) the last measurements and split are kept.
+		if (!widgetsEl) {
+			measureSkipped = true;
+			return;
+		}
+		measureSkipped = false;
+		const next: Record<string, number> = {};
+		for (const el of widgetsEl.querySelectorAll<HTMLElement>('[data-wid]'))
+			next[el.dataset.wid!] = el.offsetHeight;
+		const same =
+			Object.keys(next).length === Object.keys(heights).length &&
+			Object.entries(next).every(([k, v]) => heights[k] === v);
+		if (!same) heights = next;
+	}
+	let pendingMeasure: Promise<void> = Promise.resolve();
+	function remeasure() {
+		pendingMeasure = tick().then(measureHeights);
+		return pendingMeasure;
+	}
+	// The recompute events: the layout (edit, drop, width, reset, add, remove), the device or
+	// range, the column count (resize) and the container mounting (the tab switched to) all
+	// re-measure, but only once the device's data has settled, so never from empty cards; until
+	// then the previous split stays. The data settling re-measures too.
+	const settled = $derived(!!selected && !devLoading && detail !== null && !routineBusy);
+	let lastState: MeasureState | null = null;
+	/** A live drag defers re-measuring (a re-split under the pointer); finish() runs it. */
+	let dragLive = false;
+	let measureDeferred = false;
+	/** A measurement came due while the container was gone (another tab): done when it returns. */
+	let measureSkipped = false;
+	/** A card dropped before the data settled: revealed after the settle, not at an interim position. */
+	let pendingReveal: string | null = null;
+	$effect(() => {
+		const [mounted, ok] = [!!widgetsEl, settled];
+		if (
+			shouldMeasureOnMount(
+				untrack(() => measureSkipped),
+				mounted,
+				ok
+			)
+		) {
+			if (dragLive) measureDeferred = true;
+			else void remeasure();
+		}
+	});
+	$effect(() => {
+		const next = measureState(shown, editing, colCount, selected, range, settled);
+		untrack(() => {
+			if (remeasureNeeded(lastState, next)) {
+				if (dragLive) measureDeferred = true;
+				else void remeasure();
+			}
+			lastState = next;
+		});
+	});
+	// A drop made while the data was loading is revealed once the settle's re-split has rendered.
+	$effect(() => {
+		if (!settled) return;
+		untrack(() => {
+			const id = pendingReveal;
+			pendingReveal = null;
+			if (id && !dragLive) void revealMoved(id);
+		});
+	});
+	// A drag does not outlive the mode, device, range or tab it started in.
+	$effect(() => {
+		void [editing, selected, range, tab, saving];
+		untrack(() => {
+			pendingReveal = null;
+			endDrag?.(false);
+		});
+	});
+
+	// ── Layout editing ──────────────────────────────────────────────────────
+	// Drag and drop (pointer events: mouse and touch). The dragged card follows the pointer by a
+	// transform, so nothing reflows until the drop; the insert line shows where it will land.
+	interface DragState {
+		id: string;
+		dx: number;
+		dy: number;
+		line: { left: number; top: number; width: number } | null;
+	}
+	let drag = $state<DragState | null>(null);
+	let endDrag: ((commit: boolean) => void) | null = null;
+	const DRAG_THRESHOLD_PX = 6;
+	const AUTOSCROLL_ZONE = 90;
+	const AUTOSCROLL_PX_PER_S = 900;
+
+	/**
+	 * The visible card nearest the pointer and whether the pointer is in its lower half.
+	 * The dragged card's own slot counts too, at the rect it had before the drag (`own`).
+	 */
+	function dropTarget(id: string, x: number, y: number, own: DOMRect) {
+		let best: { id: string; after: boolean; rect: DOMRect } | null = null;
+		let bestDist = Infinity;
+		for (const el of widgetsEl?.querySelectorAll<HTMLElement>('[data-wid]') ?? []) {
+			if (el.offsetParent === null) continue;
+			const r = el.dataset.wid === id ? own : el.getBoundingClientRect();
+			const dist = Math.hypot(
+				Math.max(r.left - x, 0, x - r.right),
+				Math.max(r.top - y, 0, y - r.bottom)
+			);
+			if (dist < bestDist) {
+				bestDist = dist;
+				best = { id: el.dataset.wid!, after: y > (r.top + r.bottom) / 2, rect: r };
+			}
+		}
+		return best;
+	}
+
+	/**
+	 * The insert line: on the pointer side of the card under the pointer (top half = before it,
+	 * bottom half = after it), as wide as that card, and none for a drop that changes nothing.
+	 */
+	function insertLine(id: string, t: { id: string; after: boolean; rect: DOMRect }) {
+		return dropIndexFor(
+			shown.map((w) => w.def.id),
+			id,
+			t
+		) === null
+			? null
+			: { left: t.rect.left, top: t.after ? t.rect.bottom : t.rect.top, width: t.rect.width };
+	}
+
+	function startDrag(e: PointerEvent, id: string) {
+		if (saving || endDrag || e.button > 0 || e.ctrlKey || e.metaKey || !mainEl) return;
+		e.preventDefault();
+		const scroller = mainEl;
+		const handle = e.currentTarget as HTMLElement;
+		const pid = e.pointerId;
+		handle.setPointerCapture?.(pid);
+		const [startX, startY, scrollAtDown] = [e.clientX, e.clientY, scroller.scrollTop];
+		let [px, py, raf, last] = [startX, startY, 0, 0];
+		let live = false;
+		let [startScroll, own] = [0, new DOMRect()];
+		let target: { id: string; after: boolean } | null = null;
+		const userSelect = document.body.style.userSelect;
+		document.body.style.userSelect = 'none';
+
+		// Past the threshold the drag is live: the card follows, auto-scroll may start.
+		const goLive = () => {
+			live = true;
+			dragLive = true;
+			startScroll = scroller.scrollTop;
+			own = widgetsEl!.querySelector<HTMLElement>(`[data-wid="${id}"]`)!.getBoundingClientRect();
+			drag = { id, dx: 0, dy: 0, line: null };
+			last = performance.now();
+			raf = requestAnimationFrame(tick);
+		};
+		const tick = (now: number) => {
+			const dt = Math.min(0.05, (now - last) / 1000);
+			last = now;
+			const r = scroller.getBoundingClientRect();
+			const [top, bottom] = [Math.max(r.top, 0), Math.min(r.bottom, window.innerHeight)];
+			let v = 0;
+			if (py < top + AUTOSCROLL_ZONE) v = -(top + AUTOSCROLL_ZONE - py) / AUTOSCROLL_ZONE;
+			else if (py > bottom - AUTOSCROLL_ZONE)
+				v = (py - (bottom - AUTOSCROLL_ZONE)) / AUTOSCROLL_ZONE;
+			if (v) scroller.scrollTop += Math.max(-1, Math.min(1, v)) * AUTOSCROLL_PX_PER_S * dt;
+			const scrolled = scroller.scrollTop - startScroll;
+			const ownNow = new DOMRect(own.x, own.y - scrolled, own.width, own.height);
+			const t = dropTarget(id, px, py, ownNow);
+			target = t && { id: t.id, after: t.after };
+			drag = {
+				id,
+				dx: px - startX,
+				// The card keeps its grip under the pointer: scroll since the press counts, from the press.
+				dy: py - startY + (scroller.scrollTop - scrollAtDown),
+				line: t ? insertLine(id, t) : null
+			};
+			raf = requestAnimationFrame(tick);
+		};
+		// Only the pointer that started the drag steers it.
+		const move = (ev: PointerEvent) => {
+			if (ev.pointerId !== pid) return;
+			if (ev.buttons === 0) return finish(false);
+			[px, py] = [ev.clientX, ev.clientY];
+			if (!live && Math.hypot(px - startX, py - startY) > DRAG_THRESHOLD_PX) goLive();
+		};
+		const up = (ev: PointerEvent) => ev.pointerId === pid && finish(true);
+		const cancel = (ev: PointerEvent) => ev.pointerId === pid && finish(false);
+		const lost = () => finish(false);
+		const blur = () => finish(false);
+		const key = (ev: KeyboardEvent) => {
+			if (ev.key !== 'Escape') return;
+			ev.preventDefault();
+			finish(false);
+		};
+		const finish = (commit: boolean) => {
+			cancelAnimationFrame(raf);
+			window.removeEventListener('pointermove', move);
+			window.removeEventListener('pointerup', up);
+			window.removeEventListener('pointercancel', cancel);
+			window.removeEventListener('keydown', key);
+			window.removeEventListener('blur', blur);
+			handle.removeEventListener('lostpointercapture', lost);
+			handle.releasePointerCapture?.(pid);
+			document.body.style.userSelect = userSelect;
+			endDrag = null;
+			const [t, wasLive] = [target, live];
+			drag = null;
+			dragLive = false;
+			if (measureDeferred) {
+				measureDeferred = false;
+				if (settled) void remeasure();
+			}
+			if (!commit || !wasLive || !t) return;
+			const index = dropIndexFor(
+				shown.map((w) => w.def.id),
+				id,
+				t
+			);
+			if (index === null) return;
+			draft = reorderWidget(draft, WIDGET_DEFS, id, index);
+			void revealMoved(id);
+		};
+		window.addEventListener('pointermove', move);
+		window.addEventListener('pointerup', up);
+		window.addEventListener('pointercancel', cancel);
+		window.addEventListener('keydown', key);
+		window.addEventListener('blur', blur);
+		handle.addEventListener('lostpointercapture', lost);
+		endDrag = finish;
+	}
+	onDestroy(() => endDrag?.(false));
+
+	/** The card that was just dropped: marked briefly, and scrolled into view if the split moved it away. */
+	let movedId = $state<string | null>(null);
+	let movedTimer: ReturnType<typeof setTimeout> | undefined;
+	async function revealMoved(id: string) {
+		if (!settled) {
+			pendingReveal = id;
+			return;
+		}
+		await tick();
+		await pendingMeasure;
+		await tick();
+		// Only the latest reveal clears the mark; nulling first restarts the CSS animation.
+		clearTimeout(movedTimer);
+		movedId = null;
+		await tick();
+		movedId = id;
+		const el = widgetsEl?.querySelector<HTMLElement>(`[data-wid="${id}"]`);
+		const box = mainEl?.getBoundingClientRect();
+		const r = el?.getBoundingClientRect();
+		const block = el && r && box ? revealScroll(r, box, window.innerHeight) : null;
+		if (block) el!.scrollIntoView({ block, behavior: 'smooth' });
+		movedTimer = setTimeout(() => (movedId = null), 1600);
+	}
+
+	/** Up or down; the layout re-splits, so focus goes back to the same control of the same card. */
+	async function moveBy(id: string, dir: -1 | 1) {
+		draft = moveWidget(draft, WIDGET_DEFS, id, dir);
+		await tick();
+		await pendingMeasure;
+		await tick();
+		widgetsEl
+			?.querySelector<HTMLElement>(`[data-wid="${id}"] [data-action="${dir < 0 ? 'up' : 'down'}"]`)
+			?.focus();
+	}
+
+	function startEdit() {
+		draft = saved;
+		saveError = null;
+		editing = true;
+	}
+	function cancelEdit() {
+		editing = false;
+		draft = null;
+		saveError = null;
+	}
+	/** Done, and the header Edit button while editing: save, then leave; on a failure stay and say so. */
+	async function saveLayout() {
+		if (saving) return;
+		saving = true;
+		saveError = null;
+		const r = await persistLayout(draft, WIDGET_DEFS);
+		if (r.ok) {
+			saved = r.stored;
+			editing = false;
+			draft = null;
+		} else saveError = r.error;
+		saving = false;
+	}
+	/** Restore default layout: saves the default (null) and leaves edit mode in one step. */
+	function resetLayout() {
+		draft = null;
+		return saveLayout();
+	}
 
 	// ── All devices tab ─────────────────────────────────────────────────────
 	const fleetRows = $derived.by(() => {
@@ -436,7 +765,12 @@
 
 <StatsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom />
 
-<main class="pulse km-scroll" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
+<main
+	class="pulse km-scroll"
+	bind:this={mainEl}
+	style:left="{insetLeft}px"
+	style:bottom="{insetBottom}px"
+>
 	<div class="wrap">
 		<header class="top">
 			<div class="seg" role="tablist">
@@ -444,70 +778,39 @@
 					role="tab"
 					class:on={tab === 'personal'}
 					aria-selected={tab === 'personal'}
-					onclick={() => (tab = 'personal')}>Device</button
+					onclick={() => showTab('personal')}>Device</button
 				>
 				<button
 					role="tab"
 					class:on={tab === 'general'}
 					aria-selected={tab === 'general'}
-					onclick={() => (tab = 'general')}>All devices</button
+					onclick={() => showTab('general')}>All devices</button
 				>
 			</div>
 			{#if tab === 'personal'}
-				<div class="seg" role="group" aria-label="Range">
+				<div class="seg range-seg" role="group" aria-label="Range">
 					{#each RANGES as n (n)}
 						<button class:on={range === n} onclick={() => setRange(n)}>{n} d</button>
 					{/each}
 				</div>
-				<div class="device-picker">
-					<div class="seg step">
-						<button
-							aria-label="Previous device"
-							title="Previous device"
-							disabled={selIdx < 1}
-							onclick={() => pickDevice(deviceOrder[selIdx - 1])}
-							><span class="material-icons">chevron_left</span></button
-						>
-					</div>
-					<select
-						value={selected ?? ''}
-						onchange={(e) => pickDevice(e.currentTarget.value)}
-						aria-label="Device"
+				<DevicePicker
+					devices={[...devices].map(([key, d]) => ({ key, ...d }))}
+					{selected}
+					onpick={pickDevice}
+					bind:mainDevice
+				/>
+			{/if}
+			{#if tab === 'personal' && selected}
+				<div class="seg edit-seg">
+					<button
+						class="edit-btn"
+						class:on={editing}
+						aria-pressed={editing}
+						title={editing ? 'Save the layout and leave edit mode' : 'Edit the dashboard'}
+						onclick={editing ? saveLayout : startEdit}
+						disabled={saving}
+						><span class="material-icons">edit</span><span class="lbl">Edit</span></button
 					>
-						<option value="" disabled>Select a device</option>
-						{#each deviceGroups as g (g.label)}
-							<optgroup label={g.label}>
-								{#each g.devices as d (d.key)}
-									<option value={d.key}
-										>{d.key === mainDevice ? '★ ' : ''}{d.name} · {d.lastFixMs === null
-											? 'no fix'
-											: ago(new Date(d.lastFixMs).toISOString())}</option
-									>
-								{/each}
-							</optgroup>
-						{/each}
-					</select>
-					<div class="seg step">
-						<button
-							aria-label="Next device"
-							title="Next device"
-							disabled={selIdx < 0 || selIdx >= deviceOrder.length - 1}
-							onclick={() => pickDevice(deviceOrder[selIdx + 1])}
-							><span class="material-icons">chevron_right</span></button
-						>
-					</div>
-					{#if selected}
-						<button
-							class="star"
-							class:on={mainDevice === selected}
-							title={mainDevice === selected
-								? 'Main device: Pulse opens on it. Click to unset.'
-								: 'Make this your main device: Pulse opens on it'}
-							onclick={toggleMain}
-						>
-							<span class="material-icons">{mainDevice === selected ? 'star' : 'star_border'}</span>
-						</button>
-					{/if}
 				</div>
 			{/if}
 			<div class="status">
@@ -527,258 +830,158 @@
 						: 'No device reported in the last 24 h. Pick one above.'}
 				</p>
 			{:else}
-				<section class="card hero wide">
-					<div class="hero-top">
-						<div>
-							<div class="eyebrow">
-								{isToday ? 'today' : longDay(selDay)}
-								{#if lastFix}· last fix {whenLabel(lastFix, todayLabel)}{/if}
-							</div>
-							{#if stale || (!selCell && !(isToday && liveTodayM > 0))}
-								<!-- No rows that day, or the read failed (the header names it): no figure, not 0. -->
-								<div class="big quiet">–</div>
-							{:else}
-								<div class="big">
-									{fmtKm(((selCell?.distanceM ?? 0) + (isToday ? liveTodayM : 0)) / 1000)}<span
-										class="unit">km</span
-									>
-								</div>
-								{#if vsTypical}
-									<div
-										class="delta"
-										class:up={vsTypical.delta > 0.05}
-										class:down={vsTypical.delta < -0.05}
-									>
-										{vsTypical.delta >= 0 ? '▲' : '▼'}
-										{fmtKm(Math.abs(vsTypical.delta))} km vs typical
-										{isToday ? `by ${clockAt(nowMs)}` : 'day'}
-										<span class="muted">({fmtKm(vsTypical.typ)} km)</span>
-									</div>
-								{/if}
-							{/if}
-						</div>
-						<div class="hero-tiles">
-							<div class="mini">
-								<span>moving</span><b>{selCell ? fmtDuration(selCell.movingS) : '–'}</b>
-							</div>
-							<div class="mini"><span>trips</span><b>{detail ? dayTrips.length : '–'}</b></div>
-							<div class="mini">
-								<span>top speed</span><b
-									>{dayTrips.length ? Math.max(...dayTrips.map((t) => t.maxKmh)) : '–'}
-									{#if dayTrips.length}<small>km/h</small>{/if}</b
+				{#if editing}
+					<section class="card wide edit-panel" aria-label="Edit dashboard">
+						<div class="card-head">
+							<h3>Edit dashboard</h3>
+							<div class="seg">
+								<button
+									onclick={resetLayout}
+									disabled={saving}
+									title="Save the default layout and leave edit mode">Reset to default</button
 								>
+								<button onclick={cancelEdit} disabled={saving}>Cancel</button>
+								<button class="on" onclick={saveLayout} disabled={saving}>Done</button>
 							</div>
-							{#if isToday && detail?.cellDiscovery}
-								<div class="mini accent">
-									<span>new cells</span><b>{detail.cellDiscovery.newToday}</b>
-								</div>
-							{/if}
 						</div>
-					</div>
-					{#if detail}
-						<PulseChart
-							curve={selCurve}
-							others={otherCurves}
-							dayStartMs={localMidnight(selDay)}
-							tripEnds={dayTrips.map((t) => t.endedAt)}
-							live={isToday && !stale}
-							highlight={hoverTrip}
-						/>
-					{:else}
-						<div class="chart-ph"></div>
-					{/if}
-				</section>
-
-				{#if devDays.length}
-					<VehiclePanel
-						device={selected}
-						from={devDays[0]}
-						to={devDays[devDays.length - 1]}
-						today={todayLabel}
-					/>
+						{#if saveError}
+							<p class="err" role="alert">Not saved: {saveError}</p>
+						{/if}
+						<div class="add-head">Add widget</div>
+						{#if hidden.length === 0}
+							<p class="hint">Every widget is shown.</p>
+						{:else}
+							<div class="list">
+								{#each hidden as d (d.id)}
+									<button
+										class="row add"
+										disabled={saving}
+										onclick={() => (draft = addWidget(draft, WIDGET_DEFS, d.id))}
+									>
+										<span class="material-icons">add</span>
+										<span class="rl">{d.title}<small>{d.description}</small></span>
+									</button>
+								{/each}
+							</div>
+						{/if}
+					</section>
 				{/if}
 
-				<section class="card wide" aria-label="Distance per day">
-					<div class="card-head">
-						<h3>km per day</h3>
-						<span class="muted">pick a day</span>
-					</div>
-					<div class="bars" style:--n={devDays.length}>
-						{#each devDays as d, i (d)}
-							{@const m = cells[i]?.distanceM ?? 0}
-							<button
-								class="bar-col"
-								class:sel={d === selDay}
-								class:today={d === todayLabel}
-								onclick={() => (day = d)}
-								title="{longDay(d)}: {fmtDistance(m)}"
-							>
-								<span class="bar-km">{m > 0 ? fmtKm(m / 1000) : ''}</span>
-								<span class="bar-track">
-									<span class="bar" style:height="{m > 0 ? Math.max(4, (m / peakM) * 100) : 0}%"
-									></span>
-								</span>
-								<span class="bar-day">{devDays.length > 14 ? Number(d.slice(8)) : dayLabel(d)}</span
-								>
-							</button>
-						{/each}
-					</div>
-				</section>
-
-				<section class="card trips">
-					<div class="card-head">
-						<h3>{isToday ? 'today' : longDay(selDay)} · trips</h3>
-						{#if dayReplay}
-							<a class="act" href={dayReplay}
-								><span class="material-icons">play_circle</span>Replay the day</a
-							>
+				{#if shown.length === 0}
+					<section class="card wide">
+						<div class="card-head"><h3>No widgets</h3></div>
+						{#if !editing}
+							<p class="hint">
+								<button class="link" onclick={startEdit}>Add widget</button> to fill this page.
+							</p>
 						{/if}
-					</div>
-					{#if dayTrips.length === 0}
-						<p class="hint">{detail ? 'No trips on this day.' : ''}</p>
-					{:else}
-						<div class="list">
-							{#each dayTrips as t (t.startedAt)}
-								<a
-									class="row trip"
-									href={replayHref(t.startedAt, t.endedAt)}
-									title="Open in replay"
-									onpointerenter={() => (hoverTrip = t)}
-									onpointerleave={() => (hoverTrip = null)}
-								>
-									<span class="when">{clockAt(t.startedAt)}–{clockAt(t.endedAt)}</span>
-									<span class="meter"
-										><i style:width="{Math.max(4, (t.distanceM / dayTripMax) * 100)}%"></i></span
-									>
-									<span class="dur">{fmtDuration(t.durationS)}</span>
-									<span class="km">{fmtDistance(t.distanceM)}</span>
-									<span class="kmh">{t.maxKmh} km/h</span>
-									<span class="material-icons go">play_arrow</span>
-								</a>
-							{/each}
-						</div>
-					{/if}
-				</section>
-
-				<aside class="side">
-					<section class="card">
-						<div class="card-head"><h3>last {rangeTotals.days} full days</h3></div>
-						<div class="grid2">
-							<div class="stat"><span>distance</span><b>{fmtKm(rangeTotals.km)} km</b></div>
-							<div class="stat">
-								<span>days moving</span><b>{rangeTotals.active} / {rangeTotals.days}</b>
-							</div>
-							<div class="stat"><span>trips</span><b>{rangeTotals.trips}</b></div>
-							<div class="stat"><span>moving</span><b>{fmtDuration(rangeTotals.movingS)}</b></div>
-							<div class="stat">
-								<span>per active day</span><b
-									>{fmtKm(rangeTotals.active ? rangeTotals.km / rangeTotals.active : 0)} km</b
-								>
-							</div>
-							<div class="stat streak" class:hot={streak >= 3}>
-								<span>streak</span><b
-									><span class="material-icons">local_fire_department</span>{streak}
-									{streak === 1 ? 'day' : 'days'}</b
-								>
-							</div>
-						</div>
 					</section>
+				{/if}
 
-					{#if records.longest || records.busiest}
-						<section class="card">
-							<div class="card-head"><h3>records · {range} d</h3></div>
-							<div class="list">
-								{#if records.busiest}
-									{@const b = records.busiest}
-									<button class="row rec" onclick={() => (day = b.day)}>
-										<span class="material-icons">calendar_today</span>
-										<span class="rl">busiest day<small>{longDay(b.day)}</small></span>
-										<b>{fmtDistance(b.m)}</b>
-									</button>
-								{/if}
-								{#if records.longest}
-									{@const t = records.longest}
-									<a class="row rec" href={replayHref(t.startedAt, t.endedAt)}>
-										<span class="material-icons">straighten</span>
-										<span class="rl"
-											>longest trip<small>{dayLabel(t.day)} {clockAt(t.startedAt)}</small></span
-										>
-										<b>{fmtDistance(t.distanceM)}</b>
-									</a>
-								{/if}
-								{#if records.fastest}
-									{@const t = records.fastest}
-									<a class="row rec" href={replayHref(t.startedAt, t.endedAt)}>
-										<span class="material-icons">speed</span>
-										<span class="rl"
-											>top speed<small>{dayLabel(t.day)} {clockAt(t.startedAt)}</small></span
-										>
-										<b>{t.maxKmh} km/h</b>
-									</a>
-								{/if}
-							</div>
-						</section>
-					{/if}
+				{#snippet bar(w: PulseShownWidget)}
+					{@const d = w.def}
+					<div class="edit-bar">
+						<span class="t">{d.title}</span>
+						<div class="seg pill">
+							<button
+								class="grip"
+								tabindex="-1"
+								aria-hidden="true"
+								title="Drag to move"
+								disabled={saving}
+								onpointerdown={(e) => startDrag(e, d.id)}
+								><span class="material-icons">drag_indicator</span></button
+							>
+							<button
+								aria-label={w.full ? `Make ${d.title} column width` : `Make ${d.title} full width`}
+								title={w.full
+									? 'Full width: click for column width'
+									: 'Column width: click for full width'}
+								disabled={saving}
+								onclick={() => (draft = toggleWidgetWidth(draft, WIDGET_DEFS, d.id))}
+								><span class="material-icons">{w.full ? 'view_stream' : 'view_column'}</span
+								></button
+							>
+							<button
+								aria-label="Move {d.title} up"
+								data-action="up"
+								title="Move up"
+								disabled={saving}
+								onclick={() => moveBy(d.id, -1)}
+								><span class="material-icons">arrow_upward</span></button
+							>
+							<button
+								aria-label="Move {d.title} down"
+								data-action="down"
+								title="Move down"
+								disabled={saving}
+								onclick={() => moveBy(d.id, 1)}
+								><span class="material-icons">arrow_downward</span></button
+							>
+							<button
+								aria-label="Remove {d.title}"
+								title="Remove"
+								disabled={saving}
+								onclick={() => (draft = removeWidget(draft, WIDGET_DEFS, d.id))}
+								><span class="material-icons">close</span></button
+							>
+						</div>
+					</div>
+				{/snippet}
 
-					{#if detail && bandTotal > 0}
-						<section class="card">
-							<div class="card-head"><h3>time at speed · km/h</h3></div>
-							<div class="bandbar">
-								{#each detail.speedBands ?? [] as b (b.label)}
-									{#if b.seconds > 0}
-										<div
-											style:width="{(b.seconds / bandTotal) * 100}%"
-											style:background={bandCss(b.label)}
-											title="{b.label} km/h: {fmtDuration(b.seconds)}"
-										></div>
-									{/if}
+				{#snippet card(w: PulseShownWidget)}
+					{@const W = widgetComponent(w.def.id)}
+					<div
+						class="slot"
+						class:wide={w.full}
+						class:editing
+						class:dragging={drag?.id === w.def.id}
+						class:moved={movedId === w.def.id}
+						data-wid={w.def.id}
+						style:transform={drag?.id === w.def.id ? `translate(${drag.dx}px, ${drag.dy}px)` : null}
+					>
+						{#if editing}{@render bar(w)}{/if}
+						{#if W && ctx}<W {ctx} />{/if}
+					</div>
+				{/snippet}
+
+				<div class="widgets" bind:this={widgetsEl} bind:clientWidth={widgetsWidth}>
+					{#each plan as block (block.key)}
+						{#if block.kind === 'full'}
+							{@render card(block.item)}
+						{:else}
+							<div class="cols" data-block={block.key}>
+								{#each block.columns as col, ci (ci)}
+									<div class="col">
+										{#each col as w (w.def.id)}
+											{@render card(w)}
+										{/each}
+									</div>
 								{/each}
 							</div>
-							<div class="legend">
-								{#each detail.speedBands ?? [] as b (b.label)}
-									<span
-										><i style:background={bandCss(b.label)}></i>{b.label}
-										<small>{Math.round((b.seconds / bandTotal) * 100)}%</small></span
-									>
-								{/each}
-							</div>
-						</section>
-					{/if}
-
-					{#if detail?.cellDiscovery}
-						{@const cd = detail.cellDiscovery}
-						<section class="card explore">
-							<div class="card-head">
-								<h3>explored · 7 d</h3>
-								<span class="muted">{cd.totalEver.toLocaleString()} cells ever</span>
-							</div>
-							<div class="explore-row">
-								<b>{cd.newThisWeek}</b>
-								<span>new cells</span>
-								<span
-									class="cmp"
-									class:up={cd.newThisWeek > cd.newLastWeek}
-									class:down={cd.newThisWeek < cd.newLastWeek}
-								>
-									{cd.newThisWeek > cd.newLastWeek
-										? '▲'
-										: cd.newThisWeek < cd.newLastWeek
-											? '▼'
-											: '='}
-									{cd.newLastWeek} the week before
-								</span>
-							</div>
-						</section>
-					{/if}
-				</aside>
+						{/if}
+					{/each}
+				</div>
+				{#if drag?.line}
+					<div
+						class="drop-line"
+						style:left="{drag.line.left}px"
+						style:top="{drag.line.top - 2}px"
+						style:width="{drag.line.width}px"
+					></div>
+				{/if}
 			{/if}
 		{:else}
 			<section class="card wide fleet-sum">
 				<div class="stat">
-					<span>moving today</span><b>{fleetSum.moving} / {fleetRows.length}</b>
+					<span>moving today</span><b
+						>{fleetLoaded ? `${fleetSum.moving} / ${fleetRows.length}` : '–'}</b
+					>
 				</div>
-				<div class="stat"><span>km today</span><b>{fmtKm(fleetSum.km)}</b></div>
-				<div class="stat"><span>km · 7 d</span><b>{fmtKm(fleetSum.weekKm)}</b></div>
+				<div class="stat"><span>km today</span><b>{fleetLoaded ? fmtKm(fleetSum.km) : '–'}</b></div>
+				<div class="stat">
+					<span>km · 7 d</span><b>{fleetLoaded ? fmtKm(fleetSum.weekKm) : '–'}</b>
+				</div>
 			</section>
 
 			<section class="card wide">
@@ -846,8 +1049,8 @@
 		right: 0;
 		overflow-y: auto;
 		scrollbar-gutter: stable; /* same content width whether or not the tab overflows */
-		background: #181818;
-		color: #eee;
+		background: var(--km-surface-deep);
+		color: var(--km-text);
 	}
 	.wrap {
 		display: grid;
@@ -861,26 +1064,33 @@
 	.top {
 		grid-column: 1 / -1;
 	}
-	.side {
-		grid-column: 2;
-		grid-row: span 3;
+	/* The widgets are cut into blocks at each full-width card; a block is a row of flex columns
+	   whose split is computed in script (buildPlan) from measured heights and kept until the
+	   layout, the device, the column count or the data changes. */
+	.widgets {
+		grid-column: 1 / -1;
+		margin-bottom: -14px;
+	}
+	.cols {
 		display: flex;
-		flex-direction: column;
+		align-items: flex-start;
 		gap: 14px;
 	}
-	.trips {
-		grid-column: 1;
-		align-self: start;
+	.col {
+		flex: 1 1 0;
+		min-width: 0;
+	}
+	.slot {
+		position: relative;
+		margin-bottom: 14px;
+	}
+	.slot:not(:has(*)) {
+		display: none;
 	}
 	@media (max-width: 900px) {
 		.wrap {
 			grid-template-columns: minmax(0, 1fr);
 			padding: 10px 10px 24px;
-		}
-		.side,
-		.trips {
-			grid-column: 1;
-			grid-row: auto;
 		}
 	}
 
@@ -890,68 +1100,31 @@
 		align-items: center;
 		gap: 10px 14px;
 	}
-	.device-picker {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.step button {
-		display: flex;
-		padding: 4px 6px;
-	}
-	.step button:disabled {
-		opacity: 0.35;
-		cursor: default;
-	}
-	.device-picker select {
-		min-width: 200px;
-		max-width: 60vw;
-		padding: 7px 8px;
-		background: #232323;
-		color: #eee;
-		border: 1px solid #3a3a3a;
-		border-radius: 8px;
-		font-size: 13px;
-	}
 	@media (max-width: 600px) {
 		.top {
 			display: grid;
 			grid-template-columns: auto auto 1fr;
 			gap: 8px;
 		}
-		.device-picker {
-			grid-column: 1 / -1;
+		/* The Edit button shares the range's line: the tabs and the range already fill
+		   the first one at this width, so the button had nowhere to sit and fell to a
+		   line of its own. */
+		.range-seg {
+			grid-row: 2;
+			grid-column: 1;
 		}
-		.device-picker select {
-			flex: 1;
-			min-width: 0;
-			max-width: none;
+		.edit-seg {
+			grid-row: 2;
+			grid-column: 2;
+		}
+		.top :global(.device-picker) {
+			grid-column: 1 / -1;
 		}
 		.status {
 			grid-row: 1;
 			grid-column: 3;
 			justify-self: end;
 		}
-		.hero-tiles {
-			display: grid;
-			grid-template-columns: repeat(auto-fit, minmax(68px, 1fr));
-			width: 100%;
-		}
-		.mini {
-			min-width: 0;
-		}
-	}
-	.star {
-		display: flex;
-		padding: 4px;
-		background: none;
-		border: none;
-		color: #777;
-		cursor: pointer;
-	}
-	.star.on,
-	.star:hover {
-		color: #facc15;
 	}
 	.status {
 		margin-left: auto;
@@ -960,13 +1133,13 @@
 		font-size: 12px;
 	}
 	.err {
-		color: #f87171;
+		color: var(--km-danger);
 	}
 	.spinner {
 		width: 14px;
 		height: 14px;
-		border: 2px solid #555;
-		border-top-color: #3b82f6;
+		border: 2px solid var(--km-border-strong);
+		border-top-color: var(--km-accent);
 		border-radius: 50%;
 		animation: spin 0.7s linear infinite;
 	}
@@ -976,361 +1149,15 @@
 		}
 	}
 
-	.card {
-		min-width: 0;
-		padding: 12px 14px;
-		background: #222;
-		border: 1px solid #353535;
-		border-radius: 10px;
-	}
-	.card-head {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		gap: 8px;
-		margin-bottom: 8px;
-	}
-	h3 {
-		margin: 0;
-		color: #9e9e9e;
-		font-size: 11px;
-		font-weight: 600;
-		text-transform: uppercase;
-		letter-spacing: 0.6px;
-	}
-	.muted {
-		color: #777;
-		font-size: 11px;
-	}
-	.hint {
-		margin: 4px 0;
-		color: #888;
-		font-size: 13px;
-	}
-
-	.hero {
-		background: linear-gradient(160deg, #1f2a3d 0%, #222 45%);
-		border-color: #2d3f5e;
-	}
-	.hero-top {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: space-between;
-		gap: 12px;
-		margin-bottom: 6px;
-	}
-	.eyebrow {
-		color: #9fb3d1;
-		font-size: 12px;
-	}
-	.big {
-		color: #fff;
-		font-size: 44px;
-		font-weight: 700;
-		line-height: 1.1;
-		font-variant-numeric: tabular-nums;
-	}
-	.big .unit {
-		margin-left: 6px;
-		color: #9fb3d1;
-		font-size: 18px;
-		font-weight: 500;
-	}
-	.big.quiet {
-		color: #666;
-	}
-	.delta {
-		color: #bbb;
-		font-size: 12.5px;
-		font-variant-numeric: tabular-nums;
-	}
-	.delta.up {
-		color: #4ade80;
-	}
-	.delta.down {
-		color: #fca5a5;
-	}
-	.hero-tiles {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: flex-start;
-		gap: 8px;
-	}
-	.mini {
-		display: flex;
-		flex-direction: column;
-		min-width: 78px;
-		padding: 7px 10px;
-		background: rgba(0, 0, 0, 0.25);
-		border: 1px solid #3a4a66;
-		border-radius: 8px;
-	}
-	.mini span {
-		color: #9e9e9e;
-		font-size: 10.5px;
-	}
-	.mini b {
-		font-size: 17px;
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-	}
-	.mini small {
-		color: #9e9e9e;
-		font-size: 10px;
-		font-weight: 400;
-	}
-	.mini.accent {
-		border-color: #2c5e38;
-	}
-	.chart-ph {
-		height: 248px;
-	}
-
-	.bars {
-		display: grid;
-		grid-template-columns: repeat(var(--n), minmax(0, 1fr));
-		gap: 4px;
-		height: 128px;
-	}
-	.bar-col {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 3px;
-		min-width: 0;
-		padding: 2px 0;
-		background: none;
-		border: 1px solid transparent;
-		border-radius: 6px;
-		color: #9e9e9e;
-		font: inherit;
-		cursor: pointer;
-	}
-	.bar-col:hover {
-		background: #2a2a2a;
-	}
-	.bar-col.sel {
-		background: #1f2a3d;
-		border-color: #3b82f6;
-	}
-	.bar-km {
-		min-height: 13px;
-		color: #ddd;
-		font-size: 10.5px;
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-	}
-	.bar-track {
-		flex: 1;
-		display: flex;
-		align-items: flex-end;
-		width: 70%;
-		max-width: 34px;
-		border-bottom: 1px solid #444;
-	}
-	.bar {
-		width: 100%;
-		background: linear-gradient(180deg, #60a5fa, #2563eb);
-		border-radius: 3px 3px 0 0;
-	}
-	.bar-col.today .bar {
-		background: linear-gradient(180deg, #93c5fd, #3b82f6);
-	}
-	.bar-day {
-		font-size: 10.5px;
-	}
-	.bar-col.today .bar-day {
-		color: #fff;
-		font-weight: 700;
-	}
-
-	.list {
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
-	}
-	.row {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		width: 100%;
-		padding: 8px 10px;
-		background: #2a2a2a;
-		border: 1px solid #383838;
-		border-radius: 7px;
-		color: #eee;
-		font: inherit;
-		font-size: 12.5px;
-		text-align: left;
-		text-decoration: none;
-		cursor: pointer;
-	}
-	.row:hover {
-		border-color: #3b82f6;
-	}
 	.row.head {
 		padding: 0 10px;
 		background: none;
 		border: none;
-		color: #8a8a8a;
+		color: var(--km-text-faint);
 		font-size: 10.5px;
 		text-transform: uppercase;
 		letter-spacing: 0.5px;
 		cursor: default;
-	}
-	.trip .when {
-		min-width: 92px;
-		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
-	}
-	.trip .meter {
-		flex: 1;
-		min-width: 30px;
-		height: 6px;
-		background: #333;
-		border-radius: 3px;
-		overflow: hidden;
-	}
-	.trip .meter i {
-		display: block;
-		height: 100%;
-		background: #3b82f6;
-	}
-	.trip .dur,
-	.trip .kmh {
-		color: #9e9e9e;
-		font-size: 11.5px;
-		white-space: nowrap;
-	}
-	.trip .km {
-		min-width: 58px;
-		font-weight: 600;
-		font-variant-numeric: tabular-nums;
-		text-align: right;
-		white-space: nowrap;
-	}
-	.go {
-		color: #666;
-		font-size: 18px;
-	}
-	.row:hover .go {
-		color: #3b82f6;
-	}
-	@media (max-width: 520px) {
-		.trip .kmh,
-		.trip .meter {
-			display: none;
-		}
-	}
-	.act {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		color: #93c5fd;
-		font-size: 12px;
-		text-decoration: none;
-	}
-	.act .material-icons {
-		font-size: 17px;
-	}
-
-	.grid2 {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 8px;
-	}
-	.stat {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		padding: 8px 10px;
-		background: #2a2a2a;
-		border-radius: 7px;
-	}
-	.stat span {
-		color: #9e9e9e;
-		font-size: 10.5px;
-	}
-	.stat b {
-		display: flex;
-		align-items: center;
-		gap: 3px;
-		font-size: 17px;
-		font-variant-numeric: tabular-nums;
-	}
-	.streak .material-icons {
-		color: #666;
-		font-size: 18px;
-	}
-	.streak.hot .material-icons {
-		color: #fb923c;
-	}
-	.rec .material-icons {
-		color: #93c5fd;
-		font-size: 18px;
-	}
-	.rec .rl {
-		flex: 1;
-		display: flex;
-		flex-direction: column;
-	}
-	.rec small {
-		color: #8a8a8a;
-		font-size: 10.5px;
-	}
-	.rec b {
-		font-variant-numeric: tabular-nums;
-	}
-	.bandbar {
-		display: flex;
-		height: 14px;
-		background: #1a1a1a;
-		border-radius: 5px;
-		overflow: hidden;
-	}
-	.legend {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px 10px;
-		margin-top: 6px;
-		color: #bbb;
-		font-size: 11px;
-	}
-	.legend span {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-	}
-	.legend i {
-		width: 9px;
-		height: 9px;
-		border-radius: 2px;
-	}
-	.legend small {
-		color: #777;
-	}
-	.explore {
-		background: linear-gradient(160deg, #1d2a20 0%, #222 60%);
-		border-color: #2c5e38;
-	}
-	.explore-row {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 8px;
-	}
-	.explore-row b {
-		font-size: 28px;
-	}
-	.cmp {
-		color: #9e9e9e;
-		font-size: 12px;
-	}
-	.cmp.up {
-		color: #4ade80;
-	}
-	.cmp.down {
-		color: #fca5a5;
 	}
 
 	.fleet-sum {
@@ -1352,10 +1179,10 @@
 		white-space: nowrap;
 	}
 	.dev small {
-		color: #8a8a8a;
+		color: var(--km-text-faint);
 	}
 	.main {
-		color: #facc15;
+		color: var(--km-yellow);
 		font-size: 15px;
 	}
 	.spark,
@@ -1368,33 +1195,173 @@
 		align-items: flex-end;
 		gap: 2px;
 		height: 22px;
-		border-bottom: 1px solid #444;
+		border-bottom: 1px solid var(--km-border);
 	}
 	.spark i {
 		flex: 1;
-		background: #3b82f6;
+		background: var(--km-accent);
 		border-radius: 1px 1px 0 0;
 		opacity: 0.75;
 	}
 	.spark i.today {
-		background: #93c5fd;
 		opacity: 1;
 	}
 	.num {
 		min-width: 64px;
-		color: #bbb;
+		color: var(--km-text-4);
 		font-variant-numeric: tabular-nums;
 		text-align: right;
 		white-space: nowrap;
 	}
 	.num.strong {
-		color: #fff;
+		color: var(--km-text-strong);
 		font-weight: 600;
 	}
 	.num.zero {
-		color: #666;
+		color: var(--km-text-faint-3);
 	}
 	.idle .name {
-		color: #aaa;
+		color: var(--km-text-5);
+	}
+
+	.edit-seg {
+		justify-self: start;
+	}
+	.top .seg button.edit-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+	}
+	.top .seg .edit-btn .material-icons {
+		font-size: 16px;
+	}
+	.edit-panel {
+		border-color: var(--km-accent);
+	}
+	.edit-panel .seg button:disabled,
+	.edit-bar .seg button:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+	.edit-panel .err {
+		margin: 0 0 8px;
+		font-size: 12.5px;
+	}
+	.add-head {
+		margin-bottom: 6px;
+		color: var(--km-text-muted);
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.6px;
+		text-transform: uppercase;
+	}
+	.row.add .material-icons {
+		color: var(--km-accent);
+		font-size: 18px;
+	}
+	.row.add .rl {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.row.add small {
+		color: var(--km-text-faint);
+		font-size: 10.5px;
+	}
+	.link {
+		padding: 0;
+		background: none;
+		border: none;
+		color: var(--km-accent);
+		font: inherit;
+		cursor: pointer;
+	}
+	.slot.editing {
+		padding-top: 14px; /* room for the controls: a column clips what pokes out above its top card */
+		margin-bottom: 20px;
+		outline: 1px dashed var(--km-accent-50);
+		outline-offset: 4px;
+		border-radius: 10px;
+	}
+	.slot.moved {
+		animation: moved-fade 1.5s ease-out;
+	}
+	@keyframes moved-fade {
+		from {
+			box-shadow:
+				0 0 0 3px var(--km-accent),
+				0 0 22px var(--km-accent);
+		}
+		to {
+			box-shadow:
+				0 0 0 3px transparent,
+				0 0 0 transparent;
+		}
+	}
+	.slot.dragging {
+		z-index: 40;
+		opacity: 0.92;
+		outline-color: var(--km-accent);
+		box-shadow: 0 10px 30px var(--km-shadow-60);
+	}
+	.drop-line {
+		position: fixed;
+		z-index: 60;
+		height: 4px;
+		background: var(--km-accent);
+		border-radius: 2px;
+		box-shadow: 0 0 8px var(--km-accent);
+		pointer-events: none;
+	}
+	/* The controls sit on the card's top edge, half over its border (the slot's padding holds the top half). */
+	.edit-bar {
+		position: absolute;
+		top: 0;
+		right: 12px;
+		z-index: 5;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	/* The title only labels a widget whose body is empty; a rendered card has its own head. */
+	.edit-bar .t {
+		display: none;
+		min-width: 0;
+		overflow: hidden;
+		color: var(--km-text-faint-2);
+		font-size: 12px;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.slot.editing:not(:has(> :not(.edit-bar))) {
+		padding-top: 0;
+	}
+	.slot.editing:not(:has(> :not(.edit-bar))) .edit-bar {
+		position: static;
+		justify-content: space-between;
+		padding: 2px 0;
+	}
+	.slot.editing:not(:has(> :not(.edit-bar))) .edit-bar .t {
+		display: block;
+	}
+	.edit-bar .pill {
+		margin-left: auto;
+		background: var(--km-surface-sunk);
+		box-shadow: 0 1px 6px var(--km-shadow-50);
+	}
+	.edit-bar .pill button {
+		display: inline-flex;
+		padding: 2px 5px;
+	}
+	.edit-bar .material-icons {
+		font-size: 17px;
+	}
+	.edit-bar .grip {
+		cursor: grab;
+		touch-action: none;
+	}
+	.slot.dragging .grip {
+		cursor: grabbing;
 	}
 </style>

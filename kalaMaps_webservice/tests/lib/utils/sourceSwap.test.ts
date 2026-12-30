@@ -5,20 +5,37 @@ import { createSourceSwap, type SwapMap } from '$lib/utils/sourceSwap';
 /** The parts of a MapLibre map the swap uses; load(id) marks a source loaded. */
 function fakeMap() {
 	const layers = new Map<string, Record<string, unknown>>();
-	const sources = new Set<string>();
+	const sources = new Map<string, { roundZoom: boolean }>();
+	const asked: boolean[] = [];
 	const loaded = new Set<string>();
 	const handlers: (() => void)[] = [];
+	/** Sources asked about that are not there, which MapLibre reports as an error. */
+	const missing: string[] = [];
+	const fire = () => {
+		for (const fn of [...handlers]) fn();
+	};
 	const map = {
-		addSource: (id: string) => sources.add(id),
-		removeSource: (id: string) => sources.delete(id),
-		getSource: (id: string) => sources.has(id) || undefined,
-		addLayer: (spec: { id: string; paint: Record<string, unknown> }) =>
-			layers.set(spec.id, { ...spec.paint }),
+		addSource: (id: string) => sources.set(id, { roundZoom: false }),
+		// MapLibre 3.6 fires sourcedata from inside removeSource.
+		removeSource: (id: string) => {
+			sources.delete(id);
+			loaded.delete(id);
+			fire();
+		},
+		getSource: (id: string) => sources.get(id),
+		addLayer: (spec: { id: string; source: string; paint: Record<string, unknown> }) => {
+			// What a source asks for once its layer is there.
+			asked.push(sources.get(spec.source)!.roundZoom);
+			layers.set(spec.id, { ...spec.paint });
+		},
 		removeLayer: (id: string) => layers.delete(id),
 		getLayer: (id: string) => (layers.has(id) ? { id, type: 'heatmap' } : undefined),
 		setPaintProperty: (id: string, k: string, v: unknown) => (layers.get(id)![k] = v),
 		getPaintProperty: (id: string, k: string) => layers.get(id)?.[k],
-		isSourceLoaded: (id: string) => loaded.has(id),
+		isSourceLoaded: (id: string) => {
+			if (!sources.has(id)) missing.push(id);
+			return loaded.has(id);
+		},
 		on: (_: string, fn: () => void) => handlers.push(fn),
 		off: (_: string, fn: () => void) => handlers.splice(handlers.indexOf(fn), 1)
 	};
@@ -26,10 +43,12 @@ function fakeMap() {
 		map: map as unknown as SwapMap,
 		layers,
 		sources,
+		asked,
 		handlers,
+		missing,
 		load(id: string) {
 			loaded.add(id);
-			for (const fn of [...handlers]) fn();
+			fire();
 		}
 	};
 }
@@ -54,6 +73,32 @@ describe('createSourceSwap', () => {
 		expect(shown).toEqual([true]);
 	});
 
+	it('names the layer being shown, and none before it loads or once it is put away', () => {
+		vi.useFakeTimers();
+		try {
+			const f = fakeMap();
+			const swap = createSourceSwap(f.map, OPTS);
+			swap.set('a');
+			expect(swap.shown).toBeNull();
+			f.load('fog-1');
+			swap.set('b');
+			expect(swap.shown).toBe('fog-1');
+			f.load('fog-2');
+			expect(swap.shown).toBe('fog-2');
+			swap.set('');
+			expect(swap.shown).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('sets the rounded zoom before anything can ask for a tile', () => {
+		const f = fakeMap();
+		createSourceSwap(f.map, { ...OPTS, roundZoom: true }).set('a');
+		createSourceSwap(f.map, OPTS).set('b');
+		expect(f.asked).toEqual([true, false]);
+	});
+
 	it('keeps the shown layer until the next one has loaded', () => {
 		const f = fakeMap();
 		const swap = createSourceSwap(f.map, OPTS);
@@ -64,8 +109,30 @@ describe('createSourceSwap', () => {
 		expect(f.layers.get('fog-2')!['heatmap-opacity']).toBe(0);
 		f.load('fog-2');
 		expect([...f.layers.keys()]).toEqual(['fog-2']);
-		expect([...f.sources]).toEqual(['fog-2']);
+		expect([...f.sources.keys()]).toEqual(['fog-2']);
 		expect(f.layers.get('fog-2')!['heatmap-opacity']).toBe(1);
+	});
+
+	it('shows the second URL once the first is removed, never reporting nothing shown', () => {
+		const f = fakeMap();
+		const onshown = vi.fn();
+		const swap = createSourceSwap(f.map, { ...OPTS, onshown });
+		swap.set('a');
+		f.load('fog-1');
+		swap.set('b');
+		onshown.mockClear();
+		f.load('fog-2');
+		expect(swap.shown).toBe('fog-2');
+		expect(onshown.mock.calls).toEqual([[true]]);
+	});
+
+	it('asks nothing about a source removed before it has loaded', () => {
+		const f = fakeMap();
+		const swap = createSourceSwap(f.map, OPTS);
+		swap.set('a');
+		swap.set('b');
+		expect([...f.sources.keys()]).toEqual(['fog-2']);
+		expect(f.missing).toEqual([]);
 	});
 
 	it('replaces a pending URL, and drops it on going back to the shown one', () => {

@@ -2,8 +2,10 @@
  * Live delta: a moving device against the history of the road it is on.
  *
  * Input is what the fly-by already holds: route-stats' priced positions along
- * the corridor (trail ++ prediction), and the device's own fixes snapped onto
- * it. Everything here is pure, so the page only draws.
+ * the corridor (trail ++ prediction) and the device's own fixes, both on the
+ * feed's distance axis (feedDistance.ts): a fix's km is the distance it has
+ * driven, not a position snapped onto the corridor, and the cells' km lie on
+ * the same axis. Everything here is pure, so the page only draws.
  *
  * Usual time is time-weighted: the per-cell speed digest weights each speed by
  * the seconds spent at it, so total time over total distance in a cell is
@@ -11,7 +13,8 @@
  * time including the waits a cell usually has (a red light's stop mass). A
  * median would put a light cell's usual speed near 0 and read every green as a
  * gain; a distance-weighted reference would drop the waits and read every light
- * as a loss.
+ * as a loss. The mean is floored at MIN_TRAVERSAL_KMH, so a stretch someone stood
+ * still on (a phone left by the road) cannot price as hours.
  *
  * Usual speed (the band) is the time-weighted distribution above MOVING_KMH,
  * so a live 1 Hz sample, itself a time sample, lands on its own percentile; the
@@ -19,20 +22,18 @@
  */
 import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
 import { M_PER_CELL } from '$lib/utils/routeStatsChunked';
-import { haversineM } from '$lib/utils/flybyCorridor';
-import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
+import { haversineM, mergeByTime } from '$lib/utils/flybyCorridor';
+import { MIN_TRIP_EXTENT_M, STOP_S } from '$lib/shared/trips';
 
 /** km/h below which history counts as standing: the ingestor's dwell chord speed. */
 export const MOVING_KMH = 5;
+/** Floor on a cell's mean speed when pricing, km/h: the route ETA's own (bp_route_eta.py), so standing history costs at most 720 s/km. */
+export const MIN_TRAVERSAL_KMH = 5;
 /** Length of a delta piece, metres. */
 export const PIECE_M = 100;
 /** Share of a piece that must have history before it is priced. */
 export const MIN_PIECE_COVER = 0.5;
-/**
- * A device that has stayed within MIN_TRIP_EXTENT_M of where it is for this long
- * is standing, not driving: the delta stops, and starts over when it moves off.
- */
-export const STOP_S = 300;
+export { STOP_S };
 /** Recent travelled distance the pace ratio is fitted on, km. */
 export const RATIO_WINDOW_KM = 2;
 /** Usual seconds that weigh as much as the prior ratio of 1. */
@@ -46,7 +47,7 @@ export const ACCEL_MIN_KMH = 2;
 /** Cells either side merged into the acceleration reference. */
 export const ACCEL_POOL = 2;
 
-/** One live fix: km along the corridor (snapped), speed, fix time (epoch ms), position as reported. */
+/** One live fix: km on the distance axis, speed, fix time (epoch ms), position as reported. */
 export interface TrailFix {
 	km: number;
 	kmh: number;
@@ -153,10 +154,12 @@ export function cellsFrom(
 		// Exact when route-stats sent the sum; the CDF's bucket midpoints otherwise.
 		const mean = p.sum_speed !== undefined && p.t > 0 ? p.sum_speed / p.t : meanKmh(p.cdf, edges);
 		const total = p.cdf[p.cdf.length - 1];
+		// History (seconds, or a CDF mean) prices; a mean of 0 with seconds behind it is standing.
+		const priced = Number.isFinite(mean) && (p.t > 0 || mean > 0);
 		return {
 			km0: p.cum_km,
 			km1,
-			paceS: mean > 0 ? 3600 / mean : Infinity,
+			paceS: priced ? 3600 / Math.max(mean, MIN_TRAVERSAL_KMH) : Infinity,
 			stopShare: total > 0 ? cdfAt(p.cdf, edges, MOVING_KMH) / total : 0,
 			q10: movingQuantile(p.cdf, edges, 0.1),
 			q50: movingQuantile(p.cdf, edges, 0.5),
@@ -247,7 +250,7 @@ export interface Piece {
 	usualS: number | null;
 	deltaS: number | null;
 	stopShare: number;
-	/** The piece's geometry on the corridor it was priced on: [lon, lat] pairs. */
+	/** The piece's geometry from the device's fixes, ends interpolated: [lon, lat] pairs. */
 	path: [number, number][];
 }
 
@@ -328,11 +331,14 @@ export function piecesAlong(
 	trail: readonly TrailFix[],
 	fromKm: number,
 	toKm: number,
-	geom: { coords: readonly [number, number][]; cumM: readonly number[] },
 	pieceKm = PIECE_M / 1000,
 	fromT = -Infinity
 ): Piece[] {
 	const out: Piece[] = [];
+	// Driven geometry comes from the fixes: past the point the corridor was built
+	// at, its vertices are a prediction.
+	const coords = trail.map((f): [number, number] => [f.lon, f.lat]);
+	const cumM = trail.map((f) => f.km * 1000);
 	let prevT = fromT;
 	for (let a = fromKm; a + pieceKm <= toKm + 1e-9; a += pieceKm) {
 		const b = a + pieceKm;
@@ -354,7 +360,7 @@ export function piecesAlong(
 			usualS,
 			deltaS: usualS === null ? null : mineS - usualS,
 			stopShare: u.stopShare,
-			path: pathBetween(geom.coords, geom.cumM, a, b)
+			path: pathBetween(coords, cumM, a, b)
 		});
 	}
 	return out;
@@ -407,6 +413,36 @@ export function driveState(trail: readonly TrailFix[], since = -Infinity): Drive
 }
 
 /**
+ * The departure of the drive under way, read by driveState from `fetched` and
+ * the `held` fixes together: for a page that holds the drive from mid-route
+ * only. null when none is seen, or `fetched` stops short of the held ones.
+ */
+export function departureIn(
+	fetched: readonly { t: number; lon: number; lat: number }[],
+	held: readonly { t: number; lon: number; lat: number }[]
+): number | null {
+	if (!fetched.length || !held.length || fetched[fetched.length - 1].t < held[0].t) return null;
+	const all = mergeByTime(fetched, held).map((f) => ({ ...f, km: 0, kmh: 0 }));
+	return driveState(all).departT;
+}
+
+/**
+ * Whether the trail shows the standstill driveState reports: it covers STOP_S,
+ * or a drive ended in it. Short of both, "not moving" may be a car only just
+ * followed, and nothing is to be said yet.
+ */
+export function standingShown(trail: readonly TrailFix[], drive: DriveState): boolean {
+	if (drive.moving || drive.arriveT === null) return false;
+	return drive.arriveT > trail[0].t || trail[trail.length - 1].t - trail[0].t >= STOP_S * 1000;
+}
+
+/** The trail's furthest reach from its newest fix, m: what a short trail needs to be a drive. */
+export function displacementM(trail: readonly TrailFix[]): number {
+	const here = trail[trail.length - 1];
+	return trail.reduce((m, f) => Math.max(m, haversineM(f.lon, f.lat, here.lon, here.lat)), 0);
+}
+
+/**
  * The drive so far, piece by piece. Keyed by time, not km: the corridor and its
  * km origin change on every rebuild, the clock of a passed piece does not.
  */
@@ -414,10 +450,12 @@ export interface Ledger {
 	startT: number | null;
 	endT: number | null;
 	pieces: Piece[];
+	/** startT is a departure that was seen, not where the trail happens to begin. */
+	departed: boolean;
 }
 
 export function emptyLedger(): Ledger {
-	return { startT: null, endT: null, pieces: [] };
+	return { startT: null, endT: null, pieces: [], departed: false };
 }
 
 /**
@@ -429,23 +467,44 @@ export function advanceLedger(
 	led: Ledger,
 	cells: readonly Cell[],
 	trail: readonly TrailFix[],
-	geom: { coords: readonly [number, number][]; cumM: readonly number[] },
-	drive: DriveState = driveState(trail, led.startT ?? -Infinity)
+	drive: DriveState = driveState(trail, led.startT ?? -Infinity),
+	/**
+	 * Axis km up to which the corridor is priced. Pieces past it wait for the next
+	 * rebuild: banking them now would fix them as unpriced for good.
+	 */
+	pricedUntilKm = Infinity
 ): Ledger {
 	if (trail.length < 2 || !drive.moving) return led;
 	let next = led;
 	if (drive.departT !== null && (next.startT === null || drive.departT > next.startT))
-		next = { startT: drive.departT, endT: drive.departT, pieces: [] };
-	if (next.endT === null) next = { startT: trail[0].t, endT: trail[0].t, pieces: [] };
+		next = { startT: drive.departT, endT: drive.departT, pieces: [], departed: true };
+	if (next.endT === null)
+		next = { startT: trail[0].t, endT: trail[0].t, pieces: [], departed: false };
 	// A rebuild's trail ends at the fix it was started on, so it can end before
 	// pieces already banked from fixes that arrived while it ran: wait for it.
 	if (next.endT! >= trail[trail.length - 1].t) return next;
 	// Banked past the trail's start (trimmed off): carry on from where the trail begins.
 	const fromKm = next.endT! < trail[0].t ? trail[0].km : kmAtTime(trail, next.endT!)!;
-	const nowKm = trail.reduce((m, f) => Math.max(m, f.km), -Infinity);
-	const fresh = piecesAlong(cells, trail, fromKm, nowKm, geom, undefined, next.endT!);
+	const nowKm = Math.min(
+		pricedUntilKm,
+		trail.reduce((m, f) => Math.max(m, f.km), -Infinity)
+	);
+	const fresh = piecesAlong(cells, trail, fromKm, nowKm, undefined, next.endT!);
 	if (!fresh.length) return next;
 	return { ...next, endT: fresh[fresh.length - 1].t1, pieces: [...next.pieces, ...fresh] };
+}
+
+/**
+ * The drive past the last banked piece, from that piece's end to the newest
+ * fix: what the line of the drive still lacks to reach the device.
+ */
+export function openPath(led: Ledger, trail: readonly TrailFix[]): [number, number][] {
+	const { endT, pieces } = led;
+	if (endT === null) return [];
+	const fixes = trail.filter((f) => f.t > endT).map((f): [number, number] => [f.lon, f.lat]);
+	// A trail trimmed past the ledger's end does not join it: a chord is no road.
+	const from = trail.length && trail[0].t <= endT ? pieces.at(-1)?.path.at(-1) : undefined;
+	return from ? [from, ...fixes] : fixes;
 }
 
 /**
@@ -641,3 +700,82 @@ function harderShare(
 	if (a < 0) return zero > 1e-9 ? (zero - at) / zero : null;
 	return total - zero > 1e-9 ? (at - zero) / (total - zero) : null;
 }
+
+/** The stretch ahead as priced now: what the projected delta line and a place ahead read. */
+export interface Outlook {
+	cells: readonly Cell[];
+	/** The newest fix's km. */
+	fromKm: number;
+	/** Where the predicted path ends. */
+	toKm: number;
+	/** The pace ratio (paceRatio). */
+	ratio: number;
+	/** The running delta at fromKm, s. */
+	deltaS: number;
+}
+
+/**
+ * The projected delta at the end of every cell ahead: at each, deltaS plus
+ * projectAhead's projected minus usual seconds up to there, summed in one pass.
+ */
+export function projectionPoints(o: Outlook): { km: number; v: number }[] {
+	const out = [{ km: o.fromKm, v: o.deltaS }];
+	let extra = 0;
+	let covered = 0;
+	for (const c of o.cells) {
+		if (c.km0 >= o.toKm) break;
+		const b = Math.min(o.toKm, c.km1);
+		const ov = b - Math.max(o.fromKm, c.km0);
+		if (ov <= 0) continue;
+		if (Number.isFinite(c.paceS)) {
+			const s = ov * c.paceS;
+			extra += c.stopShare > LOW_STOP ? 0 : s * o.ratio - s;
+			covered += ov;
+		}
+		if (covered > 0) out.push({ km: b, v: o.deltaS + (extra * (b - o.fromKm)) / covered });
+	}
+	return out;
+}
+
+/** When the device was, or is expected to be, at a place. */
+export type When =
+	| { ahead: false; t: number; agoS: number }
+	| { ahead: true; t: number; usualT: number; inS: number; deltaS: number };
+
+/**
+ * When at `km`. Up to the newest fix: the trail's own time. Past it: the newest
+ * fix's time plus the projected seconds. "ago" and "in" count from the newest
+ * fix, not from this clock: the feed may run on another one. Null before the
+ * trail, past the predicted end, and ahead without an outlook or any history.
+ */
+export function whenAt(
+	trail: readonly TrailFix[],
+	outlook: Outlook | null,
+	km: number
+): When | null {
+	const newest = trail[trail.length - 1];
+	if (!newest) return null;
+	if (km <= newest.km) {
+		const t = timeAtKm(trail, km);
+		return t === null ? null : { ahead: false, t, agoS: (newest.t - t) / 1000 };
+	}
+	if (!outlook || km > outlook.toKm) return null;
+	const p = projectAhead(outlook.cells, outlook.fromKm, km, outlook.ratio);
+	if (!p) return null;
+	return {
+		ahead: true,
+		t: newest.t + p.projectedS * 1000,
+		usualT: newest.t + p.usualS * 1000,
+		inS: p.projectedS,
+		deltaS: outlook.deltaS + p.projectedS - p.usualS
+	};
+}
+
+/** A time of day, to the second. */
+export const clock = (ms: number) =>
+	new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+/** Seconds → "m:ss", without a sign. */
+export const mmss = (s: number) => {
+	const a = Math.round(Math.abs(s));
+	return `${Math.floor(a / 60)}:${String(a % 60).padStart(2, '0')}`;
+};

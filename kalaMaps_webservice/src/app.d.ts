@@ -4,9 +4,15 @@ import type { SessionUser } from '$lib/types';
 
 declare global {
 	namespace App {
-		// interface Error {}
+		interface Error {
+			message: string;
+			/** No answer from the server, set by hooks.client.ts. */
+			connectionLost?: boolean;
+		}
 		interface Locals {
 			user?: SessionUser;
+			/** Set when an access key, not a session, authenticated the request. */
+			apiKey?: { id: number };
 		}
 		// interface PageData {}
 		// interface PageState {}

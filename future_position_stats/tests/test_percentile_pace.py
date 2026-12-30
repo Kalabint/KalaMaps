@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import flow_field as F  # noqa: E402
 import path_integrator as P  # noqa: E402
+from h3_utils import child_range  # noqa: E402
 from test_flow_field_tiles import BERN, db  # noqa: E402,F401
 
 LAD = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0]
@@ -50,7 +51,9 @@ def _pool_field(rows, hour=8):
     lat, lon = 46.948, 7.4474
     cell = int(h3.latlng_to_cell(lat, lon, 12), 16)
     F._dcache.clear()
-    F._dcache[cell] = (time.monotonic() + 600, rows)
+    # synthetic bins 30 deg wide, centred on 15 + 30i: the pooling is under test, not the geometry
+    bins = [(i, 30.0 * i + 15.0, 30.0) for i in range(12)]
+    F._dcache[cell] = (time.monotonic() + 600, rows, bins)
     return f, lat, lon
 
 
@@ -253,7 +256,7 @@ def test_default_pace_is_the_module_constant():
 def test_ladder_from_db_is_nine_non_decreasing_values(db):  # noqa: F811
     cur = db.cursor()
     cur.execute("SELECT 1 FROM km_h3_agg LIMIT 1")
-    lo, hi = F._child_range(BERN)
+    lo, hi = child_range(BERN, F.CELL_RES)
     cur.execute(
         "SELECT h3_index, direction_bin, hour_of_day, n FROM km_h3_agg "
         "WHERE h3_index BETWEEN %s AND %s ORDER BY n DESC LIMIT 1",
@@ -270,7 +273,8 @@ def test_ladder_from_db_is_nine_non_decreasing_values(db):  # noqa: F811
     field.prefetch_deciles([cell])
     assert len(F._dcache[cell][1]) >= 1
     lat, lon = h3.cell_to_latlng(h3.int_to_str(cell))
-    lad = field.ladder(lat, lon, dirbin * 30.0 + 15.0)
+    centre = dict((b, c) for b, c, _w in F._dcache[cell][2])[dirbin]
+    lad = field.ladder(lat, lon, centre)
     assert lad is not None and len(lad) == 9
     assert all(b >= a - 1e-9 for a, b in zip(lad, lad[1:]))
     F._dcache.clear()

@@ -19,6 +19,7 @@ is a read-time filter on the time-weighted tdigest now.
 Environment:
     POSTGRES_DB / USER / PASSWORD / HOST / PORT   (KM_DB overrides dbname)
     INGESTOR_CHUNK_SIZE   (default 50000)
+    INGESTOR_STALL_S      (default 900 — a chunk or queue batch this old shows as stalled)
     INGESTOR_SLEEP_S      (default 5 — sleep when all devices are caught up)
     INGESTOR_H3_MODE      (startup fallback; km_settings fuposta.h3_mode is live)
     INGESTOR_DEVSCAN_S    (default 30 — device-list + settings refresh cadence)
@@ -31,8 +32,11 @@ Environment:
     INGESTOR_QUEUE_WORKERS (default 2 — pool workers that also work the cell queue)
 
 Several ingestor instances may run against one database: chunks serialize per device
-(try-lock: a busy device is skipped), remakes lock res-5 regions, queue entries are claimed
-with SKIP LOCKED, and a rules change is prepared by one instance under a session lock.
+(try-lock: a busy device is skipped), remakes lock res-6 regions, a queue claim takes the
+region's lock before it takes an entry (a region another worker holds is passed over) and
+then claims with SKIP LOCKED — entries queued outside a rules change first, a rules change's
+remake in the random order its regions drew — and a rules change is prepared by one instance
+under a session lock.
 """
 
 import json
@@ -66,9 +70,17 @@ DB_CONFIG = {
     "password": os.environ.get("POSTGRES_PASSWORD", "change_me_db_password"),
     "host": os.environ.get("POSTGRES_HOST", "kalamaps_postgis"),
     "port": int(os.environ.get("POSTGRES_PORT", "5432")),
+    # A wait for a lock ends in an error the loop recovers from, instead of a silent hang;
+    # a transaction left open by mistake is ended instead of holding its locks.
+    # No JIT: the statements inside the SQL functions are costed as if they read the whole
+    # history, so a tick of one bead compiled for 1 s to run for 10 ms; chunks and remakes
+    # spend their time inside PostGIS and h3, where it gains nothing.
+    "options": "-c lock_timeout=120s -c idle_in_transaction_session_timeout=600s -c jit=off",
 }
 
 CHUNK_SIZE = int(os.environ.get("INGESTOR_CHUNK_SIZE", 50_000))
+# A chunk or queue batch running longer than this shows as stalled on the panel's Workers row.
+STALL_S = float(os.environ.get("INGESTOR_STALL_S", 900))
 SLEEP_S = float(os.environ.get("INGESTOR_SLEEP_S", 5.0))
 RECONNECT_BASE_S = float(os.environ.get("INGESTOR_RECONNECT_BASE_S", 5))
 RECONNECT_MAX_S = float(os.environ.get("INGESTOR_RECONNECT_MAX_S", 30))
@@ -94,6 +106,7 @@ CHANGED_QUEUE = int(os.environ.get("INGESTOR_CHANGED_QUEUE", 500))
 TODO_BATCH = int(os.environ.get("INGESTOR_TODO_BATCH", 343))
 QUEUE_WORKERS = max(0, int(os.environ.get("INGESTOR_QUEUE_WORKERS", 2)))
 QUEUE_KEYS = [("queue", str(i)) for i in range(QUEUE_WORKERS)]  # pool slots for the queue
+FILL_KEY = ("fill", "by_hour")  # pool slot for the first fill of km_h3_agg_by_hour
 
 WORKER_NAME = "h3"  # system_cursors key — MUST match ingestor.sql's hardcoded name
 KM_WORKER_NAME = "fuposta-ingestor"  # heartbeat row in km_workers (System tab liveness)
@@ -101,14 +114,13 @@ KM_WORKER_VERSION = "0.4.0"
 HEARTBEAT_TICK_S = 60  # System tab: alive = age < 3*tick_s
 
 # fuposta.rebuild: wipe ALL derived h3 state (agg tables + cursors) in one transaction;
-# the live scheduler then re-ingests every desired device from km_pruned. This is
-# the only correct purge in light mode (km_h3_agg is device-blind — a device's contribution
-# cannot be subtracted: tdigests don't subtract), and heavy needs it too (the agg tables
-# are additively maintained in heavy as well, so a dropped device's residue would otherwise
-# surface on the next heavy->light flip).
+# the live scheduler then re-ingests every desired device from km_pruned. Manual only;
+# a device leaving the set goes through reconcile_dropped.
 REBUILD_JOB_KIND = "fuposta.rebuild"
 DERIVED_TABLES = (
-    "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir, km_device_hour_cells, km_h3_todo"
+    "km_h3_stats, km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir, km_h3_agg_by_hour, "
+    "km_device_hour_cells, km_h3_jumps, km_h3_todo, km_h3_todo_failed, km_h3_todo_episode, "
+    "km_h3_prep"
 )
 
 # The rules the stored statistics were made with (segment classes, what each books, the
@@ -119,9 +131,18 @@ DERIVED_TABLES = (
 #   2: gaps book nothing, a dwell books its own speed, bearings on the sphere, a move's time
 #      shared by length, one cursor walking forward in time for the statistics and the hour
 #      rows, crossed cells.
-RULES_VERSION = "2"
+#   3: direction bins from each cell's own geometry (km_dir_bins): one per neighbour and one per
+#      corner, ids local to the cell; the roll-ups take bins into the parent's through their
+#      bearing.
+RULES_VERSION = "3"
+
+# The h3_mode the stored statistics were built with is a comment on km_h3_stats ("mode heavy"):
+# a TRUNCATE leaves it and a pg_dump carries it. A restart compares the setting with it, so
+# only a real switch empties tables.
+MODES = ("light", "heavy")
 
 _SQL_FILES = [  # applied in order at startup; all idempotent
+    "migrations.sql",  # an older database to the current shape; first, so the files below find it current
     "ingestor_schema.sql",  # v1 tables (v2 tables are LIKE them) + shared cursor/settings DDL
     "ingestor_prerolls.sql",  # coarse pre-roll tables + full-build function
     "ingestor.sql",  # v2 tables + chunk engine + rebuild driver
@@ -171,13 +192,37 @@ def connect_with_retry():
 # ── Database helpers ──────────────────────────────────────────────────────────
 
 
+# The schema waits at most this long for a lock, then rolls back and tries again: a schema
+# step waiting behind a long reader would queue every later reader of that table behind it.
+SCHEMA_LOCK_TIMEOUT = "5s"
+
+
+def _apply_sql(conn, texts):
+    """Run the schema texts in one transaction under a lock timeout; on a busy lock or a
+    deadlock (a crashed predecessor's query may still run), roll back and retry."""
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
+                for t in texts:
+                    cur.execute(t)
+            conn.commit()
+            return
+        except (psycopg2.errors.LockNotAvailable, psycopg2.errors.DeadlockDetected) as e:
+            conn.rollback()
+            log.warning(f"schema: {type(e).__name__}, try {attempt} — again in 5 s")
+            time.sleep(5)
+
+
 def apply_schema(conn):
     base = os.path.dirname(__file__)
-    with conn.cursor() as cur:
-        for name in _SQL_FILES:
-            with open(os.path.join(base, name)) as f:
-                cur.execute(f.read())
-    conn.commit()
+    texts = []
+    for name in _SQL_FILES:
+        with open(os.path.join(base, name)) as f:
+            texts.append(f.read())
+    _apply_sql(conn, texts)
     log.info(f"Schema applied ({', '.join(_SQL_FILES)})")
 
 
@@ -246,7 +291,7 @@ def get_cursors(conn, worker_name: str = WORKER_NAME) -> dict:
     return out
 
 
-def heartbeat(conn, enabled_count: int, mode: str):
+def heartbeat(conn, enabled_count: int, mode: str, busy: dict):
     """Liveness beacon to km_workers (LIVENESS only; data-lag is derived webservice-side).
     Best-effort: a not-yet-bootstrapped km_workers must not kill the ingestor."""
     try:
@@ -265,6 +310,7 @@ def heartbeat(conn, enabled_count: int, mode: str):
                             "h3_enabled_devices": enabled_count,
                             "h3_mode": mode,
                             "engine": "v2 line-hex (km_pruned)",
+                            **busy,
                         }
                     ),
                 ),
@@ -280,10 +326,49 @@ def snapshot_settings(conn):
         cur.execute("SELECT value FROM km_settings WHERE key = 'fuposta.h3_mode'")
         row = cur.fetchone()
     conn.commit()
-    mode = row[0] if row else H3_MODE_DEFAULT
-    if mode not in ("heavy", "light"):
-        mode = "light"
-    return {"h3_mode": mode}
+    return {"h3_mode": row[0] if row else H3_MODE_DEFAULT}  # as set, may be unknown
+
+
+def built_mode(mark, has_stats: bool, has_agg: bool, setting) -> str:
+    """The mode the stored statistics count as built with. mark is the recorded one (None:
+    none), has_stats / has_agg whether km_h3_stats / km_h3_agg hold a row. A setting that
+    differs from the result is carried out as a switch, so an unknown mark yields a known
+    setting: nothing is emptied on the strength of a value nobody understands."""
+    if mark in MODES:
+        return mark
+    if mark is not None and setting in MODES:
+        return setting
+    if has_stats:  # only heavy fills it
+        return "heavy"
+    if has_agg:
+        return "light"
+    return setting if setting in MODES else "light"
+
+
+def set_mode_mark(cur, mode: str):
+    """Record the built mode in the caller's transaction."""
+    if mode not in MODES:
+        raise ValueError(f"unknown h3_mode {mode!r}")
+    cur.execute(f"COMMENT ON TABLE km_h3_stats IS 'mode {mode}'")
+
+
+def load_mode(conn) -> str:
+    """The mode the stored statistics were built with; without a usable mark it is judged
+    by what is stored and recorded."""
+    setting = snapshot_settings(conn)["h3_mode"]
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT obj_description('km_h3_stats'::regclass, 'pg_class'), "
+            "EXISTS (SELECT 1 FROM km_h3_stats), EXISTS (SELECT 1 FROM km_h3_agg)"
+        )
+        note, has_stats, has_agg = cur.fetchone()
+        mark = None if note is None else note.removeprefix("mode ")
+        mode = built_mode(mark, has_stats, has_agg, setting)
+        if mode != mark:
+            set_mode_mark(cur, mode)
+            log.info(f"h3_mode of the stored statistics: {mode} recorded (was {note!r})")
+    conn.commit()
+    return mode
 
 
 def do_mode_switch(conn, old_mode: str, new_mode: str):
@@ -293,15 +378,18 @@ def do_mode_switch(conn, old_mode: str, new_mode: str):
       ingest progress, clearing it without truncating agg would double-count. Instant.
     - light → heavy: the fine head needs full history, and everything folds from the
       same cursor — so truncate ALL v2 tables + cursors and re-ingest from km_pruned
-      in heavy. The heatmap empties during the rebuild (same caveat as v1)."""
+      in heavy. The heatmap empties during the rebuild (same caveat as v1).
+    The mode mark commits with the switch, so it never disagrees with the tables."""
     log.warning(f"h3_mode switch: {old_mode} -> {new_mode}")
     with conn.cursor() as cur:
         if old_mode == "heavy" and new_mode == "light":
             cur.execute("TRUNCATE km_h3_stats")
+            set_mode_mark(cur, new_mode)
             log.warning("heavy→light: dropped fine head; agg + pre-rolls + cursors kept (instant)")
         elif old_mode == "light" and new_mode == "heavy":
             cur.execute(f"TRUNCATE {DERIVED_TABLES}")
             cur.execute("DELETE FROM system_cursors WHERE worker_name = %s", (WORKER_NAME,))
+            set_mode_mark(cur, new_mode)
             log.warning("light→heavy: truncated v2 tables + cursors; full re-ingest will rebuild")
         else:
             log.warning(f"no-op switch (modes unchanged or unknown): {old_mode} -> {new_mode}")
@@ -318,6 +406,28 @@ _PREROLL_SUMS_SQL = """
            (SELECT coalesce(sum(n), 0) FROM km_h3_agg_all WHERE resolution = 2),
            (SELECT coalesce(sum(n), 0) FROM km_h3_agg_by_dir)
 """
+
+# The hour rollup is compared only once it is filled: its res-2 slice is a partition too.
+_BY_HOUR_SUM_SQL = """
+    SELECT obj_description('km_h3_agg_by_hour'::regclass, 'pg_class'),
+           (SELECT coalesce(sum(n), 0) FROM km_h3_agg_by_hour WHERE resolution = 2),
+           (SELECT coalesce(sum(n), 0) FROM km_h3_agg_all WHERE resolution = 2)
+"""
+
+
+def reconcile_by_hour(conn):
+    """A filled km_h3_agg_by_hour that disagrees with km_h3_agg_all, which reconcile_prerolls
+    has just held against km_h3_agg, loses its 'ready' mark: the map reads km_h3_agg again and
+    the fill makes it anew in the background. (An unfilled one needs nothing here.)"""
+    with conn.cursor() as cur:
+        cur.execute(_BY_HOUR_SUM_SQL)
+        note, by_hour, all_hours = cur.fetchone()
+        if note == "ready" and by_hour != all_hours:
+            log.warning(
+                f"hour rollup DIVERGED: {by_hour} points, km_h3_agg_all {all_hours}; filling again"
+            )
+            cur.execute("COMMENT ON TABLE km_h3_agg_by_hour IS NULL")
+    conn.commit()
 
 
 def _preroll_sums(cur) -> tuple[int, int, int]:
@@ -452,18 +562,29 @@ def set_rules(conn, state: str):
 def prepare_rules(conn, queue_existed: bool):
     """At start, under a session lock so one instance at a time: statistics made with other
     rules get the new rules merged in cell by cell (start_rolling), the stored rows serving
-    meanwhile; nothing stored yet: nothing to merge; a set-up cut short ("preparing") is run
-    again; a queue lost while work waited in it is made again from the data."""
-    with conn.cursor() as cur:
-        cur.execute("SELECT pg_advisory_lock(hashtextextended('h3rules', 0))")
-    conn.commit()
+    meanwhile; nothing stored yet: nothing to merge; a set-up cut short ("preparing") goes on
+    where it stopped; a queue lost while work waited in it is made again from the data."""
+    waiting = False
+    while not _stop:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(hashtextextended('h3rules', 0))")
+            got = cur.fetchone()[0]
+        conn.commit()
+        if got:
+            break
+        if not waiting:
+            log.info("another instance is setting up the statistics rules — waiting")
+            waiting = True
+        time.sleep(5)
+    else:
+        return
     try:
         version, state = rules_state(conn)
         if version != RULES_VERSION or state == "preparing":
             if stats_empty(conn) and state != "preparing":
                 set_rules(conn, "done")
             else:
-                start_rolling(conn, get_device_ids(conn))
+                start_rolling(conn, get_device_ids(conn), resume=state == "preparing")
         elif not queue_existed:
             with conn.cursor() as cur:
                 cur.execute("SELECT km_h3_todo_refill(%s)", (state == "rolling",))
@@ -474,32 +595,57 @@ def prepare_rules(conn, queue_existed: bool):
                     f"cell queue was missing: {refilled} entries queued again from the data"
                 )
     finally:
+        conn.rollback()  # an error above left the transaction aborted
         with conn.cursor() as cur:
             cur.execute("SELECT pg_advisory_unlock(hashtextextended('h3rules', 0))")
         conn.commit()
 
 
-def start_rolling(conn, devices: list):
+# km_h3_prep row that marks km_h3_rolling_start as done in the current set-up
+_PREP_START = ("", -1)
+
+
+def start_rolling(conn, devices: list, resume: bool = False):
     """Merge new rules in without emptying the statistics: every device's cursor goes to its
     newest bead, its hour rows are made again with the new rules, and every cell holding
     statistics or touched by a device is queued; the queue then replaces cell by cell what
     the old rules made, the ingest going on meanwhile. Marked "preparing" until set up, so no
-    instance ingests before (they wait on the session lock) and a set-up cut short is run
-    again: resetting the cursors is safe as long as nothing was ingested since."""
+    instance ingests before (they wait on the session lock). Each step commits together with
+    its mark in km_h3_prep, so a set-up cut short goes on where it stopped (resume) instead
+    of starting again: the start step is never run twice in one set-up, since moving the
+    cursors again would skip the beads that came in between."""
     started = time.time()
-    set_rules(conn, "preparing")
-    with conn.cursor() as cur:
-        cur.execute("SELECT km_h3_rolling_start()")
-        cells = cur.fetchone()[0]
-    conn.commit()
+    done: set = set()
+    if resume:
+        with conn.cursor() as cur:
+            cur.execute("SELECT server_id, device_id FROM km_h3_prep")
+            done = {(str(s), int(d)) for s, d in cur.fetchall()}
+        conn.commit()
+    cells = 0
+    if _PREP_START not in done:
+        set_rules(conn, "preparing")
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM km_h3_prep")
+            cur.execute("SELECT km_h3_rolling_start()")
+            cells = cur.fetchone()[0]
+            cur.execute("INSERT INTO km_h3_prep VALUES (%s, %s)", _PREP_START)
+        conn.commit()
+    elif done:
+        log.warning(f"rules {RULES_VERSION}: set-up resumed, {len(done) - 1} device(s) done")
     for server_id, dev in devices:
+        if (server_id, dev) in done:
+            continue
         with conn.cursor() as cur:
             cur.execute("SELECT km_h3_rolling_device(%s, %s)", (server_id, dev))
             cells += cur.fetchone()[0]
+            cur.execute("INSERT INTO km_h3_prep VALUES (%s, %s)", (server_id, dev))
         conn.commit()
         if _stop:
             return
     set_rules(conn, "rolling")
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM km_h3_prep")
+    conn.commit()
     log.warning(
         f"rules {RULES_VERSION}: merging in, {cells} cells queued, "
         f"prepared in {time.time() - started:.0f}s; the stored statistics serve meanwhile"
@@ -742,20 +888,52 @@ def device_task(server_id, device_id, mode):
 
 def queue_task(mode):
     """One batch of the cell queue (km_h3_todo_step) + commit on this worker's connection.
-    Returns a result dict like device_task: cells remade (0: nothing to claim)."""
-    res = {"key": None, "ok": True, "skipped": False, "cells": 0}
+    Returns a result dict like device_task: cells remade and their weight (0: nothing to
+    claim). The weight is what the batch stands for — the data stored under the cells — which
+    is what a step's cost follows, not the number of entries."""
+    res = {"key": None, "ok": True, "skipped": False, "cells": 0, "weight": 0}
     conn = None if _stop else _worker_conn()
     if conn is None:
         res["skipped"] = True
         return res
     try:
         t0 = time.perf_counter()
-        res["cells"] = _chunk_call(
-            conn, "SELECT km_h3_todo_step(%s, %s)", (TODO_BATCH, mode), "-", "-", "queue"
-        )[0]
+        res["cells"], res["weight"] = _chunk_call(
+            conn,
+            "SELECT remade, weight FROM km_h3_todo_step(%s, %s)",
+            (TODO_BATCH, mode),
+            "-",
+            "-",
+            "queue",
+        )
         res["elapsed"] = time.perf_counter() - t0
     except psycopg2.Error as e:
         log.error(f"queue DB error: {e!r}")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        if conn.closed:
+            _tl.conn = None
+        res["ok"] = False
+    return res
+
+
+def fill_task():
+    """One step of the first fill of km_h3_agg_by_hour + commit; regions 0 once it is filled."""
+    res = {"key": None, "ok": True, "skipped": False, "regions": 0}
+    conn = None if _stop else _worker_conn()
+    if conn is None:
+        res["skipped"] = True
+        return res
+    try:
+        t0 = time.perf_counter()
+        (res["regions"],) = _chunk_call(
+            conn, "SELECT km_h3_by_hour_fill_step()", (), "-", "-", "fill"
+        )
+        res["elapsed"] = time.perf_counter() - t0
+    except psycopg2.Error as e:
+        log.error(f"hour rollup fill DB error: {e!r}")
         try:
             conn.rollback()
         except Exception:
@@ -789,6 +967,7 @@ def main():
     # rebuild them. Ingesting on top of a stale base is what makes the divergence
     # permanent, so this has to happen before the first chunk, not after.
     reconcile_prerolls(conn)
+    reconcile_by_hour(conn)
 
     # Before the first chunk: a rules change is set up to merge in (one instance), a lost
     # queue is made again.
@@ -804,8 +983,8 @@ def main():
     last_maint = float("-inf")
     devices: list = []
     check = ChangeCheck()
-    settings = {"h3_mode": H3_MODE_DEFAULT}
-    current_mode = H3_MODE_DEFAULT
+    current_mode = None  # the mode the stored statistics are built with, read at the first scan
+    setting = None  # fuposta.h3_mode as last read
 
     # Continuous scheduling, no per-pass barrier (a barrier idled workers on the slowest
     # chunk and on late passes with fewer devices than workers). At most one in-flight
@@ -814,18 +993,27 @@ def main():
     # connection and commits its own chunk + cursor advance inside the SQL function. Only
     # this thread mutates cursors/counters/due.
     inflight: dict = {}  # future -> (server_id, device_id)
+    started: dict = {}  # future -> time.monotonic() at submit, for the Workers row
     due: dict = {}  # key -> time.monotonic() when it may be submitted again (absent = now)
 
     def handle(fut):
         """Fold one finished task into cursors/counters and set the device's next due time."""
         nonlocal chunks_done, rows_seen
         key = inflight.pop(fut)
+        started.pop(fut, None)
         r = fut.result()
         did_work = False
-        if key in QUEUE_KEYS:
+        if key == FILL_KEY:
+            if not r["skipped"] and r["ok"] and r["regions"]:
+                did_work = True
+                log.info(f"fill | {r['regions']} regions | {r['elapsed'] * 1000:.0f}ms")
+        elif key in QUEUE_KEYS:
             if not r["skipped"] and r["ok"] and r["cells"]:
                 did_work = True
-                log.info(f"queue | {r['cells']} cells remade | {r['elapsed'] * 1000:.0f}ms")
+                log.info(
+                    f"queue | {r['cells']} cells remade | {r['weight']} weight "
+                    f"| {r['elapsed'] * 1000:.0f}ms"
+                )
         elif not r["skipped"] and r["ok"]:
             server_id, device_id = r["key"]
             groups, new_cursor, beads = r["groups"], r["new_cursor"], r["beads"]
@@ -851,6 +1039,8 @@ def main():
     while not _stop:
         try:
             if time.time() - last_devscan > DEVSCAN_S:
+                if current_mode is None:
+                    current_mode = load_mode(conn)
                 devices = get_device_ids(conn)
                 desired = set(devices)
                 # A dropped device's in-flight chunk would re-create the cursor/rows being purged.
@@ -861,11 +1051,14 @@ def main():
                 for key in reconcile_dropped(conn, cursors, desired, current_mode):
                     cursors.pop(key, None)
                 check.forget(stale)
-                settings = snapshot_settings(conn)
-                if settings["h3_mode"] != current_mode:
+                wanted = snapshot_settings(conn)["h3_mode"]
+                if wanted != setting and wanted not in MODES:
+                    log.warning(f"fuposta.h3_mode {wanted!r} is unknown: staying {current_mode}")
+                setting = wanted
+                if wanted in MODES and wanted != current_mode:
                     drain()
-                    do_mode_switch(conn, current_mode, settings["h3_mode"])
-                    current_mode = settings["h3_mode"]
+                    do_mode_switch(conn, current_mode, wanted)
+                    current_mode = wanted
                     cursors = get_cursors(conn)  # switch may have cleared them
                     due.clear()
                 last_devscan = time.time()
@@ -885,17 +1078,32 @@ def main():
                 # merge whose queue is empty is done.
                 check_changes(conn, check, devices, time.monotonic() + RECOMPUTE_BUDGET_S)
                 finish_rolling(conn)
-                heartbeat(conn, len(devices), current_mode)
+                now_m = time.monotonic()
+                heartbeat(
+                    conn,
+                    len(devices),
+                    current_mode,
+                    {
+                        "busy": len(started),
+                        "slots": WORKERS + QUEUE_WORKERS,
+                        "oldest_s": round(max((now_m - t for t in started.values()), default=0)),
+                        "stall_s": STALL_S,
+                    },
+                )
                 last_maint = time.monotonic()
 
             now = time.monotonic()
             busy = set(inflight.values())
-            for key in devices + QUEUE_KEYS:
+            for key in devices + QUEUE_KEYS + [FILL_KEY]:
                 if key not in busy and due.get(key, 0.0) <= now:
-                    if key in QUEUE_KEYS:
-                        inflight[pool.submit(queue_task, current_mode)] = key
+                    if key == FILL_KEY:
+                        fut = pool.submit(fill_task)
+                    elif key in QUEUE_KEYS:
+                        fut = pool.submit(queue_task, current_mode)
                     else:
-                        inflight[pool.submit(device_task, key[0], key[1], current_mode)] = key
+                        fut = pool.submit(device_task, key[0], key[1], current_mode)
+                    inflight[fut] = key
+                    started[fut] = time.monotonic()
 
             if inflight:
                 done, _ = wait(list(inflight), timeout=1.0, return_when=FIRST_COMPLETED)
@@ -903,7 +1111,10 @@ def main():
                     handle(fut)
             else:
                 # Nothing running, nothing due: sleep to the earliest due time (<=1 s steps).
-                nxt = min((due.get(k, 0.0) for k in devices + QUEUE_KEYS), default=now + SLEEP_S)
+                nxt = min(
+                    (due.get(k, 0.0) for k in devices + QUEUE_KEYS + [FILL_KEY]),
+                    default=now + SLEEP_S,
+                )
                 time.sleep(min(1.0, max(nxt - now, 0.0)))
 
         except psycopg2.Error as e:

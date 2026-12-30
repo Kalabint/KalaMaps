@@ -113,7 +113,6 @@ export class PrefetchManager {
 		maxBin: number,
 		tiles: TileIndex[],
 		collapse: 'none' | 'day',
-		dirBin: number | null,
 		customOrder?: number[],
 		speedFloor = 0,
 		speedCeil = 200,
@@ -138,15 +137,7 @@ export class PrefetchManager {
 		}
 
 		for (const bin of ordered) {
-			const urls = buildTileUrls(
-				[bin],
-				tiles,
-				collapse,
-				dirBin,
-				speedFloor,
-				speedCeil,
-				accelThresh
-			);
+			const urls = buildTileUrls([bin], tiles, collapse, speedFloor, speedCeil, accelThresh);
 			if (urls.length === 0) {
 				if (!signal.aborted) this.onBinLoaded?.(bin);
 				continue;
@@ -164,14 +155,12 @@ export class PrefetchManager {
 export function cellsQuery(
 	bin: number,
 	collapse: 'none' | 'day' | 'all',
-	directionBin: number | null,
 	speedFloor = 0,
 	speedCeil = 200,
 	accelThresh = 2.5
 ): string {
 	let q = `?time_bin=${bin}`;
 	if (collapse !== 'none') q += `&collapse=${collapse}`;
-	if (directionBin !== null) q += `&direction_bin=${directionBin}`;
 	if (speedFloor > 0 || speedCeil < 200) q += `&speed_floor=${speedFloor}&speed_ceil=${speedCeil}`;
 	if (accelThresh !== 2.5) q += `&accel_thresh=${accelThresh}`;
 	return q;
@@ -182,13 +171,12 @@ export function buildTileUrls(
 	bins: number[],
 	tiles: TileIndex[],
 	collapse: 'none' | 'day' | 'all',
-	directionBin: number | null,
 	speedFloor = 0,
 	speedCeil = 200,
 	accelThresh = 2.5
 ): string[] {
 	return bins.flatMap((b) => {
-		const q = cellsQuery(b, collapse, directionBin, speedFloor, speedCeil, accelThresh);
+		const q = cellsQuery(b, collapse, speedFloor, speedCeil, accelThresh);
 		return tiles.map(({ z, x, y }) => `/api/h3-cells/${z}/${x}/${y}${q}`);
 	});
 }

@@ -19,16 +19,13 @@ export const selectedTimeBin = writable<number>(
 export type CollapseMode = 'none' | 'day' | 'all';
 export const collapseMode = writable<CollapseMode>('all');
 
-/** 0–11 H3 direction bin, or null for all-direction aggregate. */
-export const selectedDirectionBin = writable<number | null>(null);
-
 /**
  * Color metric:
  *   'speed'  = speed P50 (typical speed, 0–200 km/h)
  *   'spread' = P90 − P50 (speed inconsistency, 0–60 km/h range)
  *   'density' = point count n (redundant with height, kept for reference)
- *   'brake'  = hard-braking time fraction (brake_t/t, v2 only; junction/roundabout detector)
- *   'accel'  = acceleration RMS (stop-and-go intensity, v2 only)
+ *   'brake'  = share of time braking harder than accel_thresh (junction/roundabout detector)
+ *   'accel'  = share of time accelerating harder than accel_thresh (stop-and-go)
  */
 export type ColorMode = 'speed' | 'spread' | 'density' | 'brake' | 'accel';
 export const colorMode = writable<ColorMode>('speed');
@@ -51,3 +48,7 @@ export const speedCeil = writable<number>(200);
  * 8+ ≈ emergency-stop territory. Query-time on the digest — no rebuild.
  */
 export const accelThresh = writable<number>(2.5);
+
+/** What the Traffic map draws: the hexagon cells, or streams moving along the roads. */
+export type TrafficShow = 'cells' | 'flow';
+export const trafficShow = writable<TrafficShow>('cells');

@@ -1,5 +1,6 @@
 import { get } from 'svelte/store';
 import { env } from '$env/dynamic/public';
+import { statsAccess } from '$lib/stores/statsAccess';
 import { routingMode, routeProfile, routeAlternatives, editingEndpoint } from '$lib/stores/ui';
 import {
 	routeLayerData,
@@ -42,10 +43,10 @@ export function handleMapClick(info, _event) {
 	const isRouting = get(routingMode);
 	if (!isRouting) return;
 
-	const followedDeviceId = get(followDevice);
+	const followedKey = get(followDevice);
 	const $LiveData = get(LiveData);
 
-	const followedPos = followedDeviceId !== null ? $LiveData.positions[followedDeviceId] : null;
+	const followedPos = followedKey !== null ? $LiveData.positions[followedKey] : null;
 	if (followedPos?.latitude != null) {
 		/** @type {[number, number]} */
 		const start = [followedPos.longitude, followedPos.latitude];
@@ -78,7 +79,7 @@ export async function queryOSRMRoute(start, end, alternatives = 0) {
 	const profile = get(routeProfile);
 	// Profiles car, bike, foot, each at <base>/routed-<profile>/route/v1/<profile>/
 	const base = env.PUBLIC_OSRM_BASE_URL;
-	if (!base) throw new Error('Routing is not configured: set PUBLIC_OSRM_BASE_URL.');
+	if (!base) throw new Error('Directions need a routing server. None is set up here.');
 	const osrmUrl =
 		`${base.replace(/\/$/, '')}/routed-${profile}/route/v1/${profile}/` +
 		`${start.join(',')};${end.join(',')}?alternatives=${alternatives}&overview=full&geometries=geojson&annotations=speed`;
@@ -180,27 +181,33 @@ export function rerouteWithCurrentSettings() {
 	queryOSRMAndDisplayRoute(eps.start, eps.end);
 }
 
+/** The route panel's ETA column settles on 'unavail.' (eta_s undefined, not the null seed). */
+function markEtaUnavailable() {
+	routeInfo.update((info) => {
+		if (!info.length) return info;
+		const updated = [...info];
+		updated[0] = { ...updated[0], eta_s: undefined };
+		return updated;
+	});
+}
+
 /**
  * @param {number[][]} coords
  * @param {number} osrm_duration_s
  * @param {number} osrm_distance_m
  */
 async function _fetchRouteEta(coords, osrm_duration_s, osrm_distance_m) {
+	// The ETA reads the fleet-wide statistics: without a device grant the server says 403.
+	// Skip the doomed request, but settle the same way a refusal does: eta_s = undefined
+	// ('unavail.'), not the null seed that the panel shows as 'fetching…' for good.
+	if (!get(statsAccess)) return markEtaUnavailable();
 	try {
 		const res = await fetch('/api/route-eta', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ coords, osrm_duration_s, osrm_distance_m })
 		});
-		if (!res.ok) {
-			routeInfo.update((info) => {
-				if (!info.length) return info;
-				const updated = [...info];
-				updated[0] = { ...updated[0], eta_s: undefined };
-				return updated;
-			});
-			return;
-		}
+		if (!res.ok) return markEtaUnavailable();
 
 		const eta = await res.json();
 

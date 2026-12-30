@@ -9,7 +9,9 @@
  */
 import { browser } from '$app/environment';
 import { replaceState } from '$app/navigation';
+import type { Writable } from 'svelte/store';
 import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
+import type { TrafficShow } from '$lib/stores/h3HeatmapStore';
 import type { PointRouteStats } from '$lib/stores/pointRoute';
 
 export const URL_KEYS = {
@@ -31,12 +33,14 @@ export const URL_KEYS = {
 	 * neither key; the value is the deviceRefKey token everywhere.
 	 */
 	trip: ['device', 'from', 'to'],
-	/** A page's date range, `start/end` as ISO times: route analysis. */
+	/** A page's date range, `start/end` as ISO times: route analysis; /map reads it. */
 	range: ['period'],
 	/** Route-analysis's source: device or route. */
 	analysis: ['src'],
 	/** What is switched on over /map: its Layers panel's names, read and written by layerSet. */
-	layers: ['layers']
+	layers: ['layers'],
+	/** What the Traffic map draws: `flow`, absent for the cells; only while it is on (trafficUrl). */
+	traffic: ['traffic']
 } as const;
 
 export type UrlOwner = keyof typeof URL_KEYS;
@@ -92,6 +96,20 @@ export function tripHref(
 }
 
 /**
+ * `path` for the device `ref`: its selected drive while one is (the pages that
+ * take a drive), else the device alone, which they follow live.
+ */
+export function deviceHref(
+	path: string,
+	ref: string,
+	drive: Parameters<typeof tripHref>[1] | null
+): string {
+	return drive && deviceRefKey(drive) === ref
+		? tripHref(path, drive)
+		: `${path}?${new URLSearchParams({ device: ref })}`;
+}
+
+/**
  * The trip slice of a URL, checked. `device` only when `devices` (the viewer's
  * authorised list) holds it: a logged-in URL is a hint, and selecting a foreign
  * id would leave a page naming a device this user cannot see. `window` only with
@@ -117,17 +135,26 @@ export function linkedTrip(
 }
 
 /**
- * The device a live page follows on arrival: the URL's (linkedTrip), when it is
- * on the live server. The follow is that server's bare device id, and ids
- * collide across servers, so a device of another server names nobody here.
+ * The device a live page follows on arrival: the URL's (linkedTrip), as its
+ * deviceRefKey, when the live map knows it: it is on the live Traccar upstream,
+ * or a position of it from any server is in the feed (`livePositions`,
+ * LiveData.positions). Anything else names nobody here.
+ *
+ * This is a check of where the device comes from, written so that a device id
+ * of another server is not taken for the live server's device with that id. It
+ * says nothing about how old the last fix is: a device that has been silent for
+ * weeks passes it.
  */
 export function linkedFollow(
 	url: URL | undefined,
 	devices: readonly { serverId: string; id: number }[],
-	liveServerId: string
-): number | null {
+	liveServerId: string | null,
+	livePositions: Readonly<Record<string, unknown>> = {}
+): string | null {
 	const device = linkedTrip(url, devices)?.device;
-	return device && device.serverId === liveServerId ? device.deviceId : null;
+	if (!device) return null;
+	const key = deviceRefKey(device);
+	return device.serverId === liveServerId || key in livePositions ? key : null;
 }
 
 /** The row holding `at`, a linked window's midpoint (linkedTrip). */
@@ -155,6 +182,45 @@ export function layerSet(known: readonly string[], fallback: readonly string[]) 
 			const isFallback = on.size === fallback.length && fallback.every((n) => on.has(n));
 			slice.write({ layers: isFallback ? null : [...on].sort().join(',') });
 		}
+	};
+}
+
+/** A tool's own key in the URL, held only while the tool is on (MapWorkspace). */
+export interface ToolUrl {
+	/** On at arrival: the URL says how, set before the tool mounts, and held from then on. */
+	arrive(): void;
+	/** Switched on (the key follows the tool) or off (the key goes). */
+	hold(on: boolean): void;
+	/** The page goes: nothing is written any more, the URL may be the next page's. */
+	leave(): void;
+}
+
+/**
+ * The `traffic` key over `show`, which keeps its value while the Traffic map is
+ * off. Browser only: on the server the store is shared between requests.
+ */
+export function trafficUrl(show: Writable<TrafficShow>): ToolUrl {
+	const slice = urlSlice('traffic');
+	let stop: (() => void) | null = null;
+	const leave = () => {
+		stop?.();
+		stop = null;
+	};
+	const hold = (on: boolean) => {
+		if (!browser) return;
+		if (!on) {
+			leave();
+			slice.write({ traffic: null });
+		} else stop ??= show.subscribe((v) => slice.write({ traffic: v === 'flow' ? v : null }));
+	};
+	return {
+		arrive() {
+			if (!browser) return;
+			show.set(slice.read().traffic === 'flow' ? 'flow' : 'cells');
+			hold(true);
+		},
+		hold,
+		leave
 	};
 }
 

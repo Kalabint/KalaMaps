@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	buildFlow,
+	drainRate,
 	linkState,
 	pushSample,
 	writeRate,
@@ -40,6 +41,7 @@ const status: PipelineStatus = {
 		{ name: 'km_h3_agg', rows: 4825, latestFixtime: '2026-05-10T11:00:00Z', written: 90 }
 	],
 	connections: { working: 2, failing: 0 },
+	phones: { enabled: 0, pending: 0 },
 	devices: {
 		enabled: 5,
 		withData: 4,
@@ -85,20 +87,21 @@ describe('buildFlow', () => {
 
 	it('lists the source and each worker with its store', () => {
 		const flow = buildFlow(status, []);
-		expect(flow.map((s) => s.title)).toEqual(['Traccar', 'Loader', 'Pruner', 'H3 ingestor']);
+		expect(flow.map((s) => s.title)).toEqual(['Data sources', 'Loader', 'Pruner', 'H3 ingestor']);
 		expect(flow.map((s) => s.state)).toEqual(['ok', 'ok', 'ok', 'ok']);
 		expect(flow[0].rows).toEqual([
-			{ label: 'Working', value: '2' },
-			{ label: 'Failing', value: '0', tone: undefined }
+			{ label: 'Traccar', value: '2' },
+			{ label: 'Phones', value: '0' }
 		]);
 		expect(flow[1].rows.map((r) => `${r.label}: ${r.value}`)).toEqual([
 			'Last run: 12s ago',
 			'Rate: —',
-			`Input cache: ${n(56000)} positions`,
+			`Input cache: ${n(56000)}`,
 			'Newest: 1m ago',
 			'History: 100% loaded',
 			'Remaining: none',
 			'Devices: 5',
+			'Workers: —',
 			': ',
 			': '
 		]);
@@ -114,12 +117,13 @@ describe('buildFlow', () => {
 			'·',
 			'Remaining',
 			'Devices',
+			'Workers',
 			'Detail',
 			'·'
 		]);
 		expect(flow[1]).toMatchObject({ word: 'on schedule', internal: 'loader 0.2.0, every 60 s' });
 		expect(flow[2].feeds).toBe('Map, Replay, Share links');
-		expect(row(flow[3].rows, 'H3 database')).toBe(`${n(4825)} rows`);
+		expect(row(flow[3].rows, 'H3 database')).toBe(n(4825));
 		expect(row(flow[3].rows, 'Detail')).toBe('light');
 		expect(flow[3]).toMatchObject({ word: 'on schedule', feeds: 'Statistics' });
 	});
@@ -133,15 +137,65 @@ describe('buildFlow', () => {
 		expect(flow[1].flowing).toBe(false);
 	});
 
-	it('counts failing connections and warns without a working one', () => {
-		const some = buildFlow({ ...status, connections: { working: 2, failing: 1 } }, []);
-		expect(some[0]).toMatchObject({ state: 'warn' });
-		expect(some[0].rows[1]).toEqual({ label: 'Failing', value: '1', tone: 'off' });
-		const none = buildFlow({ ...status, connections: { working: 0, failing: 0 } }, []);
-		expect(none[0]).toMatchObject({ state: 'off', word: 'no connection' });
-		expect(none[1].state).toBe('ok');
-		expect(linkState(none[0], none[1])).toBe('off');
-		expect(linkState(none[1], none[2])).toBe('ok');
+	describe('data sources station', () => {
+		const src = (
+			connections: PipelineStatus['connections'],
+			phones: PipelineStatus['phones']
+		) => buildFlow({ ...status, connections, phones }, [])[0];
+		const labels = (rows: { label: string }[]) => rows.map((r) => r.label);
+
+		it('reads off and "none connected" with nothing set up', () => {
+			const s = src({ working: 0, failing: 0 }, { enabled: 0, pending: 0 });
+			expect(s).toMatchObject({
+				title: 'Data sources',
+				state: 'off',
+				word: 'none connected',
+				href: '/settings/connections'
+			});
+			expect(s.rows).toEqual([
+				{ label: 'Traccar', value: '0' },
+				{ label: 'Phones', value: '0' }
+			]);
+			const flow = buildFlow(
+				{ ...status, connections: { working: 0, failing: 0 }, phones: { enabled: 0, pending: 0 } },
+				[]
+			);
+			expect(linkState(flow[0], flow[1])).toBe('off');
+			expect(linkState(flow[1], flow[2])).toBe('ok');
+		});
+
+		it('is ok with Traccar only, without a Failing row', () => {
+			const s = src({ working: 2, failing: 0 }, { enabled: 0, pending: 0 });
+			expect(s).toMatchObject({ state: 'ok', word: '' });
+			expect(labels(s.rows)).toEqual(['Traccar', 'Phones']);
+			expect(s.rows[0].value).toBe('2');
+		});
+
+		it('is ok with phones only, and shows pending only when there are any', () => {
+			const s = src({ working: 0, failing: 0 }, { enabled: 3, pending: 0 });
+			expect(s).toMatchObject({ state: 'ok', word: '' });
+			expect(s.rows).toEqual([
+				{ label: 'Traccar', value: '0' },
+				{ label: 'Phones', value: '3' }
+			]);
+			const p = src({ working: 0, failing: 0 }, { enabled: 3, pending: 2 });
+			expect(p.rows[2]).toEqual({ label: 'Pending', value: '2' });
+		});
+
+		it('warns on a failing Traccar connection while something works; off when only failing', () => {
+			const s = src({ working: 1, failing: 1 }, { enabled: 2, pending: 1 });
+			expect(s.state).toBe('warn');
+			expect(s.rows).toEqual([
+				{ label: 'Traccar', value: '1' },
+				{ label: 'Failing', value: '1', tone: 'off' },
+				{ label: 'Phones', value: '2' },
+				{ label: 'Pending', value: '1' }
+			]);
+			expect(src({ working: 0, failing: 1 }, { enabled: 0, pending: 0 })).toMatchObject({
+				state: 'off',
+				word: 'failing'
+			});
+		});
 	});
 
 	it('says what remains while history is caught up', () => {
@@ -156,6 +210,22 @@ describe('buildFlow', () => {
 		expect(row(flow[1].rows, 'Remaining')).toBe('2 devices');
 		expect(row(flow[2].rows, 'Remaining')).toBe('none');
 		expect(row(flow[3].rows, 'Remaining')).toBe('1 device');
+	});
+
+	it('shows the H3 ingestor grey with "Statistics off" while no device has Statistics on', () => {
+		const w = status.workers;
+		const off = buildFlow({ ...status, devices: { ...status.devices, h3Enabled: 0 } }, []);
+		expect(off[3]).toMatchObject({ state: 'off', word: 'Statistics off' });
+		const dead = buildFlow(
+			{
+				...status,
+				workers: [w[0], w[1], { ...w[2], alive: false }],
+				devices: { ...status.devices, h3Enabled: 0 }
+			},
+			[]
+		);
+		expect(dead[3]).toMatchObject({ state: 'off', word: 'not responding' });
+		expect(buildFlow(status, [])[3]).toMatchObject({ state: 'ok', word: 'on schedule' });
 	});
 
 	it('shows a pruner switched off, a running job, and a worker delayed, silent or missing', () => {
@@ -197,20 +267,22 @@ describe('Newest lag', () => {
 		)
 	});
 
-	it('judges by the limit the workers report, and says why', () => {
-		// input cache newest 11:59; limit 3840 + 300 + 2 x 60 = 4260 s = 71 min
-		const onTime = buildFlow(withLimits('2026-05-10T10:50:00Z'), []);
-		const r = onTime[2].rows.find((x) => x.label === 'Newest')!;
+	it('judges the pruner on the work processed, not the age of its newest kept point', () => {
+		// a parked device: newest kept point 2 h 29 min behind the cache, but processed to its front
+		const parked = buildFlow(withLimits('2026-05-10T09:30:00Z'), []);
+		const r = parked[2].rows.find((x) => x.label === 'Newest')!;
 		expect(r.tone).toBeUndefined();
-		expect(r.title).toBe(
-			'On time up to 71 min behind the input cache: a point is kept at least every 64 min, 5 min after the fix at the earliest, by a run every 60 s.'
+		expect(r.value).toMatch(/ ago$/);
+		expect(r.title).toContain('a device standing still keeps one only every 64 min');
+		expect(r.title).toContain('more than 7 min');
+		// a device whose processed front lags the loader's
+		const lagging = buildFlow(
+			{ ...withLimits('2026-05-10T11:58:00Z'), devices: { ...status.devices, prunerDone: 3 } },
+			[]
 		);
-		const late = buildFlow(withLimits('2026-05-10T09:30:00Z'), []);
-		const l = late[2].rows.find((x) => x.label === 'Newest')!;
+		const l = lagging[2].rows.find((x) => x.label === 'Newest')!;
 		expect(l.tone).toBe('warn');
-		expect(l.value).toMatch(/, 2 h 29 min behind$/);
-		const far = buildFlow(withLimits('2026-03-11T11:59:00Z'), []);
-		expect(far[2].rows.find((x) => x.label === 'Newest')!.value).toMatch(/, 60 d behind$/);
+		expect(l.value).toMatch(/ ago, 1 device behind$/);
 	});
 
 	it('has no limit when the workers do not report one', () => {
@@ -220,16 +292,63 @@ describe('Newest lag', () => {
 		expect(r.tone).toBeUndefined();
 	});
 
-	it('judges the H3 database against the pruned positions by the ingestor run', () => {
+	it('judges the H3 database against the thinned positions by the ingestor run', () => {
 		const flow = buildFlow({ ...status, devices: { ...status.devices, h3Enabled: 4 } }, []);
 		const r = flow[3].rows.find((x) => x.label === 'Newest')!;
 		expect(r.title).toBe(
-			'On time up to 2 min behind the pruned positions: the ingestor reads them once per run, every 60 s.'
+			'On time up to 2 min behind the thinned positions: the ingestor reads them once per run, every 60 s.'
 		);
 	});
 
 	it('does not judge the H3 database while a device with data is not in the statistics', () => {
 		const flow = buildFlow({ ...status, devices: { ...status.devices, h3Enabled: 1, withData: 3 } }, []);
 		expect(flow[3].rows.find((x) => x.label === 'Newest')!.title).toBeUndefined();
+	});
+});
+
+describe('Workers and Remaking rows', () => {
+	const row = (rows: { label: string; value: string; tone?: string }[], label: string) =>
+		rows.find((r) => r.label === label);
+	const withDetail = (detail: Record<string, unknown>): PipelineStatus => ({
+		...status,
+		workers: status.workers.map((w) =>
+			w.name === 'pruner' ? { ...w, detail: { ...w.detail, ...detail } } : w
+		)
+	});
+
+	it('shows busy slots, and a unit past the stall limit in the warning colour', () => {
+		let flow = buildFlow(withDetail({ busy: 3, slots: 10, oldest_s: 120, stall_s: 1800 }), []);
+		expect(row(flow[2].rows, 'Workers')?.value).toBe('3 of 10 busy');
+		expect(row(flow[2].rows, 'Workers')?.tone).toBeUndefined();
+		flow = buildFlow(withDetail({ busy: 3, slots: 10, oldest_s: 2400, stall_s: 1800 }), []);
+		expect(row(flow[2].rows, 'Workers')).toMatchObject({
+			value: '3 of 10 busy, one for 40 min',
+			tone: 'warn'
+		});
+	});
+
+	it('shows a rules merge with the cells left and the time left at the current pace', () => {
+		const h3 = { rules: '2', state: 'rolling' as const, queue: 6000, failed: 0 };
+		let samples = pushSample([], status.tables, 0, 7200);
+		samples = pushSample(samples, status.tables, 60_000, 6000);
+		expect(drainRate(samples)).toBe(20);
+		const flow = buildFlow({ ...status, h3 }, samples);
+		expect(row(flow[3].rows, 'Remaking')).toMatchObject({
+			value: `rules 2: ${n(6000)} cells left, about 5 min`,
+			tone: 'warn'
+		});
+	});
+
+	it('marks cells set aside after failing, and is empty with nothing to do', () => {
+		const flow = buildFlow(
+			{ ...status, h3: { rules: '2', state: 'done', queue: 0, failed: 2 } },
+			[]
+		);
+		expect(row(flow[3].rows, 'Remaking')).toMatchObject({
+			value: '0 cells left, 2 set aside',
+			tone: 'off'
+		});
+		const idle = buildFlow({ ...status, h3: { rules: '2', state: 'done', queue: 0, failed: 0 } }, []);
+		expect(row(idle[3].rows, 'Remaking')).toBeUndefined();
 	});
 });

@@ -1,0 +1,201 @@
+/* Settings > Connections: the pieces its blocks share (page, TraccarGuide, PhoneGuide,
+   QrSettings, CopyField), in the look of the other settings pages: the Share links form
+   card and row actions, settings.css' blocks, tables, buttons and toggles. Scoped to
+   .conn-page and to PhoneCard's root (.phone-card, also on Settings > Devices). */
+
+/* One muted line under a block head: what the block is. */
+:is(.conn-page, .phone-card) .blk-desc {
+	margin: -4px 0 14px;
+	font-size: 12.5px;
+	line-height: 1.5;
+	color: var(--km-text-muted);
+}
+
+/* A panel opened inside a block (guide, add form, setup, QR settings). */
+:is(.conn-page, .phone-card) .card {
+	margin-top: 14px;
+	padding: 16px 18px 18px;
+	background: var(--km-surface);
+	border: 1px solid var(--km-border);
+	border-radius: var(--km-r-md);
+}
+:is(.conn-page, .phone-card) .card-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 12px;
+}
+:is(.conn-page, .phone-card) .card-head h2 {
+	margin: 0;
+	font-size: 15px;
+	font-weight: 600;
+	color: var(--km-text-strong);
+}
+:is(.conn-page, .phone-card) .card-x {
+	padding: 2px 8px;
+	border: none;
+	border-radius: var(--km-r-xs);
+	background: transparent;
+	color: var(--km-text-muted);
+	font-size: 16px;
+	line-height: 1;
+	cursor: pointer;
+}
+:is(.conn-page, .phone-card) .card-x:hover {
+	background: var(--km-surface-raised);
+	color: var(--km-text-strong);
+}
+
+/* Labelled fields, as on Share links. */
+:is(.conn-page, .phone-card) .fld {
+	display: flex;
+	flex-direction: column;
+	gap: 0.3rem;
+	min-width: 0;
+	max-width: 42rem;
+	font-size: 0.8125rem;
+	color: var(--km-text-muted);
+}
+:is(.conn-page, .phone-card) .fld input:not([type='checkbox']),
+:is(.conn-page, .phone-card) .fld select {
+	box-sizing: border-box;
+	height: 38px;
+	padding: 0 0.6rem;
+	border: 1px solid var(--km-border);
+	border-radius: var(--km-r-sm);
+	background: var(--km-surface-sunk);
+	color: var(--km-text-strong);
+	font-family: inherit;
+	font-size: 0.875rem;
+}
+:is(.conn-page, .phone-card) .fld select option {
+	background: var(--km-surface-sunk);
+	color: var(--km-text-strong);
+}
+:is(.conn-page, .phone-card) .fld input.mono {
+	font-family: ui-monospace, Menlo, monospace;
+}
+:is(.conn-page, .phone-card) .fld input:focus,
+:is(.conn-page, .phone-card) .fld select:focus {
+	border-color: var(--km-accent);
+	outline: none;
+}
+:is(.conn-page, .phone-card) .fld input[aria-invalid='true'] {
+	border-color: var(--km-danger);
+}
+:is(.conn-page, .phone-card) .fld input[readonly] {
+	opacity: 0.6;
+}
+:is(.conn-page, .phone-card) .fld .hint {
+	font-size: 0.75rem;
+	color: var(--km-text-muted);
+}
+:is(.conn-page, .phone-card) .fld .fld-err {
+	font-size: 0.75rem;
+	color: var(--km-danger);
+}
+
+/* A switch with its label beside it. */
+:is(.conn-page, .phone-card) .switch {
+	display: inline-flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 0.875rem;
+	color: var(--km-text);
+	cursor: pointer;
+}
+:is(.conn-page, .phone-card) .toggle input:focus-visible + .track {
+	outline: 1px solid var(--km-accent);
+	outline-offset: 2px;
+}
+
+/* The buttons under a form or panel. */
+:is(.conn-page, .phone-card) .acts {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-top: 16px;
+}
+:is(.conn-page, .phone-card) .btn:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+/* Row actions, as on Share links. */
+:is(.conn-page, .phone-card) .abtn {
+	display: inline-block;
+	padding: 0.25rem 0.6rem;
+	border-radius: var(--km-r-sm);
+	border: 1px solid var(--km-border);
+	background: transparent;
+	color: var(--km-text);
+	font-family: inherit;
+	font-size: 0.8125rem;
+	line-height: 1.4;
+	white-space: nowrap;
+	cursor: pointer;
+}
+:is(.conn-page, .phone-card) .abtn:hover:not(:disabled) {
+	border-color: var(--km-accent);
+	color: var(--km-text-strong);
+}
+:is(.conn-page, .phone-card) .abtn:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+:is(.conn-page, .phone-card) .abtn.danger {
+	border-color: var(--km-danger-line);
+	color: var(--km-danger-soft);
+}
+:is(.conn-page, .phone-card) .abtn.danger:hover {
+	background: var(--km-danger-wash);
+	border-color: var(--km-wash-red-60);
+	color: var(--km-danger);
+}
+
+/* Results and errors. */
+:is(.conn-page, .phone-card) .form-error {
+	margin: 10px 0 0;
+	font-size: 0.8125rem;
+	color: var(--km-danger);
+}
+:is(.conn-page, .phone-card) .form-ok {
+	margin: 10px 0 0;
+	font-size: 0.8125rem;
+	color: var(--km-ok-text);
+}
+:is(.conn-page, .phone-card) .msg {
+	margin: 0 0 10px;
+	padding: 9px 12px;
+	border-radius: var(--km-r-sm);
+	font-size: 0.8125rem;
+	line-height: 1.5;
+}
+:is(.conn-page, .phone-card) .msg.err {
+	background: var(--km-danger-wash);
+	border: 1px solid var(--km-wash-red-35);
+	color: var(--km-danger-pale);
+}
+:is(.conn-page, .phone-card) .msg.ok {
+	background: var(--km-wash-green-11);
+	border: 1px solid var(--km-wash-green-35);
+	color: var(--km-ok-text);
+}
+:is(.conn-page, .phone-card) .msg p {
+	margin: 0;
+}
+
+@media (max-width: 1023px) {
+	:is(.conn-page, .phone-card) .card {
+		padding: 14px 12px 16px;
+	}
+	:is(.conn-page, .phone-card) .fld input:not([type='checkbox']),
+	:is(.conn-page, .phone-card) .fld select {
+		width: 100%;
+	}
+	:is(.conn-page, .phone-card) .abtn {
+		min-height: 34px;
+	}
+}

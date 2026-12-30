@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { cssColour, themeVersion } from '$lib/theme';
 	import { onMount, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
 	import { get } from 'svelte/store';
@@ -6,7 +7,7 @@
 	import { scaleLinear } from 'd3-scale';
 	import {
 		STATS_TOOLS,
-		lastStatsTool,
+		statsMenuOnArrival,
 		rememberStatsTool,
 		statsMenuRequest
 	} from '$lib/components/stats/tools';
@@ -14,23 +15,25 @@
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
 	import { isMobile, pointRouteMode, routingMode } from '$lib/stores/ui';
 	import { formatPeriod, linkedTrip, parsePeriod, urlSlice } from '$lib/utils/urlState';
-	import {
-		LiveData,
-		followDevice,
-		liveBridge,
-		routeInfo,
-		routeEndpoints
-	} from '$lib/stores/shared';
+	import { LiveData, followDevice, routeInfo, routeEndpoints } from '$lib/stores/shared';
 	import {
 		clearPointRoute,
 		createDriveFramer,
 		pointRoutePath,
 		pointRouteStats,
+		pointRouteLoading,
+		pointRouteError,
 		selectPointRoute,
 		type PointRouteStats
 	} from '$lib/stores/pointRoute';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
-	import { createFlyBy } from '$lib/utils/flybyEngine';
+	import {
+		createLiveFeed,
+		followLinked,
+		followedRow,
+		followedName,
+		sharedFlyBy
+	} from '$lib/utils/liveFollow';
 	import {
 		createTripDetail,
 		markerAt,
@@ -38,15 +41,18 @@
 		tripViews,
 		type LayerTier
 	} from '$lib/utils/tripRefine';
-	import { trackLineLayers } from '$lib/utils/trackLine';
+	import { drivenLineLayers, drivenSegments } from '$lib/utils/trackLine';
+	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { markerLayer } from '$lib/utils/mapMarker';
-	import { OFF_CORRIDOR_M } from '$lib/utils/flybyCorridor';
+	import TrackProgress from '$lib/components/stats/TrackProgress.svelte';
+	import { NO_TRACK, NOT_MOVING, OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
 	import { analysisCursor, kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
-	import { deviceRefKey } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { ParkedWatch } from '$lib/utils/parked';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../../layout-helpers';
-	import { cumulativeKm, kmNearScreen, pointAtKm } from '$lib/utils/routeGeometry';
+	import { cumulativeKm, kmNearScreen, pointAtKm, routeHasExtent } from '$lib/utils/routeGeometry';
 	import { bearingBetween, type FollowSample } from '$lib/utils/follow/followEngine';
 	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { fetchRouteStatsChunked } from '$lib/utils/routeStatsChunked';
@@ -59,7 +65,7 @@
 		type FoldPositionRow
 	} from '$lib/components/stats/routeChart';
 	import FlyByPanel from '$lib/components/stats/FlyByPanel.svelte';
-	import DriveChart, { driveSeries, hasEngineRows } from '$lib/components/stats/DriveChart.svelte';
+	import DriveChart, { driveSeries, hasDriveRows } from '$lib/components/stats/DriveChart.svelte';
 	import StatsPanel from '$lib/components/stats/StatsPanel.svelte';
 	import { dayLabel } from '$lib/utils/dayLabel';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
@@ -99,6 +105,7 @@
 	interface PageData {
 		user: SessionUser;
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
+		speedMarks: number[];
 		authorizedDevices?: FrontendDevice[];
 		serverNames?: Record<string, string>;
 		layerConfig: LayerTier[];
@@ -124,7 +131,7 @@
 	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
 	let menuOpen = false;
 	if (browser) {
-		menuOpen = lastStatsTool() === null;
+		menuOpen = statsMenuOnArrival(get(page).url, data.authorizedDevices ?? []);
 		rememberStatsTool(TOOL.href);
 	}
 	// Bottom-nav "Statistics" while already here = TOGGLE the tool sheet.
@@ -140,7 +147,7 @@
 	const CHART_MT = 6;
 	const CHART_MB = 30;
 
-	/** drive: the trip's own speed and engine rows over time (DriveChart), a recorded trip only. */
+	/** drive: the trip's own speed and value rows over time (DriveChart), a recorded trip only. */
 	let mode: 'speed' | 'fold' | 'drive' = 'speed';
 	let fold: FoldKind = 'hour';
 	// Folds on the local clock (day, week) ask in the browser's zone.
@@ -232,9 +239,15 @@
 	const tripUrl = urlSlice('trip');
 	// Until mount has read the link, writing would erase it.
 	let mounted = false;
+	// The page opened on a linked trip. Its from/to are still the URL's while that
+	// trip loads or shows its error (no stats is not "no trip"); stats arriving,
+	// the card closing or the source switching ends it.
+	let linkPending = false;
 	function writeUrl(): void {
 		if (!mounted) return;
-		const t = src === 'device' ? get(pointRouteStats) : null;
+		// A standing device's last drive is not the link: reopened, it is followed.
+		const t = src === 'device' && !standing ? get(pointRouteStats) : null;
+		if (standing) tripUrl.write({ device: standing.key });
 		analysisUrl.write({ src });
 		rangeUrl.write({ period: formatPeriod(t_start, t_end) });
 		// A trip window, and the device it belongs to. The device is written
@@ -248,6 +261,10 @@
 				device: deviceRefKey({ serverId: t.serverId, deviceId: t.deviceId })
 			});
 		}
+		if (linkPending && src === 'device' && !t) {
+			if (get(pointRouteLoading) || get(pointRouteError) !== null) return;
+		}
+		linkPending = false;
 		tripUrl.write({
 			from: t ? new Date(t.from).toISOString() : null,
 			to: t ? new Date(t.to).toISOString() : null
@@ -256,19 +273,72 @@
 	// A loaded trip is part of the link, so it can be sent and reopened.
 	$: if ($pointRouteStats !== undefined) writeUrl();
 	$: if (t_start && t_end) writeUrl();
+	// Closing an error card (error -> null) is what ends a failed link's hold.
+	$: if ($pointRouteLoading || $pointRouteError === null) writeUrl();
 
 	// One source at a time: following a device drops the trip, picking a trip
 	// drops the follow.
-	let prevFollow: number | null = null;
+	let prevFollow: string | null = null;
 	$: {
 		if ($followDevice !== null && $followDevice !== prevFollow && mounted) clearPointRoute();
 		prevFollow = $followDevice;
 	}
 	$: if ($pointRouteStats && get(followDevice) !== null) followDevice.set(null);
 
-	const fly = createFlyBy();
+	const fly = sharedFlyBy();
 	const flyStatus = fly.status;
-	let flyDevice: number | null = null;
+
+	// ── A standing device has no live track: its last drive until it sets off ────
+	let watch: { key: string; parked: ParkedWatch } | null = null;
+	let standing: { key: string; name: string; from: number } | null = null;
+	$: noTrack =
+		source === 'live' && !$fly.corridor && ($fly.error === NO_TRACK || $fly.error === NOT_MOVING);
+	$: if (mounted && noTrack && $followDevice !== null && watch?.key !== $followDevice)
+		watchStanding($followDevice);
+	$: watch?.parked.see($LiveData.positions?.[watch.key], clockMs);
+	$: standingShown =
+		src === 'device' && standing && $pointRouteStats?.from === standing.from ? standing : null;
+	// Something else was picked: nothing is waiting for this device any more.
+	$: if (
+		watch &&
+		(($followDevice !== null && $followDevice !== watch.key) || (standing && !standingShown))
+	)
+		stopStanding();
+
+	function watchStanding(key: string): void {
+		stopStanding();
+		const parked = new ParkedWatch(key, (p) => {
+			if (p && noTrack && get(followDevice) === key) void showLastDrive(key, p.since);
+			else if (!p && standing) {
+				// It set off: live again.
+				stopStanding();
+				clearPointRoute();
+				followDevice.set(key);
+			}
+		});
+		watch = { key, parked };
+		parked.see(get(LiveData).positions?.[key], Date.now());
+		void parked.ask();
+	}
+
+	function stopStanding(): void {
+		watch?.parked.stop();
+		watch = null;
+		standing = null;
+	}
+
+	/** The drive that arrived where the device stands. */
+	async function showLastDrive(key: string, arrived: number): Promise<void> {
+		const ref = parseDeviceRefKey(key);
+		if (!ref) return;
+		const name = liveLabel;
+		linkedOpen = true;
+		await selectPointRoute(ref.deviceId, ref.serverId, Math.round(arrived / 1000));
+		const drive = get(pointRouteStats);
+		if (watch?.key !== key || !drive || deviceRefKey(drive) !== key) return;
+		standing = { key, name, from: drive.from };
+		writeUrl();
+	}
 	// Window is the fly-by's own: Follow pins the device mid-chart, Section frames
 	// the stretch it is on. A source with no cursor can only be Whole.
 	let windowMode: 'section' | 'follow' | 'whole' = 'follow';
@@ -281,11 +351,8 @@
 	// The socket names a device only in a `devices` frame, which Traccar sends on a
 	// status change, so most ids never arrive with one; the (protected) layout has
 	// already fetched the names this user may see.
-	$: liveLabel =
-		($followDevice !== null
-			? (data.authorizedDevices?.find((d) => d.id === $followDevice)?.name ??
-				$LiveData.devices?.[$followDevice]?.name)
-			: null) ?? SOURCE_NAME.live;
+	$: followed = followedRow(data.authorizedDevices, $followDevice);
+	$: liveLabel = followedName(followed, $followDevice, $LiveData.devices) ?? SOURCE_NAME.live;
 
 	// A trip thinned once (tripViews), so geometry, timeline and trace cannot disagree.
 	$: trip = $pointRoutePath.length > 1 ? tripViews($pointRoutePath) : null;
@@ -310,20 +377,8 @@
 
 	// The live source is the only one that needs feeding; the other two are stores
 	// that already hold their whole answer.
-	$: if (browser && source === 'live' && $followDevice !== flyDevice) {
-		flyDevice = $followDevice;
-		fly.reset();
-		seededSeq = 0;
-	}
-	// The same history the map's live dots get: the load window, then each stretch
-	// the page missed while away, one live-bridge batch at a time.
-	let seededSeq = 0;
-	$: if (browser && source === 'live' && flyDevice !== null && $liveBridge.seq !== seededSeq) {
-		seededSeq = $liveBridge.seq;
-		fly.seed($liveBridge.positions.filter((p) => p.deviceId === flyDevice));
-	}
-	$: if (browser && source === 'live' && $LiveData && $followDevice !== null)
-		fly.tick($LiveData.positions[$followDevice]);
+	const feed = createLiveFeed(fly, { enabled: false });
+	$: feed.setEnabled(source === 'live');
 
 	// The geometry under the chart, whichever source produced it. One array, so
 	// the stats request, the map path and the chart-cursor marker cannot disagree.
@@ -340,6 +395,11 @@
 					: null;
 	$: activeCum =
 		source === 'trip' && trip ? trip.cum : activeCoords ? cumulativeKm(activeCoords) : null;
+	// A live corridor's chart axis is the feed's distance; stats, fold and map geometry
+	// stay on the polyline's own km (activeCum), and this takes one to the other.
+	$: liveAxisKm = source === 'live' ? $fly.cumM.map((m) => m / 1000) : null;
+	const toPolyKm = (km: number): number =>
+		liveAxisKm && activeCum ? piecewiseLinear(liveAxisKm, Array.from(activeCum), km) : km;
 	$: route =
 		activeCoords && activeCum
 			? { coords: activeCoords, distanceKm: activeCum[activeCum.length - 1] }
@@ -405,6 +465,8 @@
 		// The live source prices its own speed corridor on each rebuild; only a fold
 		// is asked for here. The drive view reads the trip's own rows.
 		if (!route || mode === 'drive' || (source === 'live' && mode !== 'fold')) return;
+		// A parked followed device has no extent: not an error, the hint says so.
+		if (source === 'live' && !routeHasExtent(route.coords)) return;
 		const key = statsKey();
 		const reqKm = route.distanceKm;
 		const cached = statsCache.get(key);
@@ -468,7 +530,15 @@
 	// Chart <-> map linking: hovering the chart at a distance shows that point on
 	// the map; on a trip, on the drawn line at the time of that km (markerAt).
 	$: hoverPoint =
-		hoverKm !== null ? markerAt(hoverKm, markerTrip, drawnTrip, activeCoords, activeCum) : null;
+		hoverKm !== null
+			? markerAt(
+					source === 'live' ? toPolyKm(hoverKm) : hoverKm,
+					markerTrip,
+					drawnTrip,
+					activeCoords,
+					activeCum
+				)
+			: null;
 
 	/** Fold chart: pointer height as a fraction of the value axis, 0 = bottom. */
 	let hoverFoldY: number | null = null;
@@ -558,13 +628,15 @@
 	// The smoothing toggle applies to the corridor's grid, at the POC's sigmas.
 	// Columns here are DEFAULT_COL_M (20 m) rather than routeKm/600, so sigmaCol=1
 	// is a slightly tighter blur in metres than it was; the shape is unchanged.
-	// The live corridor arrives already baked, strip and all.
-	$: strip =
-		source === 'live'
-			? $fly.strip
-			: corridor
-				? bakeStrip(smooth ? gaussianSmoothMasked(corridor.grid, 0.5, 1.0) : corridor.grid)
-				: null;
+	// Baked once per corridor and setting: every live fix sets the corridor again.
+	let strip: HTMLCanvasElement | null = null;
+	let baked: unknown[] = [];
+	$: if (corridor !== baked[0] || smooth !== baked[1]) {
+		baked = [corridor, smooth];
+		strip = corridor
+			? bakeStrip(smooth ? gaussianSmoothMasked(corridor.grid, 0.5, 1.0) : corridor.grid)
+			: null;
+	}
 	$: sections =
 		source === 'live'
 			? $fly.sections
@@ -668,6 +740,13 @@
 				: source === 'planned'
 					? 'Planned route'
 					: '';
+	const driveStart = (ms: number) =>
+		new Date(ms).toLocaleString('en-GB', {
+			day: 'numeric',
+			month: 'short',
+			hour: '2-digit',
+			minute: '2-digit'
+		});
 	/** dd.mm.yyyy HH:MM–HH:MM, the end date written out only when it differs. */
 	function tripWhen(from: number, to: number): string {
 		const a = new Date(from);
@@ -699,12 +778,12 @@
 	let series: Awaited<ReturnType<typeof driveSeries>> | undefined;
 	let seriesTrip: PointRouteStats | null = null;
 	let seriesCtl: AbortController | null = null;
-	// Asked for once per recorded trip of 24 h or less as it loads: whether it has engine
+	// Asked for once per recorded trip of 24 h or less as it loads: whether it has value
 	// rows decides the Drive button, and the view reuses these columns.
 	$: loadSeries(driveTrip);
-	/** The Drive view exists only for a trip with an engine channel: speed alone repeats the speed chart. */
-	$: driveView = driveTrip && hasEngineRows(series) ? driveTrip : null;
-	// A planned route, a followed device, a trip over 24 h or one without engine rows has no drive view.
+	/** The Drive view exists only for a trip with a value besides speed: speed alone repeats the speed chart. */
+	$: driveView = driveTrip && hasDriveRows(series) ? driveTrip : null;
+	// A planned route, a followed device, a trip over 24 h or one with speed alone has no drive view.
 	$: noDriveView = source !== null && (!driveTrip || series !== undefined) && !driveView;
 	$: if (mode === 'drive' && noDriveView) mode = 'speed';
 
@@ -782,7 +861,7 @@
 	$: if (browser && chartCanvas && stats) {
 		// Touch `smooth`/`hoverKm` so toggle and hover re-render the chart.
 		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		(smooth, foldSmooth, hoverKm, hoverFoldY, $fly, clockMs, panelTrail);
+		(smooth, foldSmooth, hoverKm, hoverFoldY, $fly, clockMs, panelTrail, $themeVersion);
 		drawChart();
 	}
 
@@ -791,7 +870,10 @@
 	const frameDrive = createDriveFramer();
 	$: if (linkedOpen) frameDrive(viewport, $pointRouteStats, $pointRoutePath);
 
+	let stopFeed = () => {};
+	let stopLinked = () => {};
 	onMount(() => {
+		stopFeed = feed.start();
 		// A trip named in the URL is a deliberate arrival: load it before anything
 		// else can claim the source. /extent resolves the trip around an instant, so
 		// a window spanning several trips analyses the one at its midpoint.
@@ -810,6 +892,7 @@
 		setSrc(q.src === 'route' ? 'route' : 'device', false);
 		if (link?.window) {
 			linkedOpen = true;
+			linkPending = true;
 			void selectPointRoute(
 				link.device.deviceId,
 				link.device.serverId,
@@ -820,6 +903,11 @@
 		writeUrl();
 		// The live source reads $LiveData, which is only fed while the socket is up.
 		openTRCWebSocket();
+		// A bare ?device= (no planned route, no stored drive) is the app-wide follow:
+		// recovered here after a reload or full load, which lose the in-memory one.
+		// A planned route or a drive window is a deliberate source of its own.
+		if (q.src !== 'route' && !link?.window)
+			stopLinked = followLinked(get(page).url, data.authorizedDevices ?? []);
 	});
 
 	let clockMs = Date.now();
@@ -829,12 +917,14 @@
 	let restoreSelection = () => {};
 
 	onDestroy(() => {
+		stopStanding();
+		stopLinked();
 		restoreSelection();
 		if (clockTimer) clearInterval(clockTimer);
 		resizeObs?.disconnect();
 		abort?.abort();
 		seriesCtl?.abort();
-		fly.destroy();
+		stopFeed();
 		tripDetail.destroy();
 		// followDevice is left as the page left it: the device list's follow.
 		if (browser) {
@@ -842,6 +932,15 @@
 			pointRouteMode.set(false);
 		}
 	});
+
+	/** Canvas colours, read once per mode: a probe per call is too dear for a draw. */
+	const colours = new Map<string, string>();
+	function colour(name: string): string {
+		let c = colours.get(name);
+		if (!c) colours.set(name, (c = cssColour(name, chartWrap ?? undefined)));
+		return c;
+	}
+	$: if ($themeVersion !== undefined) colours.clear();
 
 	function drawChart() {
 		// Fold only. Speed goes through FlyByPanel above.
@@ -864,7 +963,7 @@
 		const plotW = Math.max(10, cssW - mL - mR);
 		const plotH = cssH - mT - mB;
 
-		ctx.fillStyle = '#1e1e1e';
+		ctx.fillStyle = colour('--km-surface-sunk');
 		ctx.fillRect(0, 0, cssW, cssH);
 
 		const routeKm = statsKm || route.distanceKm;
@@ -887,8 +986,8 @@
 		const y = scaleLinear()
 			.domain([0, yMax])
 			.range([mT + plotH, mT]);
-		ctx.fillStyle = '#9e9e9e';
-		ctx.strokeStyle = '#9e9e9e';
+		ctx.fillStyle = colour('--km-text-muted');
+		ctx.strokeStyle = colour('--km-text-muted');
 		ctx.lineWidth = 1;
 		ctx.font = '10px sans-serif';
 
@@ -930,7 +1029,7 @@
 		const live = source === 'live' && $fly.corridor;
 		const own =
 			live || source === 'trip'
-				? panelTrail.map((p) => [p.km, 't' in p ? p.t : p.ts] as const)
+				? panelTrail.map((p) => [live ? toPolyKm(p.km) : p.km, 't' in p ? p.t : p.ts] as const)
 				: [];
 		if (own.length > 1) {
 			const pts = own.map(([km, t]) => [x(km), y(foldAt(t, kind))] as const);
@@ -939,8 +1038,8 @@
 			ctx.rect(mL, mT, plotW, plotH);
 			ctx.clip();
 			for (const [w, c] of [
-				[4, 'rgba(0,0,0,0.7)'],
-				[2, '#fff']
+				[4, colour('--km-chart-halo')],
+				[2, colour('--km-text-strong')]
 			] as const) {
 				ctx.lineWidth = w;
 				ctx.strokeStyle = c;
@@ -960,7 +1059,7 @@
 			ctx.rect(mL, mT, plotW, plotH);
 			ctx.clip();
 			const ny = y(foldAt(clockMs, kind));
-			ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+			ctx.strokeStyle = colour('--km-chart-guide-85');
 			ctx.lineWidth = 1;
 			ctx.setLineDash([4, 4]);
 			ctx.beginPath();
@@ -968,9 +1067,9 @@
 			ctx.lineTo(mL + plotW, ny);
 			ctx.stroke();
 			ctx.setLineDash([]);
-			const nx = x(Math.min($fly.positionKm, routeKm));
-			ctx.fillStyle = '#fff';
-			ctx.strokeStyle = '#000';
+			const nx = x(Math.min(toPolyKm($fly.positionKm), routeKm));
+			ctx.fillStyle = colour('--km-text-strong');
+			ctx.strokeStyle = colour('--km-chart-own-halo');
 			ctx.lineWidth = 2;
 			ctx.beginPath();
 			ctx.arc(nx, ny, 5, 0, Math.PI * 2);
@@ -980,7 +1079,7 @@
 			const d = new Date(clockMs);
 			const label = `now ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 			ctx.font = '10px sans-serif';
-			ctx.fillStyle = '#fff';
+			ctx.fillStyle = colour('--km-text-strong');
 			ctx.textAlign = 'right';
 			ctx.textBaseline = ny - mT < 14 ? 'top' : 'bottom';
 			ctx.fillText(label, mL + plotW - 4, ny + (ny - mT < 14 ? 3 : -3));
@@ -989,7 +1088,7 @@
 		// Hover guide: vertical line + km label at the hovered distance.
 		if (hoverKm !== null) {
 			const gx = x(Math.min(hoverKm, routeKm));
-			ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+			ctx.strokeStyle = colour('--km-chart-guide-85');
 			ctx.beginPath();
 			ctx.moveTo(gx, mT);
 			ctx.lineTo(gx, mT + plotH);
@@ -1003,7 +1102,7 @@
 				ctx.stroke();
 				ctx.setLineDash([]);
 			}
-			ctx.fillStyle = '#fff';
+			ctx.fillStyle = colour('--km-text-strong');
 			ctx.font = '10px sans-serif';
 			ctx.textAlign = gx > mL + plotW - 40 ? 'right' : 'left';
 			ctx.textBaseline = 'top';
@@ -1045,28 +1144,23 @@
 	// What IS this page's own: the live fly-by corridor, which is geometry the
 	// engine holds and nothing else has, and the two cursors. The cursors are the
 	// point of the page, tying a place in the chart to a place on the map.
-	$: cursorPoint =
-		markerKm != null ? markerAt(markerKm, markerTrip, drawnTrip, activeCoords, activeCum) : null;
+	// A live cursor is the newest fix itself: the corridor's geometry ends where it was
+	// last built, the device does not.
+	$: liveFix = source === 'live' && $fly.trail.length ? $fly.trail[$fly.trail.length - 1] : null;
+	$: cursorPoint = liveFix
+		? ([liveFix.lon, liveFix.lat] as [number, number])
+		: markerKm != null
+			? markerAt(markerKm, markerTrip, drawnTrip, activeCoords, activeCum)
+			: null;
+	// Apart from the configs below, which every hover rebuilds.
+	$: flySegments = source === 'live' ? drivenSegments($fly.trail) : [];
 	$: deckLayerConfigs = [
-		// The live trail in the track line's own speed colours, up to the device.
-		// The part ahead is the map's prediction layer.
-		...(source === 'live' && activeCoords && $fly.corridor
-			? (() => {
-					// Up to the cursor, not to where the corridor was built: fixes since
-					// then snap forward along it.
-					const upTo = $fly.positionKm * 1000;
-					const behind = activeCoords.filter((_, i) => $fly.cumM[i] <= upTo);
-					if (behind.length < 2) return [];
-					return trackLineLayers({
-						idPrefix: 'flyby-trail',
-						casingPath: behind.map((c) => [c[0], c[1]]),
-						segments: behind.slice(1).map((c, i) => ({
-							idx: i,
-							path: [behind[i], c] as number[][],
-							speed: speedAtKm($fly.trail, $fly.cumM[i + 1] / 1000)
-						}))
-					});
-				})()
+		// The live trail in the track line's own speed colours, from the device's own
+		// fixes, so it needs no corridor. The part ahead is the map's prediction layer.
+		...drivenLineLayers('flyby-trail', flySegments),
+		// No end marks: the drive is not over, and the device's own marker is at its end.
+		...(flySegments.length
+			? [chevronConfig('flyby-trail-chevrons', { data: flySegments, ends: false })]
 			: []),
 		...(cursorPoint ? [markerLayer('route-cursor-marker', cursorPoint, 'cursor')] : []),
 		...(hoverPoint ? [markerLayer('route-hover-marker', hoverPoint, 'hover')] : [])
@@ -1092,6 +1186,7 @@
 	bind:statsMenuOpen={menuOpen}
 	statsBusy={source !== null}
 	dock={source && !($isMobile && filtersOpen) ? chartDock : undefined}
+	foldDriveCard
 	filters={controlPanel}
 	statsPanel={controlPanel}
 	filterSummary={src === 'device' ? filterSummary : undefined}
@@ -1148,11 +1243,13 @@
 		     and no section lit. bind:hoverKm keeps the map marker linked to the chart. -->
 		<div class:dock-chart={inDock}>
 			<FlyByPanel
+				speedMarks={data.speedMarks}
 				{corridor}
 				{strip}
 				sections={hasCursor ? sections : []}
 				positionKm={cursorKm}
 				speedKmh={cursorKmh}
+				playback={source === 'live' ? fly.playback : null}
 				trail={panelTrail}
 				gapSpeed={panelGapSpeed}
 				predictionFromKm={source === 'live' ? $fly.predictionFromKm : null}
@@ -1212,7 +1309,9 @@
 		<div class="drive-rows km-scroll" class:dock-chart={inDock}>
 			{#if series}
 				<DriveChart
+					speedMarks={data.speedMarks}
 					{series}
+					trip={driveView}
 					cursor={driveAt}
 					onhover={(ms) => (hoverKm = ms === null ? null : kmAtMs(ms))}
 					onpick={drivePick}
@@ -1247,18 +1346,20 @@
 					class="btn"
 					class:active={mode === 'drive'}
 					on:click={() => (mode = 'drive')}
-					title="This trip over time: speed and each engine channel the device sent">Drive</button
+					title="This trip over time: speed and each value the device sent">Drive</button
 				>
 			{/if}
 		</div>
-		{#if mode === 'speed' && source !== 'live'}
+		{#if mode === 'speed'}
 			<!-- The live speed corridor is priced by the fly-by's own rebuild. -->
-			<select class="hour-select" bind:value={hour} title="Hour filter">
-				<option value={null}>All hours</option>
-				{#each HOURS as h (h)}
-					<option value={h}>{String(h).padStart(2, '0')}:00</option>
-				{/each}
-			</select>
+			{#if source !== 'live'}
+				<select class="km-select" bind:value={hour} title="Hour filter">
+					<option value={null}>All hours</option>
+					{#each HOURS as h (h)}
+						<option value={h}>{String(h).padStart(2, '0')}:00</option>
+					{/each}
+				</select>
+			{/if}
 			<button
 				class="btn"
 				class:active={smooth}
@@ -1298,8 +1399,17 @@
 			</div>
 		{/if}
 		<div class="dock-status">
+			{#if standingShown}
+				<div class="status-row muted">
+					{standingShown.name} stands. Its last drive, {driveStart(standingShown.from)}.
+				</div>
+			{/if}
 			{#if source === 'live'}
-				{#if $fly.error}
+				{#if $fly.error === NOT_MOVING}
+					<div class="status-row"><span class="muted">{NOT_MOVING}</span></div>
+				{:else if $fly.error === NO_TRACK || (!$fly.corridor && !$fly.error && $LiveData.positions?.[$followDevice ?? ''])}
+					<div class="status-row muted"><TrackProgress trail={$fly.trail} /></div>
+				{:else if $fly.error}
 					<div class="status-error">{$fly.error}</div>
 				{:else if $fly.corridor}
 					<div class="status-ok">
@@ -1395,12 +1505,9 @@
 		min-width: 0;
 		font-size: 11px;
 	}
-	.dock-bar .hour-select {
-		width: auto;
-	}
 	.dock-source {
 		font-size: 12px;
-		color: #ccc;
+		color: var(--km-text-3);
 		white-space: nowrap;
 	}
 	.dock-status {
@@ -1427,36 +1534,25 @@
 	.btn {
 		flex: 1;
 		padding: 4px 0;
-		background: #2a2a2a;
-		color: #ccc;
-		border: 1px solid #444;
+		background: var(--km-surface);
+		color: var(--km-text-3);
+		border: 1px solid var(--km-border);
 		border-radius: 4px;
 		cursor: pointer;
 		font-size: 12px;
 		transition: background 0.15s;
 	}
 	.btn.active {
-		background: #4a90e2;
-		color: #fff;
-		border-color: #4a90e2;
+		background: var(--km-accent);
+		color: var(--km-on-accent);
+		border-color: var(--km-accent);
 	}
 	.btn:hover:not(.active):not(:disabled) {
-		background: #333;
+		background: var(--km-bg);
 	}
 	.btn:disabled {
-		color: #666;
+		color: var(--km-text-faint-3);
 		cursor: default;
-	}
-
-	.hour-select {
-		width: 100%;
-		padding: 4px 6px;
-		background: #2a2a2a;
-		color: #ccc;
-		border: 1px solid #444;
-		border-radius: 4px;
-		font-size: 12px;
-		cursor: pointer;
 	}
 
 	/* ── Chart ── */
@@ -1467,15 +1563,15 @@
 	.fold-tip {
 		position: absolute;
 		pointer-events: none;
-		background: rgba(8, 8, 10, 0.94);
-		border: 1px solid #3a3a3a;
+		background: var(--km-glass-tip);
+		border: 1px solid var(--km-line-soft);
 		border-radius: 4px;
 		padding: 4px 8px;
 		font-size: 11.5px;
 		white-space: nowrap;
 	}
 	.fold-tip .k {
-		color: #666;
+		color: var(--km-text-faint-3);
 	}
 	.chart-canvas {
 		display: block;
@@ -1483,7 +1579,7 @@
 		width: 100%;
 		height: 100%;
 		border-radius: 4px;
-		background: #1e1e1e;
+		background: var(--km-surface-sunk);
 	}
 
 	/* ── Status ── */
@@ -1492,14 +1588,14 @@
 		align-items: center;
 		gap: 8px;
 		font-size: 12px;
-		color: #aaa;
+		color: var(--km-text-5);
 	}
 	.spinner {
 		display: inline-block;
 		width: 12px;
 		height: 12px;
-		border: 2px solid #555;
-		border-top-color: #4a90e2;
+		border: 2px solid var(--km-border-strong);
+		border-top-color: var(--km-accent);
 		border-radius: 50%;
 		animation: spin 0.7s linear infinite;
 	}
@@ -1513,27 +1609,30 @@
 		flex: 1 1 auto;
 		height: 6px;
 		min-width: 120px;
-		background: #2a2a2a;
+		background: var(--km-surface);
 		border-radius: 3px;
 		overflow: hidden;
 	}
 	.bar-fill {
 		height: 100%;
-		background: #4a90e2;
+		background: var(--km-accent);
 		transition: width 0.2s;
 	}
 	.status-ok {
 		display: flex;
 		justify-content: space-between;
+		/* The live row's notes go to a second line whole where they do not fit. */
+		flex-wrap: wrap;
+		gap: 0 8px;
 		font-size: 12px;
-		color: #ccc;
+		color: var(--km-text-3);
 	}
 	.muted {
-		color: #666;
+		color: var(--km-text-faint-3);
 	}
 
 	.status-error {
 		font-size: 12px;
-		color: #f87171;
+		color: var(--km-danger);
 	}
 </style>

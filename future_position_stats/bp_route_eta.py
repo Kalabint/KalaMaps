@@ -1,10 +1,14 @@
 import math
+from datetime import datetime, timezone
+from statistics import median
 
+import dir_bins
 import h3
+import h3.api.basic_int as h3_int
 import h3_utils
 from db import get_conn
 from flask import Blueprint, jsonify, request
-from speed_lookup import MAX_FILL_RUN, _gap_fill
+from speed_lookup import MAX_FILL_RUN, _gap_fill, jumped_runs
 from stats import H3_RES, N_FLOOR
 
 bp_route_eta = Blueprint("bp_route_eta", __name__)
@@ -13,72 +17,67 @@ bp_route_eta = Blueprint("bp_route_eta", __name__)
 # cell a device stood still in reports its dwell. A ~15 m cell costs at most 10.8 s here.
 MIN_TRAVERSAL_KMH = 5.0
 
-# Reads the live device/server-blind km_h3_agg directly (no matviews). Exact-cell reads
-# at res12 — each cell is at most 24×12=288 rows, so the GROUP BYs are cheap.
-# Time-weighted: mean km/h = ss/t. t3 derives m2 across the hour×dir rows for the cell using
-# the parallel-variance combine (SUM(m2) + SUM(ss²/t) − SUM(ss)²/SUM(t)).
+# Longest stretch of a route priced by one cell, metres: a segment is cut into pieces and each
+# priced by the cell in its middle. A router's vertices sit at bends and junctions, and one
+# vertex's cell often holds the standing there, not the road that follows. Shorter pieces cost
+# time and gain nothing (design/route-eta.md).
+SAMPLE_M = 100.0
+
+# Reads the live device/server-blind km_h3_agg directly (no matviews): one primary-key probe per
+# route cell, at most 24×12=288 rows, the three tiers summed from it (this hour and these
+# directions, these directions, all). A join of the cell list to the table, once per tier, is
+# planned as a scan of the whole table on a route of thousands of cells.
+# Time-weighted: mean km/h = ss/t. m2 of tier 3 is derived across the hour×dir rows of the cell
+# with the parallel-variance combine (SUM(m2) + SUM(ss²/t) − SUM(ss)²/SUM(t)).
 SQL_ROUTE_ETA = """
 WITH
-  route_cells(cell, dbin_a, dbin_b, dist_m) AS (VALUES {values}),
-  hour_now AS (SELECT EXTRACT(hour FROM NOW())::smallint AS h),
-  t1 AS (
-    SELECT rc.cell,
-           SUM(s.n)::bigint AS n,
-           SUM(s.sum_speed) AS ss,
-           SUM(s.t)         AS t
-    FROM   route_cells rc
-    JOIN   km_h3_agg s
-               ON  s.h3_index       = rc.cell
-               AND s.direction_bin IN (rc.dbin_a, rc.dbin_b)
-               AND s.hour_of_day    = (SELECT h FROM hour_now)
-    GROUP  BY rc.cell
-    HAVING SUM(s.n) >= {n_floor}
+  route_cells(cell, dbin_a, dbin_b) AS (
+    SELECT * FROM unnest(%s::bigint[], %s::smallint[], %s::smallint[])
   ),
-  t2 AS (
-    SELECT rc.cell,
-           SUM(s.n)::bigint AS n,
-           SUM(s.sum_speed) AS ss,
-           SUM(s.t)         AS t
-    FROM   route_cells rc
-    JOIN   km_h3_agg s
-               ON  s.h3_index       = rc.cell
-               AND s.direction_bin IN (rc.dbin_a, rc.dbin_b)
-    GROUP  BY rc.cell
-    HAVING SUM(s.n) >= {n_floor}
-  ),
-  t3 AS (
-    SELECT rc.cell,
-           SUM(s.n)::bigint AS n,
-           SUM(s.sum_speed) AS ss,
-           SUM(s.t)         AS t,
-           SUM(s.m2) + SUM(s.sum_speed * s.sum_speed / NULLIF(s.t, 0))
-             - POWER(SUM(s.sum_speed), 2) / NULLIF(SUM(s.t), 0) AS m2
-    FROM   route_cells rc
-    JOIN   km_h3_agg s ON s.h3_index = rc.cell
-    GROUP  BY rc.cell
-    HAVING SUM(s.n) >= {n_floor}
-  )
+  hour_now AS (SELECT EXTRACT(hour FROM NOW())::smallint AS h)
 SELECT
   rc.cell,
-  rc.dist_m,
   CASE
-    WHEN t1.t IS NOT NULL THEN t1.ss / NULLIF(t1.t, 0)
-    WHEN t2.t IS NOT NULL THEN t2.ss / NULLIF(t2.t, 0)
-    WHEN t3.t IS NOT NULL THEN t3.ss / NULLIF(t3.t, 0)
-    ELSE NULL
+    WHEN a.n1 >= {n_floor} THEN a.ss1 / NULLIF(a.t1, 0)
+    WHEN a.n2 >= {n_floor} THEN a.ss2 / NULLIF(a.t2, 0)
+    WHEN a.n3 >= {n_floor} THEN a.ss3 / NULLIF(a.t3, 0)
   END AS speed_kmh,
   CASE
-    WHEN t1.n IS NOT NULL THEN 1
-    WHEN t2.n IS NOT NULL THEN 2
-    WHEN t3.n IS NOT NULL THEN 3
-    ELSE NULL
+    WHEN a.n1 >= {n_floor} THEN 1
+    WHEN a.n2 >= {n_floor} THEN 2
+    WHEN a.n3 >= {n_floor} THEN 3
   END AS tier,
-  t3.m2 AS m2,
-  t3.t  AS t_all
-FROM   route_cells rc
-LEFT   JOIN t1 ON t1.cell = rc.cell
-LEFT   JOIN t2 ON t2.cell = rc.cell
-LEFT   JOIN t3 ON t3.cell = rc.cell
+  a.m2,
+  a.t3 AS t_all
+FROM route_cells rc
+CROSS JOIN LATERAL (
+  SELECT SUM(n) FILTER (WHERE mine AND now) AS n1,
+         SUM(sum_speed) FILTER (WHERE mine AND now) AS ss1,
+         SUM(t) FILTER (WHERE mine AND now) AS t1,
+         SUM(n) FILTER (WHERE mine) AS n2,
+         SUM(sum_speed) FILTER (WHERE mine) AS ss2,
+         SUM(t) FILTER (WHERE mine) AS t2,
+         SUM(n) AS n3,
+         SUM(sum_speed) AS ss3,
+         SUM(t) AS t3,
+         SUM(m2) + SUM(sum_speed * sum_speed / NULLIF(t, 0))
+           - POWER(SUM(sum_speed), 2) / NULLIF(SUM(t), 0) AS m2
+  FROM (
+    SELECT s.n, s.sum_speed, s.t, s.m2,
+           s.direction_bin IN (rc.dbin_a, rc.dbin_b) AS mine,
+           s.hour_of_day = (SELECT h FROM hour_now) AS now
+    FROM   km_h3_agg s
+    WHERE  s.h3_index = rc.cell
+  ) rows
+) a
+WHERE a.n3 >= {n_floor}
+"""
+
+
+# The route's cells the statistics hold at all: only those need their direction bins.
+SQL_HELD = """
+SELECT c FROM unnest(%s::bigint[]) c
+WHERE EXISTS (SELECT 1 FROM km_h3_agg s WHERE s.h3_index = c)
 """
 
 
@@ -99,57 +98,69 @@ def route_eta():
         pass
 
     segments = []
-    seg_cell_full: list[int | None] = []
-    seg_dist_full: list[float] = []
+    # per route segment: its pieces as (cell, metres)
+    seg_pieces: list[list[tuple[int, float]]] = []
 
     for i in range(len(coords) - 1):
         lon1, lat1 = coords[i]
         lon2, lat2 = coords[i + 1]
         d = h3_utils.haversine_m(lon1, lat1, lon2, lat2)
-        seg_dist_full.append(d)
-        if d < 0.1:
-            seg_cell_full.append(None)
-            continue
-        b = h3_utils.bearing(lat1, lon1, lat2, lon2)
-        cell_str = h3.latlng_to_cell(lat1, lon1, H3_RES)
-        centers = h3_utils.cell_bin_centers(cell_str)
-        dbin_a, dbin_b = h3_utils.bin_pair(b, centers)
-        cell_int = int(cell_str, 16)
-        seg_cell_full.append(cell_int)
-        segments.append((cell_int, dbin_a, dbin_b, d))
+        pieces = []
+        if d >= 0.1:
+            bearing = h3_utils.bearing(lat1, lon1, lat2, lon2)
+            n = math.ceil(d / SAMPLE_M)
+            for k in range(n):
+                u = (k + 0.5) / n
+                lat, lon = lat1 + (lat2 - lat1) * u, lon1 + (lon2 - lon1) * u
+                cell_int = h3_int.latlng_to_cell(lat, lon, H3_RES)
+                pieces.append((cell_int, d / n))
+                segments.append((cell_int, bearing, d / n))
+        seg_pieces.append(pieces)
 
     if not segments:
         return jsonify({"error": "Route too short"}), 400
 
     ordered_cells: list[int] = []
-    cell_dbin: dict[int, tuple] = {}
+    cell_bearing: dict[int, float] = {}
     cell_dist: dict[int, float] = {}
-    seen: set[int] = set()
 
-    for cell_int, dbin_a, dbin_b, dist_m in segments:
-        if cell_int not in seen:
+    for cell_int, b, dist_m in segments:
+        if cell_int not in cell_bearing:
             ordered_cells.append(cell_int)
-            cell_dbin[cell_int] = (dbin_a, dbin_b)
-            seen.add(cell_int)
+            cell_bearing[cell_int] = b
         cell_dist[cell_int] = cell_dist.get(cell_int, 0.0) + dist_m
 
     total_cells = len(ordered_cells)
-    values_str = ",\n    ".join(
-        f"({c}::bigint, {cell_dbin[c][0]}::smallint, {cell_dbin[c][1]}::smallint, {cell_dist[c]:.3f}::float8)"
-        for c in ordered_cells
-    )
-
     with get_conn() as conn:
         cur = conn.cursor()
         try:
-            cur.execute(SQL_ROUTE_ETA.format(values=values_str, n_floor=N_FLOOR))
+            cur.execute(SQL_HELD, (ordered_cells,))
+            # an id means a direction only in its cell
+            names = {h3.int_to_str(row[0]): row[0] for row in cur.fetchall()}
+            found = dir_bins.pairs(cur, {n: cell_bearing[c] for n, c in names.items()})
+            cell_dbin = {names[n]: p for n, p in found.items()}
+            cur.execute(
+                SQL_ROUTE_ETA.format(n_floor=N_FLOOR),
+                (
+                    list(cell_dbin),
+                    [p[0] for p in cell_dbin.values()],
+                    [p[1] for p in cell_dbin.values()],
+                ),
+            )
             db_rows = cur.fetchall()
+            priced = {row[0] for row in db_rows if row[1] is not None}
+            jumps = jumped_runs(
+                cur,
+                ordered_cells,
+                [c in priced for c in ordered_cells],
+                datetime.now(timezone.utc).hour,
+            )
         finally:
             cur.close()
 
     db_results: dict[int, dict] = {}
     cells_matched = 0
-    for cell_int, dist_m, speed_kmh, tier, m2, t_all in db_rows:
+    for cell_int, speed_kmh, tier, m2, t_all in db_rows:
         # Time-weighted: ss = speed_kmh · t (sum_speed). Keep both for the parallel-variance
         # combine below (n_all is no longer the weight; t is).
         ss = speed_kmh * t_all if (speed_kmh is not None and t_all) else None
@@ -169,8 +180,9 @@ def route_eta():
     if all(s is None for s in matched):
         return jsonify({"error": "No historical speed data for this route"}), 404
 
-    # Priced in this order: the cell's own history, an interpolated hole of up to
-    # MAX_FILL_RUN cells, then the fallback: OSRM's average when the caller supplies it,
+    # Priced in this order: the cell's own history, the median speed of the earlier passes
+    # through a hole they jumped (a tunnel), an interpolated hole of up to MAX_FILL_RUN cells,
+    # then the fallback: OSRM's average when the caller supplies it,
     # else the distance-weighted mean of the matched cells.
     fallback_kmh = osrm_speed_kmh
     if fallback_kmh is None:
@@ -178,12 +190,16 @@ def route_eta():
         den = sum(d for d, s in zip(dists, matched) if s is not None)
         fallback_kmh = num / den if den else None
 
-    speeds = _gap_fill(matched, max_run=MAX_FILL_RUN)
-    cells_filled = sum(1 for m, s in zip(matched, speeds) if m is None and s is not None)
+    jumped = list(matched)
+    for i, j, passes in jumps:
+        jumped[i:j] = [median(passes)] * (j - i)
+    cells_jumped = sum(j - i for i, j, _ in jumps)
+    speeds = _gap_fill(jumped, max_run=MAX_FILL_RUN)
+    cells_filled = sum(1 for m, s in zip(jumped, speeds) if m is None and s is not None)
     if fallback_kmh is not None:
         speeds = [v if v is not None else fallback_kmh for v in speeds]
     cells_fallback = sum(1 for m, s in zip(matched, speeds) if m is None and s is not None)
-    cells_fallback -= cells_filled
+    cells_fallback -= cells_filled + cells_jumped
     speeds = [max(s, MIN_TRAVERSAL_KMH) if s is not None else None for s in speeds]
 
     eta_s = 0.0
@@ -257,14 +273,10 @@ def route_eta():
 
     fallback_speed = max(fallback_kmh or p50_speed or 0.0, MIN_TRAVERSAL_KMH)
     eta_profile = [0.0] * len(coords)
-    for i in range(len(seg_dist_full) - 1, -1, -1):
-        d = seg_dist_full[i]
-        c = seg_cell_full[i]
-        s = cell_speed_map.get(c, fallback_speed) if c is not None else fallback_speed
-        if s > 0 and d > 0:
-            eta_profile[i] = eta_profile[i + 1] + d / (s / 3.6)
-        else:
-            eta_profile[i] = eta_profile[i + 1]
+    for i in range(len(seg_pieces) - 1, -1, -1):
+        eta_profile[i] = eta_profile[i + 1] + sum(
+            d / (cell_speed_map.get(c, fallback_speed) / 3.6) for c, d in seg_pieces[i]
+        )
 
     return jsonify(
         {
@@ -275,6 +287,7 @@ def route_eta():
             "cells_total": total_cells,
             "cells_matched": cells_matched,
             "cells_interpolated": cells_filled,
+            "cells_jumped": cells_jumped,
             "cells_fallback": cells_fallback,
             "confidence": round(cells_matched / total_cells, 3) if total_cells else 0,
             # Share of the route's distance on cells with their own history, 0..1.

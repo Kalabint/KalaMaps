@@ -176,6 +176,22 @@ BEGIN
   RAISE NOTICE 'PASS T7: heavy writes fine head (t=% n=%), agg == light', round(ts::numeric,1), ns;
 END $$;
 
+-- rows of an hour rollup snapshot that differ from the table as it stands, digests by weight
+CREATE FUNCTION pg_temp.by_hour_diff(p_snap regclass) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE bad bigint;
+BEGIN
+  EXECUTE format($q$
+    SELECT count(*) FROM %s i FULL JOIN km_h3_agg_by_hour f USING (resolution, hour_of_day, cell)
+     WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6
+        OR abs(i.sum_speed - f.sum_speed) > 1e-6
+        OR (regexp_match(i.t_digest_state::text, 'count (\d+)'))[1]
+           IS DISTINCT FROM (regexp_match(f.t_digest_state::text, 'count (\d+)'))[1]
+        OR (regexp_match(i.a_digest_state::text, 'count (\d+)'))[1]
+           IS DISTINCT FROM (regexp_match(f.a_digest_state::text, 'count (\d+)'))[1]$q$, p_snap)
+    INTO bad;
+  RETURN bad;
+END $$;
+
 -- ── T8: preroll parity — per-tick incremental upserts == full rebuild ────────
 -- The one-off "prerolls == agg" check, made repeatable: ingest in
 -- two chunks (the second exercises the DO UPDATE merge path), snapshot the
@@ -183,7 +199,7 @@ END $$;
 DO $$
 DECLARE bad_all int; bad_dir int; n_all int; n_dir int; bad_dig int;
 BEGIN
-  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir;
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_agg_by_hour;
   DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
   DELETE FROM km_device_hour_cells WHERE server_id='__test__';
   PERFORM km_h3_ingest_chunk('__test__',999,5);   -- ids 1-5: fresh INSERT path
@@ -191,6 +207,8 @@ BEGIN
 
   CREATE TEMP TABLE t8_all ON COMMIT DROP AS SELECT * FROM km_h3_agg_all;
   CREATE TEMP TABLE t8_dir ON COMMIT DROP AS SELECT * FROM km_h3_agg_by_dir;
+  CREATE TEMP TABLE t8_hour ON COMMIT DROP AS SELECT * FROM km_h3_agg_by_hour;
+  ASSERT (SELECT count(DISTINCT resolution) FROM t8_hour) = 3, 'T8 expected 3 hour rollup resolutions';
   SELECT count(*) INTO n_all FROM t8_all;
   SELECT count(*) INTO n_dir FROM t8_dir;
   ASSERT n_all > 0 AND n_dir > 0, 'T8 incremental prerolls are empty';
@@ -230,6 +248,7 @@ BEGIN
   WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n
      OR abs(i.t - f.t) > 1e-6 OR abs(i.sum_speed - f.sum_speed) > 1e-6;
   ASSERT bad_dir = 0, format('T8 %s agg_by_dir rows diverge between incremental and rebuild', bad_dir);
+  ASSERT pg_temp.by_hour_diff('t8_hour') = 0, 'T8 agg_by_hour diverges between incremental and rebuild';
 
   RAISE NOTICE 'PASS T8: preroll parity (agg_all % rows, agg_by_dir % rows, digest weights exact)',
     n_all, n_dir;
@@ -240,7 +259,7 @@ END $$;
 DO $$
 DECLARE hrs timestamp[]; bad int; nh int;
 BEGIN
-  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_todo;
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_agg_by_hour, km_h3_todo;
   DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
   DELETE FROM km_device_hour_cells WHERE server_id='__test__';
   UPDATE km_devices SET h3_enabled = false;
@@ -254,12 +273,13 @@ BEGIN
   hrs := ARRAY(SELECT hour FROM km_device_hours_changed('__test__', 999, NULL));
   ASSERT hrs = ARRAY['2026-01-01 08:00'::timestamp], format('T9 changed hours %s', hrs);
   PERFORM km_h3_queue_changed('__test__', 999, hrs);
-  LOOP EXIT WHEN km_h3_todo_step(50) = 0; END LOOP;
+  LOOP EXIT WHEN (SELECT remade FROM km_h3_todo_step(50)) = 0; END LOOP;
   SELECT count(*) INTO nh FROM km_device_hours_changed('__test__', 999, NULL);
   ASSERT nh = 0, format('T9 %s hours still changed after the recompute', nh);
   CREATE TEMP TABLE t9_agg ON COMMIT DROP AS SELECT * FROM km_h3_agg;
   CREATE TEMP TABLE t9_all ON COMMIT DROP AS SELECT * FROM km_h3_agg_all;
-  TRUNCATE km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir;
+  CREATE TEMP TABLE t9_hour ON COMMIT DROP AS SELECT * FROM km_h3_agg_by_hour;
+  TRUNCATE km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir, km_h3_agg_by_hour;
   DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
   DELETE FROM km_device_hour_cells WHERE server_id='__test__';
   PERFORM km_h3_ingest_chunk('__test__',999,1000);
@@ -269,6 +289,7 @@ BEGIN
   SELECT count(*) INTO bad FROM t9_all i FULL JOIN km_h3_agg_all f USING (resolution, cell)
    WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6;
   ASSERT bad = 0, format('T9 %s rollup rows differ from a full re-ingest', bad);
+  ASSERT pg_temp.by_hour_diff('t9_hour') = 0, 'T9 hour rollup differs from a full re-ingest';
   RAISE NOTICE 'PASS T9: changed hour found and recomputed, equal to a full re-ingest';
 END $$;
 
@@ -277,7 +298,7 @@ END $$;
 DO $$
 DECLARE bad int; n int; left_rows int;
 BEGIN
-  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_todo;
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_agg_by_hour, km_h3_todo;
   DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
   DELETE FROM km_device_hour_cells WHERE server_id='__test__';
   -- device 998: the same drive 20 m north, 2 s later
@@ -291,12 +312,13 @@ BEGIN
   UPDATE km_devices SET h3_enabled = false WHERE server_id='__test__' AND device_id=998;
   SELECT km_h3_drop('__test__', 998) INTO n;
   ASSERT n > 0, 'T10 nothing queued for the dropped device';
-  LOOP EXIT WHEN km_h3_todo_step(2) = 0; END LOOP;   -- small batches: several steps
+  LOOP EXIT WHEN (SELECT remade FROM km_h3_todo_step(2)) = 0; END LOOP;   -- small batches: several steps
   SELECT count(*) INTO left_rows FROM km_device_hour_cells WHERE server_id='__test__' AND deviceid=998;
   ASSERT left_rows = 0, format('T10 %s hour rows of the dropped device left', left_rows);
   CREATE TEMP TABLE t10_agg ON COMMIT DROP AS SELECT * FROM km_h3_agg;
   CREATE TEMP TABLE t10_all ON COMMIT DROP AS SELECT * FROM km_h3_agg_all;
-  TRUNCATE km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir;
+  CREATE TEMP TABLE t10_hour ON COMMIT DROP AS SELECT * FROM km_h3_agg_by_hour;
+  TRUNCATE km_h3_agg, km_h3_agg_all, km_h3_agg_by_dir, km_h3_agg_by_hour;
   DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
   DELETE FROM km_device_hour_cells WHERE server_id='__test__';
   PERFORM km_h3_ingest_chunk('__test__',999,1000);
@@ -306,6 +328,7 @@ BEGIN
   SELECT count(*) INTO bad FROM t10_all i FULL JOIN km_h3_agg_all f USING (resolution, cell)
    WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6;
   ASSERT bad = 0, format('T10 %s rollup rows differ from the remaining device alone', bad);
+  ASSERT pg_temp.by_hour_diff('t10_hour') = 0, 'T10 hour rollup differs from the remaining device alone';
   RAISE NOTICE 'PASS T10: dropped device remade out cell by cell (% cells), equal to the rest alone', n;
 END $$;
 
@@ -314,12 +337,13 @@ END $$;
 DO $$
 DECLARE bad int; n int; steps int := 0;
 BEGIN
-  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_todo;
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_agg_by_hour, km_h3_todo;
   DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
   DELETE FROM km_device_hour_cells WHERE server_id='__test__';
   PERFORM km_h3_ingest_chunk('__test__',999,1000);
   CREATE TEMP TABLE t11_ref ON COMMIT DROP AS SELECT * FROM km_h3_agg;
   CREATE TEMP TABLE t11_ref_all ON COMMIT DROP AS SELECT * FROM km_h3_agg_all;
+  CREATE TEMP TABLE t11_ref_hour ON COMMIT DROP AS SELECT * FROM km_h3_agg_by_hour;
   UPDATE km_h3_agg SET t = t * 2, sum_speed = sum_speed * 2;                 -- "old rules"
   INSERT INTO km_h3_agg (h3_index, hour_of_day, direction_bin, n, t, lowest_fixtime, highest_fixtime)
   SELECT h3_cell_to_center_child(h3_cell_to_parent(h3_index::h3index, 9), 12)::bigint, 3, 0, 1, 30, now(), now()
@@ -331,14 +355,113 @@ BEGIN
   PERFORM km_h3_rolling_device('__test__', 999);
   ASSERT (SELECT last_fixtime FROM system_cursors WHERE worker_name='h3' AND server_id='__test__' AND device_id=999)
          = '2026-01-01 09:03:23', 'T11 cursor not at the newest bead';
-  LOOP EXIT WHEN km_h3_todo_step(1) = 0; steps := steps + 1; END LOOP;
+  LOOP EXIT WHEN (SELECT remade FROM km_h3_todo_step(1)) = 0; steps := steps + 1; END LOOP;
   SELECT count(*) INTO bad FROM km_h3_agg i FULL JOIN t11_ref f USING (h3_index, hour_of_day, direction_bin)
    WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6 OR abs(i.sum_speed - f.sum_speed) > 1e-6;
   ASSERT bad = 0, format('T11 %s km_h3_agg rows differ from a fresh ingest after the merge', bad);
   SELECT count(*) INTO bad FROM km_h3_agg_all i FULL JOIN t11_ref_all f USING (resolution, cell)
    WHERE i.n IS NULL OR f.n IS NULL OR i.n <> f.n OR abs(i.t - f.t) > 1e-6;
   ASSERT bad = 0, format('T11 %s rollup rows differ from a fresh ingest after the merge', bad);
+  ASSERT pg_temp.by_hour_diff('t11_ref_hour') = 0, 'T11 hour rollup differs from a fresh ingest';
   RAISE NOTICE 'PASS T11: rules merged in over % steps, equal to a fresh ingest', steps;
+END $$;
+
+-- ── T13: a queue entry whose remake always fails holds nothing up: the others are made, it is
+--         retried alone after them and set aside after its third failure ──
+DO $$
+DECLARE steps int := 0;
+BEGIN
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_agg_by_hour, km_h3_todo, km_h3_todo_failed;
+  DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
+  PERFORM km_h3_ingest_chunk('__test__',999,1000);
+  INSERT INTO km_h3_todo (cell9, hod) VALUES (1, -1);   -- not a cell: it fails every time, first in line
+  INSERT INTO km_h3_todo (cell9, hod)
+  SELECT DISTINCT h3_cell_to_parent(h3_index::h3index, 9)::bigint, -1 FROM km_h3_agg ON CONFLICT DO NOTHING;
+  LOOP
+    EXIT WHEN NOT EXISTS (SELECT 1 FROM km_h3_todo) OR steps > 50;
+    PERFORM km_h3_todo_step(343);
+    steps := steps + 1;
+  END LOOP;
+  ASSERT NOT EXISTS (SELECT 1 FROM km_h3_todo),
+    format('T13 %s entries left after %s steps', (SELECT count(*) FROM km_h3_todo), steps);
+  ASSERT (SELECT count(*) FROM km_h3_todo_failed WHERE cell9 = 1 AND hod = -1) = 1,
+    'T13 the failing entry was not set aside';
+  ASSERT (SELECT count(*) FROM km_h3_todo_failed) = 1, 'T13 a good entry was set aside';
+  ASSERT EXISTS (SELECT 1 FROM km_h3_agg), 'T13 the good entries were not made';
+  RAISE NOTICE 'PASS T13: the failing entry set aside after % steps, the others made', steps;
+END $$;
+
+-- ── T14: a dwell between two points a float step apart (the sphere sees no distance and no
+--         bearing) books under bearing 0 (north) instead of failing on a missing bin ──
+DO $$
+DECLARE r record;
+BEGIN
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_agg_by_hour, km_h3_todo;
+  DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
+  INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, skipped_points, d_log2, t_log2) VALUES
+    ('__test__', 900700001, 997, '2026-01-01 08:30:00', ST_SetSRID(ST_MakePoint(8.50150, 47.40010), 4326), 0, 0, 0, 0),
+    ('__test__', 900700002, 997, '2026-01-01 08:30:11',
+     ST_SetSRID(ST_MakePoint(8.50150 + 1e-15, 47.40010 + 1e-15), 4326), 0, 0, 0, 0);
+  SELECT * INTO r FROM km_h3_ingest_chunk('__test__', 997, 1000);
+  ASSERT NOT EXISTS (SELECT 1 FROM km_h3_agg WHERE direction_bin IS NULL), 'T14 a row without a direction bin';
+  ASSERT EXISTS (SELECT 1 FROM km_h3_agg WHERE direction_bin = km_dir_bin(h3_index::h3index, 0) AND t = 11),
+    'T14 the dwell was not booked under bearing 0';
+  RAISE NOTICE 'PASS T14: a dwell without a bearing books under bearing 0';
+END $$;
+
+-- ── T15: the direction bins come from each cell's geometry: 12 for a hexagon, 10 for a
+--         pentagon, their widths adding up to 360 deg; the bearing to a neighbour falls in that
+--         edge's bin (H3's direction digit - 1); a bin crosses cells through its bearing, so
+--         across a base-cell boundary the same direction can carry another id ──
+DO $$
+DECLARE m h3index := '8c1f4d34d2e9bff';   -- base cell 15, next to n
+        n h3index := '8c11a69a6d259ff';   -- base cell 8
+        pent h3index; k h3index; b smallint; b_to smallint; c_m float8; c_n float8; w_n float8;
+BEGIN
+  ASSERT (SELECT array_agg(bin ORDER BY bin) FROM km_dir_bins(m))
+       = ARRAY[0,1,2,3,4,5,6,7,8,9,10,11]::smallint[], 'T15 a hexagon has bins 0-11';
+  ASSERT (SELECT abs(sum(width) - 360) < 1e-9 AND min(width) > 20 AND max(width) < 40
+            FROM km_dir_bins(m)), 'T15 the widths of a hexagon';
+  SELECT x INTO pent FROM h3_get_pentagons(12) x LIMIT 1;
+  ASSERT (SELECT count(*) = 10 AND abs(sum(width) - 360) < 1e-9 FROM km_dir_bins(pent)),
+    'T15 a pentagon has 10 bins over 360 deg';
+  FOR k IN SELECT x FROM h3_grid_disk(m, 1) x WHERE x <> m LOOP
+    b := km_dir_bin(m, degrees(ST_Azimuth(km_geog(h3_cell_to_latlng(m)), km_geog(h3_cell_to_latlng(k)))));
+    ASSERT b = ((h3_cells_to_directed_edge(m, k)::bigint >> 56) & 7) - 1,
+      format('T15 towards %s: bin %s, not its edge', k, b);
+  END LOOP;
+  b := ((h3_cells_to_directed_edge(m, n)::bigint >> 56) & 7) - 1;
+  SELECT other_bin INTO b_to FROM km_dir_map(m, n) WHERE bin = b;
+  SELECT centre INTO c_m FROM km_dir_bins(m) WHERE bin = b;
+  SELECT centre, width INTO c_n, w_n FROM km_dir_bins(n) WHERE bin = b_to;
+  ASSERT abs((c_m - c_n) - 360 * round((c_m - c_n) / 360)) < w_n / 2,
+    'T15 the bin found across the boundary points another way';
+  ASSERT b_to <> b, 'T15 the same id across this boundary: H3 frame expected to turn';
+  RAISE NOTICE 'PASS T15: bins from the geometry; across a base-cell boundary bin % is bin %', b, b_to;
+END $$;
+
+-- ── T16: the first fill of the hour rollup in an existing database, a region at a time, with a
+--         chunk taken in between, ends equal to a full build and marks the table ready ──
+DO $$
+DECLARE steps int := 0;
+BEGIN
+  TRUNCATE km_h3_agg, km_h3_stats, km_h3_agg_all, km_h3_agg_by_dir, km_h3_agg_by_hour, km_h3_todo;
+  DELETE FROM system_cursors WHERE worker_name='h3' AND server_id='__test__';
+  DELETE FROM km_device_hour_cells WHERE server_id='__test__';
+  PERFORM km_h3_ingest_chunk('__test__',999,5);
+  TRUNCATE km_h3_agg_by_hour;                                      -- a database without it
+  COMMENT ON TABLE km_h3_agg_by_hour IS NULL;
+  ASSERT km_h3_by_hour_fill_step(1) = 1, 'T16 a step of one point takes one region';
+  ASSERT obj_description('km_h3_agg_by_hour'::regclass, 'pg_class') LIKE 'filling %', 'T16 no place kept';
+  PERFORM km_h3_ingest_chunk('__test__',999,1000);                 -- the rest, mid-fill
+  LOOP EXIT WHEN km_h3_by_hour_fill_step(1) = 0 OR steps > 50; steps := steps + 1; END LOOP;
+  ASSERT obj_description('km_h3_agg_by_hour'::regclass, 'pg_class') = 'ready', 'T16 not marked ready';
+  CREATE TEMP TABLE t16_hour ON COMMIT DROP AS SELECT * FROM km_h3_agg_by_hour;
+  PERFORM km_h3_build_prerolls();
+  ASSERT pg_temp.by_hour_diff('t16_hour') = 0, 'T16 the filled rollup differs from a full build';
+  RAISE NOTICE 'PASS T16: hour rollup filled region by region, equal to a full build';
 END $$;
 
 ROLLBACK;   -- undo synthetic km_pruned rows, cursor, and km_h3_agg/_stats changes

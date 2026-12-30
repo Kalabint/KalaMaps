@@ -1,18 +1,81 @@
 <script lang="ts">
 	import { invalidateAll } from '$app/navigation';
 	import { apiFetch } from '$lib/utils/settingsPage';
-	import type { DeviceSecondaryField } from '$lib/userPrefs';
+	import MultiSelect, { type Item } from '$lib/components/MultiSelect.svelte';
+	import ThemeSwitch from '$lib/components/ThemeSwitch.svelte';
+	import {
+		DEFAULT_POSITION_ITEMS,
+		MAP_LOOKS,
+		parsePositionItems,
+		type DeviceSecondaryField,
+		type MapLook,
+		type Theme
+	} from '$lib/userPrefs';
+	import { KNOWN_POSITION_ITEMS } from '$lib/utils/deviceCardRows';
+	import { parseSpeedMarks, SPEED_MARKS_RULE } from '$lib/shared/speedMarks';
 
 	export let data;
 
 	let busy = false;
 	let errorMsg = '';
 
-	async function save(patch: Record<string, unknown>) {
+	/** True when the server stored the patch. */
+	async function save(patch: Record<string, unknown>): Promise<boolean> {
 		busy = true;
-		const r = await apiFetch('PUT', '/api/user/prefs', patch);
-		busy = false;
-		errorMsg = r.message;
+		try {
+			const r = await apiFetch('PUT', '/api/user/prefs', patch);
+			errorMsg = r.message;
+			return r.ok;
+		} catch {
+			// A dropped request must not leave every control on the page disabled.
+			errorMsg = 'Could not reach the server.';
+			return false;
+		} finally {
+			busy = false;
+		}
+	}
+
+	let mapLook = data.prefs.mapLook as MapLook;
+
+	async function setMapLook(m: MapLook) {
+		const stored = mapLook;
+		mapLook = m;
+		if (!(await save({ mapLook: m }))) mapLook = stored;
+	}
+
+	// The stored value is one comma-separated string; the picker holds the keys in that
+	// order, and a newly ticked key goes to the end. Empty saves '' (the default).
+	let rowKeys = parsePositionItems(data.prefs.positionItems as string);
+	const LABELS = new Map(KNOWN_POSITION_ITEMS.map((k) => [k.key, k.label]));
+	// The known keys, then any other key in use (read as a position field or attribute).
+	$: rowItems = [
+		...KNOWN_POSITION_ITEMS.map(
+			(k): Item => ({ id: k.key, label: k.label, hint: k.key, hintInternal: true })
+		),
+		...rowKeys.filter((k) => !LABELS.has(k)).map((k): Item => ({ id: k, label: k }))
+	];
+	// Traccar's rule for a key typed in: word characters, dots and dashes (userPrefs.ts).
+	const asKey = (t: string) => (/^[\w.-]+$/.test(t) ? t : null);
+	const DEFAULT_LABEL = DEFAULT_POSITION_ITEMS.split(',')
+		.map((k) => LABELS.get(k) ?? k)
+		.join(', ');
+	function onRowsChange(e: CustomEvent<(string | number)[]>) {
+		rowKeys = e.detail.map(String);
+		void save({ positionItems: rowKeys.join(',') });
+	}
+
+	// null = the server's list; an emptied field is an own list of no marks.
+	$: ownMarks = data.prefs.speedMarks as number[] | null;
+	$: marksText = (ownMarks ?? data.serverSpeedMarks).join(', ');
+	$: serverMarksText = data.serverSpeedMarks.join(', ') || 'none';
+	async function setMarks(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const marks = parseSpeedMarks(input.value);
+		if (marks === null) {
+			errorMsg = SPEED_MARKS_RULE;
+			return;
+		}
+		if (await save({ speedMarks: marks })) input.value = marks.join(', ');
 	}
 
 	const PASSWORD_MIN = 8;
@@ -62,6 +125,66 @@
 	<div class="blk">
 		<div class="blk-head">
 			<div class="lhs">
+				<h4>Appearance</h4>
+				<span class="src">km_users.prefs</span>
+			</div>
+		</div>
+
+		<div class="set-row">
+			<div class="set-info">
+				<div class="keyline"><span class="kkey">Colours</span></div>
+				<div class="desc">Auto follows the system. Data colours stay the same.</div>
+			</div>
+			<div class="set-ctl">
+				<ThemeSwitch
+					value={data.prefs.theme as Theme}
+					disabled={busy}
+					onresult={(message) => (errorMsg = message)}
+				/>
+			</div>
+		</div>
+
+		<div class="set-row">
+			<div class="set-info">
+				<div class="keyline"><span class="kkey">Map</span></div>
+			</div>
+			<div class="set-ctl">
+				<div class="seg" role="group" aria-label="Map">
+					{#each MAP_LOOKS as m (m.value)}
+						<button
+							type="button"
+							class:on={mapLook === m.value}
+							aria-pressed={mapLook === m.value}
+							disabled={busy}
+							on:click={() => setMapLook(m.value)}
+						>
+							{m.label}
+						</button>
+					{/each}
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Places</h4>
+				<span class="src">km_user_places</span>
+			</div>
+		</div>
+		<div class="set-row">
+			<div class="set-info">
+				<div class="desc">
+					Your places and their names are on <a href="/statistics/places">Statistics, Places</a>.
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
 				<h4>Map sidebar</h4>
 				<span class="src">km_users.prefs</span>
 			</div>
@@ -74,7 +197,7 @@
 			</div>
 			<div class="set-ctl">
 				<select
-					class="pref-select"
+					class="km-select"
 					disabled={busy}
 					value={data.prefs.deviceSecondary}
 					on:change={(e) =>
@@ -126,6 +249,70 @@
 					/>
 					<span class="track"></span><span class="thumb"></span>
 				</label>
+			</div>
+		</div>
+
+		<div class="set-row rows-row">
+			<div class="set-info">
+				<div class="keyline"><span class="kkey">Device card rows</span></div>
+				<div class="desc">
+					Rows of the card that opens when a device is selected on the map, in the order picked. A
+					row shows only when the device reports it; a typed key that is not in the list is read as
+					a position field or attribute and shown raw. Empty restores the default.
+				</div>
+			</div>
+			<div class="set-ctl">
+				<MultiSelect
+					items={rowItems}
+					selected={rowKeys}
+					disabled={busy}
+					custom={asKey}
+					noun="row"
+					filterPlaceholder="Filter by name or key, or type a key"
+					placeholder={`Empty: default (${DEFAULT_LABEL})`}
+					on:change={onRowsChange}
+				/>
+			</div>
+		</div>
+	</div>
+
+	<div class="blk">
+		<div class="blk-head">
+			<div class="lhs">
+				<h4>Speed charts</h4>
+				<span class="src">km_users.prefs</span>
+			</div>
+		</div>
+
+		<div class="set-row">
+			<div class="set-info">
+				<div class="keyline"><span class="kkey">Speed marks</span></div>
+				<div class="desc">
+					Lines at these speeds (km/h) in Route analysis and the drive chart, up to five. Empty: no
+					lines.
+				</div>
+			</div>
+			<div class="set-ctl">
+				<input
+					class="pw-input"
+					type="text"
+					inputmode="text"
+					aria-label="Speed marks, km/h"
+					data-testid="speed-marks"
+					value={marksText}
+					disabled={busy}
+					on:change={setMarks}
+				/>
+				<span class="state">
+					{#if ownMarks !== null}
+						<span class="override">Your own</span> ·
+						<button type="button" class="revert" on:click={() => save({ speedMarks: null })}>
+							use the server's ({serverMarksText})
+						</button>
+					{:else}
+						The server's list
+					{/if}
+				</span>
 			</div>
 		</div>
 	</div>
@@ -231,14 +418,18 @@
 </div>
 
 <style>
-	.pref-select {
+	/* The rows picker needs more than the 220px control column: it holds chips. */
+	@media (min-width: 1024px) {
+		.set-row.rows-row {
+			grid-template-columns: 1fr minmax(220px, 26rem);
+		}
+	}
+	/* The settings control column is a fixed width: the row's controls fill it. */
+	.set-ctl .km-select {
 		width: 100%;
-		background: rgba(255, 255, 255, 0.04);
-		color: var(--km-text-strong);
-		border: 1px solid var(--km-border);
-		border-radius: var(--km-r-sm);
-		padding: 7px 9px;
-		font-size: 13px;
+	}
+	.km-select:disabled {
+		opacity: 0.6;
 	}
 
 	.pw-input {
@@ -259,22 +450,10 @@
 
 	.pw-result {
 		font-size: 12px;
-		color: var(--km-text-dim);
+		color: var(--km-text-muted);
 	}
 
 	.pw-result.bad {
-		color: #d9be7e;
-	}
-
-	.pref-select:disabled {
-		opacity: 0.6;
-	}
-
-	/* The native options popup does NOT inherit the control's translucent
-	   backdrop — it renders on the UA default (white), which turned the light
-	   text invisible. Options must carry their own solid colours. */
-	.pref-select option {
-		background: #1e1e1e;
-		color: #eee;
+		color: var(--km-warn-soft);
 	}
 </style>

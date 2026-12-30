@@ -19,6 +19,17 @@ function findChrome() {
 	return path.join(dir, builds.at(-1), 'chrome-linux64/chrome');
 }
 const CHROME = findChrome();
+/**
+ * Launch flags: WebGL through SwiftShader, as doc_shots.cjs, so the map and its
+ * deck layers draw. Without WebGL the map's mount throws and the page's own
+ * mount work (its phone media query among it) does not run.
+ */
+const CHROME_ARGS = [
+	'--no-sandbox',
+	'--disable-dev-shm-usage',
+	'--enable-unsafe-swiftshader',
+	'--use-angle=swiftshader'
+];
 
 /**
  * The psql command for the database behind the webservice at `base`: the
@@ -35,7 +46,7 @@ function psqlFor(base) {
 	const nets = docker(`inspect ${web} --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'`);
 	for (const net of nets) {
 		const [db] = docker(`ps -q --filter network=${net} --filter label=com.docker.compose.service=kalamaps_postgis`);
-		if (db) return `docker exec -i ${db} psql -U kalamaps_user -d kalamaps_db -tAc`;
+		if (db) return `docker exec -i ${db} psql -U ${docker(`exec ${db} printenv POSTGRES_USER`)[0]} -d kalamaps_db -tAc`;
 	}
 	throw new Error(`no postgis container on the networks of ${web}: set KM_PSQL`);
 }
@@ -53,14 +64,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Runs `body({ page, check, base, token })` in one browser with one session,
- * then exits 0, or 1 when a check failed or the body threw.
+ * then exits 0, or 1 when a check failed or the body threw. The session lasts
+ * `sessionMinutes`: a check that outlives it gets 401 from the API.
  */
-async function run(body, { viewport = { width: 1440, height: 900 } } = {}) {
+async function run(body, { viewport = { width: 1440, height: 900 }, sessionMinutes = 15 } = {}) {
 	const puppeteer = require('puppeteer-core');
 	const token = crypto.randomBytes(32).toString('hex');
 	const hash = crypto.createHash('sha256').update(token).digest('hex');
 	sql(
-		`INSERT INTO km_sessions (token_hash, user_id, expires_at) VALUES ('${hash}', 1, now() + interval '15 minutes')`
+		`INSERT INTO km_sessions (token_hash, user_id, expires_at) VALUES ('${hash}', 1, now() + interval '${Number(sessionMinutes)} minutes')`
 	);
 	let browser;
 	let failed = 0;
@@ -73,13 +85,7 @@ async function run(body, { viewport = { width: 1440, height: 900 } } = {}) {
 		browser = await puppeteer.launch({
 			executablePath: CHROME,
 			headless: 'new',
-			// WebGL through SwiftShader: the map and its deck layers draw.
-			args: [
-				'--no-sandbox',
-				'--disable-dev-shm-usage',
-				'--enable-unsafe-swiftshader',
-				'--use-angle=swiftshader'
-			]
+			args: CHROME_ARGS
 		});
 		const page = await browser.newPage();
 		await page.setViewport(viewport);
@@ -194,7 +200,8 @@ async function cameraSettled(page) {
  * In the page: from now on every map render records, per watched layer, its
  * opacity as drawn: a style layer's evaluated `<type>-opacity` (MapLibre's
  * transition value, not its target), found as the first style layer whose id
- * starts with `style`, or a deck layer's `opacity` prop, by exact `deck` id;
+ * starts with `style`, or a deck layer's opacity by exact `deck` id (the alpha
+ * its shader gets: deck draws `opacity` ** (1 / 2.2));
  * null while it is not there. window.__trace = { t0, s: [[ms, {name: v}]] }.
  */
 function traceOpacity(watch) {
@@ -207,7 +214,7 @@ function traceOpacity(watch) {
 		}
 		const deck = m._controls.find((c) => c._deck)?._deck;
 		const l = deck?.props.layers.flat(Infinity).find((x) => x?.id === w.deck);
-		return l ? l.props.opacity : null;
+		return l ? l.props.opacity ** (1 / 2.2) : null;
 	};
 	if (window.__traceOff) window.__traceOff();
 	const on = () => {
@@ -286,7 +293,7 @@ async function replayPanel(page, name) {
 			side: box(document.querySelector('.sidebar')),
 			play: box(document.querySelector('.dock .play-btn')),
 			stats: box(document.querySelector('.dock .stats-row')),
-			legend: box(document.querySelector('.dock .legend-bar')),
+			legend: box(document.querySelector('.dock .scale')),
 			loadInSteps: !!document.querySelector('.drives-step .load-btn'),
 			loadInDock: !!document.querySelector('.dock .load-btn'),
 			floor: Math.min(menu ? menu.top : innerHeight, innerHeight),
@@ -381,12 +388,12 @@ const LIVE_DRIVES = [
 
 /**
  * A recorded drive's raw fixes from km_positions, oldest first, shaped as the
- * relay sends them (speed in knots). Bounded by device and fixtime, as every read
+ * relay sends them (speed in knots), each with its serverId: feedLive tags the frame with it, as the relay does. Bounded by device and fixtime, as every read
  * of the archive is. `from`/`to` are ISO strings in UTC.
  */
 function recordedDrive(serverId, deviceId, from, to) {
 	const q =
-		"SELECT json_agg(json_build_object('id', id, 'deviceId', deviceid, 'latitude', lat, " +
+		"SELECT json_agg(json_build_object('id', id, 'serverId', server_id, 'deviceId', deviceid, 'latitude', lat, " +
 		"'longitude', lon, 'altitude', altitude, 'speed', speed, 'course', course, 'fixTime', " +
 		`to_char(fixtime, 'YYYY-MM-DD\\"T\\"HH24:MI:SS.MS\\"Z\\"')) ORDER BY fixtime) ` +
 		`FROM km_positions WHERE server_id = '${serverId}' AND deviceid = ${Number(deviceId)} ` +
@@ -405,7 +412,7 @@ async function feedLive(page, fixes, { speedup = 10, untilMs = Infinity } = {}) 
 	for (let i = 0; i < fixes.length; i++) {
 		const t = Date.parse(fixes[i].fixTime);
 		if (t - t0 > untilMs) break;
-		const open = await page.evaluate((p) => window.__liveFeed({ positions: [p] }), fixes[i]);
+		const open = await page.evaluate((p) => window.__liveFeed({ serverId: p.serverId, positions: [p] }), fixes[i]);
 		if (!open) throw new Error('no relay socket open to feed');
 		fed++;
 		const next = fixes[i + 1] ? Date.parse(fixes[i + 1].fixTime) : t;
@@ -416,6 +423,7 @@ async function feedLive(page, fixes, { speedup = 10, untilMs = Infinity } = {}) 
 
 module.exports = {
 	CHROME,
+	CHROME_ARGS,
 	psqlFor,
 	sqlWith,
 	LIVE_DRIVES,

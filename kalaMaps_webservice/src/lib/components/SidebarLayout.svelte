@@ -1,3 +1,11 @@
+<script module lang="ts">
+	/** Canvas px, from its left edge at window x `canvasLeft`, under the desktop column
+	 *  `el` while it floats over the map (`floating`: a panel is open, not a phone). */
+	export function sidebarCover(el: Element | undefined, floating: boolean, canvasLeft: number) {
+		return floating && el ? el.getBoundingClientRect().right - canvasLeft : 0;
+	}
+</script>
+
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import BottomDock from '$lib/components/BottomDock.svelte';
@@ -6,6 +14,7 @@
 		panelOpen = false,
 		scrollablePanel = false,
 		header,
+		line,
 		panel,
 		bottom,
 		dock,
@@ -16,6 +25,8 @@
 		panelOpen?: boolean;
 		scrollablePanel?: boolean;
 		header: Snippet;
+		/** Under the header while no panel is open: it does not count as covering the map. */
+		line?: Snippet;
 		panel?: Snippet;
 		bottom?: Snippet;
 		/** The selected drive's details: fixed above the bottom menu, outside the scroll. */
@@ -40,6 +51,10 @@
 	<div class="sidebar-header">
 		{@render header()}
 	</div>
+
+	{#if line && !panelOpen}
+		<div class="header-line km-scroll">{@render line()}</div>
+	{/if}
 
 	{#if panelOpen && panel}
 		<!-- km-scroll (app.css): the app's shared scrollbar; only bites when this scrolls. -->
@@ -81,7 +96,7 @@
 		display: flex;
 		flex-direction: column;
 		background: transparent;
-		color: #eee;
+		color: var(--km-text);
 	}
 
 	@media (min-width: 1024px) {
@@ -106,22 +121,41 @@
 			max-width: 100%;
 		}
 	}
+	/* A low window: the column takes the margins too. */
+	@media (min-width: 1024px) and (max-height: 500px) {
+		.sidebar {
+			top: 8px;
+			bottom: 8px;
+			height: calc(100vh - 16px);
+			height: calc(100dvh - 16px);
+		}
+	}
 
 	.sidebar-header {
 		padding: 0;
-		border-bottom: 1px solid #374151;
-		background-color: #2a2a2a;
+		border-bottom: 1px solid var(--km-divider);
+		background-color: var(--km-surface);
 		pointer-events: auto;
 		position: relative;
 		flex-shrink: 0;
 	}
 
 	.sidebar-header :global(.top-bar) {
-		background-color: #2a2a2a;
+		background-color: var(--km-surface);
+	}
+
+	/* Rounded below as the column is above; scrolls where the window is too low for it. */
+	.header-line {
+		flex: 0 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+		background-color: var(--km-surface-sunk);
+		border-radius: 0 0 12px 12px;
+		pointer-events: auto;
 	}
 
 	.panel-container {
-		background-color: #1e1e1e;
+		background-color: var(--km-surface-sunk);
 		flex: 1 1 auto;
 		pointer-events: auto;
 		position: relative;

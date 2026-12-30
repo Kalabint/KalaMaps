@@ -1,20 +1,16 @@
-"""Regression test for the loader's vendored despike pre-pass.
+"""Regression test for the loader's despike pre-pass on recorded tracks.
 
 Reads a frozen extract of the scenario corpus (S1..S6) from fixtures/, with
 fixtime interpreted as UTC epoch.
 
 Pinned facit:
-  S1 — 1607 in, 1328 kept; >150 m from the stationary truth 263 -> 0;
-       max excursion 34,368 m -> 129 m.
+  S1 — 1607 in, 1314 kept; >150 m from the stationary truth 263 -> 0;
+       max excursion 34,368 m -> 75 m.
   S6 — 0 kept inside the fooled-spike window 10:35:21-10:39:43 UTC
        (194 acc + 2 snap rejected of 196 in-window fixes).
-  S3 — the circuit is untouched (kept in the circuit bbox stays ~ raw).
-
-A second test guards against the copy silently diverging from a reference
-implementation, when one is given.
+  S3 — the circuit is untouched.
 """
 
-import ast
 import json
 import os
 import sys
@@ -37,6 +33,7 @@ FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "despike_corpus.js
 S6_SPIKE = (
     datetime(2025, 9, 24, 10, 35, 21, tzinfo=timezone.utc).timestamp(),
     datetime(2025, 9, 24, 10, 39, 43, tzinfo=timezone.utc).timestamp(),
+)
 
 
 def _epoch(ts_str):
@@ -93,8 +90,8 @@ def test_s1_spikes_rejected():
     assert raw_150 == 263, "raw corpus drifted: S1 should have 263 fixes >150 m"
     assert kept_150 == 0, "S1 spikes leaked: kept fixes >150 m must be 0"
     assert round(raw_max) == 34368
-    assert round(kept_max) == 129, "S1 max excursion after despike must collapse to ~129 m"
-    assert len(res.kept) == 1328
+    assert round(kept_max) == 75, "S1 max excursion after despike must collapse to ~75 m"
+    assert len(res.kept) == 1314
 
 
 def test_s6_fooled_spike_window_keeps_nothing():
@@ -115,7 +112,7 @@ def test_s6_fooled_spike_window_keeps_nothing():
 
 
 def test_s3_circuit_untouched():
-    """S3: the circuit is data the despike must leave essentially intact."""
+    """S3: the circuit is data the despike must leave alone."""
     pts = _load_scenario("S3")
     assert len(pts) == 6217  # corpus integrity
 
@@ -125,99 +122,5 @@ def test_s3_circuit_untouched():
     circ_kept = _circ_count(res.kept)
 
     assert circ_raw == 6217
-    # The circuit must not be gutted: only a handful of jitter fixes drop.
-    assert circ_kept == 6206
-    assert dict(res.reject_counts()) == {"drift": 11}
-
-
-# --------------------------------------------------------------------------- #
-# Drift guard: the vendored copy must stay algorithmically identical to the    #
-# reference source, save for the two documented, intended additions.           #
-# --------------------------------------------------------------------------- #
-
-# Drift guard against the despike reference source; override with
-# FRAMEWORK_DESPIKE=/path/to/despike.py. Absent -> the test skips below.
-FRAMEWORK_DESPIKE = os.environ.get(
-    "FRAMEWORK_DESPIKE",
-    os.path.join(
-        os.path.dirname(os.path.dirname(LOADER_DIR)), "KalaMaps", "framework", "despike.py"
-    ),
-LOADER_DESPIKE = os.path.join(LOADER_DIR, "despike.py")
-
-# The loader header documents exactly two intentional deltas vs the reference
-# copy: a vendor-provenance paragraph in the module docstring, and the
-# DespikeResult.unresolved_t0 property (the "Service addition here").
-SANCTIONED_ADDITIONS = {"unresolved_t0"}
-
-
-def _strip_docstrings(tree):
-    """Drop module/class/function docstrings so prose can't trip the diff."""
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            body = node.body
-            if (
-                body
-                and isinstance(body[0], ast.Expr)
-                and isinstance(body[0].value, ast.Constant)
-                and isinstance(body[0].value.value, str)
-            ):
-                node.body = body[1:]
-    return tree
-
-
-def _algorithmic_defs(path):
-    """Map name -> normalised AST dump for every top-level def/class and method,
-    minus docstrings."""
-    with open(path, encoding="utf-8") as fh:
-        tree = ast.parse(fh.read())
-    _strip_docstrings(tree)
-    out = {}
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            out[node.name] = ast.dump(node)
-        elif isinstance(node, ast.ClassDef):
-            # Compare the class "shell" (decorators, bases, non-method body such
-            # as field declarations) separately from each method, so a single
-            # added method does not mask a change to a sibling method.
-            shell = ast.ClassDef(
-                name=node.name,
-                bases=node.bases,
-                keywords=node.keywords,
-                body=[
-                    s
-                    for s in node.body
-                    if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
-                ]
-                or [ast.Pass()],
-                decorator_list=node.decorator_list,
-                type_params=getattr(node, "type_params", []),
-            out[node.name] = ast.dump(shell)
-            for sub in node.body:
-                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    out[f"{node.name}.{sub.name}"] = ast.dump(sub)
-    return out
-
-
-def test_vendored_copy_has_not_drifted():
-    """Every reference algorithm node must appear verbatim in the loader copy;
-    the loader may only add the sanctioned extras."""
-    if not os.path.exists(REFERENCE_DESPIKE):
-        pytest.skip(f"framework source absent ({FRAMEWORK_DESPIKE}); cannot check drift")
-
-    fw = _algorithmic_defs(REFERENCE_DESPIKE)
-    ld = _algorithmic_defs(LOADER_DESPIKE)
-
-    # 1. Nothing the reference defines may be missing from or changed in loader.
-    for name, dump in fw.items():
-        assert name in ld, f"loader despike dropped reference node {name!r}"
-        assert ld[name] == dump, (
-            f"loader despike diverged from reference on {name!r} "
-            "(algorithm drift — re-vendor or update the test)"
-
-    # 2. The loader must not have grown unexpected extra nodes. The class node
-    #    itself differs because it gained the sanctioned method, so compare the
-    #    set of names rather than the DespikeResult class dump.
-    extra = set(ld) - set(fw)
-    sanctioned = SANCTIONED_ADDITIONS | {f"DespikeResult.{n}" for n in SANCTIONED_ADDITIONS}
-    unexpected = extra - sanctioned
-    assert not unexpected, f"loader despike grew unexpected nodes: {sorted(unexpected)}"
+    assert circ_kept == 6217
+    assert res.rejects == []

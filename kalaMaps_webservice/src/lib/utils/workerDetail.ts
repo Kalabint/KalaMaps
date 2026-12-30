@@ -19,7 +19,11 @@ const SHOWN = new Set([
 	'enabled',
 	'h3_mode',
 	'h3_enabled_devices',
-	'latest_h3'
+	'latest_h3',
+	'busy',
+	'slots',
+	'oldest_s',
+	'stall_s'
 ]);
 
 export interface DetailRow {

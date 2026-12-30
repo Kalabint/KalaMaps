@@ -95,7 +95,7 @@ function readState() {
 			band: [...document.querySelectorAll('.ldc path.band')].map((p) => p.getAttribute('d').length),
 			own: [...document.querySelectorAll('.ldc path.own')].map((p) => p.getAttribute('d').length),
 			delta: d('path.delta'),
-			proj: !!document.querySelector('.ldc line.proj')
+			proj: !!document.querySelector('.ldc path.proj[data-outlook]')
 		},
 		state: num('state'),
 		start: start ? Number(start) : null,

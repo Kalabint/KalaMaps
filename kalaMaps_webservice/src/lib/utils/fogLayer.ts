@@ -1,37 +1,185 @@
 /**
- * The fog-of-war layer: a MapLibre heatmap over the track tiles whose colour
- * ramp is a dark veil at zero density and clear from `clearAt` up.
+ * The fog of war: a MapLibre heatmap over the track tiles that only counts, and
+ * the cover over the ground that its density opens (fogCover.ts).
  */
-import type maplibregl from 'maplibre-gl';
-import { createSourceSwap, type SwapMap } from '$lib/utils/sourceSwap';
-import { FADE } from '$lib/utils/fade';
-import { DARK_RGB, type Darkening } from '$lib/utils/darkening';
+import maplibregl from 'maplibre-gl';
+import { createSourceSwap } from '$lib/utils/sourceSwap';
+import { fogComing, tileUnpacked, trackTile } from '$lib/utils/trackTiles';
+import { mountCover, type Cover, type CoverLook, type Ground } from '$lib/utils/fogCover';
 
-export interface FogSettings {
-	/** [zoom, radius px] stops, interpolated exponentially (base 2) between them. */
-	radius: [number, number][];
+export interface FogSettings extends CoverLook {
 	intensity: number;
-	/** Veil opacity where nothing was recorded, 0..1. */
-	veil: number;
-	/** Heatmap density at which the veil is gone, 0..1. */
-	clearAt: number;
 }
 
+/** The brush and the look, the one place to change them. */
 export const FOG_DEFAULTS: FogSettings = {
+	// Small, so that one fix opens its road and not the quarter. From zoom 17 on the points lie some
+	// 80 px apart and the brush has to span that. The stops at 6 and 16 are against beads.
 	radius: [
-		[4, 3],
-		[8, 4],
-		[12, 8],
-		[16, 30],
-		[20, 200]
+		[4, 8],
+		[6, 9],
+		[8, 10],
+		[12, 17],
+		[14, 32],
+		[16, 95],
+		[17, 131],
+		[20, 320]
 	],
-	intensity: 1,
-	veil: 0.75,
-	clearAt: 0.15
+	intensity: 2.4,
+	thick: 0.95,
+	clearAt: 0.9,
+	swell: 260,
+	edge: 34,
+	lift: 0.9
 };
 
+/** Deepest tile level: MapLibre's own limit, as the track points have none. */
+const MAX_LEVEL = 22;
+/** Tiles fetched ahead at once, and the most for one view (a tilted one reaches far). */
+const AHEAD_AT_ONCE = 2;
+const AHEAD_MOST = 12;
+/** A view that has stood this long is worth fetching ahead for. */
+const REST_MS = 250;
+
+/** The tile level of the fog and of the track points at a map zoom. */
+const level = (zoom: number) => Math.min(MAX_LEVEL, Math.max(0, Math.round(zoom)));
+
+/** A view's bounding box in world coordinates, 0..1 from the west and the north: x0, y0, x1, y1. */
+export type Box = [number, number, number, number];
+
+/** The tiles [z, x, y] a box touches, nearest to its middle first. */
+function touched([x0, y0, x1, y1]: Box, z: number): [number, number, number][] {
+	const n = 2 ** z;
+	const [mx, my] = [((x0 + x1) / 2) * n, ((y0 + y1) / 2) * n];
+	const out = new Map<string, { at: [number, number, number]; far: number }>();
+	const last = Math.min(Math.floor(x1 * n), Math.floor(x0 * n) + n - 1);
+	for (let x = Math.floor(x0 * n); x <= last; x++)
+		for (let y = Math.max(0, Math.floor(y0 * n)); y <= Math.min(n - 1, Math.floor(y1 * n)); y++) {
+			const at: [number, number, number] = [z, ((x % n) + n) % n, y];
+			out.set(at.join('/'), { at, far: Math.hypot(x + 0.5 - mx, y + 0.5 - my) });
+		}
+	return [...out.values()].sort((a, b) => a.far - b.far).map((t) => t.at);
+}
+
+const grown = ([x0, y0, x1, y1]: Box, k: number): Box => {
+	const [dx, dy] = [((x1 - x0) * (k - 1)) / 2, ((y1 - y0) * (k - 1)) / 2];
+	return [x0 - dx, y0 - dy, x1 + dx, y1 + dy];
+};
+
+/**
+ * The tiles a view is likely to want next: those of one zoom level further out, then those of its own
+ * level that a view grown by half touches.
+ */
+export function tilesAhead(zoom: number, box: Box): [number, number, number][] {
+	const z = level(zoom);
+	const out = level(zoom - 1) < z ? touched(grown(box, 2), level(zoom - 1)) : [];
+	const have = new Set(touched(box, z).map(String));
+	const around = touched(grown(box, 1.5), z).filter((t) => !have.has(String(t)));
+	return [...out, ...around].slice(0, AHEAD_MOST);
+}
+
+const mercator = (lng: number, lat: number): [number, number] => [
+	(lng + 180) / 360,
+	0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI)
+];
+
+/** The fog's MapLibre protocol: its tiles come from the store the track points share. */
+const PROTOCOL = 'kmtrack';
+/** Fogs on any map: the protocol is there while there is one. */
+let fogs = 0;
+
+export function loadFogTile(
+	params: maplibregl.RequestParameters,
+	callback: maplibregl.ResponseCallback<ArrayBuffer>
+): maplibregl.Cancelable {
+	const stop = new AbortController();
+	const url = params.url.slice(`${PROTOCOL}://`.length);
+	// A request MapLibre has cancelled gets no answer.
+	trackTile(url, stop.signal).then(
+		async (bytes) => {
+			await tileUnpacked(url);
+			if (!stop.signal.aborted) callback(null, bytes, null, null);
+		},
+		(e) => stop.signal.aborted || callback(e)
+	);
+	return { cancel: () => stop.abort() };
+}
+
+/**
+ * Fetches the tiles ahead of a resting view into the track tiles' store, which answers the fog and
+ * the points later. `source` names the fog's source while it has all its tiles.
+ */
+function mountAhead(m: maplibregl.Map, source: () => { id: string; url: string } | null) {
+	/** Fetched or on the way. */
+	const asked = new Set<string>();
+	const running = new Map<string, AbortController>();
+	let queue: string[] = [];
+	let timer: ReturnType<typeof setTimeout> | null = null;
+
+	function next(): void {
+		while (running.size < AHEAD_AT_ONCE && queue.length) {
+			const url = queue.shift()!;
+			if (asked.has(url)) continue;
+			const stop = new AbortController();
+			asked.add(url);
+			running.set(url, stop);
+			trackTile(url, stop.signal, 'low')
+				.catch(() => asked.delete(url))
+				.finally(() => {
+					if (running.get(url) !== stop) return;
+					running.delete(url);
+					next();
+				});
+		}
+	}
+
+	function run(): void {
+		timer = null;
+		const s = source();
+		const saving = (navigator as { connection?: { saveData?: boolean } }).connection?.saveData;
+		if (!s || saving || m.isMoving() || !m.isSourceLoaded(s.id)) return;
+		const b = m.getBounds();
+		const [x0, y0] = mercator(b.getWest(), b.getNorth());
+		const [x1, y1] = mercator(b.getEast(), b.getSouth());
+		queue = tilesAhead(m.getZoom(), [x0, y0, x1, y1]).map(([z, x, y]) =>
+			s.url.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y))
+		);
+		next();
+	}
+
+	/** Not put off by further events: live data would put it off for good. */
+	const soon = () => {
+		timer ??= setTimeout(run, REST_MS);
+	};
+	const halt = () => {
+		if (timer) clearTimeout(timer);
+		timer = null;
+		queue = [];
+		for (const [url, stop] of running) {
+			asked.delete(url);
+			stop.abort();
+		}
+		running.clear();
+	};
+	m.on('movestart', halt);
+	m.on('moveend', soon);
+	m.on('sourcedata', soon);
+	m.on('idle', soon);
+	return {
+		soon,
+		halt,
+		destroy() {
+			halt();
+			m.off('movestart', halt);
+			m.off('moveend', soon);
+			m.off('sourcedata', soon);
+			m.off('idle', soon);
+		}
+	};
+}
+
+/** The density alone: the heatmap's own colours stay out of sight, fogCover.ts reads what it counted. */
 export function fogPaint(s: FogSettings): Record<string, unknown> {
-	const clearAt = Math.min(Math.max(s.clearAt, 0.001), 0.999);
 	return {
 		'heatmap-weight': 1,
 		'heatmap-intensity': s.intensity,
@@ -41,11 +189,9 @@ export function fogPaint(s: FogSettings): Record<string, unknown> {
 			['linear'],
 			['heatmap-density'],
 			0,
-			`rgba(${DARK_RGB}, ${s.veil})`,
-			clearAt,
-			`rgba(${DARK_RGB}, 0)`,
+			'rgba(0, 0, 0, 0)',
 			1,
-			`rgba(${DARK_RGB}, 0)`
+			'rgba(0, 0, 0, 0)'
 		],
 		'heatmap-opacity': 1
 	};
@@ -53,13 +199,13 @@ export function fogPaint(s: FogSettings): Record<string, unknown> {
 
 /** The track tiles' MVT layer (queries/mvt.ts). */
 const SOURCE_LAYER = 'base_features';
-export type FogMap = SwapMap & Pick<maplibregl.Map, 'getStyle'>;
+const COVER = 'fog-cover';
 
 export interface Fog {
-	/** The track tile URL the fog is drawn from; '' leaves the shared darkening alone. */
+	/** The track tile URL that opens the fog; '' closes it. */
 	set(url: string): void;
 	paint(s: FogSettings): void;
-	/** Removes the heatmap layers and their sources. */
+	/** Takes the cover and the heatmap off at once. */
 	destroy(): void;
 }
 
@@ -68,64 +214,75 @@ export interface Fog {
  * once, else on style.load (before any basemap tile draws). getStyle is
  * undefined until then; isStyleLoaded is also false while any tile is arriving,
  * and `idle` then comes seconds late. `set` and `paint` before that are kept and
- * applied then.
- *
- * The darkness is the map's (darkening.ts), not the fog's: until the heatmap
- * shows, the shared layer is the veil. Once it shows it covers that layer and
- * paints the same level itself, cleared along the tracks.
+ * applied then. A map still loading has the fog from its first picture.
  */
-export function mountFog(m: FogMap, initial: FogSettings, dark: Darkening): Fog {
+export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground): Fog {
 	let settings = initial;
 	let url = '';
 	let swap: ReturnType<typeof createSourceSwap> | null = null;
-	let timer: ReturnType<typeof setTimeout> | null = null;
-	let fadeEnd = 0;
-	const paint = () => fogPaint({ ...settings, veil: dark.level });
-	const unlevel = dark.onlevel(() => swap?.paint(paint()));
-	// The heatmap replaces the shared layer at its full opacity, so it waits for that layer's fade-in.
-	const apply = () => {
-		timer = null;
-		swap?.set(url);
-	};
-	const schedule = () => {
-		if (!swap || timer) return;
-		const wait = fadeEnd - performance.now();
-		if (wait > 0) timer = setTimeout(apply, wait);
-		else apply();
-	};
+	let cover: Cover | null = null;
+	let ahead: ReturnType<typeof mountAhead> | null = null;
+	if (fogs++ === 0) maplibregl.addProtocol(PROTOCOL, loadFogTile);
+	let gone = false;
+	/** Tells the points that what they wait for is shown, or will not be. */
+	let shows: (() => void) | null = null;
+	const source = (u: string) => u && `${PROTOCOL}://${u}`;
+	/** The source being shown and its URL. */
+	let live: { id: string; url: string } | null = null;
 	const ready = () => {
 		if (swap || !m.getStyle()) return;
 		m.off('style.load', ready);
+		cover = mountCover(m, COVER, { look: settings, ground, atOnce: !m.areTilesLoaded() });
 		swap = createSourceSwap(m, {
 			id: 'fog',
 			layer: { type: 'heatmap', 'source-layer': SOURCE_LAYER },
-			paint: paint(),
+			paint: fogPaint(settings),
 			opacity: 'heatmap-opacity',
-			maxzoom: 19,
-			onshown: dark.cover
+			// The same tiles as the track points: asked of the server once, the points and the opening
+			// come together.
+			roundZoom: true,
+			before: COVER,
+			onshown: () => {
+				const id = swap?.shown ?? null;
+				live = id ? { id, url } : null;
+				shows?.();
+				cover?.open(id);
+				ahead?.soon();
+			}
 		});
-		fadeEnd = performance.now() + FADE.ms;
-		schedule();
+		// Nothing ahead while another range or device set is on its way.
+		ahead = mountAhead(m, () => (live?.url === url ? live : null));
+		swap.set(source(url));
 	};
 	m.on('style.load', ready);
 	ready();
 	return {
 		set(u) {
+			if (u !== url) {
+				ahead?.halt();
+				shows?.();
+				shows = u ? fogComing(u) : null;
+			}
 			url = u;
-			schedule();
+			swap?.set(source(url));
 		},
 		paint(s) {
 			settings = s;
-			swap?.paint(paint());
+			swap?.paint(fogPaint(s));
+			cover?.look(s);
 		},
 		destroy() {
 			m.off('style.load', ready);
-			unlevel();
-			if (timer) clearTimeout(timer);
-			timer = null;
+			shows?.();
+			ahead?.destroy();
+			ahead = null;
 			swap?.destroy();
 			swap = null;
-			dark.cover(false);
+			cover?.destroy();
+			cover = null;
+			// After the source, whose requests MapLibre cancels with it.
+			if (!gone && --fogs === 0) maplibregl.removeProtocol(PROTOCOL);
+			gone = true;
 		}
 	};
 }

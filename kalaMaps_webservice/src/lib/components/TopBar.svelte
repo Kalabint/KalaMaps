@@ -37,7 +37,8 @@
 		<span class="material-icons">{devicesOpen ? 'map' : 'groups'}</span>
 	</button>
 
-	<div class="spacer"></div>
+	<!-- The free middle: whatever the page has to say there. -->
+	<div class="spacer"><slot /></div>
 
 	{#if pointRoute !== null}
 		<button
@@ -104,8 +105,8 @@
 		align-items: center;
 		height: 56px;
 		width: 100%;
-		background-color: #2a2a2a;
-		color: #eee;
+		background-color: var(--km-surface);
+		color: var(--km-text);
 		padding: 0 16px;
 		box-sizing: border-box;
 		gap: 8px;
@@ -113,12 +114,16 @@
 
 	.spacer {
 		flex: 1;
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		overflow: hidden;
 	}
 
 	.icon-button {
 		background: none;
 		border: none;
-		color: #eee;
+		color: var(--km-text);
 		padding: 8px;
 		display: flex;
 		align-items: center;
@@ -137,6 +142,6 @@
 		padding: 0 4px;
 	}
 	.icon-button.active {
-		color: #3b82f6;
+		color: var(--km-accent);
 	}
 </style>

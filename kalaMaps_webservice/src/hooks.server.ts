@@ -1,8 +1,14 @@
-import type { Handle, RequestEvent } from '@sveltejs/kit';
+import type { Handle, HandleServerError, RequestEvent, ResolveOptions } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { logger } from '$lib/logger';
-import { SESSION_COOKIE, validateSession } from '$lib/server/security/session';
+import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
+import { SESSION_COOKIE, cookieOptions, validateSession } from '$lib/server/security/session';
+import { isCrossSiteForm } from '$lib/server/security/csrfGuard';
+import { redactToken } from '$lib/server/security/redactToken';
+import { bearerKey } from '$lib/server/security/apiKeys';
+import { keyAuth, keyRequired } from '$lib/server/security/apiKeyAuth';
+import { MCP_ROUTE } from '$lib/server/api/catalog';
 import { startDevicePoller } from '$lib/server/devicePoller';
 import { ensureSchema } from '$lib/server/storage/kalamapsDb';
 
@@ -17,10 +23,22 @@ startDevicePoller();
  * Identity lives in km_users / km_sessions (kalamaps_db) — Traccar is not involved
  * in authentication. No per-user Traccar credential is held: the live WS relay
  * authenticates upstream with the connection's service token and filters km-side.
+ *
+ * Programs authenticate with an access key instead (security/apiKeyAuth.ts), which
+ * replaces the session entirely: a request carrying one never falls back to the cookie.
  */
 
 // Public routes that don't require authentication
-const PUBLIC_ROUTES = ['/', '/auth/callback', '/auth/logout', '/auth/oidc', '/api/health'];
+// /api/osmand: the device's unique id is the credential (Traccar OsmAnd-port model).
+const PUBLIC_ROUTES = [
+	'/',
+	'/login',
+	'/auth/callback',
+	'/auth/logout',
+	'/auth/oidc',
+	'/api/health',
+	'/api/osmand'
+];
 
 // Public route SUBTREES (dynamic paths). Share tokens carry their own
 // authorization: `/api/share-tokens*` authenticates via a Traccar bearer token,
@@ -56,16 +74,52 @@ function unauthorized(): Response {
 	});
 }
 
+/**
+ * Origin == Host for form posts (see csrfGuard.ts for why SvelteKit's own check is off).
+ * Runs before auth so a cross-site login/setup/register post is refused too.
+ */
+const csrf: Handle = async ({ event, resolve }) => {
+	if (isCrossSiteForm(event)) {
+		logger.warn('Cross-site form post refused', {
+			path: redactToken(event.url.pathname),
+			origin: event.request.headers.get('origin') ?? ''
+		});
+		return new Response('Cross-site POST form submissions are forbidden', {
+			status: 403,
+			headers: { 'content-type': 'text/plain' }
+		});
+	}
+	return resolve(event);
+};
+
+/**
+ * Fills app.html's `data-theme` and `data-map` from the user's preferences. locals.user
+ * is read when the page renders; without one (public routes) the defaults apply.
+ */
+function themed(event: RequestEvent): ResolveOptions {
+	return {
+		transformPageChunk: ({ html }) => {
+			const prefs = event.locals.user?.prefs ?? USER_PREFS_DEFAULTS;
+			return html.replace('%km.theme%', prefs.theme).replace('%km.map%', prefs.mapLook);
+		}
+	};
+}
+
 const auth: Handle = async ({ event, resolve }) => {
 	const { url, cookies } = event;
 
+	const key = bearerKey(event.request);
+	if (key !== null) return keyAuth(event, resolve, key);
+	// The MCP server takes a key and nothing else.
+	if (event.route?.id === MCP_ROUTE) return keyRequired();
+
 	if (isPublicRoute(url.pathname)) {
-		return resolve(event);
+		return resolve(event, themed(event));
 	}
 
 	const sessionToken = cookies.get(SESSION_COOKIE);
 	if (!sessionToken) {
-		logger.warn('No session', { path: url.pathname, data: isDataRequest(event) });
+		logger.warn('No session', { path: redactToken(url.pathname), data: isDataRequest(event) });
 		if (isDataRequest(event)) return unauthorized();
 		throw redirect(303, `/?redirect=${encodeURIComponent(url.pathname + url.search)}`);
 	}
@@ -90,7 +144,7 @@ const auth: Handle = async ({ event, resolve }) => {
 	}
 
 	if (!user) {
-		cookies.delete(SESSION_COOKIE, { path: '/' });
+		cookies.delete(SESSION_COOKIE, cookieOptions(event));
 		if (isDataRequest(event)) return unauthorized();
 		throw redirect(303, `/?redirect=${encodeURIComponent(url.pathname + url.search)}`);
 	}
@@ -103,7 +157,7 @@ const auth: Handle = async ({ event, resolve }) => {
 		path: url.pathname
 	});
 
-	return resolve(event);
+	return resolve(event, themed(event));
 };
 
 /**
@@ -139,4 +193,16 @@ const gzip: Handle = async ({ event, resolve }) => {
 	});
 };
 
-export const handle = sequence(gzip, auth);
+export const handle = sequence(csrf, gzip, auth);
+
+/**
+ * Same line as SvelteKit's default error logging, with share tokens masked in the
+ * path (the default prints event.url.pathname raw). Returns nothing, so the message
+ * the client sees is unchanged.
+ */
+export const handleError: HandleServerError = ({ error, event, status }) => {
+	const head = `[${status}] ${event.request.method} ${redactToken(event.url.pathname)}`;
+	console.error(
+		status === 404 ? head : `${head}\n${error instanceof Error ? error.stack : String(error)}`
+	);
+};

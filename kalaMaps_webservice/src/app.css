@@ -1,3 +1,4 @@
+@import './lib/styles/theme.css';
 @import 'tailwindcss';
 /* class strategy: only elements carrying form-* classes are styled (one
    form-checkbox in DevicePanel); the default base strategy would restyle every
@@ -7,9 +8,84 @@
 }
 
 :root {
-	/* Selection fill of the shared .km-bar strip and the active FoldLine row: the one
-	   place this colour is set. */
-	--km-selected: #525252;
+	/* The default menu width: every dropdown and menu popup that has no reason of its
+	   own sizes to this. Set here, once; the others inherit it. */
+	--km-menu-width: 200px;
+	/* What text shows where nothing names a colour: black, also under the root's dark
+	   color-scheme, whose own default is white. */
+	color: var(--km-paper-ink);
+}
+
+/* The app's blue where the browser or the forms plugin would bring its own: ticks, radios,
+   sliders and focus rings. */
+:root {
+	accent-color: var(--km-accent);
+}
+:where(:focus-visible) {
+	outline-color: var(--km-accent);
+}
+.form-checkbox,
+.form-radio {
+	color: var(--km-accent);
+}
+.form-checkbox:focus,
+.form-radio:focus {
+	--tw-ring-color: var(--km-accent);
+}
+
+/* A dark map's container: what shows while its canvas has not drawn (mapPalette.ts).
+   A page that darkens the map sets its own inline background over this. */
+.maplibregl-map.km-map-dark {
+	background-color: var(--km-map-ground);
+}
+/* MapLibre's own controls are white; on the dark map they are not, in either mode. */
+.maplibregl-map.km-map-dark :is(.maplibregl-ctrl-group, .maplibregl-ctrl-attrib),
+.maplibregl-map.km-map-dark .maplibregl-ctrl-scale {
+	background-color: var(--km-map-ctrl);
+	border-color: var(--km-map-ctrl-text);
+	color: var(--km-map-ctrl-text);
+}
+/* The address search's button is one of them (addressSearchControl.ts). */
+.maplibregl-map.km-map-dark .km-place-open {
+	background-color: var(--km-map-ctrl);
+}
+.maplibregl-map.km-map-dark .maplibregl-ctrl-group button + button {
+	border-top-color: var(--km-map-ctrl-line);
+}
+.maplibregl-map.km-map-dark .maplibregl-ctrl-attrib a {
+	color: var(--km-map-ctrl-text);
+}
+.maplibregl-map.km-map-dark
+	:is(.maplibregl-ctrl-group button .maplibregl-ctrl-icon, .maplibregl-ctrl-attrib-button) {
+	filter: invert(0.85);
+}
+
+/* The app's default dropdown: the one look and the one default width for every
+   select, so the menus stop disagreeing. Wear it on a <select> (or on a field
+   that picks from a list) that fills no fixed column and anchors to no field.
+   A select with a real reason to differ keeps that one rule of its own: the
+   phone sheet flush on the bar, a list anchored under its search field, a
+   settings control column, an in-table editor. */
+.km-select {
+	min-width: var(--km-menu-width);
+	box-sizing: border-box;
+	padding: 7px 9px;
+	background: var(--km-surface-sunk);
+	color: var(--km-text);
+	border: 1px solid var(--km-border);
+	border-radius: 4px;
+	font-size: 13px;
+}
+.km-select:focus {
+	border-color: var(--km-accent);
+	outline: none;
+}
+/* The native options popup does NOT inherit the control's colours; it renders
+   on the UA default (light), which swallowed the dark text. Options carry
+   their own solid colours, set here once for every dropdown. */
+.km-select option {
+	background: var(--km-surface-sunk);
+	color: var(--km-text);
 }
 
 /* The app's scrollbar, for any panel scrolling on a dark surface — without it the
@@ -19,7 +95,7 @@
    growing its own. Wear it wherever you set overflow: auto on a dark panel. */
 .km-scroll {
 	scrollbar-width: thin; /* Firefox / standard */
-	scrollbar-color: #c1c1c1 transparent;
+	scrollbar-color: var(--km-scrollbar) transparent;
 }
 .km-scroll::-webkit-scrollbar {
 	width: 6px;
@@ -29,17 +105,17 @@
 	background: transparent;
 }
 .km-scroll::-webkit-scrollbar-thumb {
-	background-color: #c1c1c1;
+	background-color: var(--km-scrollbar);
 	border-radius: 3px;
 }
 
 /* The app's segmented toggle: buttons (or, for TripLinks, links and one active span),
-   `.on` marks the active segment. Components override only what differs. */
+   `.on` or aria-pressed marks the active segment. Components override only what differs. */
 .seg {
 	display: flex;
 	gap: 2px;
-	background: #232323;
-	border: 1px solid #3a3a3a;
+	background: var(--km-surface-sunk);
+	border: 1px solid var(--km-line-soft);
 	border-radius: 8px;
 	padding: 2px;
 }
@@ -48,25 +124,37 @@
 .seg span.on {
 	background: none;
 	border: none;
-	color: #9e9e9e;
+	color: var(--km-text-muted);
 	font: inherit;
 	font-size: 13px;
 	font-weight: 600;
 	padding: 6px 11px;
 	border-radius: 6px;
 	text-decoration: none;
+	white-space: nowrap;
+	text-align: center;
 	cursor: pointer;
 }
-.seg .on {
-	background: #3b82f6;
-	color: #fff;
+.seg .on,
+.seg [aria-pressed='true'] {
+	background: var(--km-accent);
+	color: var(--km-on-accent);
+}
+/* A boxed arrow: one button that steps a choice back or on. */
+.seg.step button {
+	display: flex;
+	padding: 4px 6px;
+}
+.seg.step button:disabled {
+	opacity: 0.35;
+	cursor: default;
 }
 
 /* A loading shell: the element keeps the size its content will have and shows as a
    pulsing bar, so nothing around it moves when the content arrives. Shared by the
    drive card, TripLinks and trip-replay's playback block. */
 .sk {
-	background: #2c2c2c !important;
+	background: var(--km-surface) !important;
 	border-radius: 3px;
 	color: transparent !important;
 	animation: sk-pulse 1.2s ease-in-out infinite;
@@ -88,9 +176,9 @@
 .km-bar {
 	display: flex;
 	gap: 0;
-	background: #1e1e1e;
-	border-top: 1px solid #2a2a2a;
-	border-bottom: 1px solid #2a2a2a;
+	background: var(--km-surface-sunk);
+	border-top: 1px solid var(--km-line-faint);
+	border-bottom: 1px solid var(--km-line-faint);
 	border-radius: 0;
 }
 .km-bar > * {
@@ -103,7 +191,7 @@
 	background: none;
 	border: 0;
 	border-radius: 0;
-	color: #fff;
+	color: var(--km-text-strong);
 	font: inherit;
 	font-size: 12px;
 	font-weight: 500;
@@ -112,16 +200,147 @@
 	cursor: pointer;
 }
 .km-bar > * + * {
-	border-left: 1px solid #374151;
+	border-left: 1px solid var(--km-divider);
 }
 .km-bar > :not(.on, [aria-pressed='true']):hover {
-	background: #3a3a3a;
+	background: var(--km-surface-raised);
 }
 .km-bar > .on,
 .km-bar > [aria-pressed='true'] {
 	background: var(--km-selected);
 }
 .km-bar > :focus-visible {
-	outline: 2px solid #6ab0ff;
+	outline: 2px solid var(--km-accent);
 	outline-offset: -2px;
+}
+
+/* The map's address search (addressSearchControl.ts), the one map control the app
+   builds itself. It sits in the same top-right group as MapLibre's navigation
+   control, so its button is that control's size (29px) and the box that opens
+   under it wears the app's dark chrome rather than MapLibre's light default. */
+.km-place {
+	position: relative;
+}
+/* An author display beats the UA's [hidden], so the box's open and closed states
+   are hidden explicitly rather than left to the attribute. */
+.km-place [hidden] {
+	display: none;
+}
+/* Named classes, not `.km-place button`: a class-plus-type selector would
+   out-specify the result rows below and hold them at the 29px square. The hover
+   rules are scoped under `.km-place` and repeat `:not(:disabled)` because MapLibre's
+   `.maplibregl-ctrl button:not(:disabled):hover` (0,3,1) paints a 5% black
+   background over any bare `.km-place-*:hover` (0,2,0), which turns these dark
+   buttons transparent (the white icon then vanishes on the light map, and on touch
+   the hover sticks after a tap). Scoped, the selectors reach (0,4,0) and win
+   without !important. */
+.km-place-open,
+.km-place-close {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+	width: 29px;
+	height: 29px;
+	padding: 0;
+	background: var(--km-surface-sunk);
+	border: 1px solid var(--km-line-faint);
+	border-radius: 4px;
+	color: var(--km-text);
+	font: inherit;
+	cursor: pointer;
+}
+.km-place .km-place-open:not(:disabled):hover,
+.km-place .km-place-close:not(:disabled):hover {
+	background: var(--km-surface);
+}
+.km-place .material-icons {
+	font-size: 18px;
+}
+.km-place :focus-visible {
+	outline: 2px solid var(--km-accent);
+	outline-offset: 1px;
+}
+/* While the box is open its corner paints above the speed gauges. Stacking: the
+   page container (position: fixed) is the stacking context; the map element and
+   .map-container form none, so MapLibre's corner (`.maplibregl-ctrl-top-right`,
+   z-index 2) and the gauges (a sibling overlay, z-index 500) compete directly,
+   and the gauges win. With the keyboard up the bottom-anchored gauges rise into
+   the box. Only the corner holding an open box is raised, one above the gauges,
+   so the gauges and everything else keep their order; closed, nothing changes.
+   `:has` follows the panel's `hidden`, so no open/close state is mirrored. */
+.maplibregl-ctrl-top-right:has(.km-place-panel:not([hidden])) {
+	z-index: 501;
+}
+.km-place-panel {
+	width: 260px;
+	max-width: calc(100vw - 20px);
+	margin-top: 4px;
+	background: var(--km-surface-sunk);
+	border: 1px solid var(--km-line-faint);
+	border-radius: 4px;
+	overflow: hidden;
+}
+.km-place-bar {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px;
+}
+.km-place-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	height: 29px;
+	padding: 0 6px;
+	background: none;
+	border: none;
+	color: var(--km-text-strong);
+	font: inherit;
+	font-size: 13px;
+	outline: none;
+}
+/* The rule under the box belongs to whatever is under the bar, so an empty box
+   is a box and not a bar with a line under it. */
+.km-place-list,
+.km-place-note {
+	border-top: 1px solid var(--km-line-faint);
+}
+.km-place-list {
+	max-height: 240px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	overflow-y: auto;
+}
+.km-place-list > li + li {
+	border-top: 1px solid var(--km-line-faint);
+}
+/* A result is one line: Nominatim's name is cut to two parts by addressSearch.ts,
+   and what is still too long for the box is cut here. */
+.km-place-result {
+	display: block;
+	box-sizing: border-box;
+	width: 100%;
+	padding: 7px 9px;
+	background: none;
+	border: 0;
+	border-radius: 0;
+	color: var(--km-text);
+	font: inherit;
+	font-size: 12px;
+	line-height: 1.35;
+	text-align: left;
+	cursor: pointer;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.km-place .km-place-result:not(:disabled):hover {
+	background: var(--km-surface);
+}
+.km-place-note {
+	margin: 0;
+	padding: 7px 9px;
+	color: var(--km-text-faint);
+	font-size: 12px;
 }

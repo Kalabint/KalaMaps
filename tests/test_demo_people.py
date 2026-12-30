@@ -1,0 +1,261 @@
+"""The demo's people (demo/): their files laid on the calendar and handed out in time."""
+
+import gzip
+import sys
+from datetime import UTC, date, datetime, timedelta
+from itertools import islice
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "demo"))
+
+import cars  # noqa: E402
+
+ZURICH = ZoneInfo("Europe/Zurich")
+HEADER = (
+    "s,lat,lon,speed_kmh,course,altitude_m,accuracy_m,ignition,rpm,throttle,load,coolant_c,volt"
+)
+
+
+def write(tmp_path, *rows):
+    path = tmp_path / "x.csv.gz"
+    with gzip.open(path, "wt") as f:
+        f.write("\n".join((HEADER, *rows)) + "\n")
+    return path
+
+
+def local(ms):
+    return datetime.fromtimestamp(ms // 1000, ZURICH).replace(tzinfo=None)
+
+
+def ms_of(*wall):
+    return int(datetime(*wall, tzinfo=ZURICH).timestamp() * 1000)
+
+
+def test_differences_add_up_and_empty_fields_are_left_out(tmp_path):
+    path = write(
+        tmp_path,
+        "60,4700000,800000,36,0,500,0,1,900,,20,80,14.1",
+        "30,5,-3,,,,0,0,,,,,",
+    )
+    (first_ms, first), (second_ms, second) = islice(cars.fixes(path, date(2026, 3, 2)), 2)
+    assert local(first_ms) == datetime(2026, 3, 2, 0, 1)
+    assert second_ms - first_ms == 30_000
+    assert first["coords"] == {
+        "latitude": 47.0,
+        "longitude": 8.0,
+        "speed": 10.0,
+        "heading": 0,
+        "altitude": 500,
+    }
+    assert first["extras"] == {
+        "io36": 900,
+        "io31": 20,
+        "io32": 80,
+        "power": 14.1,
+        "ignition": True,
+    }
+    assert second["coords"] == {"latitude": 47.00005, "longitude": 7.99997}
+    assert second["extras"] == {"ignition": False}
+    assert "is_moving" not in second
+
+
+def test_further_fixes_of_a_second_go_to_its_end(tmp_path):
+    path = write(
+        tmp_path,
+        "60,4700000,800000,0,0,0,0,1,,,,,",
+        "0,1,0,0,0,0,0,1,,,,,",
+        "1,1,0,0,0,0,0,1,,,,,",
+        "0,1,0,0,0,0,0,1,,,,,",
+        "0,1,0,0,0,0,0,1,,,,,",
+        "1,1,0,0,0,0,0,1,,,,,",
+    )
+    monday = date(2026, 3, 2)
+    ids = [ms for ms, _ in islice(cars.fixes(path, monday), 6)]
+    assert [ms - ids[0] for ms in ids] == [0, 991, 1000, 1991, 1992, 2000]
+    # A restart reads the stored last fix as KalaMaps spells it, to the millisecond.
+    for i, ms in enumerate(ids[:-1]):
+        stored = datetime.fromtimestamp(ms // 1000, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        after = cars.iso_ms(f"{stored}.{ms % 1000:03d}Z")
+        assert next(cars.fixes(path, monday, after))[0] == ids[i + 1]
+
+
+@pytest.mark.parametrize("monday", [date(2026, 3, 23), date(2026, 10, 19)])
+def test_the_local_clock_is_kept_over_a_change_of_summer_time(tmp_path, monday):
+    # Sunday 08:00 before the change, and the Monday after it.
+    path = write(
+        tmp_path,
+        f"{6 * 86400 + 8 * 3600},4700000,800000,0,0,0,0,0,,,,,",
+        "86400,0,0,0,0,0,0,0,,,,,",
+    )
+    got = [local(ms) for ms, _ in islice(cars.fixes(path, monday), 2)]
+    sunday = datetime(monday.year, monday.month, monday.day, 8) + timedelta(days=6)
+    assert got == [sunday, sunday + timedelta(days=1)]
+
+
+def test_a_time_the_spring_change_skips_is_left_out(tmp_path):
+    two_thirty = 6 * 86400 + 2 * 3600 + 1800
+    path = write(
+        tmp_path,
+        f"{two_thirty},4700000,800000,0,0,0,0,0,,,,,",
+        "3600,0,0,0,0,0,0,0,,,,,",
+    )
+    ms, _ = next(cars.fixes(path, date(2026, 3, 23)))
+    assert local(ms) == datetime(2026, 3, 29, 3, 30)
+
+
+@pytest.mark.parametrize("today", [date(2026, 12, 21), date(2026, 12, 27)])
+def test_the_weeks_end_with_the_current_one(today):
+    monday = cars.first_monday(today)
+    assert monday == date(2026, 6, 29)
+    assert monday + timedelta(weeks=cars.WEEKS) == date(2026, 12, 28)
+
+
+def test_the_file_starts_over_after_its_weeks(tmp_path):
+    path = write(tmp_path, "3600,4700000,800000,0,0,0,0,0,,,,,")
+    got = [local(ms) for ms, _ in islice(cars.fixes(path, date(2026, 6, 29)), 3)]
+    assert got == [datetime(2026, 6, 29, 1), datetime(2026, 12, 28, 1), datetime(2027, 6, 28, 1)]
+    # A restart goes on after what is stored, in whichever turn that is.
+    ms, _ = next(cars.fixes(path, date(2026, 6, 29), ms_of(2026, 12, 28, 1)))
+    assert local(ms) == datetime(2027, 6, 28, 1)
+
+
+class Receiver:
+    def __init__(self):
+        self.up, self.taken = True, []
+
+    def send(self, device, chunk):
+        if self.up:
+            self.taken += [f["timestamp"] for f in chunk]
+        return self.up
+
+
+def test_history_goes_at_once_and_later_fixes_in_their_time(tmp_path):
+    path = write(tmp_path, "60,4700000,800000,0,0,0,0,0,,,,,", "60,0,0,0,0,0,0,0,,,,,")
+    feed = cars.Feed({}, cars.fixes(path, date(2026, 6, 29)))
+    km = Receiver()
+    first = ms_of(2026, 6, 29, 0, 1)
+    assert feed.flush(km, first) == 1
+    assert feed.flush(km, first + 59_999) == 0
+    km.up = False
+    assert feed.flush(km, first + 60_000) == 0
+    km.up = True
+    assert feed.flush(km, first + 60_000) == 1
+    assert km.taken == [first, first + 60_000]
+
+
+class Setup:
+    """A KalaMaps whose pruner front follows the jump check over the progress reads."""
+
+    def __init__(self, fronts):
+        self.fronts, self.calls = list(fronts), []
+
+    def call(self, method, path, body=None, ok=()):
+        self.calls.append(path)
+        if path == "/api/status/progress":
+            front = self.fronts.pop(0)
+            other = {"serverId": "other", "deviceId": 3, "prunedTo": "2027-01-01T00:00:00.000Z"}
+            rows = [{"serverId": "osmand", "deviceId": 3, "prunedTo": front}]
+            return {"devices": [other, *rows]}
+        if path == "/api/jobs":
+            return {"job": {"id": 5}}
+        if path == "/api/jobs/5":
+            return {"job": {"status": "done"}}
+
+
+@pytest.mark.parametrize("sent", [True, False])  # False: an earlier start sent the history
+def test_the_backfill_waits_for_the_pruner_to_reach_the_newest_fix(monkeypatch, sent):
+    monkeypatch.setattr(cars.time, "sleep", lambda s: None)
+    device = {"id": 3, "serverId": "osmand", "lastFixtime": "2026-07-01T12:00:00.000Z"}
+    feed = cars.Feed(device, iter([(0, {})]))
+    feed.sent_ms = cars.iso_ms(device["lastFixtime"]) if sent else 0
+    km = Setup([None, "2026-06-30T00:00:00.000Z", "2026-07-01T11:50:00.000Z"])
+    cars.finish_setup(km, {"early": device}, {"early": feed}, True)
+    assert km.calls == [
+        *["/api/status/progress"] * 3,
+        "/api/jobs",
+        "/api/jobs/5",
+        "/api/devices/3/processing",
+    ]
+
+
+class Places:
+    def __init__(self, places):
+        self.places, self.sent = places, []
+
+    def call(self, method, path, body=None, ok=()):
+        if method == "GET":
+            return {"places": self.places}
+        self.sent.append((method, path, body["name"]))
+
+
+@pytest.mark.parametrize("add", [True, False])  # False: a later start
+def test_places_are_named_after_the_person_and_only_plain_names_change(add):
+    early, office = cars.PEOPLE[:2]
+    plain = {"id": 4, "name": "Home", "lat": early.home[0], "lon": early.home[1]}
+    own = {"id": 5, "name": "Depot", "lat": early.work[0], "lon": early.work[1]}
+    elsewhere = {"id": 6, "name": "Home", "lat": 0.0, "lon": 0.0}
+    km = Places([plain, own, elsewhere])
+    cars.name_places(km, add)
+    assert km.sent[0] == ("PUT", "/api/places/4", "Home · Early shift")
+    added = [name for method, _, name in km.sent[1:] if method == "POST"]
+    assert len(added) == len(km.sent) - 1
+    if add:
+        assert f"Work · {office.name}" in added
+        assert "Home · Early shift" not in added and "Work · Early shift" not in added
+    else:
+        assert not added
+
+
+def test_decimal_seconds_reach_the_id(tmp_path):
+    path = write(
+        tmp_path,
+        "60.25,4700000,800000,0,0,0,0,1,,,,,",
+        "0.1,1,0,0,0,0,0,1,,,,,",
+        "0,1,0,0,0,0,0,1,,,,,",
+        "0.2,1,0,0,0,0,0,1,,,,,",
+        "2,1,0,0,0,0,0,1,,,,,",
+        "0,1,0,0,0,0,0,1,,,,,",
+    )
+    ids = [ms for ms, _ in islice(cars.fixes(path, date(2026, 3, 2)), 6)]
+    assert ids[0] == ms_of(2026, 3, 2, 0, 1) + 250
+    # Of one time: the end of the second when it is free, else the next millisecond.
+    assert [ms - ids[0] for ms in ids] == [0, 100, 101, 300, 2300, 3291]
+
+
+class Busy:
+    """KalaMaps with a database that fails the first request of each kind."""
+
+    def __init__(self, job="done"):
+        self.job, self.asked, self.switched = job, [], 0
+
+    def call(self, method, path, body=None, ok=()):
+        if method == "PUT":
+            self.switched += 1
+            return None
+        if method == "POST":
+            return {"job": {"id": 7}}
+        self.asked.append(path)
+        if self.asked.count(path) == 1:
+            raise RuntimeError(f"{method} {path}: 500")
+        if path == "/api/jobs/7":
+            return {"job": {"status": self.job}}
+        return {"devices": [{"serverId": "s", "deviceId": 1, "prunedTo": "2026-03-02T00:00:00Z"}]}
+
+
+@pytest.mark.parametrize("job", ["done", "failed"])
+def test_a_failed_request_is_asked_again_and_a_failed_job_is_an_error(monkeypatch, job):
+    monkeypatch.setattr(cars.time, "sleep", lambda s: None)
+    device = {"serverId": "s", "id": 1}
+    feed = cars.Feed(device, iter([(0, {})]))
+    feed.sent_ms = ms_of(2026, 3, 2, 1)
+    km = Busy(job)
+    if job == "done":
+        cars.finish_setup(km, {"early": device}, {"early": feed}, True)
+    else:
+        with pytest.raises(RuntimeError, match="failed"):
+            cars.finish_setup(km, {"early": device}, {"early": feed}, True)
+    assert len(km.asked) == 4
+    assert km.switched == (job == "done")

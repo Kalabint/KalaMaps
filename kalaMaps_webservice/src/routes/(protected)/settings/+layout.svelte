@@ -8,6 +8,7 @@
 	import NavRail, { RAIL_MINI_W, RAIL_W, type NavRailGroup } from '$lib/components/NavRail.svelte';
 	import { settingsMenuRequest } from '$lib/stores/ui';
 	import type { SettingsNavGroup } from '$lib/settingsNav';
+	import { workerDotOf } from '$lib/utils/settingsPage';
 
 	export let data;
 
@@ -38,7 +39,7 @@
 	interface SbWorker {
 		name: string;
 		alive: boolean;
-		health?: 'fresh' | 'behind' | 'stale';
+		health?: 'fresh' | 'behind' | 'idle';
 	}
 	let workers: SbWorker[] = [];
 	$: deadWorkers = workers.filter((w) => !w.alive).length;
@@ -68,9 +69,7 @@
 		// fuposta heartbeats as 'fuposta-ingestor'
 		const w = workers.find((x) => x.name === svc || x.name.startsWith(svc + '-'));
 		if (!w) return 'unknown';
-		// fuposta carries a 3-state data-lag health; others use the binary heartbeat alive/dead
-		if (w.health) return w.health === 'fresh' ? 'alive' : w.health === 'behind' ? 'behind' : 'dead';
-		return w.alive ? 'alive' : 'dead';
+		return workerDotOf(w);
 	}
 
 	function badgeCount(badge: string | undefined): number {

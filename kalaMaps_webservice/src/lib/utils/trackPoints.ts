@@ -7,12 +7,15 @@
  * there was a URL deep link.
  */
 import { DataFilterExtension } from '@deck.gl/extensions';
+import { parse, type Loader, type LoaderOptions } from '@loaders.gl/core';
 import { formatISO, isValid } from 'date-fns';
 import { cacheableRange } from '$lib/utils/cacheRange';
 import { turboColor } from '$lib/utils/colormap';
 import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
 import { deviceRgb } from '$lib/utils/deviceColor';
+import { PointOrderExtension } from '$lib/utils/pointOrder';
 import { FadeMVTLayer, TileFadeExtension } from '$lib/utils/tileFade';
+import { trackTile, unpackingTile } from '$lib/utils/trackTiles';
 
 /** Minimal shape of an MVT vector-tile feature as seen by deck.gl accessors. */
 export interface MvtFeature {
@@ -79,6 +82,26 @@ export function trackPointsUrl(
 }
 
 /**
+ * The layer's `fetch`: the tile's bytes from the store the fog shares, parsed with the layer's own
+ * loaders as deck.gl's default does.
+ */
+export function fetchTrackPoints(
+	url: string,
+	o: {
+		layer: { props: { loaders?: Loader[] } };
+		loaders?: Loader[];
+		loadOptions?: LoaderOptions;
+		signal?: AbortSignal;
+	}
+): Promise<unknown> {
+	const loaders = o.loaders ?? o.layer.props.loaders ?? [];
+	return unpackingTile(
+		url,
+		trackTile(url, o.signal).then((bytes) => parse(bytes, loaders, o.loadOptions))
+	);
+}
+
+/**
  * Tile density factor.
  *
  * 0.1, NOT a larger value: the factor multiplies the TIER's distance, and a tier
@@ -108,9 +131,13 @@ export function buildTrackPointsConfig(opts: {
 	keys: Set<string>;
 	visible: boolean;
 	color?: TrackColor;
+	/** Extruded layers share the map: the points write no depth, or they would cut into them. */
+	under3d?: boolean;
+	/** The fog is on too: a new period or device set shows once its view is in, as the fog's does. */
+	together?: boolean;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 }): any {
-	const { url, keys, visible, color = 'speed' } = opts;
+	const { url, keys, visible, color = 'speed', under3d = false, together = false } = opts;
 	// Deck calls each accessor once per point; selection and device colour are
 	// per device, so they are computed once per (server_id, deviceid) here.
 	const devices = new Map<string | undefined, Map<number | undefined, DeviceStyle>>();
@@ -136,9 +163,18 @@ export function buildTrackPointsConfig(opts: {
 		id: 'device-tracks-mvt',
 		type: 'MVTLayer',
 		layerClass: FadeMVTLayer,
+		// The points lie on each other: DeckGLOverlay fades the layer on stackedAlpha.
+		stacked: true,
+		// One order across the tiles (pointOrder.ts).
+		depthTest: !under3d,
 		visible: visible && !!url,
 		props: {
 			data: url,
+			fetch: fetchTrackPoints,
+			wholeView: together,
+			// The store and the browser queue the requests. The points ask for a whole view at once, as the
+			// fog does, which waits for those they have asked for.
+			maxRequests: 32,
 			binary: true,
 			pointType: 'circle',
 			filled: true,
@@ -151,7 +187,12 @@ export function buildTrackPointsConfig(opts: {
 			filterRange: [1, 1],
 			pointRadiusMinPixels: 2
 		},
-		extensions: [new DataFilterExtension({ filterSize: 1 }), new TileFadeExtension()],
+		extensions: [
+			new DataFilterExtension({ filterSize: 1 }),
+			new TileFadeExtension(),
+			// After the fade: it reads the drawn alpha.
+			...(under3d ? [] : [new PointOrderExtension()])
+		],
 		updateTriggers: {
 			getFillColor: [keys, color],
 			getLineColor: [keys, color],

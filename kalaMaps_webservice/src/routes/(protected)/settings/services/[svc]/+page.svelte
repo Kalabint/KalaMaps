@@ -1,14 +1,26 @@
 <script lang="ts">
 	import { apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
+	import { serviceLabel } from '$lib/settingsNav';
 	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
 	import type { FlowService, PipelineStatus } from '$lib/utils/pipelineFlow';
 	import DeviceMultiSelect from '$lib/components/DeviceMultiSelect.svelte';
+	import KmDateInput from '$lib/components/KmDateInput.svelte';
+	import { localDayText, startOfDay, endOfDay } from '$lib/utils/dateField';
 	import { page } from '$app/stores';
 	import { onDestroy, tick } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
 	import { plainValue } from '$lib/utils/workerDetail';
 	import { askConfirm } from '$lib/confirm/store';
 	import {
+		conflictText,
+		isActive,
+		jobOutcome,
+		jobStateText,
+		jobSubject,
+		listedJobs
+	} from '$lib/utils/jobStatus';
+	import {
+		activeJobsOf,
 		deviceChoices,
 		deviceCount,
 		fetchParams,
@@ -44,21 +56,56 @@
 	}
 
 	// ---- jobs ----
-	function runningJob(kind: string) {
-		return data.activeJobs.find((j: { kind: string }) => j.kind === kind);
+	// The page's load sets them; while one is queued or running, only the job list is read
+	// again every 5 s, for its state and progress. When the last one ends, the page is
+	// loaded once more, for what the job changed.
+	let activeJobs = data.activeJobs;
+	$: activeJobs = data.activeJobs;
+	// The job the user queued last from this form, kept after it ends with its outcome until
+	// they queue another or leave the page.
+	type PageJob = (typeof data.activeJobs)[number];
+	let myJob: PageJob | null = null;
+	/** Messages beside a row's button: the refusal of an identical job. */
+	let rowNote: Record<string, string> = {};
+	$: names = Object.fromEntries(choices.map((c) => [c.id, c.name]));
+	async function pollJobs() {
+		const r = await fetch('/api/jobs?limit=100').catch(() => null);
+		if (!r?.ok) return;
+		const { jobs } = (await r.json()) as { jobs: PageJob[] };
+		activeJobs = activeJobsOf(jobs, data.svc);
+		if (myJob) {
+			const now = jobs.find((j) => j.id === myJob!.id);
+			if (now) myJob = now;
+			else {
+				// older than the list's window
+				const one = await fetch(`/api/jobs/${myJob.id}`).catch(() => null);
+				if (one?.ok) myJob = (await one.json()).job;
+			}
+		}
+		if (activeJobs.length === 0) await invalidateAll();
 	}
-	// While a job is queued or running, its state and progress are read again every 5 s.
 	let poll: ReturnType<typeof setInterval> | null = null;
-	$: if (data.activeJobs.length > 0 && !poll) poll = setInterval(invalidateAll, 5000);
-	$: if (data.activeJobs.length === 0 && poll) {
+	$: watching = activeJobs.length > 0 || (myJob !== null && isActive(myJob));
+	$: if (watching && !poll) poll = setInterval(pollJobs, 5000);
+	$: if (!watching && poll) {
 		clearInterval(poll);
 		poll = null;
 	}
 	onDestroy(() => poll && clearInterval(poll));
-	// Job inputs: days from native date fields, devices by number (see jobInputs).
-	let fetchFrom = '';
+	// Job inputs: days from the calendar fields, devices by number (see jobInputs). The
+	// fields hold Dates; jobInputs reads YYYY-MM-DD days, so the *Day strings below follow
+	// them (empty field = empty string, the same meaning as before).
+	let fetchFromD: Date | null = null;
 	let fetchWhole = false;
-	let fetchTo = '';
+	let fetchToD: Date | null = null;
+	let backfillFromD: Date | null = null;
+	let rebuildFromD: Date | null = null;
+	$: fetchFrom = localDayText(fetchFromD);
+	$: fetchTo = localDayText(fetchToD);
+	$: backfillFrom = localDayText(backfillFromD);
+	$: rebuildFrom = localDayText(rebuildFromD);
+	// Job fields take no future day; the From/To pair limit each other (same day allowed).
+	const endOfToday = () => endOfDay(new Date());
 	// The Devices page links here with ?fetch=<device> to load a period of that device again.
 	let fetchDevices: number[] = [Number($page.url.searchParams.get('fetch'))].filter(
 		(id) => Number.isInteger(id) && id > 0
@@ -71,9 +118,7 @@
 		jumped = true;
 		tick().then(() => document.getElementById('fetch')?.scrollIntoView());
 	}
-	let backfillFrom = '';
 	let backfillDevices: number[] = [];
-	let rebuildFrom = '';
 	let rebuildDevices: number[] = [];
 	$: choices = deviceChoices(data.devices, data.serverNames);
 
@@ -102,7 +147,7 @@
 							title: 'Rebuild the statistics?',
 							body:
 								'The traffic statistics of all devices are deleted and built again from the ' +
-								'pruned positions. This runs long.'
+								'thinned positions. This runs long.'
 						};
 			const ok = await askConfirm({
 				...question,
@@ -112,7 +157,26 @@
 			});
 			if (!ok) return;
 		}
-		await api('POST', '/api/jobs', { kind, params: p.params });
+		busy = true;
+		const res = await fetch('/api/jobs', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ kind, params: p.params })
+		}).catch(() => null);
+		busy = false;
+		errorMsg = '';
+		rowNote = {};
+		const body = await res?.json().catch(() => null);
+		if (res?.ok) {
+			myJob = body.job;
+			// the new job is not in activeJobs until the page's load returns
+			activeJobs = [...activeJobs, body.job];
+		} else if (res?.status === 409 && body?.existing) {
+			rowNote = { [kind]: conflictText(body.existing) };
+		} else {
+			errorMsg = body?.message ?? (res ? `${res.status} ${res.statusText}` : 'Request failed');
+		}
+		await invalidateAll();
 	}
 
 	// ---- tiers (pruner only) ----
@@ -161,7 +225,7 @@
 		loader: 'Fetches new positions from Traccar into the input cache.',
 		pruner: 'Picks from the input cache the positions the map draws at each zoom level.',
 		fuposta:
-			'Builds the traffic statistics (h3) from the pruned positions of devices that take part.'
+			'Builds the traffic statistics (h3) from the thinned positions of devices that take part.'
 	};
 	/** A job's plain title and what it does; the kind and KIND_DESC are the internal texts. */
 	const KIND_PLAIN: Record<string, { title: string; help: string }> = {
@@ -181,19 +245,19 @@
 		'pruner.backfill': {
 			title: 'Prune a range again',
 			help:
-				'Replaces the pruned positions step by step, newest first. Without a date it starts at the ' +
+				'Replaces the thinned positions step by step, newest first. Without a date it starts at the ' +
 				'first position, without devices it takes all of them.'
 		},
 		'pruner.rebuild': {
-			title: 'Rebuild the pruned positions',
+			title: 'Rebuild the thinned positions',
 			help:
-				'Deletes the pruned positions and prunes the input cache again: from the date on, or ' +
+				'Deletes the thinned positions and prunes the input cache again: from the date on, or ' +
 				'from the beginning without one; without devices, for all of them. What lies before ' +
 				'the date or is no longer in the input cache is gone from the map. Runs long.'
 		},
 		'fuposta.rebuild': {
 			title: 'Rebuild the statistics',
-			help: 'Deletes the traffic statistics and builds them again from the pruned positions. Runs long.'
+			help: 'Deletes the traffic statistics and builds them again from the thinned positions. Runs long.'
 		}
 	};
 
@@ -201,7 +265,7 @@
 		pruner:
 			'Tune the pruner and trigger admin-level rebuilds. Pipeline per band: despike pre-pass (E11: accuracy ceiling, implied-vs-device, dwell-excursion bracket) → robust two-state machine → chained LOD levels into km_pruned. The incremental prune runs continuously; snapshot rule: settings and tiers apply at the next run start, never mid-run.',
 		fuposta:
-			'The fuposta container is a continuous h3 ingestor plus a read-only Flask API (:5000). The line-hex engine reads km_pruned (post-despike, id-cursor) and UPSERTs km_h3_agg + coarse pre-rolls every tick — true per-cell occupancy, distance, accel/brake; no ingest-time speed floor (low speeds are a read-time filter). h3_mode (heavy = per-device + time-of-week into km_h3_stats; light = device-blind, hour-of-day, the default) is read live — flipping it triggers a background rebuild, and the worker card shows the mode the ingestor is actually running. One manual job: the full rebuild.'
+			'The H3 ingestor container runs the continuous ingest plus a read-only Flask API (:5000). The line-hex engine reads km_pruned (post-despike, id-cursor) and UPSERTs km_h3_agg + coarse pre-rolls every tick — true per-cell occupancy, distance, accel/brake; no ingest-time speed floor (low speeds are a read-time filter). h3_mode (heavy = per-device + time-of-week into km_h3_stats; light = device-blind, hour-of-day, the default) is read live — flipping it triggers a background rebuild, and the worker card shows the mode the ingestor is actually running. One manual job: the full rebuild.'
 	};
 
 	const KIND_DESC: Record<string, string> = {
@@ -218,13 +282,13 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Services · {data.svc}</title>
+	<title>KalaMaps - Services · {serviceLabel(data.svc)}</title>
 </svelte:head>
 
 <div class="settings-content">
 	<div class="ch">
 		<h3>
-			Services <span class="dim">· {data.svc.charAt(0).toUpperCase() + data.svc.slice(1)}</span>
+			Services <span class="dim">· {serviceLabel(data.svc)}</span>
 		</h3>
 	</div>
 	<p class="ch-sub">{SVC_PLAIN[data.svc] ?? ''}</p>
@@ -294,8 +358,7 @@
 						</div>
 					{:else if s.type === 'enum'}
 						<select
-							class="paramctl"
-							style="width:200px"
+							class="km-select"
 							disabled={busy}
 							value={effective(s.key) ?? s.default}
 							on:change={(e) => saveSetting(s.key, e.currentTarget.value)}
@@ -338,7 +401,11 @@
 			<span class="rhs internal"><span>POST /api/jobs</span></span>
 		</div>
 		{#each visibleKinds as k (k.kind)}
-			{@const running = runningJob(k.kind)}
+			{@const mine = myJob?.kind === k.kind ? myJob : null}
+			{@const others = listedJobs(
+				activeJobs.filter((j) => j.kind === k.kind),
+				mine?.id
+			)}
 			<div class="act-row" id={k.kind === 'loader.fetch' ? 'fetch' : undefined}>
 				<div class="act-info">
 					<div class="act-kind">
@@ -352,20 +419,21 @@
 					{#if k.kind === 'loader.fetch'}
 						<div class="act-params">
 							<label class="pdate"
-								><span>From</span><input
-									class="paramctl"
-									type="date"
-									bind:value={fetchFrom}
-									max={fetchTo || undefined}
+								><span>From</span><KmDateInput
+									dateOnly
+									width="150px"
+									bind:value={fetchFromD}
+									max={endOfDay(fetchToD ?? new Date())}
 									disabled={fetchWhole}
 								/></label
 							>
 							<label class="pdate"
-								><span>To</span><input
-									class="paramctl"
-									type="date"
-									bind:value={fetchTo}
-									min={fetchFrom || undefined}
+								><span>To</span><KmDateInput
+									dateOnly
+									width="150px"
+									bind:value={fetchToD}
+									min={fetchFromD ? startOfDay(fetchFromD) : undefined}
+									max={endOfToday()}
 									disabled={fetchWhole}
 								/></label
 							>
@@ -387,10 +455,11 @@
 					{:else if k.kind === 'pruner.backfill'}
 						<div class="act-params">
 							<label class="pdate"
-								><span>From</span><input
-									class="paramctl"
-									type="date"
-									bind:value={backfillFrom}
+								><span>From</span><KmDateInput
+									dateOnly
+									width="150px"
+									bind:value={backfillFromD}
+									max={endOfToday()}
 								/></label
 							>
 							<div class="pdevices">
@@ -406,10 +475,11 @@
 					{:else if k.kind === 'pruner.rebuild'}
 						<div class="act-params">
 							<label class="pdate"
-								><span>From</span><input
-									class="paramctl"
-									type="date"
-									bind:value={rebuildFrom}
+								><span>From</span><KmDateInput
+									dateOnly
+									width="150px"
+									bind:value={rebuildFromD}
+									max={endOfToday()}
 								/></label
 							>
 							<div class="pdevices">
@@ -425,16 +495,7 @@
 					{/if}
 				</div>
 				<div class="act-ctl">
-					{#if running}
-						<span class="run-now">
-							<span class="dot"></span>{running.status === 'running' ? 'Running' : 'Queued'}
-							#{running.id}
-							{#if running.progress?.pct !== undefined}· {running.progress.pct}%{/if}
-						</span>
-						<button class="btn btn-run" disabled title="Already queued or running">
-							Queued / running
-						</button>
-					{:else if k.kind === 'pruner.rebuild' || k.kind === 'fuposta.rebuild'}
+					{#if k.kind === 'pruner.rebuild' || k.kind === 'fuposta.rebuild'}
 						<button
 							class="btn btn-run btn-danger-ghost"
 							disabled={busy}
@@ -446,6 +507,29 @@
 						<button class="btn btn-run" disabled={busy} on:click={() => queueJob(k.kind)}>
 							<span class="material-icons">play_arrow</span>Queue
 						</button>
+					{/if}
+					{#if rowNote[k.kind]}<span class="job-note">{rowNote[k.kind]}</span>{/if}
+					{#if mine}
+						{@const out = jobOutcome(mine)}
+						{#if out}
+							<span class="job-line {out.tone}"
+								>#{mine.id} · {out.text}<span class="for">{jobSubject(mine, names)}</span></span
+							>
+						{:else}
+							<span class="run-now">
+								<span class="dot"></span>{jobStateText(mine, activeJobs)}
+								<span class="for">{jobSubject(mine, names)}</span>
+							</span>
+						{/if}
+					{/if}
+					{#each others.shown as j (j.id)}
+						<span class="run-now other">
+							<span class="dot"></span>{jobStateText(j, activeJobs)}
+							<span class="for">{jobSubject(j, names)}</span>
+						</span>
+					{/each}
+					{#if others.moreAutomatic}
+						<span class="run-now other">and {others.moreAutomatic} more automatic</span>
 					{/if}
 				</div>
 			</div>
@@ -482,9 +566,9 @@
 			<div class="notice">
 				<span class="material-icons">autorenew</span>
 				<span>
-					fuposta runs itself — it refreshes its materialized views on the ingestor's own internal
-					timer and reconciles device opt-outs on its devscan. A device that leaves the statistics
-					queues the full rebuild by itself; the same rebuild can be queued above.
+					The H3 ingestor runs itself — it refreshes its materialized views on the ingestor's own
+					internal timer and reconciles device opt-outs on its devscan. A device that leaves the
+					statistics queues the full rebuild by itself; the same rebuild can be queued above.
 				</span>
 			</div>
 		</div>
@@ -564,7 +648,7 @@
 									/></td
 								>
 								<td
-									><span class="mono" style="font-size:11.5px;color:var(--km-text-dim)"
+									><span class="mono" style="font-size:11.5px;color:var(--km-text-muted)"
 										>{serves(t)}</span
 									></td
 								>
@@ -584,7 +668,7 @@
 			<div class="notice">
 				<span class="material-icons">info</span>
 				<span>
-					Changes apply from the next run. Run “Rebuild the pruned positions” afterwards: positions
+					Changes apply from the next run. Run “Rebuild the thinned positions” afterwards: positions
 					pruned before the change keep the old tiers.
 				</span>
 			</div>

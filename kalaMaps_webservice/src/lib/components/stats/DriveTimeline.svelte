@@ -7,6 +7,7 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { fullDate } from '$lib/utils/dateLabels';
+	import { wheelPixels } from '$lib/utils/wheel';
 
 	let {
 		days,
@@ -110,20 +111,14 @@
 	 * left to the browser, which already scrolls it.
 	 */
 	function wheelPan(node: HTMLElement) {
-		const LINE_PX = 16;
 		const onWheel = (e: WheelEvent) => {
-			if (e.ctrlKey || e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-			const unit =
-				e.deltaMode === WheelEvent.DOM_DELTA_LINE
-					? LINE_PX
-					: e.deltaMode === WheelEvent.DOM_DELTA_PAGE
-						? node.clientWidth
-						: 1;
+			if (e.ctrlKey) return;
+			const { dx, dy } = wheelPixels(e, node.clientWidth);
+			if (dy === 0 || Math.abs(dx) > Math.abs(dy)) return;
 			const max = node.scrollWidth - node.clientWidth;
-			const dx = e.deltaY * unit;
-			if ((dx < 0 && node.scrollLeft <= 0) || (dx > 0 && node.scrollLeft >= max - 1)) return;
+			if ((dy < 0 && node.scrollLeft <= 0) || (dy > 0 && node.scrollLeft >= max - 1)) return;
 			e.preventDefault();
-			node.scrollLeft += dx;
+			node.scrollLeft += dy;
 		};
 		node.addEventListener('wheel', onWheel, { passive: false });
 		return { destroy: () => node.removeEventListener('wheel', onWheel) };
@@ -225,10 +220,10 @@
 	}
 	.sel {
 		font-size: 13px;
-		color: #eee;
+		color: var(--km-text);
 	}
 	.muted {
-		color: #777;
+		color: var(--km-text-faint-2);
 		font-size: 12px;
 	}
 	.tl-scroll {
@@ -245,23 +240,23 @@
 		outline: none;
 	}
 	.band {
-		fill: rgba(59, 130, 246, 0.14);
+		fill: var(--km-accent-15);
 	}
 	.bar {
-		fill: #5a5a5a;
+		fill: var(--km-text-faint-4);
 	}
 	.bar.on {
-		fill: #3b82f6;
+		fill: var(--km-accent);
 	}
 	.tick {
-		stroke: #3a3a3a;
+		stroke: var(--km-surface-raised);
 	}
 	.month {
-		fill: #9e9e9e;
+		fill: var(--km-text-muted);
 		font-size: 11px;
 		cursor: pointer;
 	}
 	.month:hover {
-		fill: #fff;
+		fill: var(--km-text-strong);
 	}
 </style>

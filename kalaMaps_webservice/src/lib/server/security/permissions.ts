@@ -70,8 +70,11 @@ export async function authorizeDevices(event: RequestEvent): Promise<AuthResult>
 }
 
 /**
- * Per-device access check: admins pass; others need a km_device_access grant.
- * Throws 404 for unknown devices, 403 without a grant.
+ * Per-device access check: admins pass for any known device (404 'Unknown device'
+ * otherwise); non-admins need an effective km_device_access grant. A non-admin gets
+ * the same 403 for unknown and ungranted devices, so the response does not reveal
+ * which device ids exist. A grant implies the km_devices row (FK, ON DELETE CASCADE),
+ * so non-admins need no existence query (which would also differ in timing).
  */
 export async function requireDeviceAccess(
 	locals: App.Locals,
@@ -79,12 +82,14 @@ export async function requireDeviceAccess(
 	deviceId: number
 ): Promise<void> {
 	const user = locals.user!;
-	const exists = await kmQuery('SELECT 1 FROM km_devices WHERE server_id = $1 AND device_id = $2', [
-		serverId,
-		deviceId
-	]);
-	if (exists.rowCount === 0) throw error(404, 'Unknown device');
-	if (user.isAdmin) return;
+	if (user.isAdmin) {
+		const exists = await kmQuery(
+			'SELECT 1 FROM km_devices WHERE server_id = $1 AND device_id = $2',
+			[serverId, deviceId]
+		);
+		if (exists.rowCount === 0) throw error(404, 'Unknown device');
+		return;
+	}
 	// Effective access = an allow grant AND no block (deny-overrides). Same rule
 	// as getUserDeviceRefs, for the single-device path.
 	const access = await kmQuery(
@@ -110,4 +115,38 @@ export function requireAdmin(locals: App.Locals): SessionUser {
 	const user = locals.user;
 	if (!user?.isAdmin) throw error(403, 'Admin only');
 	return user;
+}
+
+/**
+ * Fleet-wide statistics (the h3 aggregates, route stats/ETA, reachability, predict-path)
+ * fold every device together, so there is no per-device filter to apply. Instead the
+ * account must hold at least one effective device grant (allow minus block). Admins pass.
+ * Throws 403 otherwise.
+ */
+export async function requireStatsAccess(locals: App.Locals): Promise<void> {
+	const user = locals.user!;
+	if (user.isAdmin) return;
+	if ((await getUserDeviceRefs(user.id)).length === 0) throw error(403, 'No device access');
+}
+
+/**
+ * The device of a /api/devices/[id]/* read, access checked: ?server= is needed
+ * only when several of the caller's servers carry the id.
+ */
+export async function requireDeviceIdParam(
+	event: RequestEvent
+): Promise<{ serverId: string; deviceId: number }> {
+	const deviceId = Number(event.params.id);
+	if (!Number.isSafeInteger(deviceId)) throw error(400, 'Invalid device id');
+
+	const serverId = event.url.searchParams.get('server');
+	if (serverId) {
+		await requireDeviceAccess(event.locals, serverId, deviceId);
+		return { serverId, deviceId };
+	}
+	const auth = await authorizeDevices(event);
+	const matches = (auth.allowedDevices ?? []).filter((d) => d.deviceId === deviceId);
+	if (matches.length === 0) throw error(403, 'No access to this device');
+	if (matches.length > 1) throw error(400, 'Several servers have this id: add ?server=');
+	return { serverId: matches[0].serverId, deviceId };
 }

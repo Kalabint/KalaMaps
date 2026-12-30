@@ -4,7 +4,15 @@
   median dashed.
 -->
 <script lang="ts">
-	import { cumAt, fmtKm, medianCurve, niceStep, type Curve } from '$lib/utils/pulseCurves';
+	import {
+		cumAt,
+		plotWidth,
+		fmtKm,
+		medianCurve,
+		niceStep,
+		scaleKm,
+		type Curve
+	} from '$lib/utils/pulseCurves';
 
 	interface Span {
 		startedAt: number;
@@ -43,9 +51,10 @@
 	const typical = $derived(others.length >= 2 ? medianCurve(others) : []);
 	const endKm = $derived(curve.length ? curve[curve.length - 1][1] : 0);
 	const endH = $derived(curve.length ? curve[curve.length - 1][0] : 0);
-	/** Fitted to the chosen day and the median; taller days are clipped at the top. */
+	/** Fitted by scaleKm; taller days are clipped at the top. */
 	const yMax = $derived.by(() => {
-		const m = Math.max(endKm, typical.length ? typical[typical.length - 1][1] : 0, 1) * 1.1;
+		const typicalKm = typical.length ? typical[typical.length - 1][1] : 0;
+		const m = Math.max(scaleKm(endKm, typicalKm, others), 1) * 1.1;
 		const step = niceStep(m);
 		return Math.ceil(m / step) * step;
 	});
@@ -57,10 +66,13 @@
 		return out;
 	});
 
-	const px = (h: number) => ML + (h / 24) * (W - ML - MR);
+	const PW = $derived(plotWidth(W, ML, MR));
+	const px = (h: number) => ML + (h / 24) * PW;
 	const py = (km: number) => MT + (1 - km / yMax) * (H - MT - MB);
 	const pathOf = (c: Curve) =>
 		c.map(([h, km], i) => `${i ? 'L' : 'M'}${px(h).toFixed(1)},${py(km).toFixed(1)}`).join('');
+	/** The chosen day's path, built once: the area and the line both draw it. */
+	const mePath = $derived(curve.length ? pathOf(curve) : '');
 
 	const labels = $derived.by(() => {
 		const out: { x: number; y: number; text: string }[] = [];
@@ -81,7 +93,7 @@
 
 	function onMove(e: PointerEvent) {
 		const r = (e.currentTarget as SVGElement).getBoundingClientRect();
-		hoverH = Math.min(24, Math.max(0, ((e.clientX - r.left - ML) / (W - ML - MR)) * 24));
+		hoverH = Math.min(24, Math.max(0, PW > 0 ? ((e.clientX - r.left - ML) / PW) * 24 : 0));
 	}
 
 	const clock = (h: number) => {
@@ -112,11 +124,11 @@
 	>
 		<defs>
 			<clipPath id="pc-clip">
-				<rect x={ML} y={MT - 1} width={W - ML - MR} height={H - MT - MB + 2} />
+				<rect x={ML} y={MT - 1} width={PW} height={H - MT - MB + 2} />
 			</clipPath>
 			<linearGradient id="pc-fill" x1="0" y1="0" x2="0" y2="1">
-				<stop offset="0%" stop-color="#3b82f6" stop-opacity="0.35" />
-				<stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+				<stop offset="0%" stop-color="var(--km-accent)" stop-opacity="0.35" />
+				<stop offset="100%" stop-color="var(--km-accent)" stop-opacity="0" />
 			</linearGradient>
 		</defs>
 		{#each yTicks as v (v)}
@@ -155,10 +167,10 @@
 		{#if curve.length}
 			<path
 				class="area"
-				d={`${pathOf(curve)}L${px(endH)},${py(0)}L${px(0)},${py(0)}Z`}
+				d={`${mePath}L${px(endH)},${py(0)}L${px(0)},${py(0)}Z`}
 				fill="url(#pc-fill)"
 			/>
-			<path class="me" d={pathOf(curve)} />
+			<path class="me" d={mePath} />
 			{#each labels as l (l.x)}
 				<circle class="tick-dot" cx={l.x} cy={l.y} r="2.5" />
 				<text class="trip" x={l.x} y={l.y - 7} text-anchor="middle">{l.text}</text>
@@ -192,71 +204,71 @@
 		gap: 12px;
 		min-height: 18px;
 		font-size: 11.5px;
-		color: #9e9e9e;
+		color: var(--km-text-muted);
 		font-variant-numeric: tabular-nums;
 	}
 	.cap b {
-		color: #fff;
+		color: var(--km-text-strong);
 	}
 	.cap .me {
-		color: #60a5fa;
+		color: var(--km-accent);
 	}
 	.cap .ty {
-		color: #d1d5db;
+		color: var(--km-text-cool);
 	}
 	.cap .ot {
-		color: #6b7280;
+		color: var(--km-text-cool-faint);
 	}
 	svg {
 		display: block;
 		touch-action: pan-y;
 	}
 	.grid {
-		stroke: #333;
+		stroke: var(--km-bg);
 		stroke-width: 1;
 	}
 	.grid.v {
-		stroke: #2a2a2a;
+		stroke: var(--km-surface);
 	}
 	.tick {
-		fill: #8a8a8a;
+		fill: var(--km-text-faint);
 		font-size: 10px;
 		font-variant-numeric: tabular-nums;
 	}
 	.hl {
-		fill: #3b82f6;
+		fill: var(--km-accent);
 		opacity: 0.12;
 	}
 	.other {
 		fill: none;
-		stroke: #6b7280;
+		stroke: var(--km-text-cool-faint);
 		stroke-width: 1;
 		opacity: 0.45;
 	}
 	.typical {
 		fill: none;
-		stroke: #d1d5db;
+		stroke: var(--km-text-cool);
 		stroke-width: 1.5;
 		stroke-dasharray: 5 4;
 	}
 	path.me {
 		fill: none;
-		stroke: #3b82f6;
+		stroke: var(--km-accent);
 		stroke-width: 2.5;
 		stroke-linejoin: round;
 	}
 	.end,
 	.tick-dot {
-		fill: #3b82f6;
-		stroke: #1e1e1e;
+		fill: var(--km-accent);
+		stroke: var(--km-surface-sunk);
 		stroke-width: 1.5;
 	}
 	.ty-dot {
-		fill: #d1d5db;
+		fill: var(--km-text-cool);
 	}
 	.beat {
 		fill: none;
-		stroke: #3b82f6;
+		stroke: var(--km-accent);
 		stroke-width: 2;
 		transform-box: fill-box;
 		transform-origin: center;
@@ -275,24 +287,24 @@
 	.trip,
 	.total {
 		paint-order: stroke;
-		stroke: #1c2230;
+		stroke: var(--km-surface-blue);
 		stroke-width: 3px;
 		stroke-linejoin: round;
 	}
 	.trip {
-		fill: #bfdbfe;
+		fill: var(--km-accent);
 		font-size: 10px;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 	}
 	.total {
-		fill: #fff;
+		fill: var(--km-text-strong);
 		font-size: 13px;
 		font-weight: 700;
 		font-variant-numeric: tabular-nums;
 	}
 	.cursor {
-		stroke: #9ca3af;
+		stroke: var(--km-text-cool-dim);
 		stroke-width: 1;
 		stroke-dasharray: 2 3;
 	}

@@ -12,6 +12,8 @@ import { logger } from '$lib/logger';
  */
 
 const POLL_MS = Math.max(60_000, Number(env.DEVICE_POLL_MS ?? 600_000)); // default 10 min, floor 1 min
+/** How often the loader's targets move: what a live device's "loaded" is judged by. */
+export const DEVICE_POLL_S = POLL_MS / 1000;
 
 let started = false;
 

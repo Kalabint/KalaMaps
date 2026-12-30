@@ -9,9 +9,13 @@
 //   - resolveTraccarRelay()  the enabled Traccar data source: ws URL + service token
 //   - resolveShareRelay()    the upstream of a share link (its own connection, or the sole one)
 //   - allowedDeviceIds(...)  the km-side device authz set used to filter the feed
+//   - latestPushPositions()  newest fix of every enabled push device (initial live state)
+//   - fetchPushedWindow()    push devices' fixes in a bounded window (/api/live-bridge)
 
 import { createHash } from 'node:crypto';
 import pg from 'pg';
+import type { PushLatestRow } from './pushRelay.js';
+import { parseShows, SHARE_ALIVE_SQL, type ShareShows } from './shareRules.js';
 
 let _pool: pg.Pool | null = null;
 
@@ -44,7 +48,7 @@ export interface RelayUser {
 /**
  * Validate a km_session token — same sha256 scheme and validity predicate as the
  * app's security/session.ts (unknown/expired token, disabled or expired user all
- * return null). Read-only: no sliding-expiry write; the HTTP path owns that.
+ * return null). Read-only. Sessions have a fixed 7-day life (see validateSession).
  */
 export async function sessionUser(token: string): Promise<RelayUser | null> {
 	const tokenHash = createHash('sha256').update(token).digest('hex');
@@ -52,7 +56,8 @@ export async function sessionUser(token: string): Promise<RelayUser | null> {
 		`SELECT u.id, u.is_admin, u.oidc_issuer
 		   FROM km_sessions s
 		   JOIN km_users u ON u.id = s.user_id
-		  WHERE s.token_hash = $1 AND s.expires_at > now() AND NOT u.disabled
+		  WHERE s.token_hash = $1 AND s.expires_at > now() AND s.created_at > now() - interval '7 days'
+		    AND NOT u.disabled
 		    AND (u.expires_at IS NULL OR u.expires_at > now())`,
 		[tokenHash]
 	);
@@ -83,13 +88,19 @@ export async function shareTokenDevice(token: string): Promise<{
 	serverId: string | null;
 	viewFrom: Date;
 	viewTo: Date | null;
+	/** scrypt hash of the link's secret; null = the link is not protected. */
+	secretHash: string | null;
+	shows: ShareShows;
+	/** When the link itself runs out, by its own end or its maker's account; null = no date. */
+	endsAt: Date | null;
 } | null> {
 	const tokenHash = createHash('sha256').update(token).digest('hex');
 	const r = await pool().query(
-		`SELECT device_id, server_id, view_from, view_to FROM km_share_tokens
-		  WHERE token_hash = $1
-		    AND revoked_at IS NULL
-		    AND (expires_at IS NULL OR expires_at > now())`,
+		`SELECT t.device_id, t.server_id, t.view_from, t.view_to, t.secret_hash, t.shows,
+		        LEAST(t.expires_at,
+		              (SELECT u.expires_at FROM km_users u WHERE u.id = t.created_by)) AS ends_at
+		   FROM km_share_tokens t
+		  WHERE t.token_hash = $1 AND ${SHARE_ALIVE_SQL}`,
 		[tokenHash]
 	);
 	if (r.rowCount === 0) return null;
@@ -97,7 +108,10 @@ export async function shareTokenDevice(token: string): Promise<{
 		deviceId: Number(r.rows[0].device_id),
 		serverId: r.rows[0].server_id ?? null,
 		viewFrom: r.rows[0].view_from,
-		viewTo: r.rows[0].view_to ?? null
+		viewTo: r.rows[0].view_to ?? null,
+		secretHash: r.rows[0].secret_hash ?? null,
+		shows: parseShows(r.rows[0].shows),
+		endsAt: r.rows[0].ends_at ?? null
 	};
 }
 
@@ -238,6 +252,171 @@ export async function allowedDeviceIds(
 	}
 	for (const b of block) allow.delete(b);
 	return allow;
+}
+
+/**
+ * An enabled push device, as a predicate on km_devices d: source <> 'traccar' on a
+ * server_id without an enabled data source (the loader's push_units rule).
+ */
+const PUSH_DEVICE_SQL = `NOT d.disabled AND d.source <> 'traccar'
+	AND NOT EXISTS (SELECT 1 FROM km_connections c
+	                 WHERE c.server_id = d.server_id AND c.enabled
+	                   AND c.api_url IS NOT NULL AND c.service_token IS NOT NULL)`;
+
+/**
+ * Whether the device sends straight to KalaMaps: it has no upstream, its track is
+ * all here and its live fixes come over the push bus. False for a device of a
+ * connection that is disabled or gone, whose source stays 'traccar'.
+ */
+export async function isPushDevice(serverId: string, deviceId: number): Promise<boolean> {
+	const r = await pool().query(
+		`SELECT 1 FROM km_devices d
+		  WHERE d.server_id = $1 AND d.device_id = $2 AND ${PUSH_DEVICE_SQL}`,
+		[serverId, deviceId]
+	);
+	return r.rows.length > 0;
+}
+
+/** A naive-UTC timestamp column as ISO 8601 with Z. */
+const isoSql = (c: string) => `to_char(${c}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+
+/**
+ * The newest clean fix of every enabled push device. One index probe per device on km_positions (server_id, deviceid, fixtime); no
+ * Traccar call. Spike-flagged rows are skipped; pending (NULL) ones count, a
+ * fresh fix is not yet despiked. Rows come back in Traccar's position shape.
+ */
+export async function latestPushPositions(only?: {
+	serverId: string;
+	deviceId: number;
+}): Promise<PushLatestRow[]> {
+	const r = await pool().query(
+		`SELECT d.server_id, d.device_id, d.name, d.source,
+		        p.id, ${isoSql('p.fixtime')} AS fix_time,
+		        ${isoSql("p.ingested_at AT TIME ZONE 'UTC'")} AS server_time,
+		        p.lat, p.lon, p.speed, p.course, p.altitude, p.accuracy, p.attributes
+		   FROM km_devices d
+		   LEFT JOIN LATERAL (
+		        SELECT * FROM km_positions q
+		         WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
+		           AND q.is_spike IS NOT TRUE
+		         ORDER BY q.fixtime DESC LIMIT 1) p ON true
+		  WHERE ${PUSH_DEVICE_SQL}
+		  ${only ? 'AND d.server_id = $1 AND d.device_id = $2' : ''}
+		  ORDER BY d.server_id, d.device_id`,
+		only ? [only.serverId, only.deviceId] : []
+	);
+	return r.rows.map((row): PushLatestRow => {
+		const serverId = String(row.server_id);
+		const deviceId = Number(row.device_id);
+		let position: PushLatestRow['position'] = null;
+		if (row.id !== null && row.id !== undefined) {
+			let attributes: Record<string, unknown> = {};
+			try {
+				const a: unknown = row.attributes ? JSON.parse(row.attributes) : {};
+				if (a !== null && typeof a === 'object' && !Array.isArray(a))
+					attributes = a as Record<string, unknown>;
+			} catch {
+				/* unreadable attributes: none */
+			}
+			const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+			position = {
+				id: Number(row.id),
+				deviceId,
+				fixTime: row.fix_time,
+				deviceTime: row.fix_time,
+				serverTime: row.server_time,
+				latitude: Number(row.lat),
+				longitude: Number(row.lon),
+				speed: num(row.speed),
+				course: num(row.course),
+				altitude: num(row.altitude),
+				accuracy: num(row.accuracy),
+				attributes,
+				valid: true
+			};
+		}
+		return {
+			serverId,
+			deviceId,
+			name: String(row.name),
+			...(row.source === 'import' ? { imported: true } : {}),
+			position
+		};
+	});
+}
+
+/** One push device's fix in a window; speed in KNOTS, as stored. */
+export interface PushedWindowPosition {
+	serverId: string;
+	deviceId: number;
+	latitude: number;
+	longitude: number;
+	fixTime: string;
+	speed: number;
+	altitude?: number;
+}
+
+/**
+ * The push devices' clean fixes in [from, to], from km_positions: the webservice
+ * writes it on receipt, so it is their source. Only devices the viewer may see
+ * (allowedDeviceIds per server_id, as the push relay) with last_fixtime inside
+ * the window; `only` narrows to that device. At most one fix per second and
+ * device, its newest: a fast device sends 10/s. Unordered across devices.
+ */
+export async function fetchPushedWindow(
+	from: Date,
+	to: Date,
+	viewer: { id: number; isAdmin: boolean },
+	only?: { serverId: string; deviceId: number }
+): Promise<PushedWindowPosition[]> {
+	const found = await pool().query(
+		`SELECT d.server_id, d.device_id
+		   FROM km_devices d
+		  WHERE ${PUSH_DEVICE_SQL} AND d.last_fixtime >= $1
+		  ${only ? 'AND d.server_id = $2 AND d.device_id = $3' : ''}`,
+		only ? [from, only.serverId, only.deviceId] : [from]
+	);
+	const allowed = new Map<string, Set<number> | null>();
+	const servers: string[] = [];
+	const ids: number[] = [];
+	for (const row of found.rows) {
+		const serverId = String(row.server_id);
+		const deviceId = Number(row.device_id);
+		if (!allowed.has(serverId))
+			allowed.set(serverId, await allowedDeviceIds(serverId, viewer.id, viewer.isAdmin));
+		const set = allowed.get(serverId) as Set<number> | null;
+		if (set !== null && !set.has(deviceId)) continue;
+		servers.push(serverId);
+		ids.push(deviceId);
+	}
+	if (!ids.length) return [];
+	// One (server_id, deviceid, fixtime) index range per device. fixtime is naive
+	// UTC: the bounds go as ISO strings, a Date would be sent in local time.
+	const r = await pool().query(
+		`SELECT d.server_id, d.device_id, ${isoSql('p.fixtime')} AS fix_time,
+		        p.lat, p.lon, p.speed, p.altitude
+		   FROM unnest($1::text[], $2::bigint[]) AS d(server_id, device_id)
+		  CROSS JOIN LATERAL (
+		        SELECT DISTINCT ON (date_trunc('second', q.fixtime))
+		               q.fixtime, q.lat, q.lon, q.speed, q.altitude
+		          FROM km_positions q
+		         WHERE q.server_id = d.server_id AND q.deviceid = d.device_id
+		           AND q.fixtime >= $3 AND q.fixtime <= $4
+		           AND q.is_spike IS NOT TRUE
+		         ORDER BY date_trunc('second', q.fixtime), q.fixtime DESC) p`,
+		[servers, ids, from.toISOString(), to.toISOString()]
+	);
+	return r.rows.map(
+		(row): PushedWindowPosition => ({
+			serverId: String(row.server_id),
+			deviceId: Number(row.device_id),
+			latitude: Number(row.lat),
+			longitude: Number(row.lon),
+			fixTime: row.fix_time,
+			speed: Number(row.speed ?? 0),
+			altitude: row.altitude === null ? undefined : Number(row.altitude)
+		})
+	);
 }
 
 // Bounded fan-out batch size: per-device REST reads run in groups of this many,

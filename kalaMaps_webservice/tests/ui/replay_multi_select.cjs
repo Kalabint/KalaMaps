@@ -172,16 +172,33 @@ ui.run(
 				s.value = '60';
 				s.dispatchEvent(new Event('input', { bubbles: true }));
 			});
-			await page.click('.play-btn[title="Rewind"]');
-			await page.click('.play-btn[title="Play"]');
+			// The marked drives last hours and the slider stops at 60x, so Play is not run through them:
+			// it starts 5 s (of playback) short of the gap, and after it 20 s short of the end.
+			const t0 = day.drives[2].startedAt;
+			const t1 = day.drives[0].endedAt;
 			const seen = [];
-			const end = Date.now() + 240000;
-			while (Date.now() < end) {
-				await sleep(200);
-				const t = await page.$eval('.pos-time', (e) => e.textContent.trim()).catch(() => '');
-				if (t) seen.push([Date.now(), new Date(t.replace(' ', 'T')).getTime()]);
-				if (!(await page.$('.play-btn.playing'))) break;
-			}
+			const playFrom = async (ts, until) => {
+				await page.$eval(
+					'.dock input.slider',
+					(s, v) => {
+						s.value = String(v);
+						s.dispatchEvent(new Event('input', { bubbles: true }));
+					},
+					Math.max(0, (ts - t0) / (t1 - t0))
+				);
+				await page.click('.play-btn[title="Play"]');
+				const end = Date.now() + 120000;
+				while (Date.now() < end) {
+					await sleep(200);
+					const t = await page.$eval('.pos-time', (e) => e.textContent.trim()).catch(() => '');
+					if (t) seen.push([Date.now(), new Date(t.replace(' ', 'T')).getTime()]);
+					if (!(await page.$('.play-btn.playing'))) break;
+					if (t && seen.at(-1)[1] > until) break;
+				}
+			};
+			await playFrom(span.from - 300_000, span.to + 60_000);
+			// The slider stops the playback; Play then runs on to the end by itself.
+			await playFrom(t1 - 1_200_000, Infinity);
 			const inSpan = seen.filter(([, ts]) => ts > span.from + 2000 && ts < span.to - 2000);
 			const wall = inSpan.length ? (inSpan[inSpan.length - 1][0] - inSpan[0][0]) / 1000 : 0;
 			const realAt60 = (span.to - span.from) / 60000;
@@ -193,15 +210,16 @@ ui.run(
 			);
 			const lastTs = seen.length ? seen[seen.length - 1][1] : 0;
 			check(
-				Math.abs(lastTs - day.drives[0].endedAt) < 5000,
+				Math.abs(lastTs - day.drives[0].endedAt) < 5000 && !(await page.$('.play-btn.playing')),
 				'Play reaches the end of the newest marked drive',
 				new Date(lastTs).toISOString()
 			);
 		}
 
 		if (MODE === 'desktop') {
-			// ---- edge scroll: a short window, the pointer held at the scroller's bottom edge
-			await page.setViewport({ width: 1100, height: 430 });
+			// ---- edge scroll: a short window, the pointer held at the scroller's bottom edge.
+			// Short enough that the list overflows, tall enough to leave rows in it above the dock.
+			await page.setViewport({ width: 1100, height: 600 });
 			await open(page, day);
 			const r = await page.evaluate((sel) => {
 				const rows = [...document.querySelectorAll(sel)];

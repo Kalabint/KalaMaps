@@ -11,13 +11,19 @@ export function ago(iso: string | null): string {
 	return agoSeconds((Date.now() - new Date(iso).getTime()) / 1000);
 }
 
+/** An age in seconds as a number in the largest unit that keeps it readable. */
+export function ageParts(age: number): [number, 's' | 'm' | 'h' | 'd'] {
+	const s = Math.max(0, Math.round(age));
+	if (s < 60) return [s, 's'];
+	if (s < 3600) return [Math.round(s / 60), 'm'];
+	if (s < 86400) return [Math.round(s / 3600), 'h'];
+	return [Math.round(s / 86400), 'd'];
+}
+
 /** The same for an age in seconds. */
 export function agoSeconds(age: number): string {
-	const s = Math.max(0, Math.round(age));
-	if (s < 60) return `${s}s ago`;
-	if (s < 3600) return `${Math.round(s / 60)}m ago`;
-	if (s < 86400) return `${Math.round(s / 3600)}h ago`;
-	return `${Math.round(s / 86400)}d ago`;
+	const [n, unit] = ageParts(age);
+	return `${n}${unit} ago`;
 }
 
 interface Override {
@@ -62,4 +68,22 @@ export async function apiFetch(
 			};
 	await invalidateAll();
 	return result;
+}
+
+export type WorkerDot = 'alive' | 'behind' | 'dead' | 'unknown';
+
+/**
+ * The sidebar dot of a worker. A dead heartbeat is red whatever the data says; the
+ * ingestor's data-lag health then picks green, orange or grey (idle: nothing to ingest).
+ * Without a health (loader, pruner, or an unreadable lag) the heartbeat alone decides.
+ */
+export function workerDotOf(w: {
+	alive: boolean;
+	health?: 'fresh' | 'behind' | 'idle';
+}): WorkerDot {
+	if (!w.alive) return 'dead';
+	if (w.health === 'fresh') return 'alive';
+	if (w.health === 'behind') return 'behind';
+	if (w.health === 'idle') return 'unknown';
+	return 'alive';
 }
