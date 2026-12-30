@@ -10,6 +10,10 @@
   MapLibre writes the place of every marker on the map in every frame that moves
   it, so only what can be seen is on the map: no grouped device, nothing outside
   the view. Texts and colours are written only when they change.
+  While a device is followed it is drawn behind its newest fix, and every other
+  one is drawn where it was at that same fix time (followPoint.ts), between its
+  own fixes; one whose clock is plainly another, and any without a follow, goes
+  to its newest fix.
   A marker in view never jumps. A device that is not followed glides to its
   next fix over the time since its last one, or in a moment after a silence;
   over a long way it fades out and in again at its new place. Out of view, and
@@ -28,9 +32,11 @@
 		followDevice,
 		followPoint,
 		iconLayer_data,
+		type FollowPoint,
 		type IconEntry
 	} from '$lib/stores/shared';
 	import { haversineM } from '$lib/utils/flybyCorridor';
+	import { pairBelow } from '$lib/utils/flybyPlayback';
 	import { FADE } from '$lib/utils/fade';
 
 	import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
@@ -68,6 +74,14 @@
 		/** Its newest fix's time, and the local time that fix arrived. */
 		fix: string | undefined;
 		heard: number;
+		/** Its newest fixes by their time, oldest first. */
+		track: { t: number; lng: number; lat: number }[];
+		/** Its fix times are not this clock's: it is not drawn at the followed one's moment. */
+		otherClock: boolean;
+		/** Drawn at the followed one's moment. */
+		synced: boolean;
+		/** What is left of the way there from where it was drawn before. */
+		across: { lng: number; lat: number; start: number; ms: number } | null;
 		color: string;
 	}
 	/** Every device, by deviceRefKey: a device id alone is unique only within one server. */
@@ -267,12 +281,13 @@
 	function fadeAcross(s: Shown, from: [number, number]): void {
 		gliding.delete(s);
 		s.away = from;
+		s.across = null;
 		draw(s);
 		opacity(s, '0');
 		fading.set(
 			s,
 			setTimeout(() => {
-				move(s, null);
+				move(s, s.synced ? placeAt(s, moment) : null);
 				if (map) layout(map);
 			}, FADE.ms)
 		);
@@ -329,6 +344,112 @@
 		if (gliding.size) frame = requestAnimationFrame(step);
 	}
 
+	// The other devices while one is followed: at the fix time its sample is at.
+	/** Arrival and fix time further apart than this: the device has a clock of its own. */
+	const OTHER_CLOCK_MS = 60_000;
+	/** The fix time moving further than this from one frame to the next is another moment. */
+	const MOMENT_STEP_MS = 5000;
+	const TRACK_MS = 30_000;
+	const TRACK_MAX = 300;
+	/** The fix time shown, and whose follow it is; NaN without. */
+	let moment = NaN;
+	let momentKey: string | null = null;
+	let syncedAt = 0;
+
+	/** Add the fixes of an update to the device's own; those not newer are left out. */
+	function record(s: Shown, e: IconEntry): void {
+		for (const f of e.fixes ?? [{ ...e, fixTime: e.timestamp }]) {
+			const t = Date.parse(f.fixTime ?? '');
+			const [lng, lat] = 'longitude' in f ? [f.longitude, f.latitude] : f.coordinates;
+			const n = s.track.length;
+			if (!Number.isFinite(t) || (n && t <= s.track[n - 1].t)) continue;
+			// The second of a pair is no point of the way once a later fix is there.
+			if (n > 2) {
+				const [a, b, c] = s.track.slice(-3);
+				if (c.t - b.t < pairBelow(b.t - a.t)) s.track.pop();
+			}
+			s.track.push({ t, lng, lat });
+			s.otherClock = Math.abs(Date.now() - t) > OTHER_CLOCK_MS;
+		}
+		const newest = s.track[s.track.length - 1];
+		if (!newest) return;
+		// Back to the moment shown, however old that is.
+		const keep = Math.min(newest.t - TRACK_MS, moment || Infinity);
+		while (s.track.length > TRACK_MAX || (s.track.length > 2 && s.track[1].t < keep))
+			s.track.shift();
+	}
+
+	/** The place at fix time `t`: between the fixes around it, at the ends the first and newest. */
+	function placeAt(s: Shown, t: number): [number, number] {
+		let i = s.track.length - 1;
+		while (i > 0 && s.track[i - 1].t >= t) i--;
+		const b = s.track[i];
+		const a = s.track[i - 1];
+		if (!b) return s.at;
+		if (!a || t >= b.t) return [b.lng, b.lat];
+		const f = Math.max(0, (t - a.t) / (b.t - a.t));
+		return [a.lng + (b.lng - a.lng) * f, a.lat + (b.lat - a.lat) * f];
+	}
+
+	/** Go on from where the marker is to its place at the moment, over `ms`. */
+	function cross(s: Shown, ms: number, now: number): void {
+		const from = s.away ?? s.at;
+		const to = placeAt(s, moment);
+		s.across = null;
+		if (from[0] === to[0] && from[1] === to[1]) return;
+		const m = map;
+		if (!m || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+		if (haversineM(from[0], from[1], to[0], to[1]) > GLIDE_MAX_M) {
+			if (placed.get(s.key) === s && inView(m, onScreen(m, from))) fadeAcross(s, from);
+			return;
+		}
+		s.across = { lng: from[0] - to[0], lat: from[1] - to[1], start: now, ms };
+	}
+
+	/** Set every other device to the moment of this follow frame; without one, release them. */
+	function sync(point: FollowPoint | null): void {
+		const followed = point?.key == null ? undefined : shown.get(point.key);
+		const t = followed && !followed.otherClock ? point!.ts : NaN;
+		const now = performance.now();
+		const another = point?.key !== momentKey || Math.abs(t - moment) > MOMENT_STEP_MS;
+		if (!another && shown.size > MANY && now - syncedAt < MANY_STEP_MS) return;
+		moment = t;
+		momentKey = point?.key ?? null;
+		syncedAt = now;
+		let any = false;
+		for (const s of shown.values()) {
+			if (s.key === held) {
+				s.synced = false;
+				continue;
+			}
+			if (Number.isNaN(t) || s.otherClock || !s.track.length) {
+				if (!s.synced) continue;
+				s.synced = false;
+				if (s.away) glide(s, s.away, RELEASE_MS);
+				continue;
+			}
+			any = true;
+			if (fading.has(s)) continue;
+			if (!s.synced || another) {
+				s.synced = true;
+				gliding.delete(s);
+				cross(s, RELEASE_MS, now);
+				if (fading.has(s)) continue;
+			}
+			const to = placeAt(s, t);
+			const rest = s.across ? 1 - (now - s.across.start) / s.across.ms : 0;
+			if (rest <= 0) s.across = null;
+			s.away = [to[0] + (s.across?.lng ?? 0) * rest, to[1] + (s.across?.lat ?? 0) * rest];
+			const m = map;
+			if (!m || placed.get(s.key) !== s) continue;
+			const px = pixel(onScreen(m, s.away));
+			if (px === s.px) continue;
+			s.px = px;
+			draw(s);
+		}
+		if (any && map && now - laidAt >= LAYOUT_MS) layout(map);
+	}
+
 	// The followed device stands where the camera looks (followPoint), set in the
 	// follow's own frame. Released, it glides to its newest fix.
 	let held: string | null = null;
@@ -343,7 +464,7 @@
 			held = null;
 		}
 		const s = key === null ? undefined : shown.get(key);
-		if (!point || !s) return;
+		if (!point || !s) return sync(point);
 		if (held !== key) {
 			const [lng, lat] = s.away ?? [point.lng, point.lat];
 			taken = { lng: lng - point.lng, lat: lat - point.lat, start: performance.now() };
@@ -355,6 +476,7 @@
 			rest = 0;
 		}
 		move(s, [point.lng + (taken?.lng ?? 0) * rest, point.lat + (taken?.lat ?? 0) * rest]);
+		sync(point);
 	});
 
 	// A pan brings other devices into view; the rest changes screen distances.
@@ -393,7 +515,13 @@
 		const heard = performance.now();
 		const fix = e.timestamp;
 		name.style.transition = dot.style.transition = `opacity ${FADE.ms}ms`;
-		return { marker, key, dot, icon, name, root, at, away: null, px: '', fix, heard, color: '' };
+		const s: Shown = {
+			...{ marker, key, dot, icon, name, root, at, fix, heard },
+			...{ away: null, px: '', color: '', track: [], otherClock: false },
+			...{ synced: false, across: null }
+		};
+		record(s, e);
+		return s;
 	}
 
 	$effect(() => {
@@ -410,18 +538,25 @@
 			const s = shown.get(key) ?? create(e);
 			shown.set(key, s);
 			const at = e.coordinates as [number, number];
+			const now = performance.now();
 			let since = Infinity;
+			let was: [number, number] | null = null;
 			if (s.fix !== e.timestamp) {
-				const now = performance.now();
 				since = now - s.heard;
 				s.fix = e.timestamp;
 				s.heard = now;
+				if (s.synced) was = placeAt(s, moment);
+				record(s, e);
 			}
-			if (s.at[0] !== at[0] || s.at[1] !== at[1]) {
-				const from = s.away ?? s.at;
-				s.at = at;
-				if (key !== held) glide(s, from, since);
-			}
+			const from = s.away ?? s.at;
+			const moved = s.at[0] !== at[0] || s.at[1] !== at[1];
+			s.at = at;
+			if (s.synced) {
+				// A feed that stood at its newest fix, short of the moment: on from there.
+				const to = was && placeAt(s, moment);
+				if (to && (to[0] !== was![0] || to[1] !== was![1]))
+					cross(s, since <= GLIDE_MAX_MS ? since : RELEASE_MS, now);
+			} else if (moved && key !== held) glide(s, from, since);
 			const label = listed[key]?.name ?? e.name ?? String(e.deviceId);
 			write(s.name, 'textContent', label);
 			const glyph = categoryIcon(listed[key]?.category);
