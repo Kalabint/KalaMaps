@@ -255,7 +255,7 @@ function extractLatLonPerDevice() {
 			category: 'default',
 			name: undefined,
 			timestamp: position.fixTime,
-			fixes: position.fixes
+			fixes: position.fixes ?? [position]
 		};
 
 		if (currentDeviceData?.[key]?.name) {

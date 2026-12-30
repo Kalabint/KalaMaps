@@ -327,14 +327,18 @@ export function anchorPrediction<T extends { path: number[][] }>(
 }
 
 /**
- * A forecast that starts at the newest fix, led in from the followed vehicle drawn
- * behind it: over the fixes it has yet to reach, then as forecast.
+ * A forecast that starts at the newest fix, joined to the followed vehicle: from
+ * behind over the fixes it has yet to reach, run on past the newest from where it is.
  */
 export function leadIn<T extends { path: number[][]; speed: number }>(
 	segments: T[],
 	at: { lng: number; lat: number; ahead: { lng: number; lat: number; speed?: number }[] } | null
 ): T[] {
 	if (!at || !segments.length) return segments;
+	if (!at.ahead.length) {
+		const on = anchorPrediction(segments, [at.lng, at.lat]);
+		return on.length ? on : segments;
+	}
 	const way: T[] = [];
 	let from = [at.lng, at.lat];
 	for (const fix of at.ahead) {
