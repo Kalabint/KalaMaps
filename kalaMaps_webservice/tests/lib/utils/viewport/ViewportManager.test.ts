@@ -517,6 +517,85 @@ class ScreenMap {
 	});
 }
 
+describe('ViewportManager turning a tilted map', () => {
+	let map: ScreenMap;
+	let vm: ViewportManager;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		vi.useFakeTimers();
+		vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+		vi.stubGlobal('cancelAnimationFrame', vi.fn());
+		store.value = { longitude: 0, latitude: 0, zoom: 10, pitch: 60, bearing: -31 };
+		map = new ScreenMap();
+		map.pitch = 60;
+		map.bearing = -31;
+		vm = new ViewportManager(map as unknown as Map, {
+			longitude: 0,
+			latitude: 0,
+			zoom: 10,
+			pitch: 60,
+			bearing: -31
+		});
+	});
+
+	afterEach(() => {
+		vm.endFollow();
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
+
+	const frames = (n: number) => {
+		for (let i = 0; i < n; i++) {
+			vm.followNow();
+			vi.advanceTimersByTime(100);
+		}
+	};
+	// 0.0001 deg is about 11 m.
+	const push = (lng: number, speed: number, course = 90) =>
+		vm.pushFix({ ts: Date.now(), lat: 1, lng, speed, course });
+
+	it('not for a phone lying still with one fix of 5 km/h', () => {
+		vm.beginFollow();
+		push(1, 0);
+		frames(10);
+		push(1.00001, 5.2, 353);
+		frames(100);
+		expect(map.bearing).toBe(-31);
+	});
+
+	it('not for a last fix that is old', () => {
+		vm.beginFollow();
+		push(1, 40);
+		vi.advanceTimersByTime(3_600_000);
+		frames(30);
+		expect(map.bearing).toBe(-31);
+	});
+
+	it('to the course of a car that covers 25 m, and not again once it stands', () => {
+		vm.beginFollow();
+		push(1, 40);
+		frames(10);
+		push(1.0003, 40);
+		frames(100);
+		expect(map.bearing).toBeCloseTo(90, 0);
+		// parked: the position is frozen, the last moving fix keeps its speed
+		frames(400);
+		map.bearing = -31; // turned by hand
+		vm.userInteractionStarted();
+		vm.userInteractionEnded();
+		push(1.0003, 0);
+		frames(100);
+		expect(map.bearing).toBe(-31);
+	});
+
+	it('to the course of a playback source, as its speed says', () => {
+		vm.beginFollow(() => ({ latitude: 1, longitude: 1, speed: 5, course: 90 }));
+		frames(100);
+		expect(map.bearing).toBeCloseTo(90, 0);
+	});
+});
+
 describe('ViewportManager and a panel over the map', () => {
 	const target = { latitude: 0, longitude: 0, speed: 0 };
 	let map: ScreenMap;
