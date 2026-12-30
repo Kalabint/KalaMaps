@@ -8,6 +8,7 @@
  * does not grow by it when the answer comes.
  * A row the card has shown stays (`held`), with the last value it had.
  */
+import { POWER_ATTRS } from '$lib/shared/powerAttrs';
 import { STOP_S } from '$lib/shared/trips';
 import { KNOTS_TO_KMH } from '$lib/shared/units';
 import type { TraccarPosition } from '$lib/stores/shared';
@@ -146,6 +147,9 @@ export function buildCardRows(
 	held: ReadonlyMap<string, CardRow> = new Map()
 ): CardRow[] {
 	const has = fieldsOf(s.position);
+	// A fix without a power reading leaves the last one the device sent.
+	for (const [attr, field] of POWER_ATTRS)
+		if (!has.has(attr) && s.info?.[field] != null) has.set(attr, s.info[field]);
 	const shared = keys.includes('speed') && keys.includes('parkedSince');
 	const rows = new Map<string, CardRow>();
 	for (const key of keys) {

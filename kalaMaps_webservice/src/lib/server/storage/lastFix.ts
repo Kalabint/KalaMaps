@@ -4,6 +4,7 @@
  * (km_pruned).
  */
 import { kmQuery } from './kalamapsDb';
+import { POWER_ATTRS, type StoredPower } from '$lib/shared/powerAttrs';
 
 export interface LastFix {
 	/** Epoch ms. */
@@ -116,4 +117,45 @@ export async function queryRecentValues(
 	for (const [key, value] of Object.entries(fields))
 		if (value !== null) out[key] = { value, at: fix.ts };
 	return out;
+}
+
+// Per phone and attribute the newest of the newest RECENT_ROWS rows that name it, from the
+// archive once the buffer has none. The text test ahead of the JSON one spares parsing.
+const powerRows = (table: string) => `SELECT fixtime, attributes FROM ${table}
+	WHERE server_id = d.server_id AND deviceid = d.device_id`;
+const POWER_SQL = `SELECT d.server_id, d.device_id, k.key, v.value,
+	  (extract(epoch FROM v.fixtime) * 1000)::float8 AS at
+	FROM km_devices d
+	CROSS JOIN unnest($1::text[]) k(key)
+	CROSS JOIN LATERAL (
+	  SELECT s.attributes::json -> k.key AS value, s.fixtime FROM (
+	    (${powerRows('km_positions')} ORDER BY fixtime DESC LIMIT ${RECENT_ROWS})
+	    UNION ALL
+	    (${powerRows('km_pruned')} AND NOT EXISTS (${powerRows('km_positions')})
+	     ORDER BY fixtime DESC LIMIT ${RECENT_ROWS})) s
+	  WHERE strpos(s.attributes, '"' || k.key || '"') > 0
+	    AND json_typeof(s.attributes::json -> k.key) <> 'null'
+	  ORDER BY s.fixtime DESC LIMIT 1) v
+	WHERE d.source = 'osmand' AND NOT d.disabled`;
+
+/** The power readout of every phone that sends straight here, from its stored fixes. */
+export async function queryStoredPower(): Promise<StoredPower[]> {
+	const r = await kmQuery<{
+		server_id: string;
+		device_id: string;
+		key: string;
+		value: unknown;
+		at: number;
+	}>(POWER_SQL, [POWER_ATTRS.map(([attr]) => attr)]);
+	const out = new Map<string, StoredPower>();
+	for (const row of r.rows) {
+		const id = `${row.server_id}:${row.device_id}`;
+		let device = out.get(id);
+		if (!device) {
+			device = { serverId: row.server_id, deviceId: Number(row.device_id), values: {} };
+			out.set(id, device);
+		}
+		device.values[row.key] = { value: row.value, at: row.at };
+	}
+	return [...out.values()];
 }
