@@ -9,9 +9,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "demo"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "demo"))
 
 import cars  # noqa: E402
+import demo_people  # noqa: E402
 
 ZURICH = ZoneInfo("Europe/Zurich")
 HEADER = (
@@ -110,7 +112,7 @@ def test_a_time_the_spring_change_skips_is_left_out(tmp_path):
 def test_the_weeks_end_with_the_current_one(today):
     monday = cars.first_monday(today)
     assert monday == date(2026, 6, 29)
-    assert monday + timedelta(weeks=cars.WEEKS) == date(2026, 12, 28)
+    assert monday + timedelta(weeks=demo_people.WEEKS) == date(2026, 12, 28)
 
 
 def test_the_file_starts_over_after_its_weeks(tmp_path):
