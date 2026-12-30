@@ -38,7 +38,8 @@ export const isMapPath = (pathname: string) => pathname === '/map' || pathname.s
  * What a click on a device does. Only a click on the followed device with its
  * card open clears the follow; with the card closed (a follow set by code, or
  * closed with the x) it shows the card and keeps the follow. A click on another
- * device follows it and, on /map only, shows its card too.
+ * device follows it and, on /map only, shows its card too, unless the card of
+ * the followed one is closed: a hidden card stays hidden.
  */
 export function clickAction(
 	followed: string | null,
@@ -46,7 +47,8 @@ export function clickAction(
 	open: boolean,
 	onMap = true
 ): 'follow' | 'followOnly' | 'show' | 'unfollow' {
-	if (followed !== key) return onMap ? 'follow' : 'followOnly';
+	const hidden = followed !== null && !open;
+	if (followed !== key) return onMap && !hidden ? 'follow' : 'followOnly';
 	return open ? 'unfollow' : 'show';
 }
 
