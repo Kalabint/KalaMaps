@@ -72,19 +72,19 @@ def test_rows_older_than_ten_weeks_or_still_to_come_are_left_out():
     assert got == [zurich_ms(*wall[1]), zurich_ms(*wall[2])]
 
 
-def test_the_taxis_loop_is_laid_round_after_round_over_seven_days():
+def test_the_taxis_loop_is_laid_round_after_round_over_three_days():
     now = zurich_ms(2026, 12, 30, 12)
     t = [0, 1_000_000]
     rounds = list(archive.laid_loops({"t": t}, now))
     # the newest round first
     assert rounds[0][0][1] > rounds[1][0][1]
     got = [ms for turn in reversed(rounds) for _, ms in turn]
-    assert got == sorted(got) and now - 7 * 86_400_000 <= got[0] and got[-1] <= now
+    assert got == sorted(got) and now - 3 * 86_400_000 <= got[0] and got[-1] <= now
     assert {ms % people.LOOP_MS for ms in got} == {0, 1_000_000}
     # no round of the window is missing: they follow each other by the loop's length
     starts = [ms for ms in got if ms % people.LOOP_MS == 0]
     assert {b - a for a, b in zip(starts, starts[1:])} == {people.LOOP_MS}
-    assert got[0] - (now - 7 * 86_400_000) < people.LOOP_MS and now - got[-1] < people.LOOP_MS
+    assert got[0] - (now - 3 * 86_400_000) < people.LOOP_MS and now - got[-1] < people.LOOP_MS
     later = [ms for turn in archive.laid_loops({"t": t}, now, 11_315) for _, ms in turn]
     assert {(ms - 11_315_000) % people.LOOP_MS for ms in later} == {0, 1_000_000}
 
@@ -218,8 +218,8 @@ def test_the_newest_week_then_the_taxis_round_by_round_then_the_older_weeks(monk
     devices = [[device for device, _span in commit] for commit in km.commits]
     assert devices[0] == devices[-1] == [4]
     rounds = devices[1:-1]
-    # 7 days hold 15.2 rounds of the loop, and both taxis go in one commit
-    assert len(rounds) in (15, 16, 17) and rounds[1:-1] == [[5, 6]] * (len(rounds) - 2)
+    # 3 days hold 6.5 rounds of the loop, and both taxis go in one commit
+    assert len(rounds) in (7, 8) and rounds[1:-1] == [[5, 6]] * (len(rounds) - 2)
     spans = [commit[0][1] for commit in km.commits[1:-1]]
     assert spans == sorted(spans, reverse=True)
     assert km.percent == sorted(km.percent) and km.percent[-1] == 100

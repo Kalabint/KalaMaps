@@ -10,7 +10,7 @@ docker compose -p kalamaps_demodata -f docker-compose.yml -f demo/docker-compose
 Open `http://<your-host>:27195`, log in as `demo` / `kalamaps-demo`. The login is public:
 keep the demo off the internet.
 
-A KalaMaps without any device offers the same without this stack: **Try it with demo data** (administrators) loads the last ten weeks of the four, ready thinned and without their live part, and 7 days of two taxis, which then go on live; **Remove demo data** takes them out.
+A KalaMaps without any device offers the same without this stack: **Try it with demo data** (administrators) loads the last ten weeks of the four, ready thinned and without their live part, and 3 days of two taxis, which then go on live; **Remove demo data** takes them out.
 
 ## What you see
 
@@ -38,7 +38,7 @@ without the waits of a real taxi, so that something always moves.
 The first start fills in stages (measured on 12 cores with a load above 25 from other work):
 the positions are in after about 3 minutes, tracks and drives are complete after about 13, the
 H3 speed statistics after about 20. Those times are of the four people alone; the taxis,
-with a week of history, add 1.6 million fixes, not timed.
+with 3 days of history, add 0.7 million fixes, not timed.
 
 Places are added where the four rest and work, when their devices are first added, each named
 after its device ("Home · Apprentice"). A later start gives a place there that is called just

@@ -348,9 +348,9 @@ def test_waits_are_cut_and_ways_are_kept():
     assert length == 310_000
 
 
-def test_a_taxi_has_a_week_of_history_and_the_people_their_days():
+def test_a_taxi_has_three_days_of_history_and_the_people_their_days():
     monday, today = date(2026, 7, 6), date(2026, 12, 30)
     early, taxi = cars.PEOPLE[0], cars.TAXIS[1]
     assert cars.history_from(early, monday, today, 182) == monday
-    assert cars.history_from(taxi, monday, today, 182) == date(2026, 12, 23)
-    assert cars.history_from(taxi, monday, today, 3) == date(2026, 12, 27)
+    assert cars.history_from(taxi, monday, today, 182) == date(2026, 12, 27)
+    assert cars.history_from(taxi, monday, today, 1) == date(2026, 12, 29)

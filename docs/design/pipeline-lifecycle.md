@@ -79,7 +79,7 @@ ends. The loop knows no calendar: its length is a constant and a taxi is at the 
 the epoch modulo it, the second one later by a shift searched for the least time in which
 both stand. The file holds the loop once, the middle one of three rounds pruned in a row,
 so that a round is joined to the next as the pruner joins them; the loader lays it round
-after round over the last 7 days. From then on the web service sends what has
+after round over the last 3 days. From then on the web service sends what has
 become due through the phones' ingest, every few seconds and a day back at most, so that
 the fixes are stored, despiked, pruned and shown like any phone's. The id of a fix is its
 millisecond, in the history as in what is sent: a restart or a second web service stores

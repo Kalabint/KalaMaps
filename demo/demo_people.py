@@ -20,8 +20,8 @@ TZ = ZoneInfo("Europe/Zurich")
 DATA = Path(__file__).with_name("people")
 WEEKS = 26  # length of each file
 DAYS = 7 * WEEKS
-# The taxis' history: their loop repeats, so a week tells as much as more would.
-TAXI_DAYS = 7
+# The taxis' history: their loop comes round twice a day, so three days show all of it.
+TAXI_DAYS = 3
 # The names under which KalaMaps reads a Teltonika with OBD (webservice, engineAttrs.ts).
 ATTRIBUTES = (
     ("rpm", "io36", int),

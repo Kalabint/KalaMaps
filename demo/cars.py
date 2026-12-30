@@ -275,7 +275,7 @@ def live(km, feeds):
 
 def history_from(person, monday, today, days):
     """The day from whose start a device's history is sent. The files' weeks before the
-    Monday do not exist, `days` (DEMO_DAYS) loads less of them, and a taxi has a week."""
+    Monday do not exist, `days` (DEMO_DAYS) loads less of them, and a taxi has TAXI_DAYS."""
     if person in TAXIS:
         days = min(days, TAXI_DAYS)
     return max(monday, today - timedelta(days=days))
