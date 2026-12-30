@@ -698,29 +698,6 @@ def _point(r):
     )
 
 
-_notes_col = {}  # per process: does km_pruned have the att_compressed column
-
-
-def _has_notes(km):
-    """Value notes (value_notes.py) exist only on a km_pruned that has the att_compressed
-    column, which is part of its CREATE TABLE in schema.sql and is never added by a
-    migration: a km_pruned made before it keeps working exactly as before, with no notes
-    and no gap-close keep (RobustConfig.gap_close_keep), until the column is added by hand
-    or the table is dropped and remade. Read once per process, so either needs a pruner
-    restart."""
-    if "km_pruned" not in _notes_col:
-        with km.cursor() as cur:
-            cur.execute(
-                # migrations-lint: allow (run-time _has_notes check, not a conversion step; see "Not here" in migrations.sql)
-                "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
-                "AND table_name = 'km_pruned' AND column_name = 'att_compressed'"
-            )
-            _notes_col["km_pruned"] = cur.fetchone() is not None
-        km.commit()
-        log.info(f"value notes: {'on' if _notes_col['km_pruned'] else 'off (no att_compressed)'}")
-    return _notes_col["km_pruned"]
-
-
 def _sample(r):
     """A fetched source row as a value_notes Sample."""
     return sample(r[1], r[5], r[7], r[9], SPEED_FACTOR)
@@ -798,7 +775,6 @@ def prune_band(
     so the pruner runs only the robust two-state machine + LOD assignment — no despike
     here. The live-edge 300 s machine horizon still applies, via commit_end
     (process_device_incremental). Returns (kept_committed, max_id, commit_end)."""
-    notes_on = _has_notes(km)
     fetch_start, capped = (
         (None, False)
         if commit_start is None
@@ -822,7 +798,7 @@ def prune_band(
     raw = {r[0]: r for r in src_rows}  # id -> verbatim source row
     commit = []
     if len(src_rows) >= 2:
-        kept = prune([_point(r) for r in src_rows], RobustConfig(gap_close_keep=notes_on))
+        kept = prune([_point(r) for r in src_rows], RobustConfig())
         chain = kept
         if capped:
             kept = _space_beads(kept, raw, after, src_rows)
@@ -838,9 +814,9 @@ def prune_band(
     # bead's (a later run, or close_next below). The bead the span continues from (`after`)
     # is the first host's neighbour; with none known the first host is compared alone.
     notes, prev = {}, None
-    if notes_on and after is not None and after[1] in raw and raw[after[1]][4] == after[0]:
+    if after is not None and after[1] in raw and raw[after[1]][4] == after[0]:
         prev = _sample(raw[after[1]])
-    if notes_on and commit:
+    if commit:
         span = [r for r in src_rows if in_span(r)]
         host_ids = {k.p.id for k in commit}
         by_idx = band_notes([_sample(r) for r in span], [r[0] in host_ids for r in span], prev)
@@ -870,7 +846,7 @@ def prune_band(
                 d,
                 t,
                 *rep.get((r[4], r[0]), (0, 0)),
-                *((notes.get(r[0]),) if notes_on else ()),
+                notes.get(r[0]),
             )
         )
 
@@ -911,12 +887,10 @@ def prune_band(
             psycopg2.extras.execute_values(
                 cur,
                 "INSERT INTO km_pruned (server_id, id, deviceid, fixtime, geom, speed, course, "
-                "altitude, accuracy, attributes, d_log2, t_log2, skipped_points, skipped_idsum"
-                + (", att_compressed" if notes_on else "")
-                + ") VALUES %s",
+                "altitude, accuracy, attributes, d_log2, t_log2, skipped_points, skipped_idsum, "
+                "att_compressed) VALUES %s",
                 rows,
-                template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s, %s, %s, %s, %s"
-                + (", %s::jsonb)" if notes_on else ")"),
+                template="(%s, %s, %s, %s, ST_SetSRID(ST_MakePoint(%s, %s), 4326), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)",
                 page_size=1000,
             )
         if close_next:
@@ -950,7 +924,7 @@ def prune_band(
                 (*start_args, server_id, device, *next_args),
             )
             closed = cur.fetchone()
-            if notes_on and closed is not None:
+            if closed is not None:
                 # that bead's note covers the same rows as its new claim
                 if commit:
                     prev = _sample(raw[last[1]])

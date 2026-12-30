@@ -169,7 +169,7 @@ const auth: Handle = async ({ event, resolve }) => {
  * binaries pass untouched. Vector tiles are binary but repetitive protobuf.
  */
 const COMPRESSIBLE =
-	/^(application\/(json|javascript|xml|geo\+json|x-protobuf)|text\/(?!event-stream)|image\/svg\+xml)/;
+	/^(application\/(json|javascript|xml|geo\+json|x-protobuf|x-ndjson)|text\/(?!event-stream)|image\/svg\+xml)/;
 /** Bytes below which gzip is skipped, when the length is known. */
 const MIN_GZIP_BYTES = 1024;
 

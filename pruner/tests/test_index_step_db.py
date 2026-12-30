@@ -1,5 +1,6 @@
-"""The start-up step for km_pruned's indexes: an older database ends with the indexes a new one
-gets; the old ones go without holding anybody up, however long a reader holds the table.
+"""The start-up steps for km_pruned: an older database ends with the indexes a new one gets, the
+old ones going without holding anybody up however long a reader holds the table, and with the
+value notes column.
 
 Runs only against a throwaway database (KM_TEST_THROWAWAY_DB=1 and KM_DB=kmi_...), which it
 creates and drops."""
@@ -208,6 +209,27 @@ def test_a_killed_pruner_leaves_no_drop_waiting(km):
     child.wait()
     wait_for(0)
     reader.rollback()
+    reader.close()
+
+
+def test_the_notes_column_is_added_once(km):
+    columns = (
+        "SELECT attnum, attname, atttypid::regtype::text, attnotnull, atthasdef "
+        "FROM pg_attribute WHERE attrelid = 'km_pruned'::regclass AND attnum > 0 "
+        "AND NOT attisdropped ORDER BY attname"
+    )
+    new = [c[1:] for c in run(km, columns)]
+    run(km, "ALTER TABLE km_pruned DROP COLUMN att_compressed")
+    start(km)
+    added = run(km, columns)
+    assert [c[1:] for c in added] == new
+    start(km)
+    assert run(km, columns) == added
+    # With the column there the steps ask for no lock that a reader is in the way of.
+    reader = held()
+    run(km, "SET lock_timeout = '1s'")
+    with open(pruner.MIGRATIONS_FILE) as f:
+        run(km, f.read())
     reader.close()
 
 

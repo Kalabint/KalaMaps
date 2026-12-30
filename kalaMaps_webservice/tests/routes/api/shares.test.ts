@@ -82,23 +82,47 @@ describe('POST /api/shares', () => {
 		return (m.create.mock.calls.at(-1)![0].viewFrom as Date).getTime();
 	};
 
-	it('starts a link from now at the position the device has, however old', async () => {
+	const madeOf = async (last?: boolean) => {
+		const shows = { name: false, speed: true, places: false, to: null, last };
+		await post(live({ shows }));
+		return m.create.mock.calls.at(-1)![0];
+	};
+
+	it('starts a link from now at this moment, however old the newest position', async () => {
 		const ts = Date.now() - 72 * HOUR;
-		m.lastFix.mockResolvedValue({ ts });
-		expect(await startOf()).toBe(ts - 1);
-	});
-
-	it('takes what Traccar holds beyond the database as that position', async () => {
-		const newer = Date.now() - 60_000;
-		m.lastFix.mockResolvedValue({ ts: newer - HOUR });
-		m.relay.mockResolvedValue({ serverId: 's' });
-		m.upstream.mockResolvedValue([{ fixTime: new Date(newer).toISOString() }]);
-		expect(await startOf()).toBe(newer - 1);
-	});
-
-	it('starts at the present with no position', async () => {
+		m.lastFix.mockResolvedValue({ ts, lat: 1, lon: 2 });
 		const before = Date.now();
-		expect(await startOf()).toBeGreaterThanOrEqual(before);
+		for (const on of [true, false]) {
+			expect((await startOf({ shows: { last: on } })) - before).toBeGreaterThanOrEqual(0);
+		}
+		expect((await madeOf(true)).shows.last).toEqual({ ts, lat: 1, lng: 2 });
+		expect((await madeOf(false)).shows).not.toHaveProperty('last');
+		expect((await madeOf()).shows).not.toHaveProperty('last');
+	});
+
+	it('keeps what Traccar holds beyond the database as the last position', async () => {
+		const newer = Date.now() - 60_000;
+		m.lastFix.mockResolvedValue({ ts: newer - HOUR, lat: 1, lon: 2 });
+		m.relay.mockResolvedValue({ serverId: 's' });
+		m.upstream.mockResolvedValue([
+			{ fixTime: new Date(newer).toISOString(), latitude: 3, longitude: 4 },
+			{ fixTime: new Date(newer + 1).toISOString(), latitude: 0, longitude: 0 }
+		]);
+		expect((await madeOf(true)).shows.last).toEqual({ ts: newer, lat: 3, lng: 4 });
+	});
+
+	it('keeps none without a position, nor for a running drive or a finished one', async () => {
+		expect((await madeOf(true)).shows).not.toHaveProperty('last');
+		m.lastFix.mockResolvedValue({ ts: Date.now() - HOUR, lat: 1, lon: 2 });
+		m.drives.mockResolvedValue([{ startedAt: Date.now() - HOUR, endedAt: Date.now() }]);
+		const shows = { name: false, speed: true, places: false, to: null, last: true };
+		for (const window of [
+			{ kind: 'live', start: 'drive', until: null },
+			{ kind: 'drive', from: 1000, to: 2000, keep: null }
+		]) {
+			await post(live({ window, shows }));
+			expect(m.create.mock.calls.at(-1)![0].shows).not.toHaveProperty('last');
+		}
 	});
 
 	it('makes a link for a granted device, in the maker’s name', async () => {

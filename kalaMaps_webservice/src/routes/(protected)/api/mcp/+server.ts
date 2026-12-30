@@ -1,5 +1,6 @@
 import { json, type RequestEvent } from '@sveltejs/kit';
 import { fail, handleMessage, type McpReply } from '$lib/server/api/mcp';
+import { observationsWait } from '$lib/server/security/apiKeyAuth';
 import { requestHost } from '$lib/server/security/requestIdentity';
 
 /**
@@ -25,6 +26,12 @@ export async function POST(event: RequestEvent) {
 	const authorization = event.request.headers.get('authorization') ?? '';
 	return send(
 		await handleMessage(message, event.request.headers, async (path, body) => {
+			// Counted here: the hooks do not count a request made inside another.
+			const reads = path.startsWith('/api/observations?');
+			const wait = reads && event.locals.apiKey ? observationsWait(event.locals.apiKey.id) : 0;
+			if (wait) {
+				return { status: 429, data: { message: `Too many requests. Try again in ${wait} s.` } };
+			}
 			const res = await event.fetch(path, {
 				method: body === undefined ? 'GET' : 'POST',
 				headers: {
@@ -34,7 +41,11 @@ export async function POST(event: RequestEvent) {
 				},
 				body: body === undefined ? undefined : JSON.stringify(body)
 			});
-			return { status: res.status, data: await res.json().catch(() => null) };
+			// NDJSON stays text: parsed, a long integer of the attributes would lose digits.
+			const data = res.headers.get('content-type')?.startsWith('application/x-ndjson')
+				? await res.text()
+				: await res.json().catch(() => null);
+			return { status: res.status, data };
 		})
 	);
 }

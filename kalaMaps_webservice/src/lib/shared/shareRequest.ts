@@ -23,6 +23,8 @@ export interface ShareRequest {
 		places: boolean;
 		/** One of the asker's places: the way ahead and arrival there, live only. */
 		to: number | null;
+		/** The device's last known position until a first fix, from "now" only. */
+		last: boolean;
 	};
 	password: string | null;
 }

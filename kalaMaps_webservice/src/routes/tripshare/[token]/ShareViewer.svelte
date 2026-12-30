@@ -34,7 +34,8 @@
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { driveGoesOn } from '$lib/shared/trips';
-	import { shareTime } from '$lib/share/labels';
+	import { ageText, shareTime } from '$lib/share/labels';
+	import type { KnownPosition } from '$lib/shared/shareRules';
 	import { stamp } from '$lib/utils/dateLabels';
 	import { knownHeights } from '$lib/shared/height';
 	import { noticeClear } from '$lib/notices/place';
@@ -102,6 +103,8 @@
 	let serverDistanceKm = $state<number | null>(null);
 	// Top speed (km/h) over the whole share window at full detail, from the same response.
 	let serverMaxKmh = $state<number | null>(null);
+	// The link's last known position, sent only while its window has no fix.
+	let sentLast = $state.raw<KnownPosition | null>(null);
 	// Red "No data available" ONLY when there is nothing to show — a transient
 	// refresh failure while a track is on screen must not drop or flag it.
 	let failed = $state(false);
@@ -169,6 +172,9 @@
 		data.speed ? basePositions.reduce((m, p) => Math.max(m, p.speed), serverMaxKmh ?? 0) : 0
 	);
 
+	// Gone with the first fix of the window.
+	const lastKnown = $derived(positions.length ? null : sentLast);
+
 	// ── Timeline ↔ position ─────────────────────────────────────────────────────
 	// Domain = the fix time-range [first fix … latest fix]; the latest fix is the
 	// "live" point at the far right. Each new WS fix pushes `domainEnd` out, so a
@@ -204,7 +210,15 @@
 	const recentlyActive = $derived(ageMs !== null && ageMs < FOLLOW_ON_LOAD_AGE_MS);
 	// A boolean of its own: the layers are rebuilt when it turns, not with every tick of `now`.
 	const underWay = $derived(data.live && driveGoesOn(positions, now));
-	const ageLabel = $derived(ageMs === null ? '' : isLive ? 'live' : formatAge(ageMs));
+	const ageLabel = $derived(
+		lastKnown
+			? ageText(Math.max(0, now - lastKnown.ts))
+			: ageMs === null
+				? ''
+				: isLive
+					? 'live'
+					: ageText(ageMs)
+	);
 
 	// Trip summary over the stable base — a mid-track viewport patch must not re-run
 	// this O(N) haversine loop. The base carries the trip's true first/last fix
@@ -269,7 +283,27 @@
 
 	const deckLayerConfigs = $derived(
 		positions.length === 0
-			? []
+			? lastKnown
+				? [
+						{
+							id: 'last-known',
+							type: 'ScatterplotLayer',
+							visible: true,
+							pickable: false,
+							props: {
+								data: [lastKnown],
+								getPosition: (d: KnownPosition) => [d.lng, d.lat],
+								getRadius: 8,
+								getFillColor: [142, 142, 147, 255],
+								getLineColor: [255, 255, 255, 255],
+								stroked: true,
+								lineWidthMinPixels: 3,
+								radiusMinPixels: 8,
+								radiusMaxPixels: 16
+							}
+						}
+					]
+				: []
 			: [
 					{
 						id: 'track',
@@ -702,9 +736,10 @@
 	}
 
 	function flyToLatest(): void {
-		if (!viewportManager || !latest) return;
+		const at = latest ?? lastKnown;
+		if (!viewportManager || !at) return;
 		viewportManager.goTo(
-			{ longitude: latest.lng, latitude: latest.lat, zoom: Math.max(mapZoom(), 15), pitch: 45 },
+			{ longitude: at.lng, latitude: at.lat, zoom: Math.max(mapZoom(), 15), pitch: 45 },
 			ViewportPriority.URL_SYNC
 		);
 	}
@@ -885,6 +920,13 @@
 	let overviewInFlight = false;
 	// The overview is asked for on mount, beside the map; what needs both waits.
 	const framing = onceBoth(frameTrack);
+	const framingLast = onceBoth(() => {
+		if (!lastKnown || cameraMoved) return;
+		viewportManager?.goTo(
+			{ longitude: lastKnown.lng, latitude: lastKnown.lat, zoom: 14, pitch: 45 },
+			ViewportPriority.URL_SYNC
+		);
+	});
 
 	function frameTrack(): void {
 		// A LIVE device gets the same treatment as Play — whole trip first, then the
@@ -897,7 +939,9 @@
 		// Judging it here instead read the newest point of the OVERVIEW LOD, which
 		// lags the live edge — the page said "live" while the camera had already
 		// decided the device was stale and stayed on the overview.
-		armFollowIntro(() => recentlyActive && !playing && scrubTs === null, engageLive);
+		// Not over a view the viewer chose while there was no track.
+		if (!cameraMoved)
+			armFollowIntro(() => recentlyActive && !playing && scrubTs === null, engageLive);
 		// Fine detail around the playhead end (the live edge, or the window end).
 		if (latest) loader.requestInner(latest.ts, mapZoom());
 	}
@@ -998,7 +1042,11 @@
 				viewportManager?.pushFix(fix);
 			}
 		}
-		if (appended) now = Date.now();
+		if (appended) {
+			now = Date.now();
+			// The first fix after the last known position: the camera goes to it.
+			if (sentLast) framing.data();
+		}
 	}
 
 	function startPoll(): void {
@@ -1091,6 +1139,7 @@
 		m.on('load', () => {
 			m.resize();
 			framing.map();
+			framingLast.map();
 		});
 		return () => {
 			hideBackLink?.();
@@ -1169,6 +1218,10 @@
 				if (typeof body.metadata?.distanceKm === 'number')
 					serverDistanceKm = body.metadata.distanceKm;
 				if (typeof body.metadata?.maxKmh === 'number') serverMaxKmh = body.metadata.maxKmh;
+				if (body.last) {
+					sentLast = body.last;
+					framingLast.data();
+				}
 				return { positions: body.positions ?? [], detail: body.metadata?.detail ?? '' };
 			},
 			onData: (pos, _det, base) => {
@@ -1276,16 +1329,6 @@
 		return R * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
 	}
 
-	function formatAge(ms: number): string {
-		const s = Math.floor(ms / 1000);
-		if (s < 60) return 'live';
-		const m = Math.floor(s / 60);
-		if (m < 60) return `${m} min ago`;
-		const h = Math.floor(m / 60);
-		if (h < 24) return `${h} h ago`;
-		return `${Math.floor(h / 24)} d ago`;
-	}
-
 	function formatDuration(ms: number): string {
 		const s = Math.floor(ms / 1000);
 		const h = Math.floor(s / 3600);
@@ -1327,7 +1370,7 @@
 		<!-- Centred load / wait state. Visible from page open (positions empty +
 		     initial /track in flight), independent of the graph toggle. What cannot be
 		     shown is a notice. -->
-		{#if positions.length === 0 && (loading || (data.live && !failed))}
+		{#if positions.length === 0 && !lastKnown && (loading || (data.live && !failed))}
 			<div class="loadstate" role="status" aria-live="polite">
 				{#if loading}
 					<span class="spinner" aria-hidden="true"></span>
@@ -1558,10 +1601,16 @@
 		}}
 	>
 		<div class="lead">
-			<div class="lead-label">{data.name ?? 'Last seen'}</div>
+			<div class="lead-label">
+				{lastKnown
+					? data.name
+						? `${data.name}, last known position`
+						: 'Last known position'
+					: (data.name ?? 'Last seen')}
+			</div>
 			<div class="lead-value">
 				<span class="dot" class:live={isLive}></span>
-				<span class="stamp">{latest ? stamp(latest.ts) : '–'}</span>
+				<span class="stamp">{latest || lastKnown ? stamp((latest ?? lastKnown)!.ts) : '–'}</span>
 				<span class="age" class:live={isLive}>{ageLabel}</span>
 			</div>
 		</div>
@@ -1594,6 +1643,8 @@
 			{#if aheadLabel}<span class="window state">{aheadLabel}</span>{/if}
 			{#if failed}
 				<span class="warn">No data available</span>
+			{:else if lastKnown}
+				<span class="muted">Waiting for the first position</span>
 			{:else if stats === null}
 				<span class="muted">No positions</span>
 			{/if}

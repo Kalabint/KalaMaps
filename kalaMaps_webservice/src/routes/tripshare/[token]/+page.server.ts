@@ -26,7 +26,7 @@ async function linkPlaces(scope: ShareTokenScope): Promise<NamedPlace[]> {
 	if (scope.placesUserId === null) return [];
 	try {
 		// Only a link from before links named their server needs the connection lookup:
-		// a push device has no connection, and its page must not depend on one.
+		// no other page depends on a connection.
 		const serverId = scope.serverId ?? (await resolveShareRelay(null))?.serverId;
 		if (!serverId) return [];
 		const { from, to, live } = shareWindow(scope);
