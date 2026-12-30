@@ -1,4 +1,4 @@
-// Stored positions per device for Settings > Devices. km_positions can be a very large
+// Stored positions per device for Settings > Stored data. km_positions can be a very large
 // table, so nothing here counts a large device: its share comes from the planner's
 // statistics (pg_stats' most common deviceid values) times the table's row estimate.
 // The rest are small and are counted down the device index, up to a bound.

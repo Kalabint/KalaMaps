@@ -55,7 +55,7 @@ export function workerLabel(name: string): string {
 
 export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGroup[] {
 	// System is status-only and visible to everyone (its editor is admin-gated on the page);
-	// Devices, Preferences and Access keys (the viewer's own) are everyone's.
+	// Devices, Stored data, Preferences and Access keys (the viewer's own) are everyone's.
 	// Users / Connections / Services are admin-only. Connections sits with the pages a
 	// new admin needs first: nothing else has content before a Traccar is connected.
 	const main: SettingsNavItem[] = [
@@ -70,18 +70,26 @@ export function buildSettingsNav({ isAdmin }: SettingsNavInput): SettingsNavGrou
 	}
 	const shares = isAdmin ? '/settings/shares' : '/settings/shares/mine';
 	main.push({ href: shares, label: 'Share links', icon: 'share', own: true });
+	// What is stored of the devices: among the services for admins, else last.
+	const data = { href: '/settings/data', label: 'Stored data', icon: 'inventory_2' };
 
 	const groups: SettingsNavGroup[] = [{ items: main }];
-	if (!isAdmin) return groups;
+	if (!isAdmin) {
+		main.push(data);
+		return groups;
+	}
 
 	groups.push({
 		label: 'Services',
 		icon: 'storage',
-		items: SERVICES.map((svc) => ({
-			href: `/settings/services/${svc}`,
-			label: SERVICE_LABELS[svc],
-			worker: svc
-		}))
+		items: [
+			data,
+			...SERVICES.map((svc) => ({
+				href: `/settings/services/${svc}`,
+				label: SERVICE_LABELS[svc],
+				worker: svc
+			}))
+		]
 	});
 	return groups;
 }

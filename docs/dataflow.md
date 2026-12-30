@@ -532,7 +532,7 @@ Open pages ask `GET /api/devices` again when the tab shows, when the live socket
 
 **Response:** `{ok: true, coverage: <mode>}`; an invalid `mode` → 400. The write is a declarative demand: no job is queued, the loader and pruner reconcile to it on their next tick. Each call writes a `device-coverage-update` row to `km_audit` (target `device:<serverId>:<id>`, detail `{mode}`). An unknown `(serverId, id)` updates no row and still answers `ok` (`setCoverage` does not check the row count).
 
-Settings > Devices asks, and the answer is held, before `window` and `disabled`, for one device as for several; `all` is a plain click. The question says what cannot be had again where a device is not from Traccar. The endpoint does not ask. What cannot be undone: the loader trims a window device's `km_positions` below the window once the pruner has archived it, also for a device that is not from Traccar (an OsmAnd phone, an import), and nothing loads those raw rows again; `km_pruned` stays. A `disabled` phone's fixes are refused at `/api/osmand` with a 4xx.
+Settings > Stored data asks, and the answer is held, before `window` and `disabled`, for one device as for several; `all` is a plain click. The question says what cannot be had again where a device is not from Traccar. The endpoint does not ask. What cannot be undone: the loader trims a window device's `km_positions` below the window once the pruner has archived it, also for a device that is not from Traccar (an OsmAnd phone, an import), and nothing loads those raw rows again; `km_pruned` stays. A `disabled` phone's fixes are refused at `/api/osmand` with a 4xx.
 
 ### Places
 
@@ -643,6 +643,8 @@ Owner of use and limits: [API and MCP](api.md). The list of what a key may call,
 With a key: 401 `invalid_key` (unknown, deleted, expired, account disabled), 403 `key_not_allowed` (not listed, or outside `/api/`), 429 with `Retry-After`. Key creation and deletion are audited (`api-key-create`, `api-key-delete`).
 
 ### Devices, jobs and settings
+
+**Two device pages.** Settings → Devices (`/settings/devices`) lists the devices the caller sees: look, state, the `deviceLooks.atStart` switch, and for admins a phone's card, Accept (coverage `window`) and Dismiss; each line leads to `/settings/devices/[ref]` (`deviceRefKey`). Its load carries no coverage, statistics or point counts. Settings → Stored data (`/settings/data`) holds history, progress, statistics, import, export and deletion; admins find it under Services, others at the end of the list.
 
 Session only, admin unless said otherwise. A device is named by `{id}` (the Traccar device id) plus `serverId`.
 

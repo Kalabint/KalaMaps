@@ -1,5 +1,5 @@
 /**
- * The device search of the map's device list and of Settings → Devices: one rule,
+ * The device search of the map's device list and of the settings' device lists: one rule,
  * so a device found in one place is found in the other.
  */
 

@@ -6,7 +6,7 @@ nav_order: 13
 
 # Track import
 
-Settings > Devices > Import tracks; the user's side is in [Import tracks](../import.md). Code is the authority; this records the decisions.
+Settings > Stored data > Import tracks; the user's side is in [Import tracks](../import.md). Code is the authority; this records the decisions.
 
 - **The webservice stores files, the loader reads them.** One row per file and device in `km_file_import`: the file as gzipped `bytea`, its metadata, what the loader found in it, and its status. The webservice checks size and kind and writes no position. Unique on (device, sha256), so the same file again is a no-op. The blob stays, so a file can be taken out, put in again and downloaded. The browser compresses and sends pieces under `BODY_SIZE_LIMIT`; they wait in `km_file_import_pieces`. Lists never read the blob.
 - **One parser, `loader/track_parse.py`**, streaming, no new package. A second reader in the browser would differ from the first.

@@ -75,7 +75,7 @@ Check that the host names in `.env` can be resolved on the compose networks:
 
 ## H3 stats not showing / reachability returns empty
 
-Only devices with **Statistics** on (**Settings → Devices**) are counted. Otherwise the ingestor may not have processed the data yet. Check its logs:
+Only devices with **Statistics** on (**Settings → Stored data**) are counted. Otherwise the ingestor may not have processed the data yet. Check its logs:
 
 ```bash
 docker compose logs kalamaps_fuposta
