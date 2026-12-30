@@ -961,6 +961,17 @@ describe('ViewportManager and a panel over the map', () => {
 			expect(targetY()).toBeCloseTo(300, 2);
 		});
 
+		it('a card 20 px shorter moves nothing; the card gone re-aims', () => {
+			card = cardAt(420);
+			follow();
+			card = cardAt(440);
+			frames(20);
+			expect(targetY()).toBeCloseTo(210, 6);
+			card = null;
+			frames(60);
+			expect(targetY()).toBeCloseTo(300, 2);
+		});
+
 		it('opening with no follow makes no camera call', () => {
 			card = cardAt(300);
 			frames(2);

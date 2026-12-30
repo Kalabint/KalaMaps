@@ -44,11 +44,11 @@ const LOOK_AHEAD_Y = 2 / 3;
 const UNDER_TOP_CARD_Y = 2 / 3;
 // Time constant (s) of the eased change of the target's screen height.
 const FOCUS_EASE_S = 0.4;
-// A follow frame this close to the camera leaves it alone: far below what shows, also
-// in the magnified foreground of a pitched map, and above float round-off.
 // A cover that got smaller frees its space once its size has held this long, so that one
 // that animates or is being resized moves the camera once.
 const COVER_SETTLE_MS = 200;
+// A follow frame this close to the camera leaves it alone: far below what shows, also
+// in the magnified foreground of a pitched map, and above float round-off.
 const STILL_CENTER_PX = 0.01;
 const STILL_ZOOM = 1e-5;
 const STILL_BEARING_DEG = 0.001;
@@ -60,7 +60,9 @@ function holdIn(held: number, free: number, at: number, stale: boolean): number 
 	return stale || held < margin || held > free - margin ? free * at : held;
 }
 
-/** A cover's size in px, watched for having come to rest smaller than it rested before. */
+/** A cover's size in px, watched for having come to rest smaller by more than
+ *  FOLLOW_MARGIN_PX: a card's height changes with its text, and that must not move
+ *  the camera. */
 class SettlingCover {
 	private rested = 0;
 	private seen = 0;
@@ -70,16 +72,17 @@ class SettlingCover {
 		this.rested = this.seen = px;
 	}
 
-	/** True once, in the frame a smaller size has held for COVER_SETTLE_MS. */
+	/** True once, in the frame such a size has held for COVER_SETTLE_MS. */
 	shrank(px: number, now: number): boolean {
 		if (px !== this.seen) {
 			this.seen = px;
 			this.seenAt = now;
 		}
-		if (px === this.rested || now - this.seenAt < COVER_SETTLE_MS) return false;
-		const smaller = px < this.rested;
-		this.rested = px;
-		return smaller;
+		if (now - this.seenAt < COVER_SETTLE_MS) return false;
+		const freed = this.rested - px > FOLLOW_MARGIN_PX;
+		// A few px less keeps the size it rested at, so that such steps add up.
+		if (freed || px > this.rested) this.rested = px;
+		return freed;
 	}
 }
 
