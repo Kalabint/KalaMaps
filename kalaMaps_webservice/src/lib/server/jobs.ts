@@ -7,8 +7,6 @@ export const KNOWN_KINDS: Record<string, { service: string }> = {
 	'loader.fetch': { service: 'loader' },
 	'pruner.run': { service: 'pruner' },
 	'pruner.backfill': { service: 'pruner' },
-	// wipes km_pruned (selected devices or all) and re-prunes — manual only
-	'pruner.rebuild': { service: 'pruner' },
 	// wipes ALL derived h3 state (agg tables + h3 cursors, one tx); the ingestor's live
 	// loop then re-ingests from km_pruned. Created by hand only: a device that
 	// leaves the h3 set is worked off by the ingestor's cell queue instead

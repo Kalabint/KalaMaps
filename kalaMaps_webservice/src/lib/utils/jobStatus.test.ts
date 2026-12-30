@@ -35,7 +35,7 @@ describe('jobsAhead', () => {
 		job({ id: 5, status: 'running' }),
 		job({ id: 6 }),
 		job({ id: 8 }),
-		job({ id: 7, kind: 'pruner.rebuild' })
+		job({ id: 7, kind: 'pruner.run' })
 	];
 	it('lists the running job and earlier queued ones of the same kind only', () => {
 		expect(jobsAhead(job({ id: 8 }), active).map((j) => j.id)).toEqual([5, 6]);
@@ -144,9 +144,17 @@ describe('jobOutcome', () => {
 	});
 	it('reads pruner kept counts', () => {
 		const o = jobOutcome(
-			job({ id: 1, kind: 'pruner.rebuild', status: 'done', result: { kept: 500, devices: 2 } })
+			job({ id: 1, kind: 'pruner.backfill', status: 'done', result: { kept: 500, devices: 2 } })
 		)!;
 		expect(o.text).toContain('500');
+	});
+	it('names the parts a backfill left as they were, and none when there are none', () => {
+		const out = (left: number) =>
+			jobOutcome(
+				job({ id: 1, kind: 'pruner.backfill', status: 'done', result: { kept: 500, left } })
+			)!.text;
+		expect(out(3)).toContain('3 parts left');
+		expect(out(0)).not.toContain('left');
 	});
 });
 
