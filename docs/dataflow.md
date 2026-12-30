@@ -486,9 +486,9 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 ### Pulse places
 
-**Path:** `GET /api/pulse/places?device=&tz=&server=&days=`, the new ground of the places widget (`places-map`). Parsing, scope rule and errors are `/api/pulse/routine`'s. The widget's places and drives are not here: it reads `/api/places/stays` for the last year and `/api/places/dismissed` ([design](design/pulse-widgets.html), "Places map").
+**Path:** `GET /api/pulse/places?device=&tz=&server=&days=`, the new ground of the places widget (`places-map`). Parsing, scope rule and errors are `/api/pulse/routine`'s. The widget's places and drives are not here: it reads `/api/places/stays` for the last year, `/api/places/dismissed`, `/api/drives` for the range and one `/api/trip-replay` track over its drives ([design](design/pulse-widgets.html), "Places map").
 
-**Response:** `{newCells, newPrev, totalEver}`. `newCells` = hex ids of the cells whose first-ever day for the device falls in W (the range), `newPrev` = the count first seen in the equally long window before W, `totalEver` = distinct cells ever logged; all three from `queryPulseNewGround`, the same `first_seen` pass as `cellDiscovery` in `/api/pulse`, and `today` = the local day of the request. The widget sums `cellArea` over `newCells` and shows `totalEver` × 0.105 km² (mean res-9 area).
+**Response:** `{newCells, newPrev, totalEver}`. `newCells` = hex ids of the cells whose first-ever day for the device falls in W (the range), `newPrev` = the count first seen in the equally long window before W, `totalEver` = distinct cells ever logged; all three from `queryPulseNewGround`, the same `first_seen` pass as `cellDiscovery` in `/api/pulse`, and `today` = the local day of the request. The widget outlines `newCells`, labels them with their summed `cellArea` and puts `totalEver` × 0.105 km² (mean res-9 area) in the label's title.
 
 ### Live Bridge
 
