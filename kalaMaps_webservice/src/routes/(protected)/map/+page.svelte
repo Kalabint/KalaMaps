@@ -369,7 +369,11 @@
 	$: setLayerLoading('Heatmap', (heatStatus?.loading ?? 0) + (heatStatus?.queued ?? 0) > 0);
 	// Only the foreground prefetches: the warmer runs for minutes over bins no
 	// one is looking at, and the indicator would never come down.
-	$: setLayerLoading('Traffic', (trafficState?.prefetching ?? 0) > 0);
+	// The cells' prefetch, or the flow that is drawn in their place.
+	$: setLayerLoading(
+		'Traffic',
+		(trafficState?.prefetching ?? 0) > 0 || trafficState?.flow?.status === 'loading'
+	);
 	$: setLayerLoading('Travel-time', travelState?.loading ?? false);
 	// The reports end with the page: the store outlives it, and a layer left
 	// mid-load would otherwise name itself on the next map.

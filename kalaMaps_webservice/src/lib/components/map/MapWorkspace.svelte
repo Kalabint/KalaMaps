@@ -1095,7 +1095,8 @@
 		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}
 		{#each enabledTools as t (t.name)}{@render t.overlay?.()}{/each}
 		<MapLegendStack />
-		<MapLoadingChip />
+		<!-- The statistics layout has no top bar to hold it. -->
+		{#if framed && filters && statsMenuHref}<MapLoadingChip />{/if}
 		{#if g.live}<DeviceCard
 				{devices}
 				{prefs}
@@ -1172,7 +1173,9 @@
 							closeTabs();
 						}
 					}}
-				/>
+				>
+					<MapLoadingChip inBar />
+				</TopBar>
 			{/snippet}
 
 			{#snippet panel()}

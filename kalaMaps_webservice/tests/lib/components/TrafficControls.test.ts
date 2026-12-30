@@ -11,7 +11,7 @@ beforeEach(() => {
 	collapseMode.set('day');
 });
 
-const view = (status: 'zoom' | 'ready') =>
+const view = (status: 'zoom' | 'ready' | 'loading') =>
 	({ loaded: [], flow: { status, allHours: false }, pinned: null, hover: null }) as unknown as
 		TrafficState;
 const controls = (v: TrafficState | null = null) =>
@@ -49,5 +49,10 @@ describe('TrafficOverlay', () => {
 		ready.unmount();
 		const out = render(TrafficOverlay, { props: { view: view('zoom'), onunpin: () => {} } });
 		expect(out.getByText('Zoom in to see the flow')).toBeTruthy();
+	});
+
+	it('leaves a flow still loading to the loading indicator', () => {
+		const out = render(TrafficOverlay, { props: { view: view('loading'), onunpin: () => {} } });
+		expect(out.container.querySelector('.flow-bar')).toBeNull();
 	});
 });
