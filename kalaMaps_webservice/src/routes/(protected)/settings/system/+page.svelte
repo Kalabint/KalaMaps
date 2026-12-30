@@ -488,19 +488,21 @@
 									<span class="track"></span><span class="thumb"></span>
 								</label>
 							{:else if s.type === 'number'}
-								<input
-									class="num"
-									type="number"
-									step="any"
-									min={s.min}
-									max={s.max}
-									aria-label={s.label}
-									data-setting={s.key}
-									value={effective(s.key)}
-									disabled={busy}
-									on:change={(e) => saveNumber(s.key, e)}
-								/>
-								{#if s.unit}<span class="unit">{s.unit}</span>{/if}
+								<div class="num-unit">
+									<input
+										class="num"
+										type="number"
+										step="any"
+										min={s.min}
+										max={s.max}
+										aria-label={s.label}
+										data-setting={s.key}
+										value={effective(s.key)}
+										disabled={busy}
+										on:change={(e) => saveNumber(s.key, e)}
+									/>
+									{#if s.unit}<span class="unit">{s.unit}</span>{/if}
+								</div>
 							{:else if s.type === 'string'}
 								<input
 									class="paramctl"
@@ -585,6 +587,11 @@
 		align-items: center;
 		gap: 10px;
 		flex-wrap: wrap;
+	}
+	.num-unit {
+		display: flex;
+		align-items: center;
+		gap: 8px;
 	}
 	.dim {
 		color: var(--km-text-muted);
