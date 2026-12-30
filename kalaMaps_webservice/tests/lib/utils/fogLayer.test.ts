@@ -1,8 +1,16 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { FOG_DEFAULTS, fogPaint, mountFog, tilesAhead } from '$lib/utils/fogLayer';
+import { FOG_DEFAULTS, fogPaint, loadFogTile, mountFog, tilesAhead } from '$lib/utils/fogLayer';
 import type { Box } from '$lib/utils/fogLayer';
 import { dayLabel } from '$lib/utils/dayLabel';
 import { fakeMap } from './fakeMap';
+
+const protocols = vi.hoisted(() => new Map<string, unknown>());
+vi.mock('maplibre-gl', () => ({
+	default: {
+		addProtocol: (name: string, fn: unknown) => protocols.set(name, fn),
+		removeProtocol: (name: string) => protocols.delete(name)
+	}
+}));
 
 describe('fogPaint', () => {
 	it('draws the heatmap in no colour: the cover reads what it counts', () => {
@@ -45,7 +53,7 @@ describe('mountFog', () => {
 		expect(f.layers.size).toBe(0);
 		f.fire('style.load');
 		expect([...f.layers.keys()]).toEqual(['fog-cover', 'fog-1']);
-		expect(f.sources.get('fog-1')!.tiles).toEqual(['http://h/a']);
+		expect(f.sources.get('fog-1')!.tiles).toEqual(['kmtrack://http://h/a']);
 		// A later style.load does not add a second set.
 		f.fire('style.load');
 		expect(f.layers.size).toBe(2);
@@ -58,6 +66,65 @@ describe('mountFog', () => {
 		f.fire('style.load');
 		expect(f.layers.size).toBe(0);
 		expect(f.listeners()).toBe(0);
+	});
+});
+
+describe('the fog protocol', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('is there from the first fog to the last', () => {
+		const a = mountFog(fakeMap(true).map, FOG_DEFAULTS, { onDark: false });
+		const b = mountFog(fakeMap(true).map, FOG_DEFAULTS, { onDark: false });
+		expect(protocols.get('kmtrack')).toBe(loadFogTile);
+		a.destroy();
+		a.destroy();
+		expect(protocols.size).toBe(1);
+		b.destroy();
+		expect(protocols.size).toBe(0);
+	});
+
+	const load = (url: string) => {
+		const callback = vi.fn();
+		return { callback, request: loadFogTile({ url }, callback) };
+	};
+
+	it('asks the store for the URL behind it and hands the bytes on', async () => {
+		const asked: string[] = [];
+		vi.stubGlobal('fetch', async (url: string) => {
+			asked.push(url);
+			return { ok: true, arrayBuffer: async () => new Uint8Array([7]).buffer };
+		});
+		const { callback } = load('kmtrack://http://p/1/0/0.mvt?q');
+		await vi.waitFor(() => expect(callback).toHaveBeenCalled());
+		expect(asked).toEqual(['http://p/1/0/0.mvt?q']);
+		expect(new Uint8Array(callback.mock.calls[0][1])).toEqual(new Uint8Array([7]));
+		expect(callback.mock.calls[0][0]).toBeNull();
+	});
+
+	it('hands an error on with its status', async () => {
+		vi.stubGlobal('fetch', async () => ({ ok: false, status: 404, statusText: 'x' }));
+		const { callback } = load('kmtrack://http://p/1/0/1.mvt?q');
+		await vi.waitFor(() => expect(callback).toHaveBeenCalled());
+		expect(callback.mock.calls[0][0]).toMatchObject({ status: 404 });
+	});
+
+	it('answers nothing once cancelled', async () => {
+		let dropped = false;
+		vi.stubGlobal(
+			'fetch',
+			(_url: string, o: { signal: AbortSignal }) =>
+				new Promise((_resolve, reject) =>
+					o.signal.addEventListener('abort', () => {
+						dropped = true;
+						reject(o.signal.reason);
+					})
+				)
+		);
+		const { callback, request } = load('kmtrack://http://p/1/1/0.mvt?q');
+		request.cancel();
+		await new Promise((r) => setTimeout(r));
+		expect(dropped).toBe(true);
+		expect(callback).not.toHaveBeenCalled();
 	});
 });
 
@@ -104,7 +171,10 @@ describe('fetching ahead', () => {
 		vi.unstubAllGlobals();
 	});
 
+	// A host per test: the store keeps tiles from one test to the next.
+	let hosts = 0;
 	function mount(saveData = false) {
+		const host = `http://h${++hosts}`;
 		vi.useFakeTimers();
 		const calls: { url: string; signal: AbortSignal; done: () => void }[] = [];
 		vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
@@ -112,8 +182,10 @@ describe('fetching ahead', () => {
 		vi.stubGlobal(
 			'fetch',
 			(url: string, o: { signal: AbortSignal }) =>
-				new Promise((resolve) => {
-					const done = () => resolve({ arrayBuffer: () => Promise.resolve() });
+				new Promise((resolve, _reject) => {
+					const done = () =>
+						resolve({ ok: true, arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)) });
+					o.signal.addEventListener('abort', () => _reject(o.signal.reason));
 					calls.push({ url, signal: o.signal, done });
 				})
 		);
@@ -134,7 +206,7 @@ describe('fetching ahead', () => {
 			getPaintProperty: () => 1
 		});
 		const fog = mountFog(f.map, FOG_DEFAULTS, { onDark: false });
-		fog.set('http://h/{z}/{x}/{y}?q');
+		fog.set(`${host}/{z}/{x}/{y}?q`);
 		f.fire('sourcedata');
 		const move = (v: boolean) => {
 			moving = v;
@@ -147,7 +219,7 @@ describe('fetching ahead', () => {
 		const { fog, calls, f } = mount();
 		await vi.advanceTimersByTimeAsync(250);
 		expect(calls).toHaveLength(2);
-		expect(calls[0].url).toMatch(/^http:\/\/h\/11\/\d+\/\d+\?q$/);
+		expect(calls[0].url).toMatch(/^http:\/\/h\d+\/11\/\d+\/\d+\?q$/);
 		for (let i = 0; i < calls.length; i++) {
 			calls[i].done();
 			await vi.advanceTimersByTimeAsync(0);

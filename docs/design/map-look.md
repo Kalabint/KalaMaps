@@ -57,13 +57,19 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
     wider again where the fixes of a fast drive lie far apart on screen, and the edge moves at most
     0.65 of the radius, or the swells push the opening off a narrow road.
   - It takes the same tiles as the track points (`roundZoom`: deck.gl rounds the zoom, MapLibre
-    floors it): one request to the server for both, and points and opening come together. Tiles two
-    levels coarser loaded faster, but their fixes lie four times as far apart, which a small brush
-    shows as beads.
+    floors it). Tiles two levels coarser loaded faster, but their fixes lie four times as far apart,
+    which a small brush shows as beads.
+  - Points and fog have one store in front of the endpoint (`trackTiles.ts`): a URL is asked once, and
+    a layer switched on later has at once what the other one holds. The browser's cache alone left two
+    loaders, one of them always ahead. The fog reaches it through a MapLibre protocol.
+  - Neither shows first: the fog takes a tile once the points have unpacked it (the slower of the two),
+    its easing and the points' fade in run over the same time, and with both on a new period or device
+    set, like the first view, shows in both once it is in (the fog's heatmap cannot swap tile by
+    tile; the points wait 3 s for it at most). Neither waits for the other's failed tile.
   - A resting view fetches, at low priority and two at a time, the tiles of one level further out and
-    those around it into the browser's cache: beyond the tiles already there the fog is closed, with
-    a straight edge. Not on a data-saving connection.
-  - The opening eases (time constant 250 ms) in a picture of its own, carried on the ground from the
+    those around it into that store: beyond the tiles already there the fog is closed, with a
+    straight edge. Not on a data-saving connection.
+  - The opening eases (time constant 400 ms) in a picture of its own, carried on the ground from the
     last view to this one: MapLibre shows a parent tile until it can swap in all of its children at
     once, and squares jumped. Without half float, or with reduced motion, the density is drawn as it
     is.

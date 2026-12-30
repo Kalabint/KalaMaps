@@ -2,8 +2,9 @@
  * The fog of war: a MapLibre heatmap over the track tiles that only counts, and
  * the cover over the ground that its density opens (fogCover.ts).
  */
-import type maplibregl from 'maplibre-gl';
+import maplibregl from 'maplibre-gl';
 import { createSourceSwap } from '$lib/utils/sourceSwap';
+import { fogComing, tileUnpacked, trackTile } from '$lib/utils/trackTiles';
 import { mountCover, type Cover, type CoverLook, type Ground } from '$lib/utils/fogCover';
 
 export interface FogSettings extends CoverLook {
@@ -82,9 +83,31 @@ const mercator = (lng: number, lat: number): [number, number] => [
 	0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI)
 ];
 
+/** The fog's MapLibre protocol: its tiles come from the store the track points share. */
+const PROTOCOL = 'kmtrack';
+/** Fogs on any map: the protocol is there while there is one. */
+let fogs = 0;
+
+export function loadFogTile(
+	params: maplibregl.RequestParameters,
+	callback: maplibregl.ResponseCallback<ArrayBuffer>
+): maplibregl.Cancelable {
+	const stop = new AbortController();
+	const url = params.url.slice(`${PROTOCOL}://`.length);
+	// A request MapLibre has cancelled gets no answer.
+	trackTile(url, stop.signal).then(
+		async (bytes) => {
+			await tileUnpacked(url);
+			if (!stop.signal.aborted) callback(null, bytes, null, null);
+		},
+		(e) => stop.signal.aborted || callback(e)
+	);
+	return { cancel: () => stop.abort() };
+}
+
 /**
- * Fetches the tiles ahead of a resting view into the browser's cache, which answers MapLibre later
- * (the tiles are private with a max-age). `source` names the fog's source while it has all its tiles.
+ * Fetches the tiles ahead of a resting view into the track tiles' store, which answers the fog and
+ * the points later. `source` names the fog's source while it has all its tiles.
  */
 function mountAhead(m: maplibregl.Map, source: () => { id: string; url: string } | null) {
 	/** Fetched or on the way. */
@@ -100,9 +123,7 @@ function mountAhead(m: maplibregl.Map, source: () => { id: string; url: string }
 			const stop = new AbortController();
 			asked.add(url);
 			running.set(url, stop);
-			fetch(url, { priority: 'low', signal: stop.signal } as RequestInit)
-				// The body too, or the cache does not keep it.
-				.then((r) => r.arrayBuffer())
+			trackTile(url, stop.signal, 'low')
 				.catch(() => asked.delete(url))
 				.finally(() => {
 					if (running.get(url) !== stop) return;
@@ -201,6 +222,11 @@ export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground
 	let swap: ReturnType<typeof createSourceSwap> | null = null;
 	let cover: Cover | null = null;
 	let ahead: ReturnType<typeof mountAhead> | null = null;
+	if (fogs++ === 0) maplibregl.addProtocol(PROTOCOL, loadFogTile);
+	let gone = false;
+	/** Tells the points that what they wait for is shown, or will not be. */
+	let shows: (() => void) | null = null;
+	const source = (u: string) => u && `${PROTOCOL}://${u}`;
 	/** The source being shown and its URL. */
 	let live: { id: string; url: string } | null = null;
 	const ready = () => {
@@ -219,21 +245,26 @@ export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground
 			onshown: () => {
 				const id = swap?.shown ?? null;
 				live = id ? { id, url } : null;
+				shows?.();
 				cover?.open(id);
 				ahead?.soon();
 			}
 		});
 		// Nothing ahead while another range or device set is on its way.
 		ahead = mountAhead(m, () => (live?.url === url ? live : null));
-		swap.set(url);
+		swap.set(source(url));
 	};
 	m.on('style.load', ready);
 	ready();
 	return {
 		set(u) {
-			if (u !== url) ahead?.halt();
+			if (u !== url) {
+				ahead?.halt();
+				shows?.();
+				shows = u ? fogComing(u) : null;
+			}
 			url = u;
-			swap?.set(url);
+			swap?.set(source(url));
 		},
 		paint(s) {
 			settings = s;
@@ -242,12 +273,16 @@ export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground
 		},
 		destroy() {
 			m.off('style.load', ready);
+			shows?.();
 			ahead?.destroy();
 			ahead = null;
 			swap?.destroy();
 			swap = null;
 			cover?.destroy();
 			cover = null;
+			// After the source, whose requests MapLibre cancels with it.
+			if (!gone && --fogs === 0) maplibregl.removeProtocol(PROTOCOL);
+			gone = true;
 		}
 	};
 }
