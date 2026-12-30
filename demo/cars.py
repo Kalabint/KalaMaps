@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from demo_people import (
     DAYS,
     PEOPLE,
+    TAXI_DAYS,
     TAXIS,
     TZ,
     first_monday,
@@ -272,6 +273,14 @@ def live(km, feeds):
         time.sleep(max(0.1, LIVE_EVERY_S - (time.time() - now)))
 
 
+def history_from(person, monday, today, days):
+    """The day from whose start a device's history is sent. The files' weeks before the
+    Monday do not exist, `days` (DEMO_DAYS) loads less of them, and a taxi has a week."""
+    if person in TAXIS:
+        days = min(days, TAXI_DAYS)
+    return max(monday, today - timedelta(days=days))
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     km = KalaMaps(os.environ.get("KALAMAPS_URL", "http://kalamaps_webservice:3000"))
@@ -294,11 +303,10 @@ def main():
         ):
             km.call("PUT", f"/api/settings/{key}", {"value": value})
     devices = add_people(km, monday)
-    # The files' weeks before the Monday do not exist; DEMO_DAYS loads less of them.
-    since = max(monday, today - timedelta(days=days))
-    since_ms = int(datetime(since.year, since.month, since.day, tzinfo=TZ).timestamp() * 1000)
     feeds = {}
     for p in DEVICES:
+        since = history_from(p, monday, today, days)
+        since_ms = int(datetime(since.year, since.month, since.day, tzinfo=TZ).timestamp() * 1000)
         after = max(iso_ms(devices[p.key].get("lastFixtime")), since_ms - 1)
         feeds[p.key] = Feed(devices[p.key], stream(p, monday, after))
     history_long = not set_up_before(km, devices) or any(

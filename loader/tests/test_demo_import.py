@@ -71,7 +71,7 @@ def test_rows_older_than_ten_weeks_or_still_to_come_are_left_out():
     assert got == [zurich_ms(*wall[1]), zurich_ms(*wall[2])]
 
 
-def test_the_taxis_day_is_laid_on_each_of_the_last_fourteen_days_by_its_shift():
+def test_the_taxis_day_is_laid_on_each_of_the_last_seven_days_by_its_shift():
     now = zurich_ms(2026, 12, 30, 12)
     # one day from 03:00 to 03:00: a fix at its start, at noon and just before its end
     t = [3 * archive.HOUR_MS, 12 * archive.HOUR_MS, 26 * archive.HOUR_MS]
@@ -79,8 +79,8 @@ def test_the_taxis_day_is_laid_on_each_of_the_last_fourteen_days_by_its_shift():
     assert got == sorted(got)
     # 02:00 is the end of the turn of the day before; 12:00 today is now itself
     assert got[-3:] == [zurich_ms(2026, 12, 30, h) for h in (2, 3, 12)]
-    # both ends of the fourteen days are in
-    assert got[0] == now - 14 * 86_400_000 and len(got) == 3 * 14 + 1
+    # both ends of the seven days are in
+    assert got[0] == now - 7 * 86_400_000 and len(got) == 3 * 7 + 1
     # 26:00 and 03:00 of the block's clock, 200 minutes on
     shifted = [ms for _, ms in archive.laid_daily({"t": t}, now, 200)]
     assert shifted[-2:] == [zurich_ms(2026, 12, 30, h, 20) for h in (5, 6)]

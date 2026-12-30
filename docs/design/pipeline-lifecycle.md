@@ -75,7 +75,7 @@ are what moves whenever somebody looks. Both drive one day of 24 h that ends whe
 begins, so it follows itself without a gap; the day has long stands, so the second drives
 it 200 minutes later and one of the two is moving far more of the time. The file holds the
 day once, the middle one of three pruned in a row, so that a day is joined to the next as
-the pruner joins them; the loader lays it on each of the last 14 days, for each taxi by
+the pruner joins them; the loader lays it on each of the last 7 days, for each taxi by
 its shift, which is a number beside its name. From then on the web service sends what has
 become due through the phones' ingest, every few seconds and a day back at most, so that
 the fixes are stored, despiked, pruned and shown like any phone's. The id of a fix is its

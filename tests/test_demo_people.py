@@ -306,3 +306,11 @@ def test_the_webservice_names_the_same_taxis():
     ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
     named = re.findall(r"\{ key: '(\w+)', name: '([^']+)', shiftMin: (\d+) \}", ts)
     assert named == [(p.key, p.name, str(p.shift_min)) for p in demo_people.TAXIS]
+
+
+def test_a_taxi_has_a_week_of_history_and_the_people_their_days():
+    monday, today = date(2026, 7, 6), date(2026, 12, 30)
+    early, taxi = cars.PEOPLE[0], cars.TAXIS[1]
+    assert cars.history_from(early, monday, today, 182) == monday
+    assert cars.history_from(taxi, monday, today, 182) == date(2026, 12, 23)
+    assert cars.history_from(taxi, monday, today, 3) == date(2026, 12, 27)

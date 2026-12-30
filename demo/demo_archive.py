@@ -23,13 +23,12 @@ from datetime import datetime, timedelta, timezone
 from itertools import accumulate
 from pathlib import Path
 
-from demo_people import TZ
+from demo_people import TAXI_DAYS, TZ
 
 FILE = Path(__file__).with_name("archive.xz")
 WEEKS = 11  # ten weeks up to now need the running one besides
 WEEK_MS = 7 * 86_400_000
 DAYS_KEPT = 70
-TAXI_DAYS = 14
 HOUR_MS = 3_600_000
 COLUMNS = (
     "t",

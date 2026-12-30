@@ -21,6 +21,8 @@ DATA = Path(__file__).with_name("people")
 WEEKS = 26  # length of each file
 DAYS = 7 * WEEKS
 DAY_MS = 86_400_000
+# The taxis' history: their day repeats, so a week tells as much as more would.
+TAXI_DAYS = 7
 # The names under which KalaMaps reads a Teltonika with OBD (webservice, engineAttrs.ts).
 ATTRIBUTES = (
     ("rpm", "io36", int),
