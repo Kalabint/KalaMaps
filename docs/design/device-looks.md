@@ -5,7 +5,8 @@ parent: Design
 
 # Device looks
 
-A user's own view of a device: colour, main device, "Show tracks when the map opens", card rows.
+A user's own view of a device: colour, main device, "Show tracks when the map opens", "Hide this
+device", card rows.
 Set on the device's settings page, `/settings/devices/[ref]`, which the gear of the `/map` device
 card opens, beside the device's details, which are one for all users
 ([Data flow](../dataflow.html#device-details-kept-here)).
@@ -37,3 +38,15 @@ card opens, beside the device's details, which are one for all users
   A row the card has shown stays while it is open: nothing is taken away under the finger.
 - **Show tracks when the map opens** only sets the first tick of a page load; an address that names the
   device ticks it all the same.
+- **Hiding is a flag of its own** (`deviceLooks.hidden`), apart from the tracks' tick and from
+  "disabled": the device leaves the user's map, device lists, Replay, the Insights pickers, Pulse's
+  choice and "All devices" tab and the panel's "Show all devices". Its data goes on being loaded,
+  and statistics over every device, shares, access keys, MCP and other users are as before.
+- **One place decides it** (`shownDevices`, `deviceLooks.ts`): the layout gives the pages
+  `authorizedDevices` without the hidden ones and `everyDevice` with them; the pages that read the
+  list again put it through the same function. No page filters for itself. A main device that is
+  hidden is not in the list, so Pulse picks as without one.
+- **It stays where one looks after things:** Settings > Devices lists it muted as "Hidden" at the
+  end of its section, and the device's page takes the flag off. Stored data is as before. An
+  address that names it (`device=`) still opens it.
+- **Colours do not move:** their order counts hidden devices too.

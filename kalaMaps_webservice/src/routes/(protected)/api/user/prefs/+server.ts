@@ -1,4 +1,6 @@
 import { json, error, type RequestEvent } from '@sveltejs/kit';
+import { publishListChange } from '$lib/shared/pushBus';
+import { hiddenKeys } from '$lib/utils/deviceLooks';
 import { setUserPrefs } from '$lib/server/userPrefs';
 import { USER_PREFS_GUARDS, USER_PREFS_KEYS, type UserPrefs } from '$lib/userPrefs';
 
@@ -22,5 +24,10 @@ export async function PUT(event: RequestEvent) {
 	}
 	if (Object.keys(patch).length === 0) throw error(400, 'No known preference in body');
 
-	return json(await setUserPrefs(user.id, patch));
+	const stored = await setUserPrefs(user.id, patch);
+	// A device hidden or shown is a changed list for the user's other open pages.
+	const hidden = (looks: UserPrefs['deviceLooks']) => hiddenKeys(looks).sort().join();
+	if (patch.deviceLooks && hidden(patch.deviceLooks) !== hidden(user.prefs.deviceLooks))
+		publishListChange();
+	return json(stored);
 }

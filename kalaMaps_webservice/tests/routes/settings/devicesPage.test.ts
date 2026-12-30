@@ -273,3 +273,18 @@ describe('Devices page: phones', () => {
 		);
 	});
 });
+
+describe('Devices page: a hidden device', () => {
+	it('stands muted at the end of its section, says so, and still leads to its page', () => {
+		const { container } = draw([dev(), dev({ id: 2, name: 'Second' })], {
+			looks: { 'osmand:1': { hidden: true } }
+		});
+		const [first, last] = lines(container);
+		expect(first).toHaveTextContent('Second');
+		expect(last).toHaveClass('put-away');
+		// Tailwind's class of that name would take the line off the page.
+		expect(last).not.toHaveClass('hidden');
+		expect(last).toHaveTextContent('visibility_offHidden');
+		expect(last.querySelector('a')).toHaveAttribute('href', '/settings/devices/osmand:1');
+	});
+});

@@ -1,4 +1,5 @@
 import { LiveData, deviceData } from '$lib/stores/shared';
+import { goneDevices } from '$lib/stores/devices';
 import { get } from 'svelte/store';
 import {
 	scatterplot_data,
@@ -173,6 +174,14 @@ export function seedTrail(
 		speed?: number;
 	}[]
 ): void {
+	// Nor what is off the list, as of the socket's fixes (traccar_ws.ts).
+	const gone = get(goneDevices);
+	positions = positions?.filter(
+		(p) =>
+			p.deviceId == null ||
+			!p.serverId ||
+			!gone.has(deviceRefKey({ serverId: p.serverId, deviceId: p.deviceId }))
+	);
 	if (!positions?.length) return;
 	// Before the append: the batch itself decides how much of it is kept.
 	for (const p of positions)
