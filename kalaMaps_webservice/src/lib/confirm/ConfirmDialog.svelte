@@ -46,11 +46,19 @@
 	{#if q}
 		<h4 id="km-confirm-title">{q.title}</h4>
 		{#if q.items}
+			{#if q.linksTitle}<span class="links-title">{q.linksTitle}</span>{/if}
 			<ul class="km-scroll">
 				{#each q.items as item, i (i)}
 					<li>
 						<span>{item.label}</span>
-						{#if item.link}<a href={item.link.href}>{item.link.label}</a>{/if}
+						{#if item.links}
+							<span class="item-links">
+								{#each item.links as l (l.href)}<a href={l.href}>{l.label}</a>{/each}
+							</span>
+						{/if}
+						{#await item.note then note}
+							{#if note}<small>{note}</small>{/if}
+						{/await}
 					</li>
 				{/each}
 			</ul>
@@ -58,9 +66,13 @@
 		<p>{q.body}</p>
 		{#if q.links?.length}
 			<div class="links">
+				{#if q.linksTitle}<span class="links-title">{q.linksTitle}</span>{/if}
 				{#each q.links as l (l.href)}<a href={l.href}>{l.label}</a>{/each}
 			</div>
 		{/if}
+		{#await q.note then note}
+			{#if note}<p class="note">{note}</p>{/if}
+		{/await}
 		<div class="actions">
 			<!-- svelte-ignore a11y_autofocus -->
 			<button type="button" class="cancel" autofocus onclick={() => q?.answer(false)}>Cancel</button
@@ -118,21 +130,48 @@
 	}
 	li {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
-		gap: 12px;
+		column-gap: 12px;
 		min-height: 30px;
 		overflow-wrap: anywhere;
 	}
 	li + li {
 		border-top: 1px solid var(--km-divider-soft);
 	}
+	.item-links {
+		display: inline-flex;
+		align-self: stretch;
+		gap: 8px;
+	}
 	li a {
 		display: inline-flex;
 		align-items: center;
-		align-self: stretch;
+		min-height: 30px;
 		padding: 0 6px;
 		color: var(--km-accent);
+	}
+	small,
+	.note {
+		font-size: 12px;
+		line-height: 1.4;
+		color: var(--km-text-3);
+	}
+	small {
+		flex-basis: 100%;
+		padding-bottom: 6px;
+	}
+	.note {
+		margin: -8px 0 16px;
+	}
+	.links-title {
+		align-self: center;
+		font-size: 13px;
+		color: var(--km-text-3);
+	}
+	ul + p {
+		margin-top: 0;
 	}
 	/* The question's own links (e.g. the export downloads of a delete), above the buttons. */
 	.links {
@@ -193,6 +232,15 @@
 		li {
 			/* the line between two is part of the box */
 			min-height: 45px;
+		}
+		li a {
+			min-height: 44px;
+		}
+		.links a {
+			display: inline-flex;
+			align-items: center;
+			min-height: 44px;
+			box-sizing: border-box;
 		}
 		.actions button {
 			min-height: 44px;
