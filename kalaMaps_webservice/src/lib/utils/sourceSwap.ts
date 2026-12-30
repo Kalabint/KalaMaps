@@ -98,20 +98,25 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 		if (map.getSource(s.id)) map.removeSource(s.id);
 	}
 
+	// Removing a source fires sourcedata at once, which runs settle in the middle of the caller:
+	// the slots are updated before any map call.
 	function dropLeaving(): void {
 		if (!leaving) return;
-		clearTimeout(leaving.timer);
-		drop(leaving.slot);
+		const { slot, timer } = leaving;
 		leaving = null;
+		clearTimeout(timer);
+		drop(slot);
 	}
 
 	function settle(): void {
-		if (!pending || !map.isSourceLoaded(pending.id)) return;
-		map.setPaintProperty(pending.id, o.opacity, paint[o.opacity] ?? 1);
-		drop(shown);
-		dropLeaving();
-		shown = pending;
+		const next = pending;
+		if (!next || !map.isSourceLoaded(next.id)) return;
+		const old = shown;
 		pending = null;
+		shown = next;
+		map.setPaintProperty(next.id, o.opacity, paint[o.opacity] ?? 1);
+		drop(old);
+		dropLeaving();
 		o.onshown?.(true);
 	}
 	map.on('sourcedata', settle);
@@ -123,8 +128,9 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 		},
 		set(url) {
 			if (url === (pending ?? shown)?.url) return;
-			drop(pending);
+			const stale = pending;
 			pending = null;
+			drop(stale);
 			if (url === shown?.url) return;
 			if (url) {
 				pending = add(url);
@@ -147,10 +153,10 @@ export function createSourceSwap(map: SwapMap, o: SourceSwapOptions): SourceSwap
 		destroy() {
 			map.off('sourcedata', settle);
 			map.off('idle', settle);
-			drop(pending);
-			drop(shown);
-			dropLeaving();
+			const slots = [pending, shown];
 			pending = shown = null;
+			slots.forEach(drop);
+			dropLeaving();
 		}
 	};
 }
