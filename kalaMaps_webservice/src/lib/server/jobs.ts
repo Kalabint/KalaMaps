@@ -5,6 +5,8 @@ export const KNOWN_KINDS: Record<string, { service: string }> = {
 	// demand path: page a device/time range into km_positions, despike it, and
 	// signal done = "data available, go ahead" to the requesting consumer
 	'loader.fetch': { service: 'loader' },
+	// despikes the stored positions again with the filter as it is set
+	'loader.recheck': { service: 'loader' },
 	'pruner.run': { service: 'pruner' },
 	'pruner.backfill': { service: 'pruner' },
 	// wipes km_pruned (selected devices or all) and re-prunes — manual only

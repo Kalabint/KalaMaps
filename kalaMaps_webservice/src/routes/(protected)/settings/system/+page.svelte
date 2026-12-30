@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ago, apiFetch, makeSettingsResolvers } from '$lib/utils/settingsPage';
+	import { ago, apiFetch, makeSettingsResolvers, settingGroups } from '$lib/utils/settingsPage';
 	import PipelineFlow from '$lib/components/PipelineFlow.svelte';
 	import type { PipelineStatus } from '$lib/utils/pipelineFlow';
 	import { plainValue } from '$lib/utils/workerDetail';
@@ -413,116 +413,123 @@
 
 	<!-- Webservice setting (admin-only editor) -->
 	{#if data.isAdmin}
-		<div class="blk">
-			<div class="blk-head">
-				<div class="lhs">
-					<h4>General</h4>
-					<span class="src">km_settings · webservice.*</span>
+		{#each settingGroups(rows, 'General') as [heading, grouped] (heading)}
+			<div class="blk">
+				<div class="blk-head">
+					<div class="lhs">
+						<h4>{heading}</h4>
+						<span class="src">km_settings · webservice.*</span>
+					</div>
+					{#if heading === 'General'}
+						<span class="rhs internal"
+							><span>{rows.length + (centreSchema.length ? 1 : 0)} settings · editable</span></span
+						>
+					{/if}
 				</div>
-				<span class="rhs internal"
-					><span>{rows.length + (centreSchema.length ? 1 : 0)} settings · editable</span></span
-				>
-			</div>
-			{#if centreSchema.length}
-				<div class="set-row" class:overridden={centreOverridden} data-testid="map-centre">
-					<div class="set-info">
-						<div class="keyline">
-							<span class="kkey">Default map centre</span>
-							<span class="ikey internal"
-								>webservice.map_center_lat · webservice.map_center_lon</span
-							>
-							<span class="cbadge">webservice</span>
+				{#if heading === 'General' && centreSchema.length}
+					<div class="set-row" class:overridden={centreOverridden} data-testid="map-centre">
+						<div class="set-info">
+							<div class="keyline">
+								<span class="kkey">Default map centre</span>
+								<span class="ikey internal"
+									>webservice.map_center_lat · webservice.map_center_lon</span
+								>
+								<span class="cbadge">webservice</span>
+							</div>
+							<div class="desc">
+								Where the map opens for everyone without a view of their own. Paste “latitude,
+								longitude” from a map app.
+							</div>
+							<div class="desc internal">{MAP_CENTRE_DESCRIPTION}</div>
 						</div>
-						<div class="desc">
-							Where the map opens for everyone without a view of their own. Paste “latitude,
-							longitude” from a map app.
-						</div>
-						<div class="desc internal">{MAP_CENTRE_DESCRIPTION}</div>
-					</div>
-					<div class="set-ctl">
-						<input
-							class="paramctl"
-							style="width:200px"
-							value={centreText}
-							disabled={busy}
-							on:change={saveCentre}
-						/>
-						<span class="state">
-							{#if centreOverridden}
-								<span class="override">Changed</span> ·
-								<button class="revert" on:click={revertCentre}>reset</button>
-							{:else}
-								Default: {centreDefault}
-							{/if}
-						</span>
-					</div>
-				</div>
-			{/if}
-			{#each rows as s (s.key)}
-				{@const o = overrideFor(s.key)}
-				<div class="set-row" class:overridden={!!o}>
-					<div class="set-info">
-						<div class="keyline">
-							<span class="kkey">{s.label}</span>
-							<span class="ikey internal">{s.key}</span>
-							<span class="cbadge">{s.consumer}</span>
-						</div>
-						<div class="desc">{s.help}</div>
-						<div class="desc internal">{s.description}</div>
-					</div>
-					<div class="set-ctl">
-						{#if s.type === 'boolean'}
-							<label class="toggle">
-								<input
-									type="checkbox"
-									checked={effective(s.key) === true}
-									disabled={busy}
-									on:change={(e) =>
-										api('PUT', `/api/settings/${encodeURIComponent(s.key)}`, {
-											value: e.currentTarget.checked
-										})}
-								/>
-								<span class="track"></span><span class="thumb"></span>
-							</label>
-						{:else if s.type === 'number'}
-							<input
-								class="num"
-								type="number"
-								step="any"
-								min={s.min}
-								max={s.max}
-								value={effective(s.key)}
-								disabled={busy}
-								on:change={(e) => saveNumber(s.key, e)}
-							/>
-						{:else if s.type === 'string'}
+						<div class="set-ctl">
 							<input
 								class="paramctl"
 								style="width:200px"
-								aria-label={s.label}
-								data-setting={s.key}
-								value={effective(s.key)}
+								value={centreText}
 								disabled={busy}
-								on:change={(e) => saveText(s.key, e)}
+								on:change={saveCentre}
 							/>
-						{/if}
-						<span class="state">
-							{#if o}
-								<span class="override">Changed</span> ·
-								<button
-									class="revert"
-									on:click={() => api('DELETE', `/api/settings/${encodeURIComponent(s.key)}`)}
-								>
-									reset
-								</button>
-							{:else}
-								Default: {plainValue(s.default)}
-							{/if}
-						</span>
+							<span class="state">
+								{#if centreOverridden}
+									<span class="override">Changed</span> ·
+									<button class="revert" on:click={revertCentre}>reset</button>
+								{:else}
+									Default: {centreDefault}
+								{/if}
+							</span>
+						</div>
 					</div>
-				</div>
-			{/each}
-		</div>
+				{/if}
+				{#each grouped as s (s.key)}
+					{@const o = overrideFor(s.key)}
+					<div class="set-row" class:overridden={!!o}>
+						<div class="set-info">
+							<div class="keyline">
+								<span class="kkey">{s.label}</span>
+								<span class="ikey internal">{s.key}</span>
+								<span class="cbadge">{s.consumer}</span>
+							</div>
+							<div class="desc">{s.help}</div>
+							<div class="desc internal">{s.description}</div>
+						</div>
+						<div class="set-ctl">
+							{#if s.type === 'boolean'}
+								<label class="toggle">
+									<input
+										type="checkbox"
+										checked={effective(s.key) === true}
+										disabled={busy}
+										on:change={(e) =>
+											api('PUT', `/api/settings/${encodeURIComponent(s.key)}`, {
+												value: e.currentTarget.checked
+											})}
+									/>
+									<span class="track"></span><span class="thumb"></span>
+								</label>
+							{:else if s.type === 'number'}
+								<input
+									class="num"
+									type="number"
+									step="any"
+									min={s.min}
+									max={s.max}
+									aria-label={s.label}
+									data-setting={s.key}
+									value={effective(s.key)}
+									disabled={busy}
+									on:change={(e) => saveNumber(s.key, e)}
+								/>
+								{#if s.unit}<span class="unit">{s.unit}</span>{/if}
+							{:else if s.type === 'string'}
+								<input
+									class="paramctl"
+									style="width:200px"
+									aria-label={s.label}
+									data-setting={s.key}
+									value={effective(s.key)}
+									disabled={busy}
+									on:change={(e) => saveText(s.key, e)}
+								/>
+							{/if}
+							<span class="state">
+								{#if o}
+									<span class="override">Changed</span> ·
+									<button
+										class="revert"
+										on:click={() => api('DELETE', `/api/settings/${encodeURIComponent(s.key)}`)}
+									>
+										reset
+									</button>
+								{:else}
+									Default: {plainValue(s.default)} {s.unit ?? ''}
+								{/if}
+							</span>
+						</div>
+					</div>
+				{/each}
+			</div>
+		{/each}
 	{/if}
 
 	<!-- Env (read-only, redacted): admin-only, so non-admins get [] and see no section -->
