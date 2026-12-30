@@ -16,8 +16,12 @@
 	// deck.gl draws a layer at opacity ** (1 / 2.2) (its layer uniforms): a fade's alpha is
 	// raised by this, so the alpha drawn is the one fade.ts gives.
 	const DECK_OPACITY_GAMMA = 2.2;
+	const CELL_FADE = new TileFadeExtension();
+	/** Cell tiles answered from memory, by their data: they show at once. */
+	const fromMemory = new WeakSet<object>();
 	const FLAT_PARAMETERS = { depthCompare: 'always', depthWriteEnabled: false } as const;
-	import { loadTile, recordDeckTile } from '$lib/utils/tileCache';
+	import { inMemory, loadTile, recordDeckTile } from '$lib/utils/tileCache';
+	import { TileFadeExtension, fadeNewTile } from '$lib/utils/tileFade';
 	import { deckFader, stackedAlpha } from '$lib/utils/fade';
 	import { onDarkMap } from '$lib/utils/trackLine';
 	import { mapDark } from '$lib/theme';
@@ -263,15 +267,21 @@
 					// asks loadTile for EXACTLY these URLs (it mirrors the indices recorded
 					// here), so bin scrubs over warmed data cost zero network.
 					// eslint-disable-next-line @typescript-eslint/no-explicit-any
-					getTileData: (tile: any) => {
+					getTileData: async (tile: any) => {
 						const { x, y, z } = tile.index;
 						recordDeckTile(z, x, y);
 						const url = tileTemplate
 							.replace('{z}', String(z))
 							.replace('{x}', String(x))
 							.replace('{y}', String(y));
-						return loadTile(url, tile.signal, true);
+						const held = inMemory(url);
+						const data = await loadTile(url, tile.signal, true);
+						if (data && held) fromMemory.add(data);
+						return data;
 					},
+					// A tile's cells fade in where the map had none (tileFade.ts).
+					// eslint-disable-next-line @typescript-eslint/no-explicit-any
+					onTileLoad: (tile: any) => fadeNewTile(tile, fromMemory.has(tile.content)),
 					pickable: tilePickable,
 					autoHighlight: tilePickable && (commonProps.autoHighlight ?? true),
 					highlightColor: commonProps.highlightColor ?? [255, 255, 255, 80],
@@ -286,6 +296,8 @@
 						return new H3HexagonLayer({
 							...props,
 							id: `${props.id}-hex`,
+							extensions: [CELL_FADE],
+							tileFade: props.tile.fade,
 							data: props.data,
 							getHexagon: (d: { h3_index: string }) => d.h3_index,
 							getFillColor: hexFillColor,
