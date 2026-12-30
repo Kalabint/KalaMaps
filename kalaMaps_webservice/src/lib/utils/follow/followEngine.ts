@@ -9,12 +9,16 @@
 //   - learns how late and in what batches fixes arrive, from differences only, so
 //     a wrong device clock does not matter,
 //   - degrades gracefully: when the stream stops, the sample reaches the last fix
-//     and the camera comes to rest on it.
+//     and the camera comes to rest on it,
+//   - runs evenly over pairs: a fix that follows the one before it much sooner
+//     than the feed's usual spacing (pairBelow) is a place to rest on while it is
+//     the newest, and no point of the way once the next regular fix is there. Run
+//     through, its stretch would be driven in milliseconds and the rest stood out.
 //
 // This module owns NO map and NO stores.
 // Consumers (live /map, /tripshare) push fixes and ask once a frame.
 
-import { createPlayback, type PlaybackOptions } from '$lib/utils/flybyPlayback';
+import { createPlayback, pairBelow, type PlaybackOptions } from '$lib/utils/flybyPlayback';
 
 export interface FollowFix {
 	ts: number; // epoch ms (live) or path-time ms (replay) — caller's clock
@@ -170,6 +174,8 @@ export class FollowEngine {
 	private clock = createPlayback(CLOCK);
 	private arrivedAt = 0;
 	private sampledTs = Infinity;
+	/** The time of the newest fix that is not the second of a pair. */
+	private regularTs = 0;
 
 	/**
 	 * Take the fixes of one update, at their own times. Repeats and late ones are
@@ -191,6 +197,7 @@ export class FollowEngine {
 		}
 		if (!newest) {
 			this.buf = [last];
+			this.regularTs = last.ts;
 			this.clock.seed([{ t: last.ts, x: 0, kmh: 0 }]);
 			this.arrivedAt = arrivedAt;
 			return;
@@ -200,8 +207,29 @@ export class FollowEngine {
 			newest = fix;
 			this.arrivedAt = arrivedAt;
 			this.clock.push({ t: fix.ts, x: 0, kmh: 0 }, arrivedAt);
-			this.append(fix);
+			this.take(fix);
 		}
+	}
+
+	private take(fix: FollowFix): void {
+		const spacing = this.clock.spacingMs;
+		if (fix.ts - this.regularTs >= pairBelow(spacing)) {
+			this.dropPairs(fix, spacing);
+			this.regularTs = fix.ts;
+		}
+		this.append(fix);
+	}
+
+	/** Take the pair's later fixes off the way, now that `next` says where it goes on. */
+	private dropPairs(next: FollowFix, spacing: number): void {
+		const newest = this.still ?? this.latest!;
+		if (newest.ts <= this.regularTs) return;
+		// The sample is past the regular one: it would be put back.
+		if (this.sampledTs !== Infinity && this.sampledTs > this.regularTs) return;
+		// A stand follows: the pair's place is where the driving ended.
+		if (next.ts - this.regularTs > 2 * spacing && samePlace(next, newest)) return;
+		if (this.still && this.still.ts > this.regularTs) this.still = null;
+		while (this.latest!.ts > this.regularTs) this.buf.pop();
 	}
 
 	// A standing device adds nothing to the buffer: it would push the driving out of

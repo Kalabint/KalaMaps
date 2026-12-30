@@ -68,6 +68,26 @@ const B_MAX = 4;
 const MAX_OBS = 256;
 const MAX_FIXES = 2000;
 const SPACING_N = 16;
+/** A gap under this share of the usual spacing, and under PAIR_MAX_MS, makes a pair: a
+ *  second record a tracker writes right after its regular one. */
+const PAIR_SHARE = 0.25;
+/** Fixes further apart are never a pair: after long gaps the usual spacing is that of a
+ *  stand, and the driving that follows keeps every fix. */
+const PAIR_MAX_MS = 1000;
+
+/** Two fixes closer in time than this are a pair, in a feed of this usual spacing. */
+export const pairBelow = (spacingMs: number): number =>
+	Math.min(PAIR_MAX_MS, PAIR_SHARE * spacingMs);
+
+/** The median of the gaps that are not a pair's own, told by the upper quartile, which
+ *  stays a regular gap while up to three in four are pairs; 0 without gaps. */
+function usualSpacing(gaps: number[]): number {
+	if (!gaps.length) return 0;
+	gaps.sort((p, q) => p - q);
+	const min = pairBelow(gaps[Math.floor(0.75 * gaps.length)]);
+	const regular = gaps.filter((g) => g >= min);
+	return regular[regular.length >> 1];
+}
 
 /** A consumer's own bounds; the defaults are the fly-by's. */
 export interface PlaybackOptions {
@@ -90,6 +110,8 @@ export interface Playback {
 	sample(nowMs: number): PlaybackSample | null;
 	reset(): void;
 	readonly lagMs: number;
+	/** The feed's usual time between two fixes, on the device's clock; 0 before two live ones. */
+	readonly spacingMs: number;
 	/** The fitted clock: local = a + b * (fix time - t0), relative to the first live fix. */
 	readonly model: { a: number; b: number };
 }
@@ -146,6 +168,7 @@ export function createPlayback({
 	let lag = LAG_MIN_MS;
 	let ph: number | null = null;
 	let lastNow: number | null = null;
+	let gap = 0; // usual spacing, device ms
 
 	function insert(f: PlaybackFix): boolean {
 		let i = fixes.length;
@@ -172,8 +195,8 @@ export function createPlayback({
 			const g = fixes[i].t - fixes[i - 1].t;
 			if (g > 0) gaps.push(g);
 		}
-		gaps.sort((p, q) => p - q);
-		const spacing = (gaps.length ? gaps[gaps.length >> 1] : 0) * b;
+		gap = usualSpacing(gaps);
+		const spacing = gap * b;
 		const margin = Math.max(60, 0.1 * spacing);
 		desiredLag = Math.min(lagMaxMs, Math.max(LAG_MIN_MS, d + spacing + margin));
 	}
@@ -250,9 +273,13 @@ export function createPlayback({
 			lag = LAG_MIN_MS;
 			ph = null;
 			lastNow = null;
+			gap = 0;
 		},
 		get lagMs() {
 			return lag;
+		},
+		get spacingMs() {
+			return gap;
 		},
 		get model() {
 			return { a, b };

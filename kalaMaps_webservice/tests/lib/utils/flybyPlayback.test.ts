@@ -155,3 +155,24 @@ describe('flybyPlayback', () => {
 		expect(s.x).toBeGreaterThanOrEqual(-0.04);
 	});
 });
+
+describe('usual spacing', () => {
+	const spacingOf = (times: number[]) => {
+		const pb = createPlayback();
+		for (const t of times) pb.push({ t, x: 0, kmh: 0 }, t);
+		return pb.spacingMs;
+	};
+
+	it('is not learned from pairs, also where they are most of the gaps', () => {
+		const pairs = [0, 1, 2, 3, 4, 5, 6, 7].flatMap((s) => [s * 1000, s * 1000 + 20]);
+		expect(spacingOf(pairs)).toBe(980);
+		const triples = [0, 1, 2, 3, 4, 5, 6, 7].flatMap((s) => [0, 20, 40].map((d) => s * 1000 + d));
+		expect(spacingOf(triples)).toBe(960);
+	});
+
+	it('follows a feed that turns fast', () => {
+		const slow = [0, 1, 2, 3, 4].map((s) => s * 1000);
+		const fast = Array.from({ length: 20 }, (_, i) => 4000 + (i + 1) * 100);
+		expect(spacingOf([...slow, ...fast])).toBe(100);
+	});
+});
