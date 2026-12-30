@@ -140,13 +140,6 @@ class RobustConfig:
     window_sec: float = 180.0
     speed_gate_kmh: float = 2.778
     keepalive_sec: float = 3840.0  # ~64 min = the finest tier's T
-    # Gap-close keep: when a fix arrives more than keepalive_sec after the previous
-    # raw fix, also keep that previous fix (the last one before the silence). The
-    # keepalive above only fires when a fix arrives, so without this the stretch of
-    # dropped fixes runs across the silence and closes on the first fix after it, and
-    # a value note (value_notes.py) would put the extremes before the silence at the
-    # wrong end of it. Off by default; the pruner turns it on with the notes column.
-    gap_close_keep: bool = False
     # A fix under this speed beside one at or over it is the edge of a stand and is kept
     # (see prune()): a car at a light does not move, so distance alone keeps no standing
     # fix. Not speed_gate_kmh, which is about leaving a dwell. 0 = off.
@@ -238,7 +231,10 @@ def prune(points, cfg: RobustConfig) -> list[Kept]:
         )
 
     for i, cur in enumerate(points[1:], 1):
-        if cfg.gap_close_keep and cur.t - prev.t > cfg.keepalive_sec and last.id != prev.id:
+        # Gap-close keep: the last fix before a silence is kept too. The keepalive only
+        # fires when a fix arrives, so the stretch of dropped fixes would run across the
+        # silence and a value note (value_notes.py) would put its extremes after it.
+        if cur.t - prev.t > cfg.keepalive_sec and last.id != prev.id:
             out.append(Kept(prev, 1 if state == "STOPPED" else 0))
             last = prev
         prev = cur
