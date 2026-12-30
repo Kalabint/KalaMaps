@@ -127,7 +127,8 @@
 		setMapMode
 	} from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
-	import { layerSet, type ToolUrl } from '$lib/utils/urlState';
+	import { layerSet, urlSlice, type ToolUrl } from '$lib/utils/urlState';
+	import { startSelection } from '$lib/utils/deviceLooks';
 	import { switchLayer, tidyLayers } from '$lib/utils/layerRules';
 	import {
 		clearPointRoute,
@@ -1054,9 +1055,8 @@
 		if ((layers.tracks ?? 'always') === 'always') {
 			// A coverage-off device has no data to draw and no checkbox to untick it.
 			selectedDevices.seedOnce(
-				devices
-					.filter((d) => !d.disabled)
-					.map((d) => ({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id) as number }))
+				startSelection(devices, prefs.deviceLooks, urlSlice('trip').read().device),
+				devices.some((d) => !d.disabled)
 			);
 		}
 		let stopBackfill = () => {};
@@ -1113,7 +1113,7 @@
 				on:featureClick={onDeckFeatureClick}
 			/>
 			{#if g.plannedRoute}<RouteEndpointMarkers map={m} />{/if}
-			{#if g.live}<LiveDeviceMarkers map={m} {viewport} />{/if}
+			{#if g.live}<LiveDeviceMarkers map={m} {viewport} looks={prefs.deviceLooks} />{/if}
 		{/if}
 		<!-- Desktop insights: the page's panel docks the route card. -->
 		{#if g.plannedRoute && !(framed && insightsPanel && !isMobileView)}<RouteInfoPanel />{/if}

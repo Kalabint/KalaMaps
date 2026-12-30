@@ -16,6 +16,7 @@
 	import maplibregl from 'maplibre-gl';
 	import { groupPoints } from '$lib/utils/markerGroups';
 	import { deviceRefKey } from '$lib/deviceRef';
+	import { categoryIcon, type DeviceLooks } from '$lib/utils/deviceLooks';
 	import {
 		deviceCategories,
 		followDevice,
@@ -28,39 +29,15 @@
 
 	let {
 		map,
-		viewport = null
+		viewport = null,
+		looks = {}
 	}: {
 		map: maplibregl.Map | null;
+		/** The user's own icons (the deviceLooks preference). */
+		looks?: DeviceLooks;
 		/** Moves the camera for a group's click (no raw map camera calls). */
 		viewport?: ViewportManager | null;
 	} = $props();
-
-	/** Traccar's category -> icon (mapIcons, mapIconKey), as Material Icons ligatures. */
-	const ICONS: Record<string, string> = {
-		animal: 'pets',
-		bicycle: 'directions_bike',
-		boat: 'sailing',
-		bus: 'directions_bus',
-		trolleybus: 'directions_bus',
-		car: 'directions_car',
-		offroad: 'directions_car',
-		pickup: 'directions_car',
-		camper: 'rv_hookup',
-		crane: 'precision_manufacturing',
-		helicopter: 'flight',
-		motorcycle: 'two_wheeler',
-		person: 'person',
-		plane: 'flight',
-		scooter: 'moped',
-		ship: 'directions_boat',
-		tractor: 'agriculture',
-		trailer: 'rv_hookup',
-		train: 'train',
-		tram: 'tram',
-		truck: 'local_shipping',
-		van: 'airport_shuttle'
-	};
-	const DEFAULT_ICON = 'location_on';
 
 	/** Traccar's getStatusColor: success, error, neutral. */
 	// theme-lint: data colour (device status on a map marker)
@@ -278,7 +255,7 @@
 			const label = e.name ?? String(e.deviceId);
 			write(s.name, 'textContent', label);
 			const category = status?.[key]?.category ?? categories[key] ?? e.category;
-			const glyph = ICONS[category ?? ''] ?? DEFAULT_ICON;
+			const glyph = looks[key]?.icon ?? categoryIcon(category);
 			write(s.icon, 'textContent', glyph);
 			const color = STATUS[status?.[key]?.status ?? ''] ?? NEUTRAL;
 			if (s.color !== color) s.icon.style.color = s.color = color;

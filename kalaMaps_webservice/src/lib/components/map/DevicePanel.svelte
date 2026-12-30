@@ -7,7 +7,7 @@
   which then sizes to its rows instead of scrolling itself.
 -->
 <script lang="ts" module>
-	import { setDeviceOrder } from '$lib/utils/deviceColor';
+	import { setDeviceOrder, setOwnColors } from '$lib/utils/deviceColor';
 	import type { UserPrefs } from '$lib/userPrefs';
 
 	/**
@@ -23,6 +23,7 @@
 		peek: boolean
 	): { devices: T[]; disabledCount: number } {
 		setDeviceOrder(all.map((d) => ({ serverId: d.serverId, deviceId: d.id })));
+		setOwnColors(prefs.deviceLooks);
 		const hide = prefs.hideDisabledDevices;
 		return {
 			devices: all.filter((d) => !hide || peek || !d.disabled),
