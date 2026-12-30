@@ -21,6 +21,7 @@
 	import DeckGLOverlay from '$lib/components/map/DeckGLOverlay.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import { speedColorKmh } from '$lib/utils/colormap';
+	import { topSpeed } from '$lib/utils/driveSummary';
 	import LegendBar from '$lib/components/map/LegendBar.svelte';
 	import { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 	import { ViewportPriority } from '$lib/types/mapbox';
@@ -1697,9 +1698,11 @@
 					<div class="chip">
 						<span class="val">{Math.round(stats.avgSpeed)}</span><span class="lbl">Ø km/h</span>
 					</div>
-					<div class="chip">
-						<span class="val">{Math.round(maxSpeed)}</span><span class="lbl">Max km/h</span>
-					</div>
+					{#if topSpeed(maxSpeed, stats.avgSpeed) !== null}
+						<div class="chip">
+							<span class="val">{Math.round(maxSpeed)}</span><span class="lbl">Max km/h</span>
+						</div>
+					{/if}
 				{/if}
 			</div>
 		{/if}

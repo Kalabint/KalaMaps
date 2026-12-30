@@ -16,6 +16,7 @@
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 	import { clockAt, longDay } from '$lib/utils/dateLabels';
 	import { replayHref } from '../helpers';
+	import { driveTopKmh } from '$lib/utils/driveSummary';
 	import type { PulseWidgetCtx } from '../types';
 	import { places } from '$lib/stores/places';
 	import { routeLabel } from '$lib/utils/places';
@@ -86,6 +87,7 @@
 		</div>
 		<div class="list">
 			{#each dayTrips as t (t.startedAt)}
+				{@const top = driveTopKmh(t)}
 				<a
 					class="row trip"
 					href={replayHref(ctx.device.key, t.startedAt, t.endedAt)}
@@ -105,7 +107,7 @@
 					{/if}
 					<span class="dur">{fmtDuration(t.durationS)}</span>
 					<span class="km">{fmtDistance(t.distanceM)}</span>
-					<span class="kmh">{t.maxKmh} km/h</span>
+					<span class="kmh">{top === null ? '' : `${top} km/h`}</span>
 					<span class="material-icons go">play_arrow</span>
 				</a>
 			{/each}
