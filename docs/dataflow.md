@@ -22,12 +22,14 @@ Traccar server(s) ── /api/positions, paged per device
    │
    └──► [h3 ingestor · kalamaps_fuposta] ──► km_h3_agg  (+ km_h3_stats fine head in heavy mode)
              │  cursor: system_cursors (worker 'h3'), forward in (fixtime, id)
-             │  upserts the coarse rollups itself, per chunk, no cron, no matviews
+             │  upserts the coarse rollups itself, per chunk
              ├──► km_h3_agg_all · km_h3_agg_by_dir · km_h3_agg_by_hour
              ├──► /api/h3-cells ──► DeckGL H3HexagonLayer
              └──► fuposta API: /api/reachability · /api/route-eta · /api/predict-path
                                /api/route-stats · /api/query (proxied as /api/fuposta)
 ```
+
+OsmAnd phones ([`/api/osmand`](design/osmand-ingest.html)) and [imported files](#track-import) write into `km_positions` too.
 
 Everything downstream hangs off `km_pruned`: the H3 statistics are aggregated from the pruner output, so a change to the pruning algorithm affects the track tiles **and** the H3 branch. (Auth is deliberately out of scope here, see [Authentication](index.md#authentication) for the OIDC flow.)
 
@@ -36,13 +38,13 @@ The three writers, one compose service each:
 - **Loader** (`loader/loader.py`): reads credentials from `km_connections` (enabled rows) and the device list from `km_devices`, pages Traccar's `/api/positions` per device into `km_positions`, and despikes in place (`is_spike`: NULL = pending, false = clean, true = spike; flagged rows stay as audit evidence). Values are stored **verbatim**, speed in knots, fixtime naive UTC, lon/lat as plain columns (no geometry yet). Raw depth is bounded per device by `km_devices.coverage_window` (NULL = full history), plus an opt-in retention cap (`loader.retention_enabled`, default depth 365 days); the reap only drops bands `km_pruned` already reconstructs, so it never opens an archive hole. Design notes: `docs/design/loader-control-plane.md`.
 - **Loader, import step**: claims one stored file (`km_file_import`) at a time and works it in a process of its own (`loader/track_import.py`), then queues `pruner.reprune` for the span.
 - **Pruner** (`pruner/pruner.py`): reads clean rows (`is_spike = false`) and writes `km_pruned`, a 1:1 copy of the _kept_ rows (the pruner only decides which rows survive, never transforms them), building `geom` at insert and labelling each keep with `d_log2` (coarsest distance tier survived, keyed by log2(distance_m): 15 = 32768 m coarsest .. 3 = 8 m finest) and `t_log2` (NULL unless the point is a dwell bead; it holds the `log2_m` of the tier whose time cadence the bead satisfies, not a time value). Tier definitions live in `km_tiers` (seeded/edited by the webservice, `src/lib/server/tiers.ts`; the pruner seeds the identical set if absent). Commits only points older than a 300 s decision horizon; resumable per (server, device) via `km_pruner_state`.
-- **H3 ingestor** (`future_position_stats/ingestor.py` + `ingestor.sql`, running alongside the Flask API inside `kalamaps_fuposta` via `start.sh`): streams `km_pruned` per (server, device) forward in (`fixtime`, `id`) order in 50k chunks, continuously over devices with `km_devices.h3_enabled` (one in-flight chunk per device, a device is resubmitted as soon as its chunk returns); the cursor is per (server, device) so one device's backfill never strands another behind a global high-water mark. Each chunk transactionally aggregates, upserts `km_h3_agg`, maintains the coarse rollups (`km_h3_agg_all`, `km_h3_agg_by_dir`, `km_h3_agg_by_hour`) incrementally and advances the cursor, so new cells appear within one chunk.
+- **H3 ingestor** (`future_position_stats/ingestor.py` + `ingestor.sql`, running alongside the Flask API inside `kalamaps_fuposta` via `start.sh`): streams `km_pruned` per (server, device) forward in (`fixtime`, `id`) order in 50k chunks, continuously over devices with `km_devices.h3_enabled` that are not `disabled` (one in-flight chunk per device, a device is resubmitted as soon as its chunk returns); the cursor is per (server, device) so one device's backfill never strands another behind a global high-water mark. Each chunk transactionally aggregates, upserts `km_h3_agg`, maintains the coarse rollups (`km_h3_agg_all`, `km_h3_agg_by_dir`, `km_h3_agg_by_hour`) incrementally and advances the cursor, so new cells appear within one chunk.
 
-All services heartbeat into `km_workers` and claim maintenance jobs from `km_jobs` (`FOR UPDATE SKIP LOCKED`); runtime tunables are `km_settings` overrides.
+Loader, pruner and ingestor heartbeat into `km_workers` and claim maintenance jobs from `km_jobs` (`FOR UPDATE SKIP LOCKED`); runtime tunables are `km_settings` overrides.
 
 ## Tile Endpoints
 
-KalaMaps serves spatial data through two independent endpoints, both auth-gated via SvelteKit's `(protected)` route group.
+KalaMaps serves the map's spatial data through three endpoints, all auth-gated via SvelteKit's `(protected)` route group.
 
 | Endpoint | Path                          | Format         | Purpose                                                                                                                           |
 | -------- | ----------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -153,7 +155,7 @@ All directions together: a direction bin id names a direction only within its ow
 | `day`          | 8/10/12              | `km_h3_agg` with the hour filter (expression indexes cover res 8/10)                                          |
 | `none` (heavy) | any                  | `km_h3_stats` with the `time_bin` filter                                                                      |
 
-Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at `resolution − 2` (min 4) so sparse cells don't appear at full resolution. The parent-cell predicate must stay in `h3index` space; an extra `::bigint` cast is a different expression and forfeits the expression indexes (this was a tile statement-timeout).
+Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at `resolution − 2` (min 4) so sparse cells don't appear at full resolution. The parent-cell predicate must stay in `h3index` space; an extra `::bigint` cast is a different expression and forfeits the expression indexes, which runs the tile into the statement timeout.
 
 **Caching:** `max-age=3600` for `collapse=all`; `max-age=300` otherwise. An untileable viewport (`h3_polygon_to_cells` domain error at extreme zooms) returns `200 []`, not a 500.
 
@@ -190,7 +192,7 @@ Webservice routes proxying the fuposta Flask API (`future_position_stats/fuposta
 
 **Algorithm:**
 
-- Dijkstra flood fill on H3 resolution-10 cells (cap 100 000 cells). One cell is popped and finalised per iteration; on a frontier cache miss the speed lookups for the neighbours of the next `_PREFETCH_HORIZON` (200) heap entries are warmed in the same round trip. Peeking amortises the query the way a batch would without breaking Dijkstra's invariant: the earlier code popped 200 cells _before_ expanding any of them, which finalised cells 2..200 at costs no cheaper neighbour had relaxed yet and returned 59-70% less area with times inflated by a median of 11 to 19 min on a 30-60 min budget ([benchmark](design/reachability-flood-bench.html))
+- Dijkstra flood fill on H3 resolution-10 cells (cap 100 000 cells). One cell is popped and finalised per iteration; on a frontier cache miss the speed lookups for the neighbours of the next `_PREFETCH_HORIZON` (200) heap entries are warmed in the same round trip. Peeking amortises the query the way a batch would without breaking Dijkstra's invariant. Popping a batch _before_ expanding any of it finalises cells at costs no cheaper neighbour has relaxed yet: with 200, 59-70% less area and times inflated by a median of 11 to 19 min on a 30-60 min budget ([benchmark](design/reachability-flood-bench.html))
 - Speed per cell from `km_h3_agg_all` at `resolution = 10` (gate `n ≥ 5`): `speed = sum_speed / t`, `cv² = m2·t / sum_speed²` (`speed_lookup.py`)
 - Directional refinement from `km_h3_agg_by_dir` at resolution 10 (gate `n ≥ 3` per bin): the travel direction's bin and the nearer neighbouring bin, from the entered cell's own bins (`dir_bins.pair`), are combined time-weighted (Σ`sum_speed` / Σ`t`) to handle courses near bin boundaries. The query pins every `direction_bin` id (0–11) explicitly so the `(resolution, direction_bin, cell)` PK can drive a ScalarArrayOp; left unconstrained, that middle column makes PG17 walk the whole `resolution = 10` subtree and this one lookup becomes 94% of the flood
 - Jensen's inequality correction: `effective_speed = speed / (1 + cv²)`, cv² capped at 2.0, E[t] ≥ dist/E[v]; the penalty grows with speed variance
@@ -239,7 +241,7 @@ Why a list and only for long holes: leaving one pass out on simulated drives, th
 
 **Path:** `POST /api/route-cells` with `{coords: [[lon,lat],…]}` → `bp_route_stats.py`. The geometry half of route-stats: the same `unroll_route` (same distinct-cell sequence, bridging and `cum_km`) and the same speed-mode cap (`MAX_SPEED_CELLS`); the database only for the cells' direction bins.
 
-**Response:** `{cells_total, positions: [{pos, cum_km, key}]}`. `key` = `"<res-12 H3 index as decimal integer>:<dbin_a>:<dbin_b>"`, where the two direction bins are the route bearing's bin and the nearer neighbouring bin, in that cell's own bins; it is the key `cell-stats` takes. A key short in its own cell is read from its ring-1 neighbours, their bins taken into the cell's (`km_dir_map`).
+**Response:** `{cells_total, positions: [{pos, cum_km, key}]}`. `key` = `"<res-12 H3 index as decimal integer>:<dbin_a>:<dbin_b>"`, where the two direction bins are the route bearing's bin and the nearer neighbouring bin, in that cell's own bins; it is the key `cell-stats` takes.
 
 **Errors:** 400 for non-JSON, fewer than 2 coords, a route with no cells (every step under 0.1 m, `Route too short`) or over the cap.
 
@@ -251,7 +253,7 @@ The split exists because a (cell, direction pair) answer does not depend on the 
 
 **Response:** `{edges, n_floor, requested, matched, stats: {<key>: {n, t, cdf, pooled?}}}`. `edges` are the CDF probe points (2 km/h steps, same as route-stats speed mode); `cdf[i]` is the merged CDF at `edges[i]`; `n_floor` = 10.
 
-- A key below `n_floor` in its own cell is re-read from its six ring-1 neighbours (same direction pair, floor `T4` in `stats.py`) and returned with `pooled: true`.
+- A key below `n_floor` in its own cell is re-read from its six ring-1 neighbours (same direction pair, their bins taken into the cell's by `km_dir_map`, floor `T4` in `stats.py`) and returned with `pooled: true`.
 - A key short in both is **absent** from `stats`. That is the `n_floor` cut; it is an answer in itself and a client can cache it like a hit.
 
 **Errors:** 400 for non-JSON, `keys` not a non-empty array, more than `MAX_SPEED_CELLS` keys, a key that is not three integers joined by `:`, or `hour` outside 0–23.
@@ -264,9 +266,10 @@ The split exists because a (cell, direction pair) answer does not depend on the 
 
 **Auth:** Session + device authorisation (403 if the device is not in the caller's authorised list). Optional `?server=` qualifies the device; without it the first authorised server carrying that id is used, deterministic, and never merges two servers' trajectories into one trip.
 
-Returns ordered positions for one device over a time window, used by the replay scrubber. Reads `km_pruned` with the **same** `d_log2 >= level` predicate as the MVT path, the level resolved from `km_tiers` for `zoom` (default 14). `from` and `to` are required (400). Two extras over the MVT query:
+Returns ordered positions for one device over a time window, used by the replay scrubber. Reads `km_pruned` with the **same** `d_log2 >= level` predicate as the MVT path, the level resolved from `km_tiers` for `zoom` (default 14). `from` and `to` are required (400). Extras over the MVT query:
 
 - the range's true **first and last fixes are always included** regardless of LOD; at coarse levels the real trip endpoints usually carry a low `d_log2` (they survived only the fine tiers) and would be dropped, starting the overview/playhead mid-trip;
+- without `bbox`, points of finer levels that hold the timing are added, so that a stop does not play back as a slow creep (`storage/wayPoints.ts`);
 - `(0, 0)` positions are excluded.
 
 With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is a viewport patch: an exact-geometry filter, no first/last anchors and no live tail. Both modes are capped (10 000 rows without `bbox`, 60 000 with); over the cap the query steps two tiers coarser until it fits, and `metadata.detail` reports the tier achieved. When `to` reaches now (within 60 s) the answer is extended past the pruned front by the live tail (`queryLiveTail`, then recent positions straight from Traccar).
@@ -284,7 +287,7 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 | Param     | Default                                 | Description                                                    |
 | --------- | --------------------------------------- | -------------------------------------------------------------- |
 | `at`      | required                                | ISO 8601 instant; missing or unparsable → 400                  |
-| `gap_s`   | 900                                     | Silence in seconds that ends a trip; integer 1–21600, else 400 |
+| `gap_s`   | `webservice.trip_gap_min` (900 s)       | Silence in seconds that ends a trip; integer 1–21600, else 400 |
 | `server`  | first authorised server carrying the id | Disambiguates the device                                       |
 | `quality` |                                         | `0` leaves `quality` out of the response                       |
 
@@ -298,6 +301,18 @@ With `bbox=west,south,east,north` (four finite numbers, else 400) the answer is 
 **Caching:** none set, unlike the track endpoint.
 
 **Quality alone:** `GET /api/trip-replay/{deviceId}/quality?from=&to=&server=` → `{quality}`, the same object for a window `/extent` answered (at most 144 h), same grant check. The drive card asks it beside the track. Not open to API keys: `/extent` answers them the same.
+
+### Drives list
+
+**Path:** `GET /api/drives?device=&from=&to=[&tz=]`, the drives that **start** in `[from, to)`, newest first: `{drives}`. Auth: `requireDeviceParam`. `from`/`to` are ISO 8601, `from < to`, at most 31 days apart, else 400. What a drive is: [Drives](design/drives.html).
+
+### Passes
+
+**Path:** `GET /api/passes?lng=&lat=&from=&to=[&radius_m=&limit=&offset=&device_ids=&tz=]`, every drive that passed within `radius_m` (default 15, at most 100) of a spot, one per device and run, newest first: `{total, passes}`, each with the whole `drive` it belongs to (or null). `from`, `to`, `lng`, `lat` are required; `limit` 1–200 (default 50). Scope as MVT (`authorizeDevices`).
+
+### Vehicle
+
+**Path:** `GET /api/vehicle?device=&from=&to=[&tz=]`, the OBD figures of a window of at most 60 days: per local day, the refuels and the latest known state. `obd: false` = the device sends no CAN data. Auth: `requireDeviceParam`.
 
 ### Drive stats
 
@@ -319,12 +334,12 @@ Every `km_positions` row of the window that is not `is_spike`, one per fix time;
 
 **Path:** `GET /api/drives/export?device=&from=&to=&times=&speed=&height=&name=&other=`, the window as a GPX 1.1 file, streamed (`streamDriveGpx`). Auth, `from` and `to` as for Drive stats.
 
-| Param    | Default | Description                                                                                                                                                                                                 |
-| -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `times`  | on      | `0` leaves out `<time>` (the import reads no point without one)                                                                                                                                             |
-| `speed`  | on      | `0` leaves out `<speed>`, `<course>` and `<accuracy>`                                                                                                                                                       |
-| `height` | on      | `0` leaves out `<ele>`                                                                                                                                                                                      |
-| `name`   | off     | `1` names the track after the device (`km_devices.name`) and leads the file name with it                                                                                                                    |
+| Param    | Default | Description                                                                                                                                                                                                                                |
+| -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `times`  | on      | `0` leaves out `<time>` (the import reads no point without one)                                                                                                                                                                            |
+| `speed`  | on      | `0` leaves out `<speed>`, `<course>` and `<accuracy>`                                                                                                                                                                                      |
+| `height` | on      | `0` leaves out `<ele>`                                                                                                                                                                                                                     |
+| `name`   | off     | `1` names the track after the device (`km_devices.name`) and leads the file name with it                                                                                                                                                   |
 | `other`  | off     | `1` adds each stored attribute as an element of `<extensions>`: engine channels under the names of `ENGINE_ATTRS`, the rest as stored, a text marked `type="string"`; objects, arrays, nulls and names the point already uses are left out |
 
 Every `km_positions` row of the window that is not `is_spike`; a `km_pruned` row only where its raw row (same id) is gone. `(0, 0)` is left out. A null is left out, never written as 0; a stored 0 is written, although Traccar stores 0 for an altitude a tracker did not send.
@@ -335,8 +350,8 @@ Every `km_positions` row of the window that is not `is_spike`; a `km_pruned` row
 
 **Path:** `GET /api/devices/[id]/export?serverId=&points=`, admin only, every position of one device as GPX (`streamDeviceGpx`), with the other values as `other=1` above. 409 for an unknown or deleted device.
 
-| Param    | Default | Description                                                                            |
-| -------- | ------- | -------------------------------------------------------------------------------------- |
+| Param    | Default | Description                                                                                        |
+| -------- | ------- | -------------------------------------------------------------------------------------------------- |
 | `points` | `all`   | `all`: the rows the drive export takes, over the device's whole time; `thinned`: `km_pruned` alone |
 
 `<metadata><desc>` says which of the two the file is, and from when to when raw positions are missing.
@@ -345,7 +360,7 @@ Both exports are one read (`readPositions`): windows that end a bounded number o
 
 `GET /api/devices/[id]/export/figures?serverId=` answers `{all, thinned, gaps}`: the two counts (`{n, kind}`, estimates from the planner's statistics for a large device) and the stretches without raw positions (`{from, to}`, `null` for an open end). The stretches are found by looking at evenly spaced places of the device's time: one in the middle that is shorter than 1/200 of it can go unnoticed.
 
-`/api/devices/import` reads either file back. It takes numbers, booleans and marked texts; a file may hold at most 5 million points, 40 million values and 1 GB, less than the whole of a large device.
+[Track import](#track-import) reads either file back. It takes numbers, booleans and marked texts; a file may hold at most 5 million points, 40 million values and 1 GB, less than the whole of a large device.
 
 ### Drive comparison, timeline and groove
 
@@ -410,13 +425,13 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 
 **Response:** `{tz, from, to, today, days, devices, detail}`. `from`/`to` ISO 8601, `today` and `days[]` are `YYYY-MM-DD` labels in `tz`, oldest first. `devices` = `[{key, serverId, deviceId, byDay}]`, `key` = `serverId:deviceId` (a device id is unique only within a server, so rows are keyed on the pair). `byDay` rows: `{serverId, deviceId, day, distanceM, movingS, trips, rows, lastFixMs}`. Days without rows are absent from `byDay` but present in `days`. Without `device`, `byDay` rows hold only `day`, `distanceM`, `rows`, `lastFixMs` (next to `serverId`, `deviceId`): the All devices list shows nothing else, and the trip numbering behind `trips` is the costly part of the read over every device.
 
-| Field       | Meaning                                                                                                                                                                                                                                                                                                                                 |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `distanceM` | Sum of `distanceM` of the drives that start on the day, 0 without one ([what counts as driven](design/drives.html))                                                                                                                                                                                                                     |
-| `movingS`   | Seconds of fix gaps shorter than 15 min that end at a fix of ≥ 3 km/h                                                                                                                                                                                                                                                                   |
-| `trips`     | Drives ([cut as here](design/drives.html)), counted on their **start** day. A run counts only if one of its fixes lies ≥ 200 m from its first fix that is not a dwell bead (`MIN_TRIP_EXTENT_M`, `src/lib/shared/trips.ts`); path length and speed both fail at a fixed place, where an indoor phone drifts and wakes with speed spikes |
-| `rows`      | `km_pruned` rows behind the day                                                                                                                                                                                                                                                                                                         |
-| `lastFixMs` | Epoch ms of the day's newest fix                                                                                                                                                                                                                                                                                                        |
+| Field       | Meaning                                                                                                                                                                                                                                                                                                                                                           |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `distanceM` | Sum of `distanceM` of the drives that start on the day, 0 without one ([what counts as driven](design/drives.html))                                                                                                                                                                                                                                               |
+| `movingS`   | Seconds of fix gaps shorter than `webservice.trip_gap_min` (15 min) that end at a fix of ≥ 3 km/h, a gap over 2 s at most twice the chord's time at that speed                                                                                                                                                                                                    |
+| `trips`     | Drives ([cut as here](design/drives.html)), counted on their **start** day. A run counts only if one of its fixes lies ≥ `webservice.min_trip_m` (200 m) from its first fix that is not a dwell bead (`MIN_TRIP_EXTENT_M`, `src/lib/shared/trips.ts`); path length and speed both fail at a fixed place, where an indoor phone drifts and wakes with speed spikes |
+| `rows`      | `km_pruned` rows behind the day                                                                                                                                                                                                                                                                                                                                   |
+| `lastFixMs` | Epoch ms of the day's newest fix                                                                                                                                                                                                                                                                                                                                  |
 
 `rows` and `movingS` belong to the day of a segment's **earlier** fix; distance and `trips` to the day the drive starts, so a drive over midnight stays whole. `series` holds the drives' segments only.
 
@@ -434,7 +449,7 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 
 `GET /api/review?device=serverId:deviceId&period=YYYY-MM|YYYY[&tz=]`: the figures of a month or a year, the period before (`before`, null unless the records cover it whole; a running period is compared to the same day and time), every day with data, moving seconds per local hour for weekdays and weekends, the usual place (`usualPlace`), and `stays`: where the device stood between drives (`arrived`, `left`, the arriving `drive`, `until`, `lengthS`, `insideS` for the part inside the period; null where an end is not on record; a `running` stay ends at the newest position, not now).
 
-`GET /api/review/track?…` (same parameters): the period's ways from a coarse tier, per run `lon, lat` in 1e-5 degrees, each pair after the first as a step; `starts` holds per run the epoch second of its first fix, which says the day it grows on in the video.
+`GET /api/review/track?…` (same parameters): `{runs, starts, tier}`, the period's ways from a coarse tier, per run `lon, lat` in 1e-5 degrees, each pair after the first as a step; `starts` holds per run the epoch second of its first fix, which says the day it grows on in the video.
 
 Both are open to access keys; the MCP tools `review` and `time_at_places` read the first. Decisions: [Review](design/review.html).
 
@@ -461,7 +476,7 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 ### Pulse places
 
-**Path:** `GET /api/pulse/places?device=&tz=&server=&days=`, the new ground of the combined places widget (`places-map`; it replaces `explored` and `usual-places`, which stay registered but off by default). Parsing, scope rule and errors are `/api/pulse/routine`'s. The widget's places and drives are not here: it reads `/api/places/stays` for the last year and `/api/places/dismissed` ([design](design/pulse-widgets.html), "Places map").
+**Path:** `GET /api/pulse/places?device=&tz=&server=&days=`, the new ground of the places widget (`places-map`). Parsing, scope rule and errors are `/api/pulse/routine`'s. The widget's places and drives are not here: it reads `/api/places/stays` for the last year and `/api/places/dismissed` ([design](design/pulse-widgets.html), "Places map").
 
 **Response:** `{newCells, newPrev, totalEver}`. `newCells` = hex ids of the cells whose first-ever day for the device falls in W (the range), `newPrev` = the count first seen in the equally long window before W, `totalEver` = distinct cells ever logged; all three from `queryPulseNewGround`, the same `first_seen` pass as `cellDiscovery` in `/api/pulse`, and `today` = the local day of the request. The widget sums `cellArea` over `newCells` and shows `totalEver` × 0.105 km² (mean res-9 area).
 
@@ -491,7 +506,7 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 ### Device Coverage
 
-**Path:** `PUT /api/devices/{id}/coverage` with `{serverId, mode}`, `mode` ∈ `all` | `window` | `disabled`. `{id}` is the Traccar device id, an integer (else 400); `serverId` (the `km_connections` slug, string, required, else 400) qualifies it. The API for the coverage demand; replaces editing `km_devices` by hand.
+**Path:** `PUT /api/devices/{id}/coverage` with `{serverId, mode}`, `mode` ∈ `all` | `window` | `disabled`. `{id}` is the Traccar device id, an integer (else 400); `serverId` (the `km_connections` slug, string, required, else 400) qualifies it. The API for the coverage demand.
 
 **Auth:** Session + `requireAdmin` (403 `Admin only`).
 
@@ -509,7 +524,7 @@ Both are open to access keys; the MCP tools `review` and `time_at_places` read t
 
 `GET /api/places/dismissed` (session or key) answers `{dismissed: [{id, lat, lon, radiusM}]}`: the found spots the caller never wants offered again. Session only: `POST /api/places/dismissed` `{lat, lon, radiusM?}` (201 `{dismissed: {…}}`; 409 at 1000; values as for a place), `DELETE /api/places/dismissed/[id]` (204); another user's id answers 404 ([design](design/places.md)).
 
-`GET /api/places/stays?device=serverId:deviceId&from=&to=` (session or key; ISO times, `from < to`, else 400) answers `{stays: [[lon, lat, arrived, left, insideS, drive, until], …]}`: one device's stays between its drives that touch `[from, to)`. A stay under 5 minutes is left out. Times are epoch ms, `null` where no drive on record says; `insideS` is the part inside the range, `drive` the start of the drive that ended there, `until` what it is counted to (`left`, or the newest position while the device still stands, at most `to`). Drives from 31 days before `from` are read, so that a stay over it has an arrival, and up to now, so that one over `to` has its departure. The places page asks once per selected device and finds the places in the browser ([design](design/places.md)).
+`GET /api/places/stays?device=serverId:deviceId&from=&to=` (session or key; ISO times, `from < to`, else 400) answers `{stays: [[lon, lat, arrived, left, insideS, drive, until], …]}`: one device's stays between its drives that touch `[from, to)`. A stay under `webservice.stop_min` (5 minutes) is left out. Times are epoch ms, `null` where no drive on record says; `insideS` is the part inside the range, `drive` the start of the drive that ended there, `until` what it is counted to (`left`, or the newest position while the device still stands, at most `to`). Drives from 31 days before `from` are read, so that a stay over it has an arrival, and up to now, so that one over `to` has its departure. The places page asks once per selected device and finds the places in the browser ([design](design/places.md)).
 
 ### Track import
 
@@ -522,19 +537,21 @@ Admin only. The webservice stores files; the loader parses them and writes `km_p
 - `GET /api/devices/import/files`: metadata and status of every file.
 - `GET /api/devices/import/files/[id]/original`: the file as sent.
 
+Creating calls answer 201; `discard` also drops a file whose positions were removed.
+
 Status: `uploading` → `stored` → `checking` → `checked` → `go` → `loading` → `loaded` → `remove` → `removing` → `removed`, `failed` from any working one.
 
 ### Share links
 
-**Paths:** public view `GET /tripshare/{token}`, its data `GET /tripshare/{token}/track`, its live socket `/ws/traccar?token=`; made by every signed-in user from the device card or beside a drive (session, below), managed in Settings → Share links (own links; an admin sees all) and by the machine API `POST /api/share-tokens`, `PUT|DELETE /api/share-tokens/{token}` (the caller's Traccar bearer token, which must see the device).
+**Paths:** public view `GET /tripshare/{token}`, its data `GET /tripshare/{token}/track`, its live socket `/ws/traccar?token=`; made by every signed-in user from the device card or beside a drive (session, below), managed in Settings → Share links (own links; an admin sees all) and by the machine API `POST /api/share-tokens`, `PUT|DELETE /api/share-tokens/{token}` (the caller's Traccar bearer token, which must see the device). A link of the machine API lasts `ttlSeconds`: 7 days when omitted, 0 = no expiry, at most 366 days.
 
 **Session endpoints:** `GET /api/shares` (the caller's own links; `?device=serverId:deviceId` narrows them and adds `driveStart`, epoch ms of the running drive or null); `POST /api/shares` (`ShareRequest`, `lib/shared/shareRequest.ts`; 403 for a device the caller does not hold); `DELETE /api/shares/{id}` (`id` = token hash; ends an own link, removes one that is over, 404 otherwise). Who is answered what on the public paths, and what the switches leave out: `docs/design/sharing.md`. `GET /tripshare/{token}/track?ahead=1` adds `ahead: {arrivesAt, line}` (epoch ms or null once there; `[lng, lat]` pairs) for a live link with a destination.
 
 **Connection:** a link names its device as `(server_id, device_id)` in `km_share_tokens`; device ids repeat across servers. Track, socket and machine-API check all use that connection, and only while it is enabled with a service token and a base URL (`resolveShareRelay`, `src/lib/shared/relayDb.ts`). A device that sends straight to KalaMaps has no connection (`isPushDevice`): its track comes from KalaMaps' tables alone (no Traccar prefill) and its socket is fed by the push bus (`shareFeed.ts`). Otherwise (a connection disabled or removed) the track answers 503 and the socket is refused or, when open, closed with 1012. A socket with `?token=` carries the link's frames for everybody, logged in or not. A link with `server_id` NULL (made before the column) falls back to the sole enabled connection; with several enabled it is not served. `POST /api/share-tokens` takes an optional `serverId`: without it the sole enabled connection is used and stored, with several enabled the answer is 400 naming the field.
 
-**Secret (optional, per link):** `km_share_tokens.secret_hash` (scrypt, NULL = open link). Set at creation (admin form field, or `secret` in the `POST /api/share-tokens` body: free text, non-empty, kept exactly as typed) and later set, replaced or removed from Settings → Share links. A link with a secret serves nothing (no device, window, track or live feed) until the viewer enters it on `/tripshare/{token}`; a right entry sets the cookie `kmsh_<16 hex of sha256(token)>` (HttpOnly, SameSite=Lax, Path=/, so it reaches the socket upgrade too; Secure follows `sessionCookieOptions`). Gates: page load, `/track` (403) and the `?token=` socket upgrade (401).
+**Secret (optional, per link):** `km_share_tokens.secret_hash` (scrypt, NULL = open link). Set at creation (the admin's form, `password` of a `ShareRequest`, or `secret` in the `POST /api/share-tokens` body: free text, non-empty, kept exactly as typed) and later set, replaced or removed by an admin in Settings → Share links. A link with a secret serves nothing (no device, window, track or live feed) until the viewer enters it on `/tripshare/{token}`; a right entry sets the cookie `kmsh_<16 hex of sha256(token)>` (HttpOnly, SameSite=Lax, Path=/, so it reaches the socket upgrade too; Secure follows `sessionCookieOptions`). Gates: page load, `/track` (403) and the `?token=` socket upgrade (401).
 
-**Place names (optional, per link):** `km_share_tokens.places_user_id`, set by the "place names" switch to the user who turns it on, NULL = none; links from the machine API have none. The page load sends that user's places that hold the window's first or last `km_pruned` point or a rest (next point 5 min later within 200 m); it is not re-sent while a live link stays open.
+**Place names (optional, per link):** `km_share_tokens.places_user_id`, set by the "place names" switch to the user who turns it on, NULL = none; links from the machine API have none. The page load sends that user's places that hold the window's first or last `km_pruned` point or a rest (`webservice.stop_min`, 5 min, without moving on `webservice.min_trip_m`, 200 m); in a live window the newest point counts only while the car stands there. It is not re-sent while a live link stays open.
 
 Gotchas: one cookie per link, so several links coexist in a browser. The cookie value is an HMAC over the token hash keyed by `secret_hash`, so setting, changing or clearing the secret signs viewers out (open sockets are closed by the recheck). Setting the same text again also does, as the hash is re-salted. Wrong entries are limited: the `unlock` action counts each attempt before the scrypt (`beginPasswordAttempt`, `rateLimiter.ts`) per client address (20 per 15 min) and per link (5 free, then 15 s doubling to 15 min); a right entry clears the link's back-off, and the 429 is answered before any scrypt.
 
@@ -564,9 +581,9 @@ Gotchas: one cookie per link, so several links coexist in a browser. The cookie 
 
 **Response:** 200 with the full normalised prefs object after the merge. 400: body not parseable JSON (`Body must be a JSON object of preferences`), a known key with an invalid value (`Invalid <key>: <value>`, first failing key in registry order), or no known key (`No known preference in body`). A truthy non-object JSON body (a number, a non-empty string, `true`) is not guarded: the key scan throws and the route answers 500.
 
-**Device card:** selecting a device on `/map` (a live marker or a list row: the camera follow) opens a floating card, as Traccar's does, listing the `positionItems` keys the position has as a field or attribute; any other key shows raw, a missing value is left out, never 0. Footer links: Replay, Drives (`?device=serverId:id`), Device settings. Close hides the card only: the follow runs on until the device is clicked again, and the next selection shows the card again. The list scrolls to the followed row; a closed phone panel scrolls when it opens. Known keys: `src/lib/utils/deviceCardRows.ts`.
+**Device card:** selecting a device on `/map` (a live marker or a list row: the camera follow) opens a floating card, as Traccar's does, listing the `positionItems` keys the position has as a field or attribute; any other key shows raw, a missing value is left out, never 0. Footer links: Replay, Drives, Pulse, Route analysis (with access to the statistics), Device settings, for that device. Close hides the card only: the follow runs on until the device is clicked again, and the next selection shows the card again. The list scrolls to the followed row; a closed phone panel scrolls when it opens. Known keys: `src/lib/utils/deviceCardRows.ts`.
 
-**Parked since:** `GET /api/devices/[id]/parked?server=` (session or key) answers `{serverId, deviceId, parked: {since, lat, lon} | null}` (`storage/parked.ts`). The place is the newest stored fix; `since` is the first fix after the last one more than 200 m (`MIN_TRIP_EXTENT_M`, as for a trip) from it, in `km_positions`, else `km_pruned`. `null` while the arrival is under 300 s old (`STOP_S`), when the fixes there span less and the newest reports 3 km/h or more (silent at speed), and when no stored fix lies farther off (standing since before the stored positions). The card asks as it opens and once after the live position has stayed 390 s around a place (`STOP_S` plus the loader's lag), and drops the answer when the live position is more than 200 m away.
+**Parked since:** `GET /api/devices/[id]/parked?server=` (session or key) answers `{serverId, deviceId, parked: {since, lat, lon} | null}` (`storage/parked.ts`). The place is the newest stored fix; `since` is the first fix after the last one more than `webservice.min_trip_m` (200 m, as for a trip) from it, in `km_positions`, else `km_pruned`. `null` while the arrival is under `webservice.stop_min` (300 s) old, when the fixes there span less and the newest reports 3 km/h or more (silent at speed), and when no stored fix lies farther off (standing since before the stored positions). The card asks as it opens and once after the live position has stayed `STOP_S` + 90 s (the loader's lag) around a place, and drops the answer when the live position is more than `min_trip_m` away.
 
 **Gotcha:** `mapDefault`, and `deviceSecondary` when Traccar holds a field this build can show, are rewritten from the user's Traccar record on OIDC login (`routes/auth/callback/+server.ts`) and on connection Sync (`lib/server/users.ts`); Traccar wins, so a PUT of those can be overwritten.
 
@@ -578,7 +595,7 @@ Gotchas: one cookie per link, so several links coexist in a browser. The cookie 
 
 **Auth:** Session only; the account is the session user, never one named in the request. Allowed when the account has a local password (`km_users.password_hash`) and is not `readonly`, or is an administrator; read from the row on each request (`security/ownPassword.ts`).
 
-**Response:** 200 `{ok: true, endedSessions}`: the hash is replaced, every other `km_sessions` row of the account is deleted, the caller's stays; a `password-change` row goes to `km_audit` (target `user:<id>`). Refusals answer `{message}`: 403 when `readonly` or without a local password, 400 for a wrong current password or a new one under 8 characters, 409 when the row changed between the check and the write.
+**Response:** 200 `{ok: true, endedSessions}`: the hash is replaced, every other `km_sessions` row of the account is deleted, the caller's stays; a `password-change` row goes to `km_audit` (target `user:<id>`). Refusals answer `{message}`: 403 when `readonly` or without a local password, 429 after too many wrong passwords, 400 for a wrong current password or a new one under 8 characters, 409 when the row changed between the check and the write.
 
 ### Access keys
 
@@ -595,19 +612,42 @@ Owner of use and limits: [API and MCP](api.md). The list of what a key may call,
 
 With a key: 401 `invalid_key` (unknown, deleted, expired, account disabled), 403 `key_not_allowed` (not listed, or outside `/api/`), 429 with `Retry-After`. Key creation and deletion are audited (`api-key-create`, `api-key-delete`).
 
+### Devices, jobs and settings
+
+Session only, admin unless said otherwise. A device is named by `{id}` (the Traccar device id) plus `serverId`.
+
+| Endpoint                                               | Purpose                                                                                                                                                  |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/devices`                                     | any user, or a key: the devices the caller may see                                                                                                       |
+| `DELETE /api/devices/[id]` `{serverId}`                | delete a device for good: registry row, grants and share links at once, its positions by the loader; 409 when unknown or already deleted                 |
+| `GET /api/devices/deleted`                             | the markers that keep a deleted device out of the sync                                                                                                   |
+| `DELETE /api/devices/deleted/[serverId]/[deviceId]`    | lift a marker; 409 while the positions are still being removed                                                                                           |
+| `POST /api/devices/phone` `{name, uniqueId}`           | add an [OsmAnd phone](design/osmand-ingest.html)                                                                                                         |
+| `PATCH /api/devices/[id]/phone`                        | rename it or change its identifier                                                                                                                       |
+| `POST /api/devices/[id]/dismiss`                       | remove a pending phone that never stored data                                                                                                            |
+| `GET\|PUT /api/devices/[id]/processing`                | per-device statistics switch `h3` (`GET ?server=`, `PUT {serverId, h3}`); any user with the device, changes by users only while `fuposta.opt_in_allowed` |
+| `GET\|POST /api/jobs`, `GET /api/jobs/[id]`            | list (`?kind=&status=&limit=`, at most 200) and queue (`{kind, params}`, 409 when the same job waits or runs) jobs                                       |
+| `POST /api/jobs/[id]/cancel`                           | cancel a queued job, ask a running one to stop                                                                                                           |
+| `GET /api/settings`, `PUT\|DELETE /api/settings/[key]` | the `km_settings` overrides and their schema (`GET ?prefix=`); `PUT {value}`, `DELETE` reverts to the default                                            |
+| `GET\|PUT /api/tiers`                                  | the LOD ladder, replaced whole (`{tiers}`)                                                                                                               |
+| `GET /api/status/[kind]`                               | any user, or a key: `progress` (own devices), `health`, `workers`, `tables`, `pipeline`; `config` (admin): the environment, secrets masked               |
+| `GET /api/storage`                                     | database, table and disk sizes                                                                                                                           |
+
+`GET /api/health` needs no session: uptime and memory of the webservice process in Prometheus text format.
+
 ## Database Tables
 
 All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-position; `server_id` is the `km_connections` slug, because Traccar ids are unique only within one server.
 
 ### Positions (loader / pruner)
 
-| Table             | Owner      | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `km_positions`    | loader     | Raw rolling copy of Traccar positions, verbatim units (knots, naive-UTC fixtime); `is_spike` despike verdict, spikes retained for audit (`loader/schema.sql`). Second writer: the webservice `/api/osmand` route (OsmAnd-protocol push under its own `server_id`; loader despikes it as push units) ([design](design/osmand-ingest.html)). The loader also writes imported files into it, with negative ids ([design](design/track-import.html)) |
-| `km_loader_state` | loader     | Per-(server, device) cursors: despiked edge, backfill front, earliest-history probe                                                                                                                                                                                                                                                                                                                                                              |
-| `km_pruned`       | pruner     | Kept rows 1:1 + `geom`, `d_log2`/`t_log2`, `skipped_points` and `skipped_idsum` (input fixes each keep represents and their ids' sum, the archive check's claim); partial GiST indexes: `km_pruned_geom_d{6,7,8,10,12}_i` with every column a tile reads in `INCLUDE` (index-only scan), `_d4`/`_d5` on geom alone, full-table GiST for the 8 m tier (`pruner/schema.sql`)                                                                       |
-| `km_pruner_state` | pruner     | Per-(server, device) resume cursor + carried state                                                                                                                                                                                                                                                                                                                                                                                               |
-| `km_kept_days`    | webservice | Finished days' drives, derived from `km_pruned`; may be emptied at any time                                                                                                                                                                                                                                                                                                                                                                      |
+| Table             | Owner      | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `km_positions`    | loader     | Raw rolling copy of Traccar positions, verbatim units (knots, naive-UTC fixtime); `is_spike` despike verdict, spikes retained for audit (`loader/schema.sql`). Second writer: the webservice `/api/osmand` route (OsmAnd-protocol push under its own `server_id`; loader despikes it as push units) ([design](design/osmand-ingest.html)). The loader also writes imported files into it, with negative ids ([design](design/track-import.html))                    |
+| `km_loader_state` | loader     | Per-(server, device) cursors: despiked edge, backfill front, earliest-history probe                                                                                                                                                                                                                                                                                                                                                                                 |
+| `km_pruned`       | pruner     | Kept rows 1:1 + `geom`, `d_log2`/`t_log2`, `skipped_points` and `skipped_idsum` (input fixes each keep represents and their ids' sum, the archive check's claim), `att_compressed` (value notes of the dropped fixes, [contracts](design/contracts.html)); partial GiST indexes: `km_pruned_geom_d{6,7,8,10,12}_i` with every column a tile reads in `INCLUDE` (index-only scan), `_d4`/`_d5` on geom alone, full-table GiST for the 8 m tier (`pruner/schema.sql`) |
+| `km_pruner_state` | pruner     | Per-(server, device) resume cursor + carried state                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `km_kept_days`    | webservice | Finished days' drives, derived from `km_pruned`; may be emptied at any time                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ### Control plane (webservice)
 
@@ -617,8 +657,10 @@ All tables live in `kalamaps_db`, keyed `(server_id, deviceid, id)` where per-po
 | `km_devices`          | Device registry (server-manager synced); `h3_enabled` opts a device into H3 ingestion. `coverage_window` is the per-device coverage **demand** (NULL = full history, interval = rolling window): the loader reconciles actual raw depth toward it, it is not a passive cap |
 | `km_user_places`      | Places a user has named, deleted with the user ([Places](#places))                                                                                                                                                                                                         |
 | `km_dismissed_places` | Found spots a user has dismissed, deleted with the user ([Places](#places))                                                                                                                                                                                                |
+| `km_api_keys`         | Access keys, stored as hashes ([Access keys](#access-keys))                                                                                                                                                                                                                |
+| `km_deleted_devices`  | Markers of deleted devices: the sync skips them, the loader records the purge                                                                                                                                                                                              |
 | `km_tiers`            | The LOD ladder (log2_m, distance_m, time_min, min_zoom): read by pruner and MVT/trip-replay zoom resolution                                                                                                                                                                |
-| `km_settings`         | Runtime overrides (`fuposta.h3_mode`, `loader.*`, `pruner.*`); defaults live in consumer code                                                                                                                                                                              |
+| `km_settings`         | Runtime overrides (`webservice.*`, `loader.*`, `pruner.*`, `fuposta.*`, `osmand.*`); defaults live in consumer code                                                                                                                                                        |
 | `km_jobs`             | Job queue (`pruner.backfill`, `fuposta.rebuild`, `loader.fetch`, `loader.recheck`, …), claimed with `FOR UPDATE SKIP LOCKED`                                                                                                                                               |
 | `km_file_import`      | Import files: the file (gzipped `bytea`, in the database backup), metadata, content summary, device, status. `km_file_import_pieces` holds an upload in progress                                                                                                           |
 | `km_workers`          | Worker liveness heartbeats (the System page reads these)                                                                                                                                                                                                                   |
