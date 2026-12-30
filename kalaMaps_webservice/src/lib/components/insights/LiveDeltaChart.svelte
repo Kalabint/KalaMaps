@@ -5,7 +5,8 @@
   usual moving speed band (p10–p90, median line), the running delta with its
   projection over the stretch ahead, and the clock against the device's groove as a spectrum: per anchor,
   the density of its past traversals' clocks around the groove's median (the
-  centre line), today's offset from it as a line over it; later is up. The stretch ahead (the prediction) is shaded; the device is
+  centre line), today's offset from it as a line over it, dashed ahead at its
+  value now; later is up. The stretch ahead (the prediction) is shaded; the device is
   the vertical line. Hovering tells where and when: a tooltip with the time there,
   and hoverKm for the map.
 
@@ -349,6 +350,16 @@
 				`M${x(a.km).toFixed(1)},${yIn(2, clockDom, a.v).toFixed(1)}L${x(b.km).toFixed(1)},${yIn(2, clockDom, b.v).toFixed(1)}`;
 		}
 		return out;
+	});
+
+	/** Ahead, today's offset as it is now, to where the groove ends. */
+	const todayAhead = $derived.by(() => {
+		const now = todayOff.at(-1);
+		const end = river.at(-1)?.km;
+		if (!now || end === undefined || positionKm === null || !(end > positionKm)) return '';
+		const y = yIn(2, clockDom, now.v).toFixed(1);
+		// From behind the car: the window trails the newest fix.
+		return `M${x(Math.min(now.km, positionKm)).toFixed(1)},${y}L${x(end).toFixed(1)},${y}`;
 	});
 
 	function yIn(i: number, dom: [number, number], v: number): number {
@@ -708,6 +719,10 @@
 					{#if aheadPath}
 						<path class="proj" data-outlook={outlook ? '' : null} d={aheadPath} />
 					{/if}
+					{#if outlook && todayAhead}
+						<path class="today-case" d={todayAhead} />
+						<path class="today onward" d={todayAhead} />
+					{/if}
 				</g>
 			</g>
 
@@ -909,6 +924,10 @@
 		stroke-width: 1.8;
 		stroke-linecap: round;
 	}
+	.today.onward {
+		stroke-dasharray: 4 3;
+		stroke-linecap: butt;
+	}
 	.today.late {
 		stroke: var(--km-danger);
 	}
@@ -923,6 +942,10 @@
 		fill: var(--km-text-faint-2);
 		font-size: 9.5px;
 		text-anchor: end;
+		/* Ahead, the spectrum runs under them. */
+		stroke: var(--km-surface-sunk);
+		stroke-width: 3;
+		paint-order: stroke;
 	}
 	.river-note {
 		fill: var(--km-text-faint);
