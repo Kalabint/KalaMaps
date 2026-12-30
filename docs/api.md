@@ -45,6 +45,8 @@ curl -H "Authorization: Bearer $KALAMAPS_KEY" \
 | `limit`         | One page of this many observations, any number. Omitted: all, streamed                                  |
 | `after`         | The cursor of the page before; keep the other parameters                                                |
 
+The answer is gzipped for a client that asks: `curl --compressed -H "Authorization: Bearer $KALAMAPS_KEY" "http://<host>:27155/api/observations?device=<serverId>:<id>"`.
+
 **Records.** `record` says which kind a line is.
 
 - `position`: `server_id`, `deviceid`, `id` (texts: with the first two it names the observation), `stored_in`, `fixtime` (UTC, microseconds), `lon`, `lat`, `altitude`, `accuracy`, `course`, `speed_kn` (knots), `attributes`. From `km_positions` also `gps_error` and `ingested_at`; from the archive also `d_log2`, `t_log2`, `skipped_points`.
