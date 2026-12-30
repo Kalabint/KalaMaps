@@ -15,6 +15,7 @@ import { BLOCK_PX, HEAT_DEFAULTS, Z_MAX, gridMpp, type HeatSettings } from '$lib
 import { RAMPS, entriesFromTop, tileMargin, type Ramp } from '$lib/utils/heatColor';
 import type { WorkerRequest, WorkerResult } from '$lib/utils/heatPaint.worker';
 import { addFaded, FADE, fadeTo } from '$lib/utils/fade';
+import { watchWheel, wheelRests } from '$lib/utils/wheelLevel';
 
 // ── Tuning ───────────────────────────────────────────────────────────────────
 /** HeatSettings go to /api/heat; the rest is applied here. */
@@ -280,6 +281,7 @@ export function mountHeat(
 	let revision = 0;
 	let up = false;
 	let gone = false;
+	let unwatch = () => {};
 
 	/**
 	 * Deflated line counts per block, keyed by query hash, zoom, tier and block;
@@ -673,6 +675,11 @@ export function mountHeat(
 		ahead.set(url, { rid: /[?&]r=(\w+)/.exec(url)?.[1] ?? '', pic, ctrl });
 	}
 
+	function dropAhead(url: string): void {
+		ahead.get(url)?.ctrl.abort();
+		ahead.delete(url);
+	}
+
 	/** Tile jobs under way. */
 	const tileJobs = new Set<TileJob>();
 
@@ -698,9 +705,15 @@ export function mountHeat(
 			abort.signal.addEventListener('abort', () => {
 				job.cancelled = true;
 				job.ctrl.abort();
+				// Begun for this tile and not asked for by the map yet: nothing else stops it.
+				if (params.url.endsWith('&p=1')) dropAhead(params.url.slice(0, -4));
 				reject(abort.signal.reason);
 			});
-			const pic = pre?.pic ?? renderTile(params.url, job.ctrl.signal);
+			// While a wheel zoom goes on a tile waits, unasked of the server; the map shows what it
+			// has, stretched. An aborted one must not reach renderTile, which begins its full tile.
+			const pic =
+				pre?.pic ??
+				wheelRests(m, job.ctrl.signal).then(() => renderTile(params.url, job.ctrl.signal));
 			settle(job, pic, (data) => resolve({ data }), reject);
 		});
 	}
@@ -922,6 +935,7 @@ export function mountHeat(
 			return { w, busy: 0 };
 		});
 		maplibregl.addProtocol(PROTOCOL, loadTile);
+		unwatch = watchWheel(m);
 		m.on('move', onMove);
 		onMove();
 		scheduleRender();
@@ -948,6 +962,7 @@ export function mountHeat(
 			if (!up) return;
 			up = false;
 			m.off('move', onMove);
+			unwatch();
 			if (timer) clearTimeout(timer);
 			// The map cancels its own tile requests with the source, then the protocol goes.
 			removeSource();

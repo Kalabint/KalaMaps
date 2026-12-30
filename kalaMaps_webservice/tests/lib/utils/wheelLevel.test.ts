@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { levelStays, watchWheel, type WheelMap } from '$lib/utils/wheelLevel';
+import { levelStays, watchWheel, wheelRests, type WheelMap } from '$lib/utils/wheelLevel';
 
 function wheelMap(zoom: number) {
 	const on = new Map<string, Set<() => void>>();
@@ -91,5 +91,33 @@ describe('levelStays', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(got).toEqual([false]);
 		expect(w.listeners()).toBe(0);
+	});
+});
+
+describe('wheelRests', () => {
+	it('waits through the levels of a wheel zoom, for the one it comes to', async () => {
+		const w = wheelMap(13);
+		watchWheel(w.map);
+		w.notch(15);
+		const done = vi.fn();
+		void wheelRests(w.map, new AbortController().signal).then(done);
+		w.to(13.6);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(done).not.toHaveBeenCalled();
+		w.to(15, undefined);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(done).toHaveBeenCalled();
+		expect(w.listeners()).toBe(0);
+	});
+
+	it('rejects once the request is aborted', async () => {
+		const w = wheelMap(13);
+		w.notch(15);
+		const stop = new AbortController();
+		const got = expect(wheelRests(w.map, stop.signal)).rejects.toMatchObject({
+			name: 'AbortError'
+		});
+		stop.abort();
+		await got;
 	});
 });

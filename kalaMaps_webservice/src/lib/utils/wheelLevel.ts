@@ -98,3 +98,12 @@ export function levelStays(map: WheelMap, signal?: AbortSignal): Promise<boolean
 		else check();
 	});
 }
+
+/**
+ * For a tile MapLibre asks for: settles once the zoom has come to a level, or `signal` aborts,
+ * which it does for the tiles of levels passed on the way. Rejects then.
+ */
+export async function wheelRests(map: WheelMap, signal: AbortSignal): Promise<void> {
+	while (!(await levelStays(map, signal)) && !signal.aborted);
+	signal.throwIfAborted();
+}

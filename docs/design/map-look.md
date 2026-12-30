@@ -111,6 +111,9 @@ own, day or night by the same `mapDark`.
   for until the wheel rests; a level passed on the way is not asked for at all
   (`wheelLevel.ts`). A single notch holds nothing back. No tile drawn over the spot, as at the
   rim of a zoom out: asked at once.
+- **Heatmap:** a tile waits through any wheel zoom, and one the map cancels meanwhile is never
+  asked of the server. The map shows its loaded tiles stretched; the rim of a zoom out fills
+  once the wheel rests.
 - **Fog of war:** not held. Holding its source spared requests, but the picture at rest came
   later.
 
