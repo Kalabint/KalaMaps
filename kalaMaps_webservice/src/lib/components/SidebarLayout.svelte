@@ -14,6 +14,7 @@
 		panelOpen = false,
 		scrollablePanel = false,
 		header,
+		line,
 		panel,
 		bottom,
 		dock,
@@ -24,6 +25,8 @@
 		panelOpen?: boolean;
 		scrollablePanel?: boolean;
 		header: Snippet;
+		/** Under the header while no panel is open: it does not count as covering the map. */
+		line?: Snippet;
 		panel?: Snippet;
 		bottom?: Snippet;
 		/** The selected drive's details: fixed above the bottom menu, outside the scroll. */
@@ -48,6 +51,10 @@
 	<div class="sidebar-header">
 		{@render header()}
 	</div>
+
+	{#if line && !panelOpen}
+		<div class="header-line km-scroll">{@render line()}</div>
+	{/if}
 
 	{#if panelOpen && panel}
 		<!-- km-scroll (app.css): the app's shared scrollbar; only bites when this scrolls. -->
@@ -135,6 +142,16 @@
 
 	.sidebar-header :global(.top-bar) {
 		background-color: var(--km-surface);
+	}
+
+	/* Rounded below as the column is above; scrolls where the window is too low for it. */
+	.header-line {
+		flex: 0 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+		background-color: var(--km-surface-sunk);
+		border-radius: 0 0 12px 12px;
+		pointer-events: auto;
 	}
 
 	.panel-container {

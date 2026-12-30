@@ -80,3 +80,15 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
   search. The search is the app's own and takes its colours from the theme, so `theme.css` sets
   its `color-scheme` from the map.
 - The drive picture draws its own map ([Drive picture](drive-picture.html)) and does not follow.
+
+## Layers panel and dates
+
+- **Show one:** Tracks, Heatmap, Traffic map and Travel-time colour the same roads on the same
+  blue-to-red scale, each with another meaning, and drawn together one covers the other. Fog of war
+  and Place names go with any. A tool's `rank` says which kind it is (`layerRules.ts`).
+- **An address naming several keeps one:** Travel-time, then Tracks, Traffic map, Heatmap, the one
+  that lay over the others. The address is written back without a new history entry.
+- **The date range shows where it is used:** Tracks, Heatmap and Fog of war (`ranged`). The Traffic
+  map and Travel-time read all recorded data. On the computer the closed panel keeps one line with
+  the range; it does not count as covering the map for the camera, also while its dates are open.
+  The device list and the tab tools always have the dates.

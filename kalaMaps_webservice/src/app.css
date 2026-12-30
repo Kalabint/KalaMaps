@@ -24,10 +24,12 @@
 :where(:focus-visible) {
 	outline-color: var(--km-accent);
 }
-.form-checkbox {
+.form-checkbox,
+.form-radio {
 	color: var(--km-accent);
 }
-.form-checkbox:focus {
+.form-checkbox:focus,
+.form-radio:focus {
 	--tw-ring-color: var(--km-accent);
 }
 
