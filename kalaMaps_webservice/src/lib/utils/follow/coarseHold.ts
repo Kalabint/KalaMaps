@@ -9,7 +9,7 @@
  *   has a parent to draw,
  * - sends its requests in turn: coarse before fine, a few at a time, and no new
  *   fine one while the view lacks a coarse one.
- * This wraps private methods of SourceCache.
+ * MapLibre has no public call for any of this: it wraps private methods of its TileManager.
  */
 import type maplibregl from 'maplibre-gl';
 import { playbackRate, type PlayableFix } from './playbackClock';
@@ -48,20 +48,22 @@ interface Tile {
 	upload(context: unknown): void;
 }
 
-/** What of MapLibre's SourceCache the wraps touch. */
+/** What of MapLibre's TileManager the wraps touch. */
 export interface TileHolder {
-	_tiles: Record<string, Tile>;
-	_coveredTiles: Record<string, boolean>;
+	_inViewTiles: {
+		getAllTiles(): Tile[];
+		getTileById(key: string): Tile | undefined;
+		isIdRenderable(id: string, symbolLayer?: boolean): boolean | undefined;
+	};
 	transform: unknown;
 	terrain: unknown;
 	update(transform: unknown, terrain?: unknown): void;
 	_addTile(id: TileID): Tile;
 	_updateRetainedTiles(ideal: TileID[], zoom: number): Record<string, TileID>;
-	_loadTile(tile: Tile, callback: (err?: Error | null) => void): unknown;
-	_tileLoaded(tile: Tile, key: string, previousState: string, err?: unknown): void;
+	_loadTile(tile: Tile, id: string, state: string): Promise<void>;
 }
 
-const WRAPPED = ['update', '_updateRetainedTiles', '_loadTile', '_tileLoaded'] as const;
+const WRAPPED = ['update', '_updateRetainedTiles', '_loadTile'] as const;
 
 export type TileXY = [x: number, y: number];
 
@@ -146,19 +148,25 @@ export function holdCoarse(
 	zoom: number,
 	ahead: () => readonly TileXY[]
 ): (() => void) | null {
+	const tiles = cache?._inViewTiles;
 	if (
-		!cache?._tiles ||
-		!cache._coveredTiles ||
+		!cache ||
+		!tiles ||
+		typeof tiles.isIdRenderable !== 'function' ||
 		[...WRAPPED, '_addTile' as const].some((m) => typeof cache[m] !== 'function')
 	) {
 		return null;
 	}
-	const { update, _updateRetainedTiles: retainTiles, _loadTile: load, _tileLoaded: loaded } = cache;
-	const waiting = new Map<Tile, (err?: Error | null) => void>();
+	const { update, _updateRetainedTiles: retainTiles, _loadTile: load } = cache;
+	const { isIdRenderable } = tiles;
+	/** Sends a tile's request. */
+	const waiting = new Map<Tile, () => void>();
 	/** Keys of the coarse tiles wanted, the most urgent first. */
 	let order: string[] = [];
 	/** Those of them the view itself needs. */
 	let inView = new Set<string>();
+	/** Those kept ready but not drawn. */
+	const hidden = new Set<string>();
 	const fine = (tile: Tile) => tile.tileID.canonical.z > zoom;
 	const deferred = new WeakSet<Tile>();
 	// Symbols must be placed before their first upload, or their buffers stay empty and the
@@ -168,17 +176,17 @@ export function holdCoarse(
 		deferred.add(tile);
 		const upload = tile.upload;
 		tile.upload = (context) => {
-			if (!cache._coveredTiles[tile.tileID.key]) upload.call(tile, context);
+			if (!hidden.has(tile.tileID.key)) upload.call(tile, context);
 		};
 	};
 
 	const send = (tile: Tile) => {
-		const callback = waiting.get(tile)!;
+		const start = waiting.get(tile)!;
 		waiting.delete(tile);
-		load.call(cache, tile, callback);
+		start();
 	};
 	const pump = () => {
-		const held = Object.values(cache._tiles);
+		const held = tiles.getAllTiles();
 		for (const tile of waiting.keys()) if (!held.includes(tile)) waiting.delete(tile);
 		const flying = held.filter((t) => t.state === 'loading' && !waiting.has(t));
 		let coarseFlying = flying.filter((t) => !fine(t)).length;
@@ -201,17 +209,21 @@ export function holdCoarse(
 		}
 	};
 
-	cache._loadTile = function (this: TileHolder, tile, callback) {
+	cache._loadTile = function (this: TileHolder, tile, id, state) {
+		const now = () => load.call(this, tile, id, state).finally(pump);
 		// A tile MapLibre reloads has been asked for before: not ours to delay.
-		if (tile.state !== 'loading' || tile.actor) return load.call(this, tile, callback);
-		waiting.set(tile, callback);
+		if (tile.state !== 'loading' || tile.actor) return now();
+		return new Promise<void>((resolve, reject) => {
+			waiting.set(tile, () => void now().then(resolve, reject));
+		});
 	};
 	cache._updateRetainedTiles = function (this: TileHolder, ideal, coveringZoom) {
 		const retain = retainTiles.call(this, ideal, coveringZoom);
+		hidden.clear();
 		if (!ideal.length) return retain;
 		const view = ideal.filter((id) => id.canonical.z > zoom);
 		const missing = new Set(
-			view.filter((id) => !this._tiles[id.key].hasData()).map((id) => id.scaledTo(zoom).key)
+			view.filter((id) => !tiles.getTileById(id.key)?.hasData()).map((id) => id.scaledTo(zoom).key)
 		);
 		const TileIDClass = ideal[0].constructor as new (...args: number[]) => TileID;
 		const wanted = [
@@ -222,10 +234,10 @@ export function holdCoarse(
 		inView = new Set(order.slice(0, view.length));
 		for (const id of wanted) {
 			if (retain[id.key]) continue;
+			// Kept ready but not drawn, unless a fine tile of the view over it is missing.
+			if (!missing.has(id.key)) hidden.add(id.key);
 			uploadWhenDrawn(this._addTile(id));
 			retain[id.key] = id;
-			// Kept ready but not drawn, unless a fine tile of the view over it is missing.
-			if (!missing.has(id.key)) this._coveredTiles[id.key] = true;
 		}
 		return retain;
 	};
@@ -233,16 +245,16 @@ export function holdCoarse(
 		update.call(this, transform, terrain);
 		pump();
 	};
-	cache._tileLoaded = function (this: TileHolder, tile, key, previousState, err) {
-		loaded.call(this, tile, key, previousState, err);
-		pump();
+	tiles.isIdRenderable = function (id, symbolLayer) {
+		return !hidden.has(id) && isIdRenderable.call(this, id, symbolLayer);
 	};
-	// The wraps are own properties over the prototype's methods.
+	// The wraps are own properties over the prototypes' methods.
 	return () => {
 		for (const method of WRAPPED) delete (cache as Partial<TileHolder>)[method];
-		for (const tile of [...waiting.keys()]) {
-			if (Object.values(cache._tiles).includes(tile)) send(tile);
-		}
+		delete (tiles as Partial<TileHolder['_inViewTiles']>).isIdRenderable;
+		hidden.clear();
+		const held = tiles.getAllTiles();
+		for (const tile of [...waiting.keys()]) if (held.includes(tile)) send(tile);
 		waiting.clear();
 	};
 }
@@ -332,9 +344,9 @@ export class CoarseHold {
 		// Private: a MapLibre that keeps its caches elsewhere gets no hold, and no error, which
 		// would stop the playback clock this runs in.
 		const { style } = this.map as unknown as {
-			style?: { sourceCaches?: Record<string, TileHolder> };
+			style?: { tileManagers?: Record<string, TileHolder> };
 		};
-		const caches = style?.sourceCaches;
+		const caches = style?.tileManagers;
 		if (!caches) return [];
 		const held: Held[] = [];
 		for (const { id, maxzoom } of baseSources(this.map)) {
