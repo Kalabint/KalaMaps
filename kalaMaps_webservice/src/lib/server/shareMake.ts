@@ -6,6 +6,7 @@ import { createShareToken } from '$lib/server/security/shareToken';
 import { queryLastFix } from '$lib/server/storage/lastFix';
 import { fetchTraccarWindow, resolveShareRelay } from '$lib/shared/relayDb';
 import { KEEP_DAYS, type ShareRequest } from '$lib/shared/shareRequest';
+import type { KnownPosition } from '$lib/shared/shareRules';
 
 const DAY_MS = 86_400_000;
 /** A drive older at its start than this is not offered as "this drive". */
@@ -31,7 +32,11 @@ export async function runningDriveStart(
 const UPSTREAM_LOOKBACK_MS = 30 * 60_000;
 const UPSTREAM_WAIT_MS = 3000;
 
-async function upstreamFixes(serverId: string, deviceId: number, now: number): Promise<number[]> {
+async function upstreamFixes(
+	serverId: string,
+	deviceId: number,
+	now: number
+): Promise<KnownPosition[]> {
 	const relay = await resolveShareRelay(serverId);
 	if (!relay) return [];
 	const since = new Date(now - UPSTREAM_LOOKBACK_MS);
@@ -39,22 +44,24 @@ async function upstreamFixes(serverId: string, deviceId: number, now: number): P
 		fetchTraccarWindow(relay, [deviceId], since, new Date(now)),
 		new Promise<[]>((done) => setTimeout(done, UPSTREAM_WAIT_MS, []).unref())
 	]);
-	return rows.map((p) => Date.parse(p.fixTime)).filter(Number.isFinite);
+	return rows.map((p) => ({ ts: Date.parse(p.fixTime), lat: p.latitude, lng: p.longitude }));
 }
 
-/**
- * Where a link from "now" starts: at the position the device has now, however old,
- * so that a parked car shows at once. Just before it, since the track's readers
- * take what is after the start. The present when there is no position at all.
- */
-async function positionStart(serverId: string, deviceId: number): Promise<number> {
+/** The newest position the device has, stored or at Traccar, however old; null without one. */
+export async function lastPosition(
+	serverId: string,
+	deviceId: number
+): Promise<KnownPosition | null> {
 	const now = Date.now();
 	const [stored, upstream] = await Promise.all([
 		queryLastFix(serverId, deviceId),
 		upstreamFixes(serverId, deviceId, now)
 	]);
-	const newest = Math.max(stored?.ts ?? 0, ...upstream);
-	return newest > 0 && newest <= now ? Math.floor(newest) - 1 : now;
+	if (stored) upstream.push({ ts: stored.ts, lat: stored.lat, lng: stored.lon });
+	let newest: KnownPosition | null = null;
+	for (const p of upstream)
+		if (p.ts <= now && (p.lat !== 0 || p.lng !== 0) && p.ts > (newest?.ts ?? 0)) newest = p;
+	return newest;
 }
 
 const isTime = (v: unknown): v is number =>
@@ -90,7 +97,8 @@ export function parseShareRequest(body: unknown): ShareRequest | string {
 			name: s.name === true,
 			speed: s.speed === true,
 			places: s.places === true,
-			to: window.kind === 'live' && Number.isSafeInteger(s.to) ? (s.to as number) : null
+			to: window.kind === 'live' && Number.isSafeInteger(s.to) ? (s.to as number) : null,
+			last: window.kind === 'live' && window.start === 'now' && s.last === true
 		},
 		password: password || null
 	};
@@ -112,11 +120,11 @@ export async function makeShare(
 	let viewFrom: Date;
 	let viewTo: Date | null;
 	let expiresAt: Date | null;
+	let last: KnownPosition | null = null;
 	if (w.kind === 'live') {
-		const from =
-			w.start === 'drive'
-				? await runningDriveStart(serverId, deviceId)
-				: await positionStart(serverId, deviceId);
+		// "Now" is this moment: no earlier fix is part of the link, whenever it arrives.
+		const from = w.start === 'drive' ? await runningDriveStart(serverId, deviceId) : Date.now();
+		if (w.start === 'now' && shows.last) last = await lastPosition(serverId, deviceId);
 		if (from === null) return 'No drive is running.';
 		viewFrom = new Date(from);
 		// A live link ends with its window.
@@ -135,6 +143,6 @@ export async function makeShare(
 		secret: req.password,
 		placesUserId: shows.places ? userId : null,
 		createdBy: userId,
-		shows: { name: shows.name, speed: shows.speed, to: shows.to }
+		shows: { name: shows.name, speed: shows.speed, to: shows.to, ...(last ? { last } : {}) }
 	});
 }

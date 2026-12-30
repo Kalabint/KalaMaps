@@ -19,7 +19,7 @@ The server cuts. A field, position or name that a link leaves out is in no answe
 | `POST /tripshare/{token}?/unlock` | has a password                                                      | the cookie, or 403/429                                                                                                                                                                          |
 | `GET /tripshare/{token}/track`    | unknown or over / locked                                            | 404 / 403                                                                                                                                                                                       |
 |                                   | over 300 requests a minute from one address                         | 429                                                                                                                                                                                             |
-|                                   | open                                                                | positions `ts, lat, lng, course, alt` inside the link's window, `speed` only when on; distance; top speed only when speed is on; the way ahead and arrival only when on and the link is live    |
+|                                   | open                                                                | positions `ts, lat, lng, course, alt` inside the link's window, `speed` only when on; distance; top speed only when speed is on; the last known position only when switched on and the window has no fix; the way ahead and arrival only when on and the link is live    |
 | socket `/ws/traccar?token=`       | unknown, over, locked                                               | refused (401)                                                                                                                                                                                   |
 |                                   | open                                                                | `{positions}` only, each `fixTime, latitude, longitude, course, altitude`, `speed` only when on, inside the window; no device, no id, no name, no event                                         |
 |                                   | ends while open                                                     | closed with 1008 at once, nothing sent meanwhile; an end set, moved or removed while open (the link's own, or the maker's account expiry) counts from the next check, which every change starts |
@@ -29,6 +29,8 @@ The server cuts. A field, position or name that a link leaves out is in no answe
 | Settings → Share links            | administrator                                                       | all links, with who made them                                                                                                                                                                   |
 
 Access keys reach none of these: they are read only, by the list in `api/catalog.ts`.
+
+A link ends by its own rules only: expired, ended, revoked, its maker without the device. A connection that is disabled or removed does not darken the links of its devices: a link names its server, and its track is read from KalaMaps' tables. The socket then sends the last stored position the link may show, and positions arrive again once the connection is back.
 
 The app's answers name a link by its path (`/tripshare/{token}`) unless `PUBLIC_SHARE_BASE` is set: the browser adds the address it uses, since the server takes itself for https.
 
@@ -42,15 +44,17 @@ An open socket is told at once (`shareBus.ts`, in process) and checks again befo
 
 Stored as `km_share_tokens.shows`. NULL, on every link made otherwise, is: no name, speed, whole window, no way ahead.
 
+- **Last known position**: see [Windows](#windows). A link without the entry shows none.
 - **Device name**: in the page, and in the link's preview in a chat ("Van on KalaMaps", and that it is live), so a forwarded link says who. Switched off, or behind a password not entered, the preview names nobody.
 - **Speed**: hides the figures, the colours and the gauge. A track with times still lets a reader work out how fast it went; only the figures are left out.
 - **Place names** (on at first): the maker's own places where the track starts, ends or rests (`km_share_tokens.places_user_id`, see [Places](places.html)).
 - **Nothing hides places in a share:** automatic hiding can be worked out from two shares, and a circle per user goes stale with a move.
-- **Way ahead and arrival** (live only, off at first): the maker picks one of their places. The estimate is read from the device's own earlier drives that came past here in this direction and reached that place; the middle one gives the time and the line. No such drive, no estimate. Nothing is asked of an outside router. It shows where the place is. The estimate is kept per car and place, so it says when and where the car was that it was computed for, and a link gets it only if it may show that position.
+- **Way ahead and arrival** (live only, off at first): the maker picks one of their places. The estimate is read from the device's own earlier drives that came past here in this direction and reached that place; the middle one gives the time and the line. No such drive, no estimate. Nothing is asked of an outside router. The destination is only ever a place the sheet has shown: a remembered place that is not among the account's leaves the switch off, no other steps in. It shows where the place is. The estimate is kept per car and place, so it says when and where the car was that it was computed for, and a link gets it only if it may show that position.
 
 ## Windows
 
-- **From now** starts at the position the device has at that moment, at its own fix time however old, so a parked car shows at once and says when it was last seen.
+- **From now** starts at the moment the link is made. Nothing with an earlier fix time comes through it, whenever it arrives, so a link does not tell where the device was before, and fixes recorded offline earlier stay out.
+- **Last known position** (from now only, on at first): so that a parked car shows at once and says when it was last seen. One point with its time, taken when the link is made and kept with it, so a later upload does not move it. Not part of the track: no line, distance or slider. Gone once the window has a fix.
 - **Live**: from now or from the start of the running drive; until one hour on, a time today, or until ended. The link ends with the window.
 - **A drive**: the drive's window; the link lasts a week, a month or for ever.
 - A drive shared just after it ends is not archived yet: the track endpoint fills a finished window's own end from the raw fixes. Place names come from the archive alone.

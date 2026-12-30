@@ -4,8 +4,8 @@ as a jsonb note (km_pruned.att_compressed) on the later kept row.
 
 The pruner keeps rows by distance and the keepalive bead, never by value, so a dip or
 peak between two kept rows (an engine start's 12 V sag) is lost to every reader of the
-archive. A note restores the extremes without keeping more rows. Written only when
-km_pruned has the column (pruner.py _has_notes); see docs/design/contracts.md.
+archive. A note restores the extremes without keeping more rows; see
+docs/design/contracts.md.
 
 A kept row (the host) owns the stretch its skipped_points counts: the clean fixes since
 the previous kept row, credited forward exactly as forward_credit does. Fixes after the

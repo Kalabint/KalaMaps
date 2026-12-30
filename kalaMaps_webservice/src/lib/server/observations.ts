@@ -7,7 +7,6 @@
  */
 import { timeWindows } from '$lib/server/positionWindows';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
-import { hasNotes } from '$lib/server/storage/drives';
 import { WINDOW_ROWS_ATTRIBUTES } from '$lib/server/deviceExport';
 
 /** The last line of an observation in the order: its table tells two copies apart. */
@@ -197,7 +196,7 @@ export async function* observationChunks(
 			: q.table === 'pruned'
 				? ['km_pruned']
 				: ['km_positions', 'km_pruned'];
-	const notes = q.reconstructed && q.table !== 'raw' && (await hasNotes());
+	const notes = q.reconstructed && q.table !== 'raw';
 	// A short page reads no more than it needs, and one row further to know if that was all.
 	const size =
 		q.limit === null

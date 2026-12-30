@@ -211,23 +211,6 @@ const LISTED = FROM_ATTRS.flatMap((r) => [...r.attrs]);
 /** More names than this in one drive are not offered. */
 const MAX_OTHERS = 64;
 
-/** Asked once per process, as the pruner does: the column comes only with a remade table. */
-let notesColumn: Promise<boolean> | null = null;
-export function hasNotes(): Promise<boolean> {
-	notesColumn ??= kmQueryLong(
-		// migrations-lint: allow (run-time check like the pruner's _has_notes, converts nothing)
-		`SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
-		 AND table_name = 'km_pruned' AND column_name = 'att_compressed'`
-	).then(
-		(r) => r.rows.length > 0,
-		(e) => {
-			notesColumn = null;
-			throw e;
-		}
-	);
-	return notesColumn;
-}
-
 /** A note's own time: its kept row's, less the whole seconds it stores. */
 const NOTE_T = `p.fixtime - make_interval(secs => (n.value->>1)::float8)`;
 /**
@@ -333,11 +316,9 @@ export async function queryDriveSeries(
 					 ORDER BY 1 LIMIT ${MAX_OTHERS}`,
 					[...at, LISTED]
 				),
-		hasNotes().then((has) =>
-			has ? kmQueryLong<{ t: number; key: string; v: number }>(NOTES_SQL, at) : null
-		)
+		kmQueryLong<{ t: number; key: string; v: number }>(NOTES_SQL, at)
 	]);
-	const rows = withNotes(r.rows, notes?.rows ?? []);
+	const rows = withNotes(r.rows, notes.rows);
 	const column = (read: (row: SeriesRow) => unknown) =>
 		rows.map((row) => (read(row) ?? null) as number | null);
 	const out: DriveSeries = { t: column((row) => Number(row.t)), kmh: column((row) => row.kmh) };

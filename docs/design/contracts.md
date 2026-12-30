@@ -458,20 +458,16 @@ of values and no extra full rows.
   fix's ignition (1/0/null): `"key<"` min, `"key>"` max, bare `"key"` when both are the
   same fix as `[value, seconds_before, ign]`; `"event="` / `"alarm="` as a list of such
   triples. Code and tests: `pruner/value_notes.py`, `pruner/tests/test_value_notes.py`.
-- **Gap-close keep.** With notes on, the machine also keeps the last fix before a silence
-  longer than `keepalive_sec` (`RobustConfig.gap_close_keep`). Otherwise the stretch runs
+- **Gap-close keep.** The machine also keeps the last fix before a silence
+  longer than `keepalive_sec` (`pruner_core.py`). Otherwise the stretch runs
   across the silence and its extremes land on the first fix after it, at the wrong time.
 - **Re-pruning.** Notes are rewritten with the row they belong to: a re-pruned gap
   (`repair_gap`, a newest-first backfill chunk) writes its beads with fresh notes, and
   `close_next` recomputes the note of the bead it re-credits together with its claim.
   Fixes after a span's last bead are the next bead's, in claim and note alike.
   `_move_credit` (old archives without an id sum) moves counts only and leaves notes.
-- **Column guard.** `att_compressed` is declared in the `CREATE TABLE` in
-  `pruner/schema.sql` only: no `ALTER TABLE`, no migration. The pruner checks once per
-  process whether `km_pruned` has it (`_has_notes`). Without it, no notes and no gap-close
-  keep: the output is what it was before notes existed. Enabling notes therefore means
-  adding the column by hand (`ALTER TABLE km_pruned ADD COLUMN att_compressed jsonb`),
-  restarting the pruner and running `pruner.backfill`, which fills it as far back as
+- **Older archives.** The column comes with the update (`pruner/migrations.sql`) and notes are
+  written from then on; older points get theirs by `pruner.backfill`, as far back as
   `km_positions` reaches.
 
 ### Size of the stored positions
