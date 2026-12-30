@@ -8,13 +8,25 @@ export function shareTime(ms: number, now: number = Date.now()): string {
 	return `${shortDate(ms)} ${clockAt(ms)}`;
 }
 
-/** The end of the next "HH:MM" today, epoch ms; null when it has passed or is none. */
+/** Hours and minutes of a typed "17.30", "17:30", "17,30" or "1730"; null when it is none. */
+function timeOfDay(value: string): [number, number] | null {
+	const m = /^(\d{1,2})[:.,]?(\d{2})$/.exec(value);
+	if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+	return [Number(m[1]), Number(m[2])];
+}
+
+/** A typed time as Swiss times are written, "17.30"; what is none stays as typed. */
+export function dottedTime(value: string): string {
+	const at = timeOfDay(value);
+	return at ? at.map((n) => String(n).padStart(2, '0')).join('.') : value;
+}
+
+/** The end of that time today, epoch ms; null when it has passed or is none. */
 export function laterToday(value: string, now: number = Date.now()): number | null {
-	const m = /^(\d{1,2})[:.]?(\d{2})$/.exec(value);
-	if (!m) return null;
+	const at = timeOfDay(value);
+	if (!at) return null;
 	const d = new Date(now);
-	if (Number(m[1]) > 23 || Number(m[2]) > 59) return null;
-	d.setHours(Number(m[1]), Number(m[2]), 0, 0);
+	d.setHours(at[0], at[1], 0, 0);
 	return d.getTime() > now ? d.getTime() : null;
 }
 

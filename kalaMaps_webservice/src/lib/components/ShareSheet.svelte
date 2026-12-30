@@ -11,7 +11,7 @@
 	import { renderSVG } from 'uqr';
 	import Sheet from './Sheet.svelte';
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
-	import { laterToday, shareTime, shareHref } from '$lib/share/labels';
+	import { dottedTime, laterToday, shareTime, shareHref } from '$lib/share/labels';
 	import {
 		TABS,
 		loadChoices,
@@ -97,7 +97,7 @@
 			err = '';
 			driveStart = null;
 			const later = new Date(Date.now() + 2 * HOUR_MS);
-			time = `${String(later.getHours()).padStart(2, '0')}:00`;
+			time = dottedTime(`${later.getHours()}:00`);
 			if (!t.drive && !t.period && !t.share) void readDrive(t.serverId, t.deviceId);
 		});
 	});
@@ -297,8 +297,9 @@
 									class="time"
 									type="text"
 									inputmode="decimal"
-									placeholder="17:30"
+									placeholder="17.30"
 									bind:value={time}
+									onblur={() => (time = dottedTime(time))}
 									oninput={() => (err = '')}
 									aria-label="Until when today"
 								/>

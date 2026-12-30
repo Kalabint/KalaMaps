@@ -16,7 +16,7 @@ import {
 	whenLabel,
 	zoneClock
 } from '$lib/utils/dateLabels';
-import { laterToday, shareTime } from '$lib/share/labels';
+import { dottedTime, laterToday, shareTime } from '$lib/share/labels';
 
 /** Local, so the expected text holds in any zone. */
 const AT = new Date(2026, 11, 18, 4, 53, 6).getTime();
@@ -76,7 +76,13 @@ describe('a time of day typed for a share', () => {
 	const five = new Date(2026, 11, 18, 17, 30).getTime();
 
 	it('takes 24 h, with or without a separator', () => {
-		for (const text of ['17:30', '17.30', '1730']) expect(laterToday(text, noon)).toBe(five);
+		for (const text of ['17:30', '17.30', '17,30', '1730']) expect(laterToday(text, noon)).toBe(five);
+	});
+
+	it('writes it with a dot, and leaves what is no time as typed', () => {
+		for (const text of ['17:30', '17.30', '17,30', '1730']) expect(dottedTime(text)).toBe('17.30');
+		expect(dottedTime('930')).toBe('09.30');
+		for (const text of ['24:00', '5 pm', '']) expect(dottedTime(text)).toBe(text);
 	});
 
 	it('refuses what is no time of day', () => {
