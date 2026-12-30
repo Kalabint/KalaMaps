@@ -92,6 +92,16 @@ describe('ShareSheet', () => {
 		expect(view.getByRole('button', { name: /Create link/ })).toBeVisible();
 	});
 
+	it('writes the time until which a position is shared with a dot, as it is left', async () => {
+		const view = await open(REF);
+		await fireEvent.click(view.getByRole('button', { name: 'Until' }));
+		const field = view.getByRole('textbox', { name: 'Until when today' }) as HTMLInputElement;
+		expect(field.value).toMatch(/^\d\d\.00$/);
+		await fireEvent.input(field, { target: { value: '1730' } });
+		await fireEvent.blur(field);
+		expect(field.value).toBe('17.30');
+	});
+
 	it('has one value for the names the link and the picture both show, on at first', async () => {
 		localStorage.setItem('km.share.2', '{"places":false}');
 		const view = await open(DRIVE);
