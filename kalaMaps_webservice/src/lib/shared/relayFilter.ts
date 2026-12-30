@@ -4,15 +4,36 @@
 // on the live feed: with a shared service token upstream, the relay must strip
 // every device the viewer is not allowed to see before forwarding.
 
+import { DEVICE_FIELDS } from './deviceFields.js';
+
 export interface TraccarFrame {
 	devices?: Array<{ id?: unknown }>;
 	positions?: Array<{ deviceId?: unknown; fixTime?: unknown }>;
 	events?: Array<{ deviceId?: unknown }>;
 }
 
+/** A device entry without what KalaMaps keeps itself: the device list has it, not the feed. */
+function withoutDetails<T extends object>(device: T): T {
+	const out = { ...device } as Record<string, unknown>;
+	for (const f of DEVICE_FIELDS) delete out[f.key];
+	return out as T;
+}
+
+/** The admin's frame: only one with device entries is parsed. */
+function withoutDeviceDetails(raw: string): string | null {
+	if (!raw.includes('"devices"')) return raw;
+	try {
+		const data = JSON.parse(raw) as TraccarFrame;
+		if (Array.isArray(data.devices)) data.devices = data.devices.map(withoutDetails);
+		return JSON.stringify(data);
+	} catch {
+		return null;
+	}
+}
+
 /**
  * Filter one live Traccar frame to the ids the viewer may see.
- *   allowed === null  -> admin/all: forward the raw frame unchanged.
+ *   allowed === null  -> admin/all: forward the frame, device details taken out.
  *   allowed is a Set  -> keep only devices (by id) / positions & events (by
  *                        deviceId) in the set.
  * Returns the JSON string to forward, or null when nothing in the frame is
@@ -29,7 +50,7 @@ export function filterFrame(
 	// view_from is dropped. The lower bound closes the leak where Traccar pushes a
 	// device's last-known position (from before view_from, e.g. on subscribe) into a
 	// fresh share. Existing callers pass both undefined → unchanged behaviour.
-	if (allowed === null) return raw;
+	if (allowed === null) return withoutDeviceDetails(raw);
 	let data: TraccarFrame;
 	try {
 		data = JSON.parse(raw);
@@ -43,7 +64,7 @@ export function filterFrame(
 	if (Array.isArray(data.devices)) {
 		const d = data.devices.filter((x) => allowed.has(idOf(x, 'id')));
 		if (d.length) {
-			out.devices = d;
+			out.devices = d.map(withoutDetails);
 			any = true;
 		}
 	}

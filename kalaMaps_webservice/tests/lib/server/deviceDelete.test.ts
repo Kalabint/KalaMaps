@@ -243,7 +243,7 @@ describe('upsertDevices skips a marked device', () => {
 		expect(sql).toContain('FROM km_deleted_devices m');
 		expect(sql).toContain('m.server_id = $1 AND m.device_id = ids.id');
 		// The rows come from the unnest, so one marked id is dropped and the rest upsert.
-		expect(sql).toContain('unnest($2::bigint[], $3::text[], $4::text[], $5::timestamptz[])');
-		expect(kmQueryMock.mock.calls[0][1]).toEqual(['srv', [7], ['Van'], [null], [null]]);
+		expect(sql).toContain('unnest($2::bigint[], $3::text[], $4::timestamptz[], $5::text[]');
+		expect(kmQueryMock.mock.calls[0][1]).toEqual(['srv', [7], [null], [null], ['Van'], [null], [null], [null], [null]]);
 	});
 });

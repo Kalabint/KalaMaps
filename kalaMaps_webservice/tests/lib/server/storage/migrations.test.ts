@@ -13,6 +13,7 @@ describe('migrations', () => {
 			'share-token-server',
 			'share-token-places',
 			'share-token-maker',
+			'device-details',
 			'user-places-rename'
 		]);
 	});

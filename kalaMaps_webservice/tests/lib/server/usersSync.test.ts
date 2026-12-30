@@ -199,8 +199,8 @@ describe('syncServerUsers (roster provisioning)', () => {
 
 		expect(importMock).toHaveBeenCalledTimes(1);
 		expect(importMock).toHaveBeenCalledWith('srv1', 10, [
-			{ id: 11, name: 'Phone', uniqueId: undefined, lastUpdate: null },
-			{ id: 12, name: 'Device 12', uniqueId: undefined, lastUpdate: null }
+			{ id: 11, name: 'Phone' },
+			{ id: 12 }
 		]);
 		expect(r.grants).toBe(2);
 		expect(r.grantErrors).toBe(1);

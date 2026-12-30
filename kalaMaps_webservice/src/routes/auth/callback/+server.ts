@@ -7,7 +7,7 @@ import { logger } from '$lib/logger';
 import { createSession, cookieOptions, setSessionCookie } from '$lib/server/security/session';
 import { upsertOidcUser } from '$lib/server/users';
 import { getEffectiveSetting } from '$lib/server/settings';
-import { importDevicesForUser } from '$lib/server/devices';
+import { importDevicesForUser, type TraccarDevice } from '$lib/server/devices';
 import { setUserPrefs } from '$lib/server/userPrefs';
 import { prefsFromTraccarUser } from '$lib/userPrefs';
 import { audit } from '$lib/server/security/audit';
@@ -153,19 +153,12 @@ export const GET: RequestHandler = async (event) => {
 				headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
 			});
 			if (devicesResponse.ok) {
-				const devices: { id: number; name?: string; lastUpdate?: string | null }[] =
-					await devicesResponse.json();
+				const devices: TraccarDevice[] = await devicesResponse.json();
 				if (Array.isArray(devices)) {
 					await importDevicesForUser(
 						serverId,
 						user.id,
-						devices
-							.filter((d) => d && typeof d.id === 'number')
-							.map((d) => ({
-								id: d.id,
-								name: d.name ?? `Device ${d.id}`,
-								lastUpdate: d.lastUpdate ?? null
-							}))
+						devices.filter((d) => d && typeof d.id === 'number')
 					);
 				}
 			} else {

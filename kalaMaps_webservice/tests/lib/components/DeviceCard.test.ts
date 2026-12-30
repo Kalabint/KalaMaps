@@ -560,10 +560,9 @@ describe('DeviceCard', () => {
 		const { sent, stored } = heldWrites();
 		try {
 			const { getByTestId, getByLabelText } = render(DeviceCard, {
-				devices,
+				devices: devices.map((d) => ({ ...d, category: 'van' })),
 				prefs: { ...prefs, deviceLooks: { 'osm:7': { icon: 'train' } } }
 			});
-			LiveData.update((d) => ({ ...d, devices: { 'a1b2:7': { category: 'van' } as never } }));
 			pick('a1b2:7');
 			await tick();
 			await fireEvent.click(getByLabelText('Device settings'));

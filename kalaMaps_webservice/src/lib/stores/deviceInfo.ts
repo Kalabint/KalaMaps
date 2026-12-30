@@ -4,8 +4,7 @@ import { deviceRefKey } from '$lib/deviceRef';
 import type { DeviceDetail } from '$lib/types';
 
 /**
- * Per-device live detail for the map sidebar row (status, battery, the
- * descriptive Traccar fields).
+ * Per-device live detail for the map sidebar row (status, battery, identifier).
  *
  * Two sources, one merge: /api/devices/details is the load-time snapshot (the
  * WS carries only CHANGES, so without it a quiet device would render blank),
@@ -62,10 +61,6 @@ function blank(deviceId: number): DeviceDetail {
 		status: 'unknown',
 		lastUpdate: null,
 		uniqueId: null,
-		phone: null,
-		model: null,
-		contact: null,
-		category: null,
 		battery: null,
 		charging: null,
 		supplyVolts: null,

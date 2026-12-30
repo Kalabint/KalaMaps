@@ -35,7 +35,7 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { noticeClear } from '$lib/notices/place';
-	import { LiveData, deviceCategories, followDevice } from '$lib/stores/shared';
+	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { cardNode, cardOpen, stripNode } from '$lib/stores/cardDismissed';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
@@ -67,7 +67,13 @@
 		leftInset = 0,
 		card: cardEl = $bindable()
 	}: {
-		devices?: { serverId: string; deviceId?: number; id?: number; name?: string }[];
+		devices?: {
+			serverId: string;
+			deviceId?: number;
+			id?: number;
+			name?: string;
+			category?: string;
+		}[];
 		prefs?: UserPrefs;
 		bottomInset?: number;
 		/** Px of the map's left a side panel floats over. */
@@ -102,13 +108,15 @@
 		return () => clearInterval(t);
 	});
 
+	let inList = $derived(
+		devices.find(
+			(d) => deviceRefKey({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id)! }) === id
+		)
+	);
 	let name = $derived.by(() => {
 		if (id === null) return '';
-		const listed = devices.find(
-			(d) => deviceRefKey({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id)! }) === id
-		);
 		return (
-			listed?.name ?? $LiveData.devices[id]?.name ?? `Device ${parseDeviceRefKey(id)?.deviceId}`
+			inList?.name ?? $LiveData.devices[id]?.name ?? `Device ${parseDeviceRefKey(id)?.deviceId}`
 		);
 	});
 	let position = $derived(id === null ? undefined : $LiveData.positions[id]);
@@ -239,13 +247,7 @@
 	});
 	const chosen = (s: Swatch) => (look.color === undefined ? s.auto : s.slot === look.color);
 
-	let autoIcon = $derived(
-		categoryIcon(
-			id === null
-				? null
-				: ($LiveData.devices[id]?.category ?? $deviceCategories[id] ?? info?.category)
-		)
-	);
+	let autoIcon = $derived(categoryIcon(inList?.category));
 	let icon = $derived(look.icon ?? autoIcon);
 	/** The row of icons scrolls: it opens with the chosen one in view. */
 	function showChosen(node: HTMLElement) {

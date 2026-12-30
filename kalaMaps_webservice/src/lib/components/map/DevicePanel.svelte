@@ -64,6 +64,10 @@
 		name?: string;
 		uniqueId?: string;
 		disabled?: boolean;
+		category?: string;
+		model?: string;
+		phone?: string;
+		contact?: string;
 	}[] = [];
 	// serverId -> display name, for the per-server group headers.
 	export let serverNames: Record<string, string> = {};
@@ -190,7 +194,7 @@
 		if (field === 'none') return '';
 		// uniqueId is known locally (km_devices) too, so it survives a missing snapshot.
 		if (field === 'uniqueId') return info?.uniqueId ?? dev.uniqueId ?? '';
-		return info?.[field] ?? '';
+		return dev[field] ?? '';
 	}
 
 	// --- Power readout ----------------------------------------------------------

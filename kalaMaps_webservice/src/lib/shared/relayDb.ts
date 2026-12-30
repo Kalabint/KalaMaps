@@ -448,28 +448,6 @@ export interface TraccarPosition {
  * UNBOUNDED range (no from/to) once OOM-killed the Traccar JVM. from/to is the
  * only safe bound, so callers MUST pass a real, bounded window.
  */
-/** Device id -> category from Traccar's /devices; empty on any failure. */
-export async function fetchTraccarCategories(relay: RelayTarget): Promise<Record<number, string>> {
-	try {
-		const res = await fetch(`${relay.restApiBase}/devices`, {
-			headers: { Authorization: `Bearer ${relay.serviceToken}`, Accept: 'application/json' }
-		});
-		if (!res.ok) return {};
-		const body = await res.json();
-		const out: Record<number, string> = {};
-		if (Array.isArray(body))
-			for (const d of body as { id: number; category?: string | null }[])
-				if (d.category) out[d.id] = d.category;
-		return out;
-	} catch (err) {
-		console.warn(
-			'fetchTraccarCategories failed:',
-			err instanceof Error ? err.message : String(err)
-		);
-		return {};
-	}
-}
-
 export async function fetchTraccarWindow(
 	relay: RelayTarget,
 	deviceIds: number[],
