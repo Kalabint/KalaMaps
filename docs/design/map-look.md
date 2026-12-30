@@ -79,8 +79,6 @@ own, day or night by the same `mapDark`.
   - Measured on real data while zooming out from a street view, flat and tilted: between two
     pictures of a standing camera, the largest mean change of a 64 px block is 10 to 18 grey levels
     with the easing and 41 to 43 without.
-  - The Places map card in Insights lays it under the base map's closing labels: the card is small and its
-    place names orient.
 - **A tool that draws light holds the map dark** while it is on, whatever the preference: Heatmap
   and Flow ([Traffic flow](traffic-flow.html)). A washed bright map keeps black place names on dark
   grey. `groundHold` in `darkening.ts` decides it for both. Fog of war keeps the preference: its

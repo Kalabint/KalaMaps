@@ -2,7 +2,7 @@
 
 Talks to KalaMaps over HTTP only, as an administrator and as their phones would. The fixes
 come from demo_people.py, laid on the calendar so that the weeks end with the current one,
-and repeated after that; the taxis' one day is repeated every day. The Monday they start on is part
+and repeated after that; the taxis drive their loop round after round. The Monday they start on is part
 of each device's identifier: a restart continues where it stopped, and a fix sent twice
 (same id, the epoch millisecond) adds nothing.
 """
@@ -275,7 +275,7 @@ def live(km, feeds):
 
 def history_from(person, monday, today, days):
     """The day from whose start a device's history is sent. The files' weeks before the
-    Monday do not exist, `days` (DEMO_DAYS) loads less of them, and a taxi has a week."""
+    Monday do not exist, `days` (DEMO_DAYS) loads less of them, and a taxi has TAXI_DAYS."""
     if person in TAXIS:
         days = min(days, TAXI_DAYS)
     return max(monday, today - timedelta(days=days))

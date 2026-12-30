@@ -52,8 +52,9 @@ function createSelection() {
 	let seeded = false;
 	return {
 		subscribe,
-		seedOnce: (refs: DeviceRef[]) => {
-			if (seeded || refs.length === 0) return;
+		/** `listed`: there are devices, so that an empty `refs` is the user's choice. */
+		seedOnce: (refs: DeviceRef[], listed = refs.length > 0) => {
+			if (seeded || !listed) return;
 			seeded = true;
 			set(refs.filter(stillThere));
 		},

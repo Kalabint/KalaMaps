@@ -25,10 +25,10 @@ const upsert = vi.hoisted(() => vi.fn());
 vi.mock('$lib/server/users', () => ({ upsertOidcUser: upsert }));
 const createSession = vi.hoisted(() => vi.fn());
 vi.mock('$lib/server/security/session', () => ({
-	SESSION_COOKIE: 'km_session',
 	createSession,
 	cookieOptions: () => ({}),
-	sessionCookieOptions: () => ({})
+	setSessionCookie: async (e: { cookies: { set: (n: string, v: string, o: object) => void } }, t: string) =>
+		e.cookies.set('km_session', t, {})
 }));
 
 import { GET } from '../../../src/routes/auth/callback/+server';

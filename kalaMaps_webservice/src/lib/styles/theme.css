@@ -16,9 +16,12 @@
 :root[data-theme='auto'] {
 	color-scheme: light dark;
 }
-/* For what is drawn on the bright base map, whatever the app's mode (placeLabels.ts). */
+/* For what is drawn on the base map, whatever the app's mode (placeLabels.ts, placesMap.ts). */
 .km-on-bright {
 	color-scheme: light;
+}
+.km-on-dark {
+	color-scheme: dark;
 }
 /* The address search lies on the map among its controls and takes the map's mode (mapPalette.ts). */
 .maplibregl-map .km-place {
@@ -169,6 +172,12 @@
 	--km-series-alt: light-dark(#945800, #ff9f0a);
 	--km-series-speed: light-dark(#0a6c8c, #35c5f0);
 	--km-series-light: light-dark(#374151, #e5e7eb);
+	/* Pulse's places: the dots, the week's blocks and the list; --km-on-accent reads on them. */
+	--km-place-home: light-dark(#235fae, #365d8a);
+	--km-place-work: light-dark(#0f766e, #196e65);
+	--km-place-other: light-dark(#805e00, #806513);
+	/* The label of new ground, on the base map. */
+	--km-place-new: light-dark(#a3200a, #ff9b85);
 
 	/* ── Canvas charts (FlyByPanel, route analysis) ── */
 	--km-chart-own-halo: light-dark(#ffffff, #000000);

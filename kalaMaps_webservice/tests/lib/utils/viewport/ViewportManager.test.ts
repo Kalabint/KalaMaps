@@ -9,6 +9,7 @@ import { viewStateStore } from '$lib/stores/viewState';
 vi.mock('$lib/stores/shared', () => ({
 	LiveData: { subscribe: vi.fn() },
 	followDevice: { subscribe: vi.fn() },
+	followPoint: { set: vi.fn() },
 	deviceData: { subscribe: vi.fn() }
 }));
 

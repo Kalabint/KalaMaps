@@ -57,9 +57,16 @@ export function standsSince(since: number, last: LastFix, now: number): boolean 
 	return last.ts - since >= stopMs || last.speedKmh === null || last.speedKmh < MOVING_KMH;
 }
 
-export async function queryParked(serverId: string, deviceId: number): Promise<Parked | null> {
+export interface ParkedAnswer {
+	parked: Parked | null;
+	/** Arrived less than STOP_S ago: not parked. False with `parked` null means the positions do not tell. */
+	moving: boolean;
+}
+
+export async function queryParked(serverId: string, deviceId: number): Promise<ParkedAnswer> {
+	const unknown = { parked: null, moving: false };
 	const last = await queryLastFix(serverId, deviceId);
-	if (!last) return null;
+	if (!last) return unknown;
 	const r = await kmQueryLong<{ since: number | null }>(ARRIVAL_SQL, [
 		serverId,
 		deviceId,
@@ -68,6 +75,8 @@ export async function queryParked(serverId: string, deviceId: number): Promise<P
 		MIN_TRIP_EXTENT_M
 	]);
 	const since = r.rows[0]?.since;
-	if (since == null || !standsSince(since, last, Date.now())) return null;
-	return { since: Math.round(since), lat: last.lat, lon: last.lon };
+	if (since == null) return unknown;
+	const now = Date.now();
+	if (!standsSince(since, last, now)) return { parked: null, moving: now - since < STOP_S * 1000 };
+	return { parked: { since: Math.round(since), lat: last.lat, lon: last.lon }, moving: false };
 }

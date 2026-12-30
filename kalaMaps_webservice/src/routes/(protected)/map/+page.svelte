@@ -178,7 +178,8 @@
 		const key = deviceRefKey({ serverId: d.serverId, deviceId: d.id });
 		if (listed.has(key)) continue;
 		listed.add(key);
-		if (!d.disabled) selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, true);
+		if (!d.disabled && prefs.deviceLooks[key]?.atStart !== false)
+			selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, true);
 	}
 
 	// Define SAFE fallback defaults (Restore this section)

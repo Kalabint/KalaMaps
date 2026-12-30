@@ -34,6 +34,9 @@ export interface TraccarPosition {
 	address?: string | null;
 	valid?: boolean;
 	attributes?: Record<string, unknown>;
+	/** Where the update that brought this one held several of the device: all of them,
+	 *  oldest first, this one last. */
+	fixes?: TraccarPosition[];
 }
 
 export interface TraccarEvent {
@@ -63,6 +66,21 @@ export const websocket_connection_lost = writable<boolean>(false);
 // deviceRefKey ("serverId:deviceId") of the device to follow, or null
 export const followDevice = writable<string | null>(null);
 
+/** Where the followed vehicle is drawn in this frame: the point the camera is aimed at,
+ *  behind the newest fix. Written by the ViewportManager's follow loop; null while no
+ *  live follow runs. */
+export interface FollowPoint {
+	/** followDevice of a session it drives; null for a page's own (the shared page). */
+	key: string | null;
+	lat: number;
+	lng: number;
+	/** See followEngine's FollowStep. */
+	ts: number;
+	passedTs: number;
+	ahead: { ts: number; lat: number; lng: number; speed?: number }[];
+}
+export const followPoint = writable<FollowPoint | null>(null);
+
 // --- Deck.gl Layer Data Stores ---
 
 // Data formatted for ScatterplotLayer (produced by live/dataProcessing.ts)
@@ -73,7 +91,12 @@ export interface ScatterEntry {
 	timestamp: string | undefined;
 	/** deviceRefKey, so a gone device's points can leave. */
 	key?: string;
+	/** The fix time as trailSeconds, for the trail to end at the followed vehicle. */
+	t?: number;
 }
+const TRAIL_EPOCH_MS = Date.now();
+/** Fix time as the trail's GPU filter takes it: small enough for its 32-bit floats. */
+export const trailSeconds = (ms: number): number => (ms - TRAIL_EPOCH_MS) / 1000;
 export const scatterplot_data = writable<ScatterEntry[]>([]);
 // Trail points queued but not yet flushed into scatterplot_data (about one second of
 // points): drawn by their own small layer so the trail still advances per fix.

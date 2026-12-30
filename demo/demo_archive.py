@@ -5,8 +5,8 @@ It holds the km_pruned rows of the four people for WEEKS calendar weeks. Times a
 milliseconds of the local clock since the first week's Monday, as demo_people reads the
 people files, so that the weeks can be laid to end with any week.
 
-The taxis' day is one block (demo_people.TAXI_DAY), its times since the midnight before it,
-laid once on each of the last TAXI_DAYS days, for each taxi by its shift.
+The taxis' loop is one block (demo_people.TAXI_LOOP), its times since the start of a round,
+laid round after round over the last TAXI_DAYS days, for each taxi by its shift.
 
 The file is xz of text, in blocks of one week of one person, the newest week first, so that a
 load has the newest tracks at once and holds one block at a time. A block is a line
@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import accumulate
 from pathlib import Path
 
-from demo_people import TAXI_DAYS, TZ
+from demo_people import LOOP_MS, TAXI_DAYS, TZ
 
 FILE = Path(__file__).with_name("archive.xz")
 WEEKS = 11  # ten weeks up to now need the running one besides
@@ -113,14 +113,13 @@ def laid(columns, epoch, now_ms, days=DAYS_KEPT):
             yield i, ms
 
 
-def laid_daily(columns, now_ms, shift_min=0):
-    """The taxis' block laid on each day up to `now_ms`, every row `shift_min` later than the
-    block says: for each day, today first, the (row number, epoch ms) of its rows. A day
-    with none of them in the window is an empty list."""
-    today = datetime.fromtimestamp(now_ms / 1000, TZ).date()
-    columns = {"t": [t + shift_min * 60_000 for t in columns["t"]]}
-    # one day more than asked: the block's day may run past midnight
-    for back in range(TAXI_DAYS + 2):
-        day = today - timedelta(days=back)
-        epoch = clock(datetime(day.year, day.month, day.day))
-        yield list(laid(columns, epoch, now_ms, TAXI_DAYS))
+def laid_loops(columns, now_ms, shift_s=0):
+    """The taxis' block laid on every round of its loop in the last TAXI_DAYS days, for the
+    taxi `shift_s` later: for each round, the newest first, the (row number, epoch ms) of
+    its rows. A round with none of them in the window is an empty list."""
+    shift = shift_s * 1000
+    newest = (now_ms - shift) // LOOP_MS
+    oldest = (now_ms - TAXI_DAYS * 86_400_000 - shift) // LOOP_MS
+    for turn in range(newest, oldest - 1, -1):
+        start = turn * LOOP_MS + shift
+        yield list(laid(columns, lambda t: start + t, now_ms, TAXI_DAYS))

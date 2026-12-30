@@ -2,7 +2,7 @@
  * The demo data of an empty KalaMaps: four simulated people as devices for imported tracks
  * (source 'import') and two taxis as phones (source 'osmand'), for they go on sending
  * (server/demoTaxi.ts). All are known by their identifier. The people's keys name the files
- * in demo/people; keys, names and the taxis' shifts are those of demo/demo_people.py
+ * in demo/people; keys, names, the taxis' shifts and their loop's length are those of demo/demo_people.py
  * (tests/test_demo_people.py).
  */
 export const DEMO_PEOPLE = [
@@ -12,11 +12,14 @@ export const DEMO_PEOPLE = [
 	{ key: 'retired', name: 'Retired' }
 ] as const;
 
-/** Both drive the one day of demo/people/taxi.csv.gz, shiftMin later than it says. */
+/** Both drive the loop of demo/people/taxi.csv.gz, shiftS later than the time since the
+ *  epoch says (demo_people.py on the shift). */
 export const DEMO_TAXIS = [
-	{ key: 'taxi1', name: 'Taxi 1', shiftMin: 0 },
-	{ key: 'taxi2', name: 'Taxi 2', shiftMin: 200 }
+	{ key: 'taxi1', name: 'Taxi 1', shiftS: 0 },
+	{ key: 'taxi2', name: 'Taxi 2', shiftS: 11315 }
 ] as const;
+
+export const DEMO_LOOP_MS = 39_752_520;
 
 /** [[west, south], [east, north]] of their homes and works (tests/test_demo_people.py). */
 export const DEMO_BOUNDS: [[number, number], [number, number]] = [

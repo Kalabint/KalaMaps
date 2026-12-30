@@ -202,7 +202,10 @@
 	// Coverage = the device's demand: all history / rolling 6-month window / off. PUT
 	// to the API (sets coverage_window) — never poke km_devices directly. Window is a
 	// fixed 6 months, set server-side; no per-device length.
-	async function setCoverage(d: Dev, mode: string) {
+	// Off and the window ask first, as for several devices: one tap stops the loading
+	// or deletes.
+	async function setCoverage(d: Dev, mode: 'all' | 'window' | 'disabled') {
+		if (mode !== 'all' && !(await askCoverage(mode, `“${d.name}”`, [d], d))) return;
 		await api('PUT', `/api/devices/${d.id}/coverage`, { mode, serverId: d.serverId });
 	}
 
@@ -261,31 +264,62 @@
 		return list.slice(0, done);
 	}
 
-	/** The bulk buttons act on many devices at once: the dialog blocks its confirm this long. */
+	/** The History question and the bulk ones: the dialog blocks its confirm this long. */
 	const BULK_HOLD_S = 5;
 
-	async function setCoverageShown(mode: 'all' | 'window' | 'disabled') {
-		const list = acted.filter((d) => d.coverage !== mode);
-		if (list.length === 0) return;
+	/**
+	 * What History does to `list`, named `whom`; `one` where it is a single device. Only Traccar
+	 * can be read again: what a phone sent to KalaMaps itself has no second copy
+	 * (the loader trims it to the window like any other, and a disabled one is
+	 * refused at /api/osmand).
+	 */
+	function askCoverage(mode: 'all' | 'window' | 'disabled', whom: string, list: Dev[], one?: Dev) {
 		const days = data.windowDays;
 		const label = { all: 'Everything', window: `Last ${days} days`, disabled: 'Off' }[mode];
+		const fromTraccar = list.some((d) => d.source === 'traccar');
+		// Said once for several; a single device has its own text.
+		const others = !one && list.some((d) => d.source !== 'traccar');
+		const phone = one?.source === 'osmand';
+		const trimmed =
+			`Positions older than ${days} days are deleted from ${one ? 'its' : 'their'} input ` +
+			`cache once they are pruned. The map keeps ${one ? 'its' : 'their'} positions.`;
 		const body = {
-			all: 'Their full history is loaded from Traccar.',
-			window:
-				`Positions older than ${days} days are deleted from their input cache once they are pruned. ` +
-				'The map keeps its positions. Switching back to “Everything” loads them again from Traccar.',
-			disabled:
-				'Loading stops. What is stored stays. Switched on again, what is missing is loaded ' +
-				'from Traccar.'
-		}[mode];
-		const ok = await askConfirm({
-			title: `Set History to “${label}” for ${plural(list.length)}?`,
+			all: ['Their full history is loaded from Traccar.'],
+			window: [
+				trimmed,
+				fromTraccar
+					? 'Switching back to “Everything” loads them again from Traccar.'
+					: phone
+						? 'This phone sends straight to KalaMaps: its raw positions are stored nowhere ' +
+							'else and cannot be loaded again.'
+						: one && 'This device does not come from Traccar: nothing loads them again.',
+				others &&
+					'What phones sent straight to KalaMaps, and what was imported, cannot be loaded again.'
+			],
+			disabled: [
+				'Loading stops. What is stored stays.',
+				fromTraccar && 'Switched on again, what is missing is loaded from Traccar.',
+				phone &&
+					'While it is off, KalaMaps refuses what the phone sends: only what the phone still ' +
+						'holds can arrive later.',
+				others && 'KalaMaps refuses what a phone sends meanwhile.'
+			]
+		}[mode]
+			.filter(Boolean)
+			.join(' ');
+		return askConfirm({
+			title: `Set History to “${label}” for ${whom}?`,
 			body,
 			confirm: 'Set History',
 			danger: mode !== 'all',
 			holdSeconds: BULK_HOLD_S
 		});
-		if (!ok) return;
+	}
+
+	async function setCoverageShown(mode: 'all' | 'window' | 'disabled') {
+		const list = acted.filter((d) => d.coverage !== mode);
+		if (list.length === 0) return;
+		if (!(await askCoverage(mode, plural(list.length), list))) return;
 		await forEachShown(
 			'History',
 			list,

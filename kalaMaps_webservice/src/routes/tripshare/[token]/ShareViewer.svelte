@@ -28,7 +28,13 @@
 	import { PlaybackClock } from '$lib/utils/follow/playbackClock';
 	import { onceBoth } from '$lib/utils/follow/onceBoth';
 	import { LodTrackLoader, type TrackPoint } from '$lib/utils/follow/trackLod';
-	import { buildTrackSegments, clickedFixTs, nearestTsIndex } from '$lib/utils/follow/pathClick';
+	import {
+		buildTrackSegments,
+		clickedFixTs,
+		headSegment,
+		nearestTsIndex
+	} from '$lib/utils/follow/pathClick';
+	import { followPoint } from '$lib/stores/shared';
 	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { segmentProps } from '$lib/utils/trackLine';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
@@ -270,6 +276,37 @@
 	let maxSegLenDeg = $state(Infinity);
 	const pathSegments = $derived(buildTrackSegments(positions, maxSegLenDeg));
 
+	// Following the newest fix, the marker is drawn at the camera's own point, behind
+	// it (followPoint), and the line ends there.
+	const followedAt = $derived(followMode && scrubTs === null ? $followPoint : null);
+	// The last fix the marker has passed; -1 while the line is whole.
+	const passedIndex = $derived.by(() => {
+		if (!followedAt) return -1;
+		const i = nearestTsIndex(positions, followedAt.passedTs);
+		// Not the one after it: a thinned track need not hold that very fix.
+		return i > 0 && positions[i].ts > followedAt.passedTs ? i - 1 : i;
+	});
+	const drawnSegments = $derived(
+		passedIndex < 0 ? pathSegments : pathSegments.filter((s) => s.idx < passedIndex)
+	);
+	const headSegments = $derived(
+		passedIndex < 0 ? [] : headSegment(positions, passedIndex, followedAt)
+	);
+	const markerPos = $derived(
+		followedAt && selectedPos
+			? { ...selectedPos, lat: followedAt.lat, lng: followedAt.lng }
+			: selectedPos
+	);
+	const trackProps = $derived(
+		segmentProps(
+			// Without speed the line is one colour: the other would tell it.
+			(d) => (data.speed ? speedColorKmh(d.speed, 220) : [10, 132, 255, 220]),
+			4,
+			3,
+			28
+		)
+	);
+
 	/** Click a route segment → move the playhead to its nearest endpoint (the
 	 *  map-side twin of tapping the graph). Shared resolver with /trip-replay. */
 	function onPathClick(e: CustomEvent): void {
@@ -311,17 +348,18 @@
 						darkEdge: true,
 						visible: true,
 						pickable: true, // click-to-scrub (onPathClick); overlay widens the pick radius
-						props: {
-							data: pathSegments,
-							// Without speed the line is one colour: the other would tell it.
-							...segmentProps(
-								(d) => (data.speed ? speedColorKmh(d.speed, 220) : [10, 132, 255, 220]),
-								4,
-								3,
-								28
-							)
-						},
+						props: { data: drawnSegments, ...trackProps },
 						updateTriggers: { getColor: [positions.length] }
+					},
+					// Always listed, empty without a head: a layer that leaves the list fades out.
+					{
+						id: 'track-head',
+						type: 'PathLayer',
+						darkEdge: true,
+						edgeButt: true,
+						visible: true,
+						pickable: false,
+						props: { data: headSegments, ...trackProps }
 					},
 					...(ahead && ahead.line.length > 1
 						? [
@@ -361,12 +399,12 @@
 							]
 						: []),
 					chevronConfig('track-chevrons', {
-						data: pathSegments,
+						data: drawnSegments,
 						positions,
 						base: basePositions,
 						ends: underWay ? 'start' : true
 					}),
-					...(selectedPos
+					...(markerPos
 						? [
 								{
 									id: 'marker',
@@ -374,7 +412,7 @@
 									visible: true,
 									pickable: false,
 									props: {
-										data: [selectedPos],
+										data: [markerPos],
 										getPosition: (d: Pos) => [d.lng, d.lat],
 										getRadius: 8,
 										getFillColor: [255, 255, 255, 255],
@@ -386,7 +424,7 @@
 										radiusMaxPixels: 16
 									},
 									updateTriggers: {
-										getPosition: [selectedPos.lat, selectedPos.lng],
+										getPosition: [markerPos.lat, markerPos.lng],
 										getLineColor: [isScrubbing]
 									}
 								}
@@ -1020,7 +1058,7 @@
 			return;
 		}
 		const list = Array.isArray(frame.positions) ? frame.positions : [];
-		let appended = false;
+		const appended: Pos[] = [];
 		for (const p of list as Record<string, unknown>[]) {
 			const lat = Number(p.latitude);
 			const lng = Number(p.longitude);
@@ -1036,13 +1074,12 @@
 				course: Number(p.course) || 0,
 				alt: Number(p.altitude) || 0
 			};
-			if (loader.appendLive(fix)) {
-				appended = true;
-				// Feed the follow buffer too — LIVE mode's camera samples it.
-				viewportManager?.pushFix(fix);
-			}
+			if (loader.appendLive(fix)) appended.push(fix);
 		}
-		if (appended) {
+		if (appended.length) {
+			// Feed the follow buffer too — LIVE mode's camera samples it. As one update:
+			// a batch arrived together.
+			viewportManager?.pushFix(appended);
 			now = Date.now();
 			// The first fix after the last known position: the camera goes to it.
 			if (sentLast) framing.data();
