@@ -8,8 +8,8 @@ import {
 	type Fade,
 	type View
 } from '$lib/utils/tileFade';
-import { fogComing } from '$lib/utils/trackTiles';
-import { FADE, stackedAlpha } from '$lib/utils/fade';
+import { fogComing, fogFills } from '$lib/utils/trackTiles';
+import { FADE, VIEW_CAP_MS, stackedAlpha } from '$lib/utils/fade';
 
 let now = 0;
 let frames: (() => void)[] = [];
@@ -221,7 +221,8 @@ describe('FadeMVTLayer loads over loads', () => {
 		const self = {
 			props: layer,
 			state: { tileset: { tiles: [tile] }, fadeTimer: 1 },
-			setNeedsUpdate: () => {}
+			setNeedsUpdate: () => {},
+			tellLoading: () => {}
 		};
 		const [under] = FadeMVTLayer.prototype.renderLayers.call(self as never) as unknown[][];
 		return under.flat(2) as Sub[];
@@ -390,7 +391,8 @@ describe('a tile of a view shown as a whole', () => {
 		const tile = shown(EMPTY, v);
 		const old = tile.fade;
 		fadeOnTileLoad(tile);
-		expect(old.gone).toBe(v.until);
+		// Kept past the view's cap, where the fades start at the latest.
+		expect(old.gone).toBeGreaterThan(v.until);
 		v.open = true;
 		v.release.forEach((r) => r());
 		expect(old.gone).toBeLessThan(v.until);
@@ -430,12 +432,16 @@ describe('a view whose fog is still coming', () => {
 	function loaded(url: string) {
 		const view: View = { open: false, until: now + 30_000, release: [] };
 		const layer = { props: { data: url }, internalState: {}, setNeedsUpdate: vi.fn() };
-		const open = () =>
-			FadeMVTLayer.prototype.openView.call(
-				{ ...layer, setNeedsRedraw: () => {} } as never,
-				view,
-				now
-			);
+		const self = Object.assign(Object.create(FadeMVTLayer.prototype), {
+			internalState: {},
+			setNeedsUpdate: layer.setNeedsUpdate,
+			setNeedsRedraw: () => {}
+		});
+		Object.defineProperties(self, {
+			state: { value: { tileset: { tiles: [] } } },
+			props: { value: layer.props }
+		});
+		const open = () => self.openView(view, now);
 		return { view, layer, open };
 	}
 
@@ -465,5 +471,102 @@ describe('a view whose fog is still coming', () => {
 		open();
 		expect(view.open).toBe(true);
 		shows();
+	});
+});
+
+describe('the view a new query waits for', () => {
+	afterEach(() => vi.useRealTimers());
+
+	function layer(props: Record<string, unknown>, state: Record<string, unknown> = {}) {
+		const l = Object.assign(Object.create(FadeMVTLayer.prototype), {
+			internalState: {},
+			setNeedsUpdate: vi.fn(),
+			setNeedsRedraw: vi.fn()
+		});
+		Object.defineProperties(l, {
+			state: { value: state },
+			props: { value: props, writable: true }
+		});
+		return l;
+	}
+	const query = (l: ReturnType<typeof layer>, data: string) => {
+		l.props = { ...l.props, data };
+		l.updateState({ changeFlags: { dataChanged: true } });
+		return l.state.view as View | undefined;
+	};
+
+	it('is none for the first query, and ends after the cap for a later one', () => {
+		vi.useFakeTimers({ toFake: ['setTimeout'] });
+		vi.spyOn(MVTLayer.prototype, 'updateState').mockImplementation(() => {});
+		const l = layer({ wholeView: true });
+		expect(query(l, '')).toBeUndefined();
+		expect(query(l, '/a')).toBeUndefined();
+		expect(query(l, '/b')!.until).toBe(now + VIEW_CAP_MS);
+		vi.advanceTimersByTime(VIEW_CAP_MS + 20);
+		expect(l.setNeedsUpdate).toHaveBeenCalled();
+	});
+
+	it('takes the old picture out where nothing new is in at the cap', () => {
+		const old = newFade();
+		old.start = 1;
+		const stale: Record<string, unknown> = {
+			isLoaded: false,
+			layers: ['old'],
+			content: {},
+			fade: old
+		};
+		const fresh = { isLoaded: true, layers: ['new'], content: {}, fade: newFade() };
+		const view: View = { open: false, until: now, release: [] };
+		const l = layer({ data: '/b' }, { view, tileset: { tiles: [stale, fresh] } });
+		l.openView(view, now);
+		expect(view.open).toBe(true);
+		expect([stale.layers, stale.content]).toEqual([null, null]);
+		expect(stale.under).toEqual([{ layers: ['old'], fade: old }]);
+		expect(old.gone).toBe(now + FADE.ms);
+		expect(fresh.layers).toEqual(['new']);
+	});
+
+	it('is told as loading while tiles of the view are waited for', () => {
+		const onLoading = vi.fn();
+		const view: View = { open: false, until: now, release: [] };
+		const tileset = { isLoaded: false };
+		const l = layer({ data: '/a', visible: true, onLoading }, { view, tileset });
+		l.tellLoading();
+		tileset.isLoaded = true;
+		l.tellLoading();
+		view.open = true;
+		l.tellLoading();
+		expect(onLoading.mock.calls).toEqual([[true], [false]]);
+	});
+});
+
+describe('a tile of a first view the fog is filling', () => {
+	afterEach(() => vi.useRealTimers());
+
+	it('starts its fade once the fog has drawn the tile', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout'] });
+		const fill = fogFills('/f/{z}/{x}/{y}');
+		const layer = Object.assign(Object.create(FadeMVTLayer.prototype), {
+			internalState: {},
+			setNeedsRedraw: vi.fn()
+		});
+		Object.defineProperty(layer, 'props', { value: { data: '/f/{z}/{x}/{y}' } });
+		const tile = { content: FULL, children: [], parent: null, index: { x: 1, y: 2, z: 3 } } as never;
+		const t = tile as { index: object; fade: Fade; fogWait?: () => boolean };
+		t.fogWait = layer.fogWait(t);
+		fadeOnTileLoad(t);
+		expect(draw(t.fade)).toEqual({ alpha: 0, redraw: false });
+		expect(frames).toHaveLength(0);
+		fill.drew('/f/3/1/2');
+		await Promise.resolve();
+		expect(layer.setNeedsRedraw).toHaveBeenCalled();
+		draw(t.fade);
+		expect(frames).toHaveLength(1);
+		const waits = layer.fogWait({ index: { x: 0, y: 0, z: 3 } }) as () => boolean;
+		expect(waits()).toBe(true);
+		vi.advanceTimersByTime(3000);
+		expect(waits()).toBe(false);
+		fill.end();
+		expect(layer.fogWait({ index: { x: 0, y: 1, z: 3 } })).toBeUndefined();
 	});
 });

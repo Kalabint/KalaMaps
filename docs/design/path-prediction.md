@@ -237,6 +237,3 @@ Recycling workers after N requests is not used: it hides an unbounded cache and 
 **OSRM forward-projection.** Snapping tracks to the road graph was already tested and rejected,
 and a road graph carries no time-of-day or behaviour signal, which is the
 only thing this data has that a router does not.
-
-**An LLM over H3-token sequences.** Ruled out. This does not cover non-LLM sequence models over
-cells, such as a cell transition table.

@@ -1,6 +1,6 @@
 /**
  * Day/clock display formatters for a local YYYY-MM-DD label or an epoch-ms
- * instant. Extracted from the Pulse page (statistics/+page.svelte), which had
+ * instant. Extracted from the Pulse page (insights/+page.svelte), which had
  * four private copies (clockAt/isoLocal/dayLabel/longDay) — no other stats
  * page needed day labels yet, so this is the first owner, not a refactor of
  * an existing shared module (a date util is extracted once a SECOND page
@@ -15,6 +15,15 @@
 /** "15:32" in the browser's own locale/zone. */
 export function clockAt(ms: number): string {
 	return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+}
+
+/** clockAt with seconds, for instants less than minutes apart. */
+export function clockSecAt(ms: number): string {
+	return new Date(ms).toLocaleTimeString(undefined, {
+		hour: '2-digit',
+		minute: '2-digit',
+		second: '2-digit'
+	});
 }
 
 /** YYYY-MM-DD of a Date, in the BROWSER's local zone (not UTC, not a server zone). */

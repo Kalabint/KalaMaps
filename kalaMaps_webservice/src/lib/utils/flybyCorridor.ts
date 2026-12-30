@@ -21,9 +21,9 @@ import {
 	sectionsFromProfile,
 	type Corridor,
 	type Section
-} from '$lib/components/stats/flyby';
+} from '$lib/components/insights/flyby';
 import { routeHasExtent } from '$lib/utils/routeGeometry';
-import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
+import type { SpeedPositionRow } from '$lib/components/insights/routeChart';
 
 const EARTH_R = 6_371_000;
 /** Movement that triggers a rebuild of the corridor. */

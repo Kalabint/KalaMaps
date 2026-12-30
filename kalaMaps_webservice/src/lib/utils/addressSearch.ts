@@ -6,22 +6,18 @@
  * No DOM and no map in here — addressSearchControl.ts drives it, and the tests
  * drive it directly (tests/lib/utils/addressSearch.test.ts).
  *
- * The policy this has to respect: at most one request per second, no bulk or
- * autocomplete hammering, and nothing sent but the text the user typed. The
+ * The policy this has to respect: at most one request per second, an answer asked
+ * for once and kept, no autocomplete (a text goes out only when the user submits
+ * it, never while it is typed), and nothing sent but that text. The
  * identifying Referer comes from the browser and must not be interfered with; a
  * User-Agent cannot be set from a browser at all. The typed text does leave the
  * machine, which is the accepted trade for not carrying a local index.
  */
 
-/** Below this the search does not go out: short queries read as noise, and the
- *  policy asks for no requests that carry nothing. */
+/** Below this the search does not go out: a shorter text reads as noise. */
 export const MIN_QUERY_CHARS = 3;
 
-/** How long typing settles before a query goes out. */
-export const DEBOUNCE_MS = 500;
-
-/** Nominatim allows one request per second. A debounce alone can beat that:
- *  settle, clear the box, type again — the second query leaves 500 ms later. */
+/** Nominatim allows one request per second. */
 const MIN_REQUEST_GAP_MS = 1000;
 
 const NOMINATIM_SEARCH = 'https://nominatim.openstreetmap.org/search';
@@ -143,12 +139,12 @@ export function placeBounds(place: Place): [[number, number], [number, number]] 
 
 export interface AddressSearcher {
 	/**
-	 * The places for `text`. A query too short answers with none and sends
-	 * nothing; one already answered comes from memory without a request. A call
-	 * that a later call replaces before its request goes out answers with none —
-	 * a request already in flight still answers when it lands, so the caller
-	 * decides which answer is the current one. Rejects when the request itself
-	 * fails, which is not the same as finding nothing.
+	 * The places for `text`, asked for when the user submits it. A query too short
+	 * answers with none and sends nothing; one already asked comes from memory
+	 * without a second request. A request waits out the second after the one
+	 * before it, so answers may land after a later submit: the caller decides
+	 * which is the current one. Rejects when the request itself fails, which is
+	 * not the same as finding nothing.
 	 */
 	search(text: string): Promise<Place[]>;
 }
@@ -156,56 +152,31 @@ export interface AddressSearcher {
 /** A searcher over one in-memory cache. `fetchImpl` is a parameter so a test can
  *  hand it its own; in the app it is the page's own fetch. */
 export function createAddressSearch(fetchImpl: typeof fetch = globalThis.fetch): AddressSearcher {
-	const cache = new Map<string, Place[]>();
-	let waiting: {
-		text: string;
-		resolve: (places: Place[]) => void;
-		reject: (reason: unknown) => void;
-	} | null = null;
-	let timer: ReturnType<typeof setTimeout> | null = null;
-	let lastStartedMs = 0;
+	// The answers on their way as well, so a second submit sends nothing.
+	const cache = new Map<string, Promise<Place[]>>();
+	let freeAtMs = 0;
 
-	/** Drop the caller waiting on the timer: it was replaced. */
-	const settle = (): void => {
-		if (timer !== null) clearTimeout(timer);
-		timer = null;
-		waiting?.resolve([]);
-		waiting = null;
-	};
-
-	const fire = (): void => {
-		timer = null;
-		const call = waiting;
-		waiting = null;
-		if (!call) return;
-		lastStartedMs = Date.now();
-		void (async () => {
-			try {
-				const answer = await fetchImpl(nominatimUrl(call.text));
-				if (!answer.ok) throw new Error(`Nominatim answered ${answer.status}`);
-				const places = parsePlaces(await answer.json());
-				if (cache.size >= CACHE_MAX) cache.clear();
-				cache.set(call.text, places);
-				call.resolve(places);
-			} catch (err) {
-				call.reject(err);
-			}
-		})();
+	const ask = async (text: string): Promise<Place[]> => {
+		const wait = Math.max(0, freeAtMs - Date.now());
+		freeAtMs = Date.now() + wait + MIN_REQUEST_GAP_MS;
+		if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+		const answer = await fetchImpl(nominatimUrl(text));
+		if (!answer.ok) throw new Error(`Nominatim answered ${answer.status}`);
+		return parsePlaces(await answer.json());
 	};
 
 	return {
 		search(raw: string): Promise<Place[]> {
 			const text = queryKey(raw);
-			settle();
 			if (text.length < MIN_QUERY_CHARS) return Promise.resolve([]);
 			const remembered = cache.get(text);
-			if (remembered) return Promise.resolve(remembered);
-			return new Promise((resolve, reject) => {
-				waiting = { text, resolve, reject };
-				// Settle the typing, and keep clear of the request before it.
-				const due = Math.max(DEBOUNCE_MS, lastStartedMs + MIN_REQUEST_GAP_MS - Date.now());
-				timer = setTimeout(fire, due);
-			});
+			if (remembered) return remembered;
+			if (cache.size >= CACHE_MAX) cache.clear();
+			const asked = ask(text);
+			cache.set(text, asked);
+			// A failure is not an answer: the next submit asks again.
+			asked.catch(() => cache.delete(text));
+			return asked;
 		}
 	};
 }

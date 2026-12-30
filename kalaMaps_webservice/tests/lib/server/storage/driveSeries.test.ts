@@ -45,4 +45,69 @@ describe('queryDriveSeries', () => {
 			more: { sat: [7, null] }
 		});
 	});
+
+	it('gives null for a height of 0 in the middle of a drive far from the sea', async () => {
+		const rows = [400, 0, 405].map((height, t) => ({ t, kmh: 5, height }));
+		vi.mocked(kmQueryLong).mockResolvedValue({ rows, rowCount: 3 } as never);
+		const got = await queryDriveSeries('s', 1, new Date(0), new Date(10), true);
+		expect(got.height).toEqual([400, null, 405]);
+	});
+
+	/** A fresh module each time: whether the archive has notes is asked once per process. */
+	async function series(archive: { notes?: object[] }, rows: object[], more = false) {
+		vi.resetModules();
+		const db = await import('$lib/server/storage/kalamapsDb');
+		const asked: string[] = [];
+		vi.mocked(db.kmQueryLong).mockImplementation((async (sql: string) => {
+			asked.push(sql);
+			if (sql.includes('information_schema')) return { rows: archive.notes ? [{}] : [] };
+			if (sql.includes('jsonb_each')) return { rows: archive.notes };
+			return { rows: sql.includes('SELECT DISTINCT e.key') ? [] : rows };
+		}) as never);
+		const { queryDriveSeries } = await import('$lib/server/storage/drives');
+		const read = () => queryDriveSeries('s', 1, new Date(0), new Date(10_000), more);
+		return { got: await read(), read, asked };
+	}
+
+	it('reads the raw positions, and a kept row only where its raw row is gone', async () => {
+		const { asked } = await series({}, []);
+		expect(asked[0]).toContain('FROM km_positions');
+		expect(asked[0]).toContain('is_spike IS NOT TRUE');
+		expect(asked[0]).toContain('r.id = p.id');
+		expect(asked[0]).toContain('DISTINCT ON (fixtime)');
+	});
+
+	it('reads no notes from an archive without them, and asks that once', async () => {
+		const { got, read, asked } = await series({}, [{ t: 1, kmh: 5 }]);
+		await read();
+		expect(asked.filter((q) => q.includes('information_schema'))).toHaveLength(1);
+		expect(asked.some((q) => q.includes('jsonb_each'))).toBe(false);
+		expect(got).toEqual({ t: [1], kmh: [5], others: [] });
+	});
+
+	it('adds each noted value as a point of its own, the other channels null', async () => {
+		const notes = [
+			{ t: 2000, key: 'io36', v: 4000 },
+			{ t: 2000, key: 'rpm', v: 1 },
+			{ t: 2000, key: 'power', v: 9.1 },
+			{ t: 3000, key: 'speed', v: 55 },
+			{ t: 3000, key: 'sat', v: 2 },
+			{ t: 5000, key: 'power', v: 9.9 }
+		];
+		const rows = [
+			{ t: 1000, kmh: 5, rpm: 800, volts: 12.6, others: null },
+			{ t: 5000, kmh: 6, rpm: 900, volts: 12.5, others: null }
+		];
+		const { got } = await series({ notes }, rows, true);
+		expect(got).toEqual({
+			t: [1000, 2000, 3000, 5000],
+			kmh: [5, null, 55, 6],
+			// the IO number wins over the name; a row's own value over a note at its time
+			rpm: [800, 4000, null, 900],
+			volts: [12.6, 9.1, null, 12.5],
+			note: [null, 1, 1, null],
+			others: ['sat'],
+			more: { sat: [null, null, 2, null] }
+		});
+	});
 });

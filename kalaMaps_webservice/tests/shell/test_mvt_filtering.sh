@@ -25,6 +25,9 @@ else
     CLIENT_SECRET="kalamaps_secret_change_in_production"
 fi
 
+# The server the test devices belong to (km_connections.server_id).
+SERVER_ID="${KM_SERVER_ID:-traccar}"
+
 # Extract authorization code from redirect
 get_auth_code() {
     local response=$(curl -s -b cookies_hammer.txt -i "${TRACCAR_URL}/api/oidc/authorize?client_id=kalamaps&redirect_uri=${CALLBACK_URL}&response_type=code&state=test123")
@@ -81,7 +84,7 @@ TOTAL=5
 # Test 1: Valid authorized devices (1, 3)
 echo "Test 1: Request authorized devices (1, 3)"
 RESPONSE_1=$(curl -s -i -b cookies_hammer_oidc.txt \
-    "${BASE_URL}/api/v1/mvt/10/512/512.mvt?device_ids=1,3" 2>&1)
+    "${BASE_URL}/api/v1/mvt/10/512/512.mvt?device_ids=${SERVER_ID}:1,${SERVER_ID}:3" 2>&1)
 STATUS=$(echo "$RESPONSE_1" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
 if echo "$RESPONSE_1" | grep -q "200 OK\|204 No Content"; then
@@ -98,7 +101,7 @@ echo ""
 # Test 2: Unauthorized device (4)
 echo "Test 2: Request unauthorized device (4)"
 RESPONSE_2=$(curl -s -i -b cookies_hammer_oidc.txt \
-    "${BASE_URL}/api/v1/mvt/10/512/512.mvt?device_ids=4" 2>&1)
+    "${BASE_URL}/api/v1/mvt/10/512/512.mvt?device_ids=${SERVER_ID}:4" 2>&1)
 STATUS=$(echo "$RESPONSE_2" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
 if echo "$RESPONSE_2" | grep -q "204 No Content"; then
@@ -119,7 +122,7 @@ echo ""
 # Test 3: Mix of authorized (1,3) and unauthorized (4)
 echo "Test 3: Request mix of authorized (1,3) and unauthorized (4)"
 RESPONSE_3=$(curl -s -i -b cookies_hammer_oidc.txt \
-    "${BASE_URL}/api/v1/mvt/10/512/512.mvt?device_ids=1,3,4" 2>&1)
+    "${BASE_URL}/api/v1/mvt/10/512/512.mvt?device_ids=${SERVER_ID}:1,${SERVER_ID}:3,${SERVER_ID}:4" 2>&1)
 STATUS=$(echo "$RESPONSE_3" | grep "HTTP" | head -1)
 echo "   Status: $STATUS"
 if echo "$RESPONSE_3" | grep -q "200 OK\|204 No Content"; then

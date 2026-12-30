@@ -107,14 +107,17 @@ beforeEach(() => {
 });
 
 describe('page and track of a link', () => {
-	it('an unknown link is a 404, one that is over a 410', async () => {
+	it('a link that is over is answered like an unknown one', async () => {
 		row = null;
+		const answers = async () => [
+			await page().catch((e: unknown) => e),
+			await track().catch((e: unknown) => e)
+		];
 		known = false;
-		await expect(page()).rejects.toMatchObject({ status: 404 });
-		await expect(track()).rejects.toMatchObject({ status: 404 });
+		const unknown = await answers();
 		known = true;
-		await expect(page()).rejects.toMatchObject({ status: 410 });
-		await expect(track()).rejects.toMatchObject({ status: 410 });
+		expect(await answers()).toEqual(unknown);
+		expect(unknown).toMatchObject([{ status: 404 }, { status: 404 }]);
 	});
 
 	it('looks a link up only while its maker holds the device', async () => {

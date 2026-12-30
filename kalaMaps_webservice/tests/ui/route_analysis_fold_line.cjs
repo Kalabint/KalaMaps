@@ -37,7 +37,7 @@ ui.run(async ({ page, check, base }) => {
 		const d = await ui.newestDrive(page, id);
 		if (!check(!!d, `device ${id}: a drive of 24 h or less in its last active week`)) continue;
 		try {
-			await page.goto(`${base}/statistics/route-analysis?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
+			await page.goto(`${base}/insights/route-analysis?${ui.tripQuery(d)}`, { waitUntil: 'networkidle2' });
 			for (const label of FOLDS) {
 				const tag = `device ${id} fold "${label}"`;
 				// The fold buttons join the Device / Route pair only once the linked trip has loaded.

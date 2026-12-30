@@ -3,25 +3,25 @@
   the white KalaMaps card) — it is the one other page a stranger can land on, so it
   should look like the product rather than a framework stack trace.
 
-  A link that is over answers 410 and says so. The 404 copy stays non-committal
+  A link that is unknown, ended, revoked or expired is the same 404 with the same text
   ("may or may not be a valid link"): it tells the visitor what to DO, and nothing
-  about which tokens exist.
+  about which links exist or existed.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
+	import { showBackLink } from './backLink';
+
+	$effect(() => {
+		if (page.error?.back) return showBackLink(document.body);
+	});
 
 	// Anything that isn't a bad token (a 500 from the DB, say) is our fault, not the
 	// link's — don't send that visitor off to badger the person who shared it.
 	const badLink = $derived(page.status === 404);
-	// 410: the holder of a real link is told that it is over, and nothing else.
-	const over = $derived(page.status === 410);
 </script>
 
 <svelte:head>
-	<title
-		>{over ? 'This link is over' : badLink ? 'Trip-Share link not valid' : 'Something went wrong'} ·
-		KalaMaps</title
-	>
+	<title>{badLink ? 'Trip-Share link not valid' : 'Something went wrong'} · KalaMaps</title>
 	<meta name="robots" content="noindex" />
 </svelte:head>
 
@@ -31,12 +31,7 @@
 			<img src="/images/logo.svg?v=4" alt="KalaMaps Logo" />
 		</div>
 
-		{#if over}
-			<h1>This link is over</h1>
-			<p class="body">
-				What it showed is no longer shared. Ask the person who sent it for a new one.
-			</p>
-		{:else if badLink}
+		{#if badLink}
 			<h1>404 Trip-Share link not valid</h1>
 			<p class="body">
 				This may or may not be a valid location share link — we can’t tell you which. Please check

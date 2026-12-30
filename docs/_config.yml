@@ -1,5 +1,5 @@
 title: KalaMaps
-description: GPS tracking visualization platform built as a Traccar add-on (DeckGL + MapLibre GL)
+description: Your entire position history on one map, from Traccar, phones and track files
 remote_theme: just-the-docs/just-the-docs@v0.12.0
 
 plugins:

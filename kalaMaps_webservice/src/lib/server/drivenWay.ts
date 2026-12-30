@@ -46,7 +46,6 @@ export interface WayPoint {
 	heading: number;
 	/** Seconds from the car to this point, and from this point to the next. */
 	t_s: number;
-	eta_s: number;
 	/** Share of the drives that went on to here, 0 to 1. */
 	share: number;
 }
@@ -379,7 +378,6 @@ export function drivenWay(
 		const out: WayPoint[] = [];
 		for (let k = from; k <= end; k++) {
 			const next = Math.min(k + 1, way.n - 1);
-			const eta = k < end ? t[next] - t[k] : 0;
 			const step = next > k ? t[next] - t[k] : t[k] - t[k - 1];
 			const [a, b] = next > k ? [k, next] : [k - 1, k];
 			out.push({
@@ -388,7 +386,6 @@ export function drivenWay(
 				speed_kmh: +((STEP_M / step) * 3.6).toFixed(1),
 				heading: +degrees(on.x[b] - on.x[a], on.y[b] - on.y[a]).toFixed(1),
 				t_s: +t[k].toFixed(1),
-				eta_s: +eta.toFixed(1),
 				share: +way.share[k].toFixed(3)
 			});
 		}

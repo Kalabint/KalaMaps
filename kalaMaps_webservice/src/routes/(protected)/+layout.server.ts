@@ -4,6 +4,7 @@ import { fetchAuthorizedDevices } from './layout-helpers';
 import { serverNames } from '$lib/server/devices';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { DEFAULT_SPEED_MARKS, parseSpeedMarks } from '$lib/shared/speedMarks';
+import { driveRules } from '$lib/shared/trips';
 
 export const load: LayoutServerLoad = async (event) => {
 	const { fetch, locals, depends } = event;
@@ -37,5 +38,12 @@ export const load: LayoutServerLoad = async (event) => {
 		parseSpeedMarks(await getEffectiveSetting('webservice.speed_marks_kmh')) ??
 		DEFAULT_SPEED_MARKS;
 
-	return { user, authorizedDevices, serverNames: servers, mapDefaults, speedMarks };
+	return {
+		user,
+		authorizedDevices,
+		serverNames: servers,
+		mapDefaults,
+		speedMarks,
+		driveRules: driveRules()
+	};
 };

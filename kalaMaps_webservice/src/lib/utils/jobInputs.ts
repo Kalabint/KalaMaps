@@ -48,12 +48,6 @@ export function deviceChoices(
 		.sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
 }
 
-/** How many devices the chosen numbers cover. */
-export function deviceCount(choices: DeviceChoice[], ids: number[]): number {
-	const want = new Set(ids);
-	return choices.filter((c) => want.has(c.id)).reduce((n, c) => n + c.count, 0);
-}
-
 /** Local midnight of a YYYY-MM-DD day; undefined for an empty or malformed value. */
 export function dayStart(day: string): Date | undefined {
 	const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day.trim());
@@ -67,7 +61,7 @@ function isoSeconds(d: Date): string {
 	return d.toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
-/** pruner.backfill / pruner.rebuild: `from_fixtime` in epoch seconds, `device_ids`. */
+/** pruner.backfill: `from_fixtime` in epoch seconds, `device_ids`. */
 export function prunerParams(from: string, deviceIds: number[]): Record<string, unknown> {
 	const p: Record<string, unknown> = {};
 	const start = dayStart(from);
@@ -108,12 +102,6 @@ export function fetchParams(
 	return { params: p };
 }
 
-/** "1 May 2026" for a YYYY-MM-DD day. */
-export function dayText(day: string): string {
-	const d = dayStart(day);
-	return d ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
-}
-
 /** A service's jobs that are still queued or running (the Services page polls while any are). */
 export function activeJobsOf<T extends { kind: string; status: string }>(
 	jobs: T[],
@@ -122,24 +110,4 @@ export function activeJobsOf<T extends { kind: string; status: string }>(
 	return jobs.filter(
 		(j) => j.kind.startsWith(svc + '.') && (j.status === 'queued' || j.status === 'running')
 	);
-}
-
-/** The question before rebuilding the thinned positions, naming the chosen dates and devices. */
-export function rebuildQuestion(from: string, devices: number): { title: string; body: string } {
-	const who = devices ? `${devices} ${devices === 1 ? 'device' : 'devices'}` : 'all devices';
-	const their = devices ? 'Their thinned positions' : 'All thinned positions';
-	const day = dayText(from);
-	return day
-		? {
-				title: `Rebuild the thinned positions of ${who} from ${day}?`,
-				body:
-					`${their} are deleted, and only those from ${day} on that are still in the input ` +
-					'cache are built again. This runs long.'
-			}
-		: {
-				title: `Rebuild the thinned positions of ${who} from the beginning?`,
-				body:
-					`${their} are deleted and built again from the input cache; what is no longer in ` +
-					'it is lost. This runs long.'
-			};
 }

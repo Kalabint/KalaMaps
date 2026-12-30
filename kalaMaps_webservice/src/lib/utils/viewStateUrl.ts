@@ -93,7 +93,7 @@ export function getInitialViewState(defaultState: ViewState): ViewState {
 		}
 
 		// No camera in the URL → keep the last in-session camera (ViewportManager
-		// writes every move into viewStateStore), so map ↔ statistics navigation
+		// writes every move into viewStateStore), so map ↔ insights navigation
 		// stays where the user was. 0/0 = the store's never-written sentinel.
 		if (urlState.longitude === undefined && urlState.latitude === undefined) {
 			const last = get(viewStateStore);

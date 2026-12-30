@@ -13,30 +13,29 @@ import {
 	PULSE_SLOTS_SQL,
 	PULSE_TRIPS_SQL,
 	SERIES_BUCKET_S,
-	SPEED_ACC_M,
-	TRIP_GAP_S
+	SPEED_ACC_M
 } from './pulse';
-import { MIN_TRIP_EXTENT_M } from '$lib/shared/trips';
+import type { DriveRules } from '$lib/shared/trips';
 import { logger } from '$lib/logger';
 
 /** Raise when keptTrips shapes a value differently; the statements count by themselves. */
 const FORMAT = 1;
-const VERSION = createHash('md5')
-	.update(
-		JSON.stringify([
-			FORMAT,
-			PULSE_TRIPS_SQL,
-			PULSE_SLOTS_SQL,
-			PULSE_SERIES_SQL,
-			PULSE_FLEET_SQL,
-			TRIP_GAP_S,
-			MIN_TRIP_EXTENT_M,
-			SPEED_ACC_M,
-			MOVING_KMH,
-			SERIES_BUCKET_S
-		])
-	)
-	.digest('hex');
+const CODE = JSON.stringify([
+	FORMAT,
+	PULSE_TRIPS_SQL,
+	PULSE_SLOTS_SQL,
+	PULSE_SERIES_SQL,
+	PULSE_FLEET_SQL,
+	SPEED_ACC_M,
+	MOVING_KMH,
+	SERIES_BUCKET_S
+]);
+
+/** A value drawn by other code or other drive rules is made anew. */
+export const versionOf = ({ tripGapS, minTripM, stopS }: DriveRules): string =>
+	createHash('md5')
+		.update(JSON.stringify([CODE, tripGapS, minTripM, stopS]))
+		.digest('hex');
 
 /** d drives, s slots, p series, f the all-devices list's share. */
 export type Kind = 'd' | 's' | 'p' | 'f';
@@ -54,6 +53,8 @@ export interface KeptPart {
 	stamp: string;
 	/** The database's time when the stamp was taken. */
 	seen: string;
+	/** The drive rules its rows are read by; one for all parts of a call. */
+	rules: DriveRules;
 }
 
 /**
@@ -73,7 +74,7 @@ export const KEPT_SQL = `
 		            THEN to_timestamp((params->>'to')::float8) AT TIME ZONE 'UTC' END AS until,
 		       CASE WHEN status IN ('running', 'cancel_requested') THEN 'infinity' ELSE finished_at END AS at
 		FROM km_jobs
-		WHERE kind IN ('pruner.reprune', 'pruner.rebuild', 'pruner.backfill')
+		WHERE kind IN ('pruner.reprune', 'pruner.backfill')
 		  AND (finished_at IS NOT NULL OR status IN ('running', 'cancel_requested'))
 	)
 	SELECT w.n::int AS n, k.value
@@ -132,7 +133,7 @@ export async function readKept(
 			wanted.map((w) => w.from),
 			wanted.map((w) => w.prev),
 			wanted.map((w) => w.stamp),
-			VERSION
+			versionOf(wanted[0].rules)
 		]);
 		for (const row of r.rows) out[row.n - 1] = row.value;
 	} catch (e) {
@@ -153,7 +154,7 @@ export async function writeKept(
 			serverId,
 			values[0].deviceId,
 			kind,
-			VERSION,
+			versionOf(values[0].rules),
 			values.map((v) => v.head),
 			values.map((v) => v.to),
 			values.map((v) => v.from),

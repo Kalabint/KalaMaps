@@ -25,7 +25,7 @@ import { trackParams, tripReplayUrl } from '$lib/utils/tripReplayApi';
 import { decimateIdx } from '$lib/utils/flybyCorridor';
 import { cumulativeKm, pointAtKm } from '$lib/utils/routeGeometry';
 import { fetchRouteStatsChunked, type StatsPayload } from '$lib/utils/routeStatsChunked';
-import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
+import type { SpeedPositionRow } from '$lib/components/insights/routeChart';
 
 type Timeline = { ts: number; km: number }[];
 

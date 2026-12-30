@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { noticeClear } from '$lib/notices/place';
 	import { routeInfo, followDevice, LiveData } from '$lib/stores/shared';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { routeLayerData } from '$lib/stores/shared';
@@ -67,7 +68,7 @@
 </script>
 
 {#if visible}
-	<div class="eta-overlay" role="status" aria-label="Live route ETA">
+	<div class="eta-overlay" role="status" aria-label="Live route ETA" use:noticeClear>
 		<div class="eta-top">
 			<div class="eta-left">
 				<span class="eta-sublabel">Live ETA</span>

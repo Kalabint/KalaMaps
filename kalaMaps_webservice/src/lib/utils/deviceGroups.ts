@@ -6,7 +6,7 @@ export interface MenuDevice {
 	serverName?: string;
 }
 
-/** A device of the statistics picker. */
+/** A device of the insights picker. */
 export interface PickerDevice extends MenuDevice {
 	key: string;
 	lastFixMs: number | null;

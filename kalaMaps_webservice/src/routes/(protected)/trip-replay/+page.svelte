@@ -41,11 +41,11 @@
 	import { speedColorKmh } from '$lib/utils/colormap';
 	import LegendBar from '$lib/components/map/LegendBar.svelte';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
-	import FoldLine from '$lib/components/stats/FoldLine.svelte';
+	import FoldLine from '$lib/components/insights/FoldLine.svelte';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import { drivesInWindow, routeAnalysisLinked } from '$lib/utils/driveWindow';
-	import DriveList, { type Drive, type DriveFeed } from '$lib/components/stats/DriveList.svelte';
-	import MergedDrives from '$lib/components/stats/MergedDrives.svelte';
+	import DriveList, { type Drive, type DriveFeed } from '$lib/components/insights/DriveList.svelte';
+	import MergedDrives from '$lib/components/insights/MergedDrives.svelte';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 	import { deviceCss } from '$lib/utils/deviceColor';
 	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
@@ -57,11 +57,11 @@
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../layout-helpers';
 	import TripLinks from '$lib/components/TripLinks.svelte';
-	import { driveSeries, nearestIndex } from '$lib/components/stats/DriveChart.svelte';
+	import { driveSeries, nearestIndex } from '$lib/components/insights/DriveChart.svelte';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import { RPM_HOLD_MS } from '$lib/utils/rpmDial';
 	import ReplayRouteStrip from '$lib/components/map/ReplayRouteStrip.svelte';
-	import { STATS_TOOLS } from '$lib/components/stats/tools';
+	import { INSIGHTS_TOOLS } from '$lib/components/insights/tools';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { tripHref } from '$lib/utils/urlState';
 	import type { SessionUser } from '$lib/types';
@@ -116,7 +116,7 @@
 	//
 	// The page opens on the link's device, else the main device, else the first;
 	// leaving puts back the selection it replaced, as Route analysis does. A
-	// link may name a device with no trip window (what the statistics hub writes):
+	// link may name a device with no trip window (what the insights hub writes):
 	// that device is still the one the page opens on.
 	$: prefs = data.user?.prefs ?? USER_PREFS_DEFAULTS;
 	$: ({ devices: visibleDevices, disabledCount } = listDevices(
@@ -440,8 +440,8 @@
 
 	/**
 	 * Fetches the engine series of each play window once per load. A sample speaks for
-	 * the playhead within five median sample spacings: the pruned series is about 1 s
-	 * apart (p99 6 s), so that bridges the odd missing fix, while a stop's long gap
+	 * the playhead within five median sample spacings: with fixes about 1 s apart that
+	 * bridges the odd missing one, while a stop's long gap
 	 * or the stretch between marked drives reads as no data. Never less than the RPM
 	 * dial's hold, so that a shorter gap does not blink the dial.
 	 */
@@ -454,15 +454,20 @@
 			ws.map((w) => driveSeries({ ...ref, ...w }, signal).catch(() => null))
 		);
 		if (signal.aborted) return;
-		const t = parts.flatMap((p) => p?.t ?? []) as number[];
-		const rpm = parts.flatMap((p) => p?.rpm ?? p?.t?.map(() => null) ?? []);
+		const all = (key: 't' | 'rpm' | 'ignition' | 'note') =>
+			parts.flatMap((p) => p?.[key] ?? p?.t?.map(() => null) ?? []);
+		const [rpmAll, note] = [all('rpm'), all('note')];
+		// A noted point of another value says nothing about the engine at its instant.
+		const told = <T,>(col: T[]) => col.filter((_, i) => !note[i] || rpmAll[i] !== null);
+		const t = told(all('t')) as number[];
+		const rpm = told(rpmAll);
 		if (!rpm.some((v) => v !== null)) return;
 		const gaps = t.slice(1).map((v, i) => v - t[i]);
 		const median = gaps.sort((a, b) => a - b)[gaps.length >> 1] ?? 0;
 		engine = {
 			t,
 			rpm,
-			ignition: parts.flatMap((p) => p?.ignition ?? p?.t?.map(() => null) ?? []),
+			ignition: told(all('ignition')),
 			within: Math.max(5 * median, RPM_HOLD_MS)
 		};
 	}
@@ -579,7 +584,7 @@
 				)
 			: basePositions;
 	// Live delta is live only, so Replay leads to Route analysis alone.
-	const routeTool = STATS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
+	const routeTool = INSIGHTS_TOOLS.find((t) => t.href === '/insights/route-analysis')!;
 	$: stripLinks =
 		loaded && oneDrive && $statsAccess
 			? [{ name: routeTool.name, icon: routeTool.icon, href: tripHref(routeTool.href, loaded) }]

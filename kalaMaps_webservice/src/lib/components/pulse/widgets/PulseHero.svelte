@@ -14,7 +14,7 @@
 
 <script lang="ts">
 	import '../widgets.css';
-	import PulseChart from '$lib/components/stats/PulseChart.svelte';
+	import PulseChart from '$lib/components/insights/PulseChart.svelte';
 	import { fmtDuration } from '$lib/utils/route_eta.js';
 	import { clockAt, longDay, whenLabel } from '$lib/utils/dateLabels';
 	import { cumAt, dayCurves, fmtKm, localMidnight, medianCurve } from '$lib/utils/pulseCurves';

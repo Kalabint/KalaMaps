@@ -9,16 +9,15 @@ A share link shows one device over one window to whoever holds it. It is made wi
 
 ## Who is answered what
 
-The server cuts. A field, position or name that a link leaves out is in no answer, frame or page source. A link's socket carries the same frames for a signed-in viewer as for a stranger, and so do its page and track: no viewer's own rights widen or narrow a link.
+The server cuts. A field, position or name that a link leaves out is in no answer, frame or page source. A link's socket carries the same frames for a signed-in viewer as for a stranger, and so do its page and track: no viewer's own rights widen or narrow a link. One thing differs on the page: a viewer whose session is valid gets `back: true` (no name, no id) on the viewer, the password form and the 404 page, for the button back to `/map`, and that answer is `private, no-store`. A guest's page has no key, markup or request of it.
 
 | Request | Link | Answer |
 | --- | --- | --- |
-| `GET /tripshare/{token}` | unknown token | 404, the same for every such token |
-| | over (expired, ended, maker without the right) | 410, "This link is over", nothing of the link |
+| `GET /tripshare/{token}` | unknown, or over (expired, ended, revoked, maker without the right) | 404 "Trip-Share link not valid": one status, text, title and set of headers, so nobody learns whether a link ever existed |
 | | has a password, not entered | the password form only |
 | | open | window, whether it is live and until when, zoom brackets; device name, place names: only when switched on; whether speed is on |
 | `POST /tripshare/{token}?/unlock` | has a password | the cookie, or 403/429 |
-| `GET /tripshare/{token}/track` | unknown / over / locked | 404 / 410 / 403 |
+| `GET /tripshare/{token}/track` | unknown or over / locked | 404 / 403 |
 | | open | positions `ts, lat, lng, course, alt` inside the link's window, `speed` only when on; distance, top speed only when on; the way ahead and arrival only when on and the link is live |
 | socket `/ws/traccar?token=` | unknown, over, locked | refused (401) |
 | | open | `{positions}` only, each `fixTime, latitude, longitude, course, altitude`, `speed` only when on, inside the window; no device, no id, no name, no event |

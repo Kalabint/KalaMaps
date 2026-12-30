@@ -95,7 +95,7 @@ describe('isMapPath', () => {
 		expect(isMapPath('/map')).toBe(true);
 		expect(isMapPath('/map/x')).toBe(true);
 		expect(isMapPath('/mapping')).toBe(false);
-		expect(isMapPath('/statistics/route-analysis')).toBe(false);
+		expect(isMapPath('/insights/route-analysis')).toBe(false);
 	});
 });
 
@@ -112,18 +112,18 @@ describe('selectDevice by page', () => {
 	});
 
 	it('elsewhere a first click only follows; the second opens the card; the third unfollows', () => {
-		selectDevice('1:7', '/statistics/route-analysis');
+		selectDevice('1:7', '/insights/route-analysis');
 		expect(get(followDevice)).toBe('1:7');
 		expect(get(cardOpen)).toBe(false);
-		selectDevice('1:7', '/statistics/route-analysis');
+		selectDevice('1:7', '/insights/route-analysis');
 		expect(get(cardOpen)).toBe(true);
-		selectDevice('1:7', '/statistics/route-analysis');
+		selectDevice('1:7', '/insights/route-analysis');
 		expect(get(followDevice)).toBeNull();
 	});
 
 	it('elsewhere, switching to another device follows it with the card closed', () => {
 		selectDevice('1:7', '/map');
-		selectDevice('1:8', '/statistics/live-delta');
+		selectDevice('1:8', '/insights/live-delta');
 		expect(get(followDevice)).toBe('1:8');
 		expect(get(cardOpen)).toBe(false);
 	});

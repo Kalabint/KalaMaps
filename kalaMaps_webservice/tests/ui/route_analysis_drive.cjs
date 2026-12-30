@@ -217,7 +217,7 @@ ui.run(async ({ page, check, base, token }) => {
 				continue;
 			const tag = `${vpName} device ${id}`;
 			try {
-				await page.goto(`${base}/statistics/route-analysis?${ui.tripQuery(d)}`, {
+				await page.goto(`${base}/insights/route-analysis?${ui.tripQuery(d)}`, {
 					waitUntil: 'networkidle2'
 				});
 				await page.waitForSelector('.map-dock .dock-bar', { timeout: 45000 });
@@ -231,8 +231,8 @@ ui.run(async ({ page, check, base, token }) => {
 					const m = window.__kalaMap;
 					const c = m.getContainer().getBoundingClientRect();
 					const r = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-					const rail = r('.sf-rail');
-					const bar = r('.sf-filters');
+					const rail = r('.ins-rail');
+					const bar = r('.ins-filters');
 					const dock = r('.map-dock');
 					const box = {
 						left: Math.max(c.left, rail ? rail.right : 0),
@@ -470,7 +470,7 @@ ui.run(async ({ page, check, base, token }) => {
 			body.extent.to = new Date(Date.parse(body.extent.to) + 25 * 3_600_000).toISOString();
 		req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
 	});
-	await page.goto(`${base}/statistics/route-analysis?${ui.tripQuery(d)}`, {
+	await page.goto(`${base}/insights/route-analysis?${ui.tripQuery(d)}`, {
 		waitUntil: 'networkidle2'
 	});
 	await page.waitForSelector('.map-dock .dock-bar', { timeout: 45000 });

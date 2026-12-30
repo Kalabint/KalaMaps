@@ -102,7 +102,7 @@ ui.run(async ({ page, check, base }) => {
 	}
 
 	// ── the other pages that hold a map or the device list ──
-	for (const path of ['/trip-replay', '/statistics', '/settings/devices']) {
+	for (const path of ['/trip-replay', '/insights', '/settings/devices']) {
 		reset();
 		await page.goto(base + path, { waitUntil: 'networkidle2' });
 		await ui.sleep(3000);

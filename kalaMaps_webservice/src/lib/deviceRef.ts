@@ -19,7 +19,7 @@ export function deviceRefKey(ref: DeviceRef): string {
 	return `${ref.serverId}${SEP}${ref.deviceId}`;
 }
 
-/** Decode a "serverId:deviceId" token; null if it isn't one (e.g. a bare id). */
+/** Decode a "serverId:deviceId" token; null if it isn't one. */
 export function parseDeviceRefKey(token: string): DeviceRef | null {
 	const i = token.lastIndexOf(SEP);
 	if (i <= 0) return null;
@@ -33,24 +33,10 @@ export function encodeDeviceRefs(refs: DeviceRef[]): string {
 	return refs.map(deviceRefKey).join(',');
 }
 
-/**
- * Parse the `device_ids` CSV grammar into server-qualified refs plus any bare
- * (legacy, server-less) ids — returned separately because a bare id can't name a
- * server, so the caller decides how to resolve it. Order preserved, blanks dropped.
- */
-export function parseDeviceRefs(csv: string): { refs: DeviceRef[]; bareIds: number[] } {
-	const refs: DeviceRef[] = [];
-	const bareIds: number[] = [];
-	for (const raw of csv.split(',')) {
-		const tok = raw.trim();
-		if (!tok) continue;
-		const ref = parseDeviceRefKey(tok);
-		if (ref) {
-			refs.push(ref);
-		} else {
-			const id = parseInt(tok);
-			if (!isNaN(id)) bareIds.push(id);
-		}
-	}
-	return { refs, bareIds };
+/** Parse the `device_ids` CSV; tokens that are not "serverId:deviceId" are dropped. */
+export function parseDeviceRefs(csv: string): DeviceRef[] {
+	return csv
+		.split(',')
+		.map((tok) => parseDeviceRefKey(tok.trim()))
+		.filter((ref) => ref !== null);
 }

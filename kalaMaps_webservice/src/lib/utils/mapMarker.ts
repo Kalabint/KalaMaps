@@ -5,8 +5,8 @@
 
 /**
  * hover: white; its 11 px sit under the cursor's 13 so both read when they coincide.
- * cursor: amber, not the old [255,70,70], which was the live path's own [255,80,80];
- * 13 px against a path capped at 10 px wide.
+ * cursor: amber, to stand apart from the live path's [255,80,80]; 13 px against a
+ * path capped at 10 px wide.
  * point: a clicked fix on the track, small and thin-ringed.
  * origin: where a Travel-time flood starts; red, as its pin was.
  */

@@ -1,6 +1,6 @@
 # KalaMaps Web Service
 
-The SvelteKit 2 (Svelte 5) frontend and Node.js API of [KalaMaps](../README.md): the map, statistics and trip-replay pages and the vector-tile and live-data endpoints behind them.
+The SvelteKit 2 (Svelte 5) frontend and Node.js API of [KalaMaps](../README.md): the map, Insights and trip-replay pages and the vector-tile and live-data endpoints behind them.
 
 ```bash
 npm install

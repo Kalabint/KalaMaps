@@ -6,7 +6,7 @@
 
   The card opens only on a user selection: a click on a live marker or a list
   row goes through selectDevice (cardDismissed.ts): it follows and shows the card. A follow set by code
-  (/statistics/live picking a device for its stats) leaves it closed.
+  (/insights/live-delta picking a device to follow) leaves it closed.
   Close hides the card only: the follow goes on until the device is clicked
   again (that click shows the card; clicking with the card open clears the follow). A change of page closes it and keeps the follow (the protected layout);
   any change of the follow closes it too, and a click shows it again at its
@@ -23,6 +23,7 @@
   Dragged by its header with plain pointer events, kept inside that wrapper.
 -->
 <script lang="ts">
+	import { noticeClear } from '$lib/notices/place';
 	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { cardNode, cardOpen, stripNode } from '$lib/stores/cardDismissed';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
@@ -36,7 +37,7 @@
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { nameSpot, places } from '$lib/stores/places';
 	import { PLACE_ICONS, placeAt } from '$lib/utils/places';
-	import { STATS_TOOLS } from '$lib/components/stats/tools';
+	import { INSIGHTS_TOOLS } from '$lib/components/insights/tools';
 	import { endShare, loadOwnShares, openShare, ownShares, shareTarget } from '$lib/share/open';
 	import { shareTime } from '$lib/share/labels';
 
@@ -179,8 +180,8 @@
 	let ref = $derived(id);
 	// The ref holds a colon, so it goes through URLSearchParams as tripHref does.
 	let device = $derived(ref ? `?${new URLSearchParams({ device: ref })}` : '');
-	// The statistics menu's own entry, so the card names it identically.
-	const pulse = STATS_TOOLS.find((t) => t.href === '/statistics')!;
+	// The insights menu's own entry, so the card names it identically.
+	const pulse = INSIGHTS_TOOLS.find((t) => t.href === '/insights')!;
 	let actions = $derived([
 		...(ref
 			? [
@@ -189,14 +190,14 @@
 						label: 'Replay',
 						href: deviceHref('/trip-replay', ref, $pointRouteStats)
 					},
-					{ icon: 'directions_car', label: 'Drives', href: `/statistics/drives${device}` },
+					{ icon: 'directions_car', label: 'Drives', href: `/insights/drives${device}` },
 					{ icon: pulse.icon, label: pulse.name, href: `${pulse.href}${device}` },
 					...($statsAccess
 						? [
 								{
 									icon: 'route',
 									label: 'Route analysis',
-									href: deviceHref('/statistics/route-analysis', ref, $pointRouteStats)
+									href: deviceHref('/insights/route-analysis', ref, $pointRouteStats)
 								}
 							]
 						: [])
@@ -318,6 +319,7 @@
 			role="dialog"
 			aria-label="{name} details"
 			bind:this={cardEl}
+			use:noticeClear
 			style:transform="translate({off.x}px, {off.y}px)"
 			style:max-height="calc(100% - {FOLLOW_BAND_PX}px)"
 		>

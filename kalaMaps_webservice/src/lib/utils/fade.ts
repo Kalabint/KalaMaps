@@ -15,6 +15,12 @@ import type maplibregl from 'maplibre-gl';
 
 export const FADE = { ms: 400 };
 
+/**
+ * The longest a new period or device set keeps the old picture up until it is whole (track points
+ * and fog of war alike); then both go over to tile by tile.
+ */
+export const VIEW_CAP_MS = 8000;
+
 /** Opacity factor 0..1 for a fade that began age ms ago. */
 export function fadeAlpha(age: number): number {
 	return Math.min(1, Math.max(0, age / FADE.ms));

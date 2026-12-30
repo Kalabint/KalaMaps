@@ -5,9 +5,6 @@
 .env.secrets
 *.log
 postgres-data/*
-postgis/data17*
-postgis/upgrade/*
-postgis/trc_logs/*
 
 # Dependencies, build output, caches
 node_modules

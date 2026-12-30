@@ -7,7 +7,7 @@ nav_order: 1
 
 # KalaMaps
 
-KalaMaps is a Traccar add-on that renders the full position history (every stored GPS point at once) as a zoom-adaptive point map, with H3 cell statistics and trip replay on top.
+KalaMaps puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with statistics tools and trip replay on top. It takes different data sources, preferably Traccar and phones over the OsmAnd protocol.
 
 ## Motivation
 
@@ -15,11 +15,11 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 
 ## Key Features
 
-- Full dataset visualisation: all historical GPS points, not just recent positions
+- The whole history at once, not just recent positions
 - High-performance rendering: DeckGL + WebGL handles millions of points smoothly
 - Real-time integration: live position updates via WebSocket alongside historical data
 - Map tools, layers on `/map`: Traffic map (per-H3-cell speed, direction, and density, using Uber's H3 indexing), Travel-time isochrones, Fog of war, Heatmap, Passes
-- Statistics tools: Pulse, Drives, Review (a month or a year), Places, route analysis along a planned route, Live delta
+- Insights: Pulse, Drives, Review (a month or a year), Places, route analysis along a planned route, Live delta
 - Vector tile backend: zoom-adaptive MVT tiles for efficient data delivery
 - Trip replay: scrub through historical trips
 - A drive as a picture to send: the line coloured by speed and the drive's figures, as a story, a square or a transparent sticker; drawn in the browser; with the device's name, the places and an OpenStreetMap map behind the line, each a switch, and coordinates when switched on
@@ -31,7 +31,7 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 
 <!-- Rendered by kalaMaps_webservice/tests/ui/doc_shots.cjs. -->
 
-**Map**: every stored point at once, coloured by speed:
+**Map**: the whole history at once, coloured by speed:
 
 ![KalaMaps map: full-dataset, speed-coloured point cloud](screenshots/map.png)
 

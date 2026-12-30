@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { render } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import ConfirmDialog from '$lib/confirm/ConfirmDialog.svelte';
@@ -42,12 +42,31 @@ describe('ConfirmDialog', () => {
 		await pending;
 	});
 
+	it('a note shows under the links once it is there, none when it is empty', async () => {
+		let tell: (s: string) => void = () => {};
+		const pending = askConfirm({
+			title: 'T',
+			body: 'B',
+			confirm: 'OK',
+			linksTitle: 'Export',
+			links: [{ label: 'All', href: '/a' }],
+			note: new Promise<string>((r) => (tell = r))
+		});
+		const { container } = render(ConfirmDialog);
+		expect(container.querySelector('.links a')).not.toBeNull();
+		expect(container.querySelector('.note')).toBeNull();
+		tell('about 3');
+		await vi.waitFor(() => expect(container.querySelector('.note')?.textContent).toBe('about 3'));
+		get(openQuestion)?.answer(false);
+		await pending;
+	});
+
 	it('lists what the question is about, each with its own link', async () => {
 		const pending = askConfirm({
 			title: 'Delete 2 devices?',
 			body: 'Gone for good.',
 			confirm: 'Delete',
-			items: [{ label: 'Car', link: { label: 'Export', href: '/e/1' } }, { label: 'Bike' }]
+			items: [{ label: 'Car', links: [{ label: 'Export', href: '/e/1' }] }, { label: 'Bike' }]
 		});
 		const { container } = render(ConfirmDialog);
 		const rows = [...container.querySelectorAll('li')];

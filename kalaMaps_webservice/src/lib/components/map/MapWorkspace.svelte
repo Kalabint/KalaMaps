@@ -77,7 +77,7 @@
 	/**
 	 * The map surface every map page is a mode of.
 	 *
-	 * /map, /trip-replay and /statistics/route-analysis are one workspace: the
+	 * /map, /trip-replay and /insights/route-analysis are one workspace: the
 	 * same maplibre canvas, the same deck overlay, the same device list, the same
 	 * route planner. Built three times they diverge, and the divergence is not
 	 * cosmetic: picking was left armed on one page and not another, which cost
@@ -112,10 +112,10 @@
 	import TopBar from '$lib/components/TopBar.svelte';
 	import SidebarLayout, { sidebarCover } from '$lib/components/SidebarLayout.svelte';
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
-	import TrackRange from '$lib/components/stats/TrackRange.svelte';
+	import TrackRange from '$lib/components/insights/TrackRange.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
-	import StatsMenuSheet from '$lib/components/stats/StatsMenuSheet.svelte';
-	import StatsFrame from '$lib/components/stats/StatsFrame.svelte';
+	import InsightsMenuSheet from '$lib/components/insights/InsightsMenuSheet.svelte';
+	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
@@ -132,7 +132,9 @@
 	import { switchLayer, tidyLayers } from '$lib/utils/layerRules';
 	import {
 		clearPointRoute,
+		pointRouteError,
 		pointRouteLoading,
+		pointRouteStats,
 		selectPointRoute,
 		TRIP_GAP_S
 	} from '$lib/stores/pointRoute';
@@ -232,9 +234,10 @@
 		picking = undefined,
 		panelTitle = null,
 		scrollablePanel = false,
-		statsMenuHref = null,
-		statsMenuOpen = $bindable(false),
-		statsBusy = false,
+		insightsMenuHref = null,
+		insightsMenuOpen = $bindable(false),
+		insightsBusy = false,
+		driveArriving = false,
 		mapBackground,
 		buildings3d = true,
 		viewport = $bindable(null),
@@ -247,11 +250,12 @@
 		foldDriveCard = false,
 		filters = undefined,
 		filterSummary = undefined,
-		statsPanel = undefined,
+		insightsPanel = undefined,
 		filtersOpen = $bindable(true),
 		trackDevices = undefined,
 		trackColor = 'speed',
-		tools = []
+		tools = [],
+		fogLoading = false
 	}: {
 		devices?: {
 			serverId: string;
@@ -301,11 +305,13 @@
 		/** Heading shown above the page's own panel content. */
 		panelTitle?: string | null;
 		scrollablePanel?: boolean;
-		/** Renders the statistics tool sheet over the bottom menu when set. */
-		statsMenuHref?: string | null;
-		statsMenuOpen?: boolean;
-		/** StatsFrame's busy. */
-		statsBusy?: boolean;
+		/** Renders the insights tool sheet over the bottom menu when set. */
+		insightsMenuHref?: string | null;
+		insightsMenuOpen?: boolean;
+		/** InsightsFrame's busy. */
+		insightsBusy?: boolean;
+		/** The page's link names a drive that is not asked for yet, the server's markup included. */
+		driveArriving?: boolean;
 		/** MapShell's background. */
 		mapBackground?: string;
 		/** MapShell's buildings3d. */
@@ -329,14 +335,16 @@
 		foldDriveCard?: boolean;
 		/**
 		 * A filter bar over the map in place of the top bar and sidebar (the
-		 * statistics layout, StatsFrame).
+		 * insights layout, InsightsFrame).
 		 */
 		filters?: Snippet;
-		/** StatsFrame's summary and filtersOpen. */
+		/** InsightsFrame's summary and filtersOpen. */
 		filterSummary?: Snippet;
-		/** StatsFrame's panel. */
-		statsPanel?: Snippet;
+		/** InsightsFrame's panel. */
+		insightsPanel?: Snippet;
 		filtersOpen?: boolean;
+		/** The fog of war waits for tiles of the view (the /map page's tool). */
+		fogLoading?: boolean;
 		/** The devices the track cloud draws, instead of the shared selection. */
 		trackDevices?: DeviceRef[];
 		/** The track cloud's colouring (buildTrackPointsConfig). */
@@ -356,7 +364,7 @@
 	// less where the map would get under a third of the height (dockDefaultHeight).
 	let framed = $derived(filters !== undefined);
 	let frameTop = $state(0);
-	// The floor of the phone's stats layout: the menu plus the drive dock above it.
+	// The floor of the phone's insights layout: the menu plus the drive dock above it.
 	let frameBottom = $state(0);
 	let menuH = $derived(isMobileView ? (framed ? frameBottom : 56) : 0);
 	// Dragging the band's top edge overrides that; both keep 120 px of band and of
@@ -663,6 +671,8 @@
 
 	// ── Shared layer groups ──────────────────────────────────────────────────────
 	const baseUrl = browser ? `${window.location.protocol}//${window.location.host}` : '';
+	let pointsLoading = $state(false);
+	const setPointsLoading = (on: boolean) => (pointsLoading = on);
 	let trackUrl = $derived(
 		trackPointsUrl(baseUrl, trackDevices ?? $selectedDevices, t_start, t_end, DENSITY_FACTOR)
 	);
@@ -710,6 +720,7 @@
 						visible: tracksVisible,
 						color: trackColor,
 						together: layersOn.has('fog'),
+						onLoading: setPointsLoading,
 						under3d: toolLayers.some((c) => c.props?.extruded)
 					})
 				]),
@@ -863,6 +874,14 @@
 	$effect(() => {
 		setLayerLoading('Trip', $pointRouteLoading);
 		return () => setLayerLoading('Trip', false);
+	});
+	// The points and the fog come from the same tiles: one name for both, the fog's own when it is alone.
+	let pointsOn = $derived(g.tracks !== 'off' && tracksVisible);
+	$effect(() => setLayerLoading('Tracks', pointsOn && (pointsLoading || fogLoading)));
+	$effect(() => setLayerLoading('Fog of war', !pointsOn && fogLoading));
+	onDestroy(() => {
+		setLayerLoading('Tracks', false);
+		setLayerLoading('Fog of war', false);
 	});
 
 	// ── Live follow session ──────────────────────────────────────────────────────
@@ -1092,12 +1111,12 @@
 			{#if g.plannedRoute}<RouteEndpointMarkers map={m} />{/if}
 			{#if g.live}<LiveDeviceMarkers map={m} {viewport} />{/if}
 		{/if}
-		<!-- Desktop statistics: the page's panel docks the route card. -->
-		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}
+		<!-- Desktop insights: the page's panel docks the route card. -->
+		{#if g.plannedRoute && !(framed && insightsPanel && !isMobileView)}<RouteInfoPanel />{/if}
 		{#each enabledTools as t (t.name)}{@render t.overlay?.()}{/each}
 		<MapLegendStack />
-		<!-- The statistics layout has no top bar to hold it. -->
-		{#if framed && filters && statsMenuHref}<MapLoadingChip />{/if}
+		<!-- The insights layout has no top bar to hold it. -->
+		{#if framed && filters && insightsMenuHref}<MapLoadingChip />{/if}
 		{#if g.live}<DeviceCard
 				{devices}
 				{prefs}
@@ -1108,16 +1127,21 @@
 		{@render overlayExtras?.(m)}
 	{/snippet}
 
-	{#if framed && filters && statsMenuHref}
-		<StatsFrame
-			current={statsMenuHref}
+	{#if framed && filters && insightsMenuHref}
+		<InsightsFrame
+			current={insightsMenuHref}
 			{filters}
 			summary={filterSummary}
-			panel={statsPanel}
+			panel={insightsPanel}
 			dock={tripCard}
 			bind:filtersOpen
-			bind:menuOpen={statsMenuOpen}
-			busy={statsBusy}
+			bind:menuOpen={insightsMenuOpen}
+			busy={insightsBusy}
+			drive={g.pointRoute &&
+				(driveArriving ||
+					$pointRouteLoading ||
+					$pointRouteError !== null ||
+					$pointRouteStats !== null)}
 			bind:insetTop={frameTop}
 			bind:insetLeft={frameLeft}
 			bind:insetBottom={frameBottom}
@@ -1220,8 +1244,11 @@
 
 			{#snippet bottom()}
 				<BottomMenu anchored />
-				{#if statsMenuHref && statsMenuOpen}
-					<StatsMenuSheet current={statsMenuHref} on:close={() => (statsMenuOpen = false)} />
+				{#if insightsMenuHref && insightsMenuOpen}
+					<InsightsMenuSheet
+						current={insightsMenuHref}
+						on:close={() => (insightsMenuOpen = false)}
+					/>
 				{/if}
 			{/snippet}
 		</SidebarLayout>

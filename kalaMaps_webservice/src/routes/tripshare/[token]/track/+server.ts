@@ -1,5 +1,5 @@
 import { error, json, type RequestEvent } from '@sveltejs/kit';
-import { shareGateOpen, shareTokenOver, validateShareToken } from '$lib/server/security/shareToken';
+import { shareGateOpen, validateShareToken } from '$lib/server/security/shareToken';
 import { shareSource, shareWindow } from '$lib/server/shareView';
 import { aheadTo, type Ahead } from '$lib/server/shareAhead';
 import { shareUnlockCookieName } from '$lib/shared/shareUnlock';
@@ -100,10 +100,7 @@ export async function GET(event: RequestEvent) {
 	}
 
 	const scope = await validateShareToken(event.params.token!);
-	if (!scope) {
-		if (await shareTokenOver(event.params.token!)) throw error(410, 'This link is over');
-		throw error(404, 'Not found');
-	}
+	if (!scope) throw error(404, 'Not found');
 	// Gate: a link with a secret serves no track without its unlock cookie.
 	const unlock = event.cookies.get(shareUnlockCookieName(event.params.token!));
 	if (!shareGateOpen(event.params.token!, scope, unlock)) throw error(403, 'Locked');

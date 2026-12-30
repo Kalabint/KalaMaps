@@ -53,7 +53,7 @@ describe('updateFuturePath', () => {
 		source: 'driven',
 		segments: Array.from({ length: 61 }, (_, i) => {
 			const [lon, lat] = at(0, i * 25);
-			return { lon, lat, speed_kmh: 45, eta_s: i < 60 ? 2 : 0, share: i < 20 ? 0.9 : 0.6 };
+			return { lon, lat, speed_kmh: 45, t_s: 2 * i, share: i < 20 ? 0.9 : 0.6 };
 		}),
 		branches: [
 			{
@@ -61,7 +61,7 @@ describe('updateFuturePath', () => {
 				share: 0.3,
 				segments: [0, 25, 50].map((e) => {
 					const [lon, lat] = at(e, 475);
-					return { lon, lat, speed_kmh: 30, eta_s: 3, share: 0.3 };
+					return { lon, lat, speed_kmh: 30, t_s: 40 + e / 25, share: 0.3 };
 				})
 			}
 		],

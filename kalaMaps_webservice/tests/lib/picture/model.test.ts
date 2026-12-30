@@ -7,7 +7,8 @@ import {
 	buildPicture,
 	figuresOf,
 	type PictureChoices,
-	type PictureModel
+	type PictureModel,
+	type LinePoint
 } from '$lib/picture/model';
 import type { PicturePoint } from '$lib/picture/track';
 import { LAT_M, north } from './fixes';
@@ -106,6 +107,10 @@ describe('buildPicture', () => {
 		expect(height(() => 0)).toEqual([]);
 		expect(height((i) => 400 + (i % 3))).toEqual([]);
 		expect(height((i) => 400 + i * 3).length).toBe(1);
+		// a 0 up there is a fix without height, down at the sea it is one
+		const heights = (alt: (i: number) => number) => (height(alt)[0] as LinePoint[]).map((p) => p.kmh);
+		expect(Math.min(...heights((i) => (i === 20 ? 0 : 400 + i * 3)))).toBe(400);
+		expect(Math.min(...heights((i) => (i === 5 ? 0 : 2 + i * 3)))).toBe(0);
 	});
 
 	it('keeps a gap in line and ribbon', () => {

@@ -44,4 +44,15 @@ describe('notices store', () => {
 		clearNotice('nope');
 		expect(get(activeNotice)?.id).toBe('a');
 	});
+
+	it('gives the pill to blocking, degraded, local, a hint and loading in that order', () => {
+		const order = ['blocking', 'degraded', 'local', 'hint', 'loading'] as const;
+		for (const severity of [...order].reverse()) {
+			raiseNotice({ id: severity, severity, message: severity });
+		}
+		for (const severity of order) {
+			expect(get(activeNotice)?.id).toBe(severity);
+			clearNotice(severity);
+		}
+	});
 });

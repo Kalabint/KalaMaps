@@ -14,11 +14,11 @@
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
 	import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
-	import FogTuner from '$lib/components/stats/FogTuner.svelte';
-	import HeatControls from '$lib/components/stats/HeatControls.svelte';
-	import TrafficControls from '$lib/components/stats/TrafficControls.svelte';
-	import TrafficOverlay from '$lib/components/stats/TrafficOverlay.svelte';
-	import TravelTimeControls from '$lib/components/stats/TravelTimeControls.svelte';
+	import FogTuner from '$lib/components/insights/FogTuner.svelte';
+	import HeatControls from '$lib/components/insights/HeatControls.svelte';
+	import TrafficControls from '$lib/components/insights/TrafficControls.svelte';
+	import TrafficOverlay from '$lib/components/insights/TrafficOverlay.svelte';
+	import TravelTimeControls from '$lib/components/insights/TravelTimeControls.svelte';
 	import PassesPanel from '$lib/components/passes/PassesPanel.svelte';
 	import { PassesController } from '$lib/components/passes/passes.svelte';
 	import { afterSpotClick, watchPassesEntry } from '$lib/components/passes/passesFold';
@@ -169,7 +169,7 @@
 
 	// Define SAFE fallback defaults (Restore this section)
 
-	// Prefer the shared store (populated by statistics or a previous map visit) when
+	// Prefer the shared store (populated by Insights or a previous map visit) when
 	// the URL carries no explicit position params — avoids snapping back to defaults.
 	// Reject stored 0,0 — that means the store was never set to a real position.
 	const storedView = browser ? get(viewStateStore) : null;
@@ -308,6 +308,8 @@
 	let fogSettings: FogSettings = { ...FOG_DEFAULTS, ...readSavedTuning(FOG_TUNING_KEY) };
 	$: writeSavedTuning(FOG_TUNING_KEY, fogSettings);
 	let fog: Fog | null = null;
+	/** Named on the loading indicator by MapWorkspace, which knows whether the points are on too. */
+	let fogLoading = false;
 	$: fog?.set(
 		trackPointsUrl(
 			`${location.protocol}//${location.host}`,
@@ -397,7 +399,7 @@
 			// The tuner is dev-only: no controls otherwise.
 			controls: import.meta.env.DEV ? fogControls : undefined,
 			onmapready: (m, _container, dark) => {
-				const f = mountFog(m, fogSettings, dark);
+				const f = mountFog(m, fogSettings, dark, (on) => (fogLoading = on));
 				fog = f;
 				return () => {
 					f.destroy();
@@ -541,6 +543,7 @@
 	bind:t_end
 	{initialViewState}
 	layers={{ pointRoute: driveOpen || $passesMode }}
+	{fogLoading}
 	tools={$statsAccess ? tools : tools.filter((t) => !STATS_TOOL_NAMES.has(t.name))}
 	bind:viewport
 	onmapready={setupMap}

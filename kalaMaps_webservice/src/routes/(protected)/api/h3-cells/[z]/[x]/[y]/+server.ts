@@ -48,8 +48,8 @@ const HOUR_ROLLUP_RES = new Set([2, 4, 6]);
  *
  * Reads the live, device/server-blind km_h3_agg (h3@res12, hour-of-day, dir) and its
  * coarse rollups km_h3_agg_all and km_h3_agg_by_hour. All directions together: a bin id names a direction only
- * within its own cell, so there is no map-wide filter by id. The 12h matview-refresh model is gone:
- * the ingestor UPSERTs all of these per tick, so new cells appear within one tick.
+ * within its own cell, so there is no map-wide filter by id. The ingestor UPSERTs all of these per
+ * tick, so new cells appear within one tick.
  *
  * Mean is sum_speed / t (time-weighted km/h). n stays the fix count and is the gate.
  * In light mode the none-collapse (168 time-of-week) silently degrades to day(24); the
@@ -208,7 +208,7 @@ export async function GET(event: RequestEvent) {
 	} else {
 		// collapse === 'none' && mode === 'heavy': read the fine head km_h3_stats with the
 		// 168 time_bin filter. n<MIN_POINTS cells fall back to parent resolution (res-2),
-		// the same density fallback the old endpoint used.
+		// as a density fallback.
 		const fallbackRes = Math.max(resolution - 2, 4);
 		const minPoints = 30;
 		const parent = `h3_cell_to_parent(s.h3_index::h3index, ${resolution}::int)::bigint`;

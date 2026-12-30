@@ -23,7 +23,7 @@ function parseParts(raw: string | null): Set<string> {
 }
 
 /**
- * GET /api/pulse — the activity summary behind /statistics.
+ * GET /api/pulse — the activity summary behind /insights.
  *
  * Query params (all optional):
  *   tz        IANA zone the day buckets are cut on. Defaults to the server's.

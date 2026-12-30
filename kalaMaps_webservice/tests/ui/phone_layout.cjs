@@ -23,12 +23,11 @@ const TOOLBAR = 1.15;
 const ROUTES = [
 	'/map',
 	'/trip-replay',
-	'/statistics',
-	'/statistics/drives',
-	'/statistics/review',
-	'/statistics/vehicle',
-	'/statistics/route-analysis',
-	'/statistics/live-delta',
+	'/insights',
+	'/insights/drives',
+	'/insights/review',
+	'/insights/route-analysis',
+	'/insights/live-delta',
 	'/settings/devices'
 ];
 
@@ -233,14 +232,14 @@ function panels(trip, name, live) {
 			}
 		},
 		{
-			name: '/statistics Pulse, Device tab',
-			url: '/statistics',
+			name: '/insights Pulse, Device tab',
+			url: '/insights',
 			root: 'main.pulse',
 			open: () => sleep(1500)
 		},
 		{
-			name: '/statistics Pulse, All devices tab',
-			url: '/statistics',
+			name: '/insights Pulse, All devices tab',
+			url: '/insights',
 			root: 'main.pulse',
 			open: async (page) => {
 				await click(page, 'main.pulse [role="tab"]', 'All devices');
@@ -248,37 +247,37 @@ function panels(trip, name, live) {
 			}
 		},
 		{
-			name: '/statistics/drives, a drive open',
-			url: `/statistics/drives?${trip}`,
+			name: '/insights/drives, a drive open',
+			url: `/insights/drives?${trip}`,
 			root: 'main.drives',
 			open: (page) => wait(page, '.row.open')
 		},
 		{
-			name: '/statistics/route-analysis, Device source, filters open',
-			url: '/statistics/route-analysis',
-			root: '.sf-filters',
-			open: (page) => wait(page, '.sf-filters .device-panel')
+			name: '/insights/route-analysis, Device source, filters open',
+			url: '/insights/route-analysis',
+			root: '.ins-filters',
+			open: (page) => wait(page, '.ins-filters .device-panel')
 		},
 		{
-			name: '/statistics/route-analysis, Route source, filters open',
-			url: '/statistics/route-analysis',
-			root: '.sf-filters',
+			name: '/insights/route-analysis, Route source, filters open',
+			url: '/insights/route-analysis',
+			root: '.ins-filters',
 			open: async (page) => {
-				await click(page, '.sf-filters .cp-head .btn', '^Route$');
+				await click(page, '.ins-filters .cp-head .btn', '^Route$');
 				await sleep(800);
 			}
 		},
 		// A linked trip: its chart in the band, its card in the frame's dock under the band.
 		...[
 			['band', '.map-dock'],
-			['trip card', '.sf-dock']
+			['trip card', '.ins-dock']
 		].map(([part, root]) => ({
-			name: `/statistics/route-analysis ${part}, a linked trip`,
-			url: `/statistics/route-analysis?${trip}`,
+			name: `/insights/route-analysis ${part}, a linked trip`,
+			url: `/insights/route-analysis?${trip}`,
 			root,
 			open: async (page) => {
-				if (await page.$('.sf-collapse')) await click(page, '.sf-collapse');
-				await wait(page, '.sf-dock .pr-panel');
+				if (await page.$('.ins-collapse')) await click(page, '.ins-collapse');
+				await wait(page, '.ins-dock .pr-panel');
 				await wait(page, '.map-dock');
 				await sleep(1500);
 			}
@@ -286,8 +285,8 @@ function panels(trip, name, live) {
 	];
 	if (live)
 		list.push({
-			name: '/statistics/live-delta band, a recorded drive fed live',
-			url: `/statistics/live-delta?device=${encodeURIComponent(live.key)}`,
+			name: '/insights/live-delta band, a recorded drive fed live',
+			url: `/insights/live-delta?device=${encodeURIComponent(live.key)}`,
 			root: '.map-dock',
 			// The relay socket is the harness's, fed with the drive's own fixes.
 			before: (page) => page.evaluateOnNewDocument(ui.liveShim),
@@ -299,18 +298,18 @@ function panels(trip, name, live) {
 			}
 		});
 	for (const [href, name] of [
-		['/statistics', 'Pulse'],
-		['/statistics/drives', 'Drives'],
-		['/statistics/review', 'Review'],
-		['/statistics/route-analysis', 'Route analysis'],
-		['/statistics/live-delta', 'Live delta']
+		['/insights', 'Pulse'],
+		['/insights/drives', 'Drives'],
+		['/insights/review', 'Review'],
+		['/insights/route-analysis', 'Route analysis'],
+		['/insights/live-delta', 'Live delta']
 	])
 		list.push({
-			name: `${name}: Statistics tool menu sheet`,
+			name: `${name}: Insights tool menu sheet`,
 			url: href,
 			root: '.menu-sheet',
 			open: async (page) => {
-				await click(page, '.bottom-menu button', 'Statistics');
+				await click(page, '.bottom-menu button', 'Insights');
 				await wait(page, '.menu-sheet');
 			}
 		});
@@ -357,11 +356,11 @@ function panels(trip, name, live) {
 			await page.goto(BASE + route, { waitUntil: 'networkidle2', timeout: 60000 });
 			await sleep(1500);
 			await page.evaluate(inflateVh, TOOLBAR);
-			// The statistics tool sheet: the bottom bar's Statistics item opens it on a stats page.
-			if (route.startsWith('/statistics')) {
+			// The insights tool sheet: the bottom bar's Insights item opens it on an insights page.
+			if (route.startsWith('/insights')) {
 				await page.evaluate(() =>
 					[...document.querySelectorAll('.bottom-menu a, .bottom-menu button')]
-						.find((e) => /Statistics/.test(e.innerText))
+						.find((e) => /Insights/.test(e.innerText))
 						?.click()
 				);
 				await sleep(600);
@@ -389,7 +388,7 @@ function panels(trip, name, live) {
 		for (const route of ROUTES) {
 			await page.goto(BASE + route, { waitUntil: 'networkidle2', timeout: 60000 });
 			const shown = await page.evaluate(() =>
-				[...document.querySelectorAll('.sf-rail, .sf-panel, .sf-panel-handle')]
+				[...document.querySelectorAll('.ins-rail, .ins-panel, .ins-panel-handle')]
 					.filter((e) => e.getBoundingClientRect().width > 0)
 					.map((e) => e.className.split(' ')[0])
 			);

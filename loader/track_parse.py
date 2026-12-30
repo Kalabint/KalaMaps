@@ -29,6 +29,7 @@ MAX_FIXES = 5_000_000
 DERIVE_GAP_MS = 3_600_000
 _CHUNK = 1 << 16
 _MAX_VALUE = 200_000_000  # characters of one JSON value
+_MAX_TEXT = 1000  # characters of one text value of a point
 # What one file may hold beyond its fixes: names, and cells (name x point) in memory.
 MAX_NAMES = 128
 MAX_CELLS = 40_000_000
@@ -87,9 +88,13 @@ _GEOJSON_NAMES = {
 _STRAVA = ("heartrates", "cads", "watts", "temps")
 
 
-def _keep(values, name, v):
-    """One more value of a point, when it is a finite number or a boolean."""
+def _keep(values, name, v, text=False):
+    """One more value of a point, when it is a finite number or a boolean, or a `text`
+    the file marks as one."""
     if name == "import" or len(name) > 64:  # "import" marks the rows of a file
+        return
+    if text:
+        values[name] = v[:_MAX_TEXT]
         return
     if isinstance(v, bool) or v in ("true", "false"):
         values[name] = v is True or v == "true"
@@ -135,7 +140,7 @@ def time_ms(v):
 def _parse_gpx(stream, sink):
     p = expat.ParserCreate()
     state = {"root": None, "version": "", "point": None, "tag": None, "unit": "", "text": []}
-    state.update(extensions=False, names=_GPX_NAMES)
+    state.update(extensions=False, names=_GPX_NAMES, own=False, type=None)
     seen = Counter()
 
     def refuse(*_):
@@ -149,7 +154,7 @@ def _parse_gpx(stream, sink):
                 raise TrackFileError(UNKNOWN)
             # KalaMaps writes attributes under their stored names: they come back as they are
             if attrs.get("creator") == "KalaMaps":
-                state["names"] = {}
+                state["names"], state["own"] = {}, True
         if name == "trk":
             seen["trk"] += 1
         if name in ("trkpt", "rtept"):
@@ -158,6 +163,8 @@ def _parse_gpx(stream, sink):
         elif name == "extensions":
             state["extensions"] = True
         state["tag"], state["unit"], state["text"] = name, attrs.get("unit", ""), []
+        # KalaMaps marks a text value, so that its digits are not read as a number
+        state["type"] = attrs.get("type") if state["own"] else None
 
     def text(t):
         if state["point"] is not None and len(state["text"]) < 64:
@@ -169,7 +176,8 @@ def _parse_gpx(stream, sink):
         if point is None:
             return
         if name == state["tag"]:
-            v = "".join(state["text"]).strip()
+            raw = "".join(state["text"])
+            v = raw.strip()
             if name == "time":
                 point["ms"] = time_ms(v)
             elif name == "ele":
@@ -182,6 +190,8 @@ def _parse_gpx(stream, sink):
                 point["course"] = _num(v)
             elif name == "accuracy":
                 point["accuracy"] = _at_least_zero(_num(v))
+            elif state["extensions"] and state["type"] == "string":
+                _keep(point.setdefault("extras", {}), name, raw, text=True)
             elif state["extensions"] and v:
                 _keep(point.setdefault("extras", {}), state["names"].get(name, name), v)
             state["tag"] = None
@@ -458,12 +468,13 @@ _COLS = 7  # ms, lat, lon, speed, course, altitude, accuracy
 class Track:
     """The usable fixes of a file in time order, one per millisecond."""
 
-    def __init__(self, fmt, data, order, skipped, tracks, extras, numbers):
+    def __init__(self, fmt, data, order, skipped, tracks, extras, numbers, texts):
         self.format, self._data, self._order, self.skipped = fmt, data, order, skipped
         self.tracks = tracks
         # name -> a column by row, NaN = none, as long as the last row that has one.
         # A name in none of `numbers` holds booleans, stored as 1 and 0.
         self._extras, self._numbers = extras, numbers
+        self._texts = texts  # name -> {row: text}
 
     def _named(self, i):
         row, out = self._order[i], {}
@@ -474,6 +485,9 @@ class Track:
                 out[name] = v == 1
             else:
                 out[name] = int(v) if v.is_integer() else v
+        for name, by_row in self._texts.items():
+            if row in by_row:
+                out[name] = by_row[row]
         return out
 
     def __len__(self):
@@ -510,7 +524,7 @@ class Track:
             if not 0 <= course <= 360:
                 course = NAN
             values = [None if math.isnan(v) else v for v in (speed, course, altitude, accuracy)]
-            named = self._named(i) if self._extras else {}
+            named = self._named(i) if self._extras or self._texts else {}
             out.append((int(ms), lat, lon, *values, derived, named))
         return out
 
@@ -550,14 +564,22 @@ def parse(stream, now_ms):
     stream = stream if isinstance(stream, io.BufferedReader) else io.BufferedReader(stream)
     data = array.array("d")
     skipped = Counter()
-    columns, numbers, cells = {}, set(), 0
+    columns, numbers, texts, cells = {}, set(), {}, 0
 
     def keep(row, extras):
         nonlocal cells
         for name, value in extras.items():
+            if isinstance(value, str):
+                if name not in texts and len(columns) + len(texts) >= MAX_NAMES:
+                    continue
+                cells += 1 + len(value) // 8  # a cell holds 8 bytes
+                if cells > MAX_CELLS:
+                    raise TrackFileError("The file holds too many values per point.")
+                texts.setdefault(name, {})[row] = value
+                continue
             col = columns.get(name)
             if col is None:
-                if len(columns) >= MAX_NAMES:
+                if len(columns) + len(texts) >= MAX_NAMES:
                     continue
                 col = columns[name] = array.array("d")
             gap = row - len(col)
@@ -615,4 +637,4 @@ def parse(stream, now_ms):
             skipped["duplicate" if same else "sameTime"] += 1
             continue
         kept.append(i)
-    return Track(fmt, data, kept, skipped, tracks, columns, numbers)
+    return Track(fmt, data, kept, skipped, tracks, columns, numbers, texts)

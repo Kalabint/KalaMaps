@@ -19,8 +19,8 @@ import {
 	windowKm
 } from '$lib/utils/mapRouteStrip';
 import { cellsFrom, type TrailFix } from '$lib/utils/liveDelta';
-import { SPEED_EDGES } from '$lib/components/stats/flyby';
-import type { SpeedPositionRow } from '$lib/components/stats/routeChart';
+import { SPEED_EDGES } from '$lib/components/insights/flyby';
+import type { SpeedPositionRow } from '$lib/components/insights/routeChart';
 
 /** A speed CDF at SPEED_EDGES from point masses { kmh: share }. */
 function speedCdf(masses: Record<number, number>): number[] {

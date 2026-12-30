@@ -41,15 +41,15 @@ so a clean row not yet pruned is never lost. Only the raw buffer rolls:
 
 ## Reprocessing after the buffer rolls: discouraged by design
 
-Raw positions older than the buffer exist only in Traccar. `pruner.rebuild`
-**deletes a device's `km_pruned` rows** and re-prunes from what `km_positions`
-holds, so older history is lost from the archive unless it is fetched from Traccar
-again first, the expensive paged path. New despike constants apply only to rows
-not yet judged. The statistics are different: they rebuild from `km_pruned`
+Raw positions older than the buffer exist only in Traccar, if at all.
+`pruner.backfill` prunes again only what `km_positions` holds: beads whose input rows
+are gone stay as they are, with the old tiers, unless the positions are fetched from
+Traccar again first, the expensive paged path. A device's history goes on purpose only
+with the device's deletion. New despike constants apply only to rows not yet judged. The statistics are different: they rebuild from `km_pruned`
 (`fuposta.rebuild`).
 
 So pin the parameters (tiers, despike) before bootstrap, and treat a change as a
-deliberate, announced rebuild.
+deliberate, announced backfill.
 
 ## Whoever consumes km_pruned
 

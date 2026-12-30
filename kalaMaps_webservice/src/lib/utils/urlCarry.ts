@@ -13,19 +13,19 @@ import { urlSlice } from '$lib/utils/urlState';
 import { cameraPatch } from '$lib/utils/viewStateUrl';
 
 /** Paths (and everything below them) that read `device` and the camera. */
-const CARRY_PATHS = ['/map', '/trip-replay', '/statistics'];
+const CARRY_PATHS = ['/map', '/trip-replay', '/insights'];
 
 export function carries(path: string): boolean {
 	return CARRY_PATHS.some((p) => path === p || path.startsWith(`${p}/`));
 }
 
 /**
- * Whether a followed device stays followed on `path`: the map and the statistics
+ * Whether a followed device stays followed on `path`: the map and the insights
  * tools. Anywhere else the follow ends with the navigation; Replay's camera
  * would run after the live device.
  */
 export function keepsFollow(path: string): boolean {
-	return ['/map', '/statistics'].some((p) => path === p || path.startsWith(`${p}/`));
+	return ['/map', '/insights'].some((p) => path === p || path.startsWith(`${p}/`));
 }
 
 /** The query to add to a link to `path`; empty for paths that read neither. */

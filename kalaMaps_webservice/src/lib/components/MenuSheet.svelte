@@ -1,5 +1,5 @@
 <!--
-  A sheet over the bottom menu on a phone: the statistics tools, the settings
+  A sheet over the bottom menu on a phone: the insights tools, the settings
   pages. Positioned against the nearest positioned ancestor, flush on the 56px
   bar (bottom: 56px); scrolls when its content is taller than the space above.
   On touch it swipes down to close: see swipeDown below.

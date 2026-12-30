@@ -4,7 +4,7 @@ deleteDevice (webservice) writes a km_deleted_devices marker with purged_at NULL
 one short request; the loader spreads the device's km_positions / km_pruned purge
 over ticks instead. These tests pin:
 
-  - the purge is the reconcile_disabled shape: capped ctid batches per device,
+  - the purge: capped ctid batches per device,
     keyed on (server_id, deviceid), one commit per tick, the cap shared across
     markers and both tables
   - the km_loader_state / km_pruner_state rows go and purged_at is stamped ONLY

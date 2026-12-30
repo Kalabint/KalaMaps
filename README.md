@@ -2,13 +2,13 @@
   <img src="docs/assets/kalamaps-logo-white.svg" alt="KalaMaps: Mapping your Adventure, one Track at a Time!" width="100%">
 </h1>
 
-![KalaMaps: every stored GPS point at once, coloured by speed](docs/screenshots/map.png)
+![KalaMaps: years of tracks at once, coloured by speed](docs/screenshots/map.png)
 
-KalaMaps is a Traccar add-on that puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with statistics tools and trip replay on top.
+KalaMaps puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with statistics tools and trip replay on top. It takes different data sources, preferably Traccar and phones over the OsmAnd protocol.
 
 ## Key Features
 
-- Full dataset: every historical GPS point at once, not just recent positions
+- The whole history at once, not just recent positions; the points are thinned to what a zoom level can show, down to 8 m
 - High-performance WebGL rendering (DeckGL + MapLibre GL)
 - Traffic map: per-H3-cell speed, direction, and density statistics
 - Travel-time isochrones and route analysis
@@ -34,7 +34,7 @@ Then open `http://<your-host>:27195` and log in as `demo` / `kalamaps-demo`. See
 
 ## Quick Start
 
-Needs Docker with Compose and an existing Traccar installation.
+Needs Docker with Compose. Positions come from a Traccar server, from phones and trackers that send to KalaMaps over the OsmAnd protocol, or from track files.
 
 ```bash
 git clone https://github.com/Kalabint/KalaMaps.git
@@ -43,9 +43,13 @@ cp .env.template .env    # set KM_ADMIN_PASSWORD and POSTGRES_PASSWORD
 docker compose up -d
 ```
 
-Open `http://<your-host>:27155`, log in as the seeded admin, and register your Traccar server under **Settings → Connections**. Plain HTTP works as is; behind an HTTPS proxy set `KM_TRUSTED_PROXIES` (see [Deployment](docs/deployment.md)).
+Open `http://<your-host>:27155`, log in as the seeded admin, and add your Traccar server or a phone under **Settings → Connections**. Plain HTTP works as is; behind an HTTPS proxy set `KM_TRUSTED_PROXIES` (see [Deployment](docs/deployment.md)).
 
 Directions on the map, and Route analysis along them, need your own OSRM server: set `PUBLIC_OSRM_BASE_URL` in `.env` to the address that serves `/routed-car`, `/routed-bike` and `/routed-foot`.
+
+## What leaves your network
+
+The browser loads the base map from `tiles.openfreemap.org`, which sees the area looked at, mostly where your devices are, and sends the text of an address search to `nominatim.openstreetmap.org`. Both also see the browser's IP address and the page's origin. Both hosts are fixed: no setting changes or switches off either. Details: [Deployment](docs/deployment.md#what-leaves-your-network).
 
 ## Documentation
 
@@ -57,7 +61,7 @@ See the [documentation site](https://kalabint.github.io/KalaMaps/) (source in [`
 - fuposta's port 5000 has no authentication. [`docker-compose.yml`](docker-compose.yml), [`docs/deployment.md`](docs/deployment.md)
 - Never bound a Traccar `/api/positions` read by `limit`: older Traccar ignores it and runs out of memory. [`loader/loader.py`](loader/loader.py) (`probe_earliest`, `fetch_window`)
 - Pin the compose project on a host with other compose projects: an unpinned `exec` can reach a same-named service elsewhere. [`AGENTS.md`](AGENTS.md)
-- A `km_tiers` edit reaches the tiles only after a webservice restart, and needs a pruner rebuild. [`kalamapsDb.ts`](kalaMaps_webservice/src/lib/server/storage/kalamapsDb.ts), [`docs/design/lod-tier-ladder.md`](docs/design/lod-tier-ladder.md)
+- A `km_tiers` edit reaches the tiles only after a webservice restart, and needs a `pruner.backfill`. [`kalamapsDb.ts`](kalaMaps_webservice/src/lib/server/storage/kalamapsDb.ts), [`docs/design/lod-tier-ladder.md`](docs/design/lod-tier-ladder.md)
 - Opting a device out of H3 statistics takes effect at the ingestor's next device scan, not at the toggle: its cells are then remade without it, one by one. [`ingestor.sql`](future_position_stats/ingestor.sql) (`km_h3_drop`), [`docs/design/h3-light-heavy-mode.md`](docs/design/h3-light-heavy-mode.md)
 - Backups leave out the derived H3 tables; a restore rebuilds them. [`backup_tool/backup_script.sh`](backup_tool/backup_script.sh), [`docs/backups.md`](docs/backups.md)
 

@@ -235,6 +235,7 @@
    the hover sticks after a tap). Scoped, the selectors reach (0,4,0) and win
    without !important. */
 .km-place-open,
+.km-place-go,
 .km-place-close {
 	display: flex;
 	align-items: center;
@@ -251,6 +252,7 @@
 	cursor: pointer;
 }
 .km-place .km-place-open:not(:disabled):hover,
+.km-place .km-place-go:not(:disabled):hover,
 .km-place .km-place-close:not(:disabled):hover {
 	background: var(--km-surface);
 }
