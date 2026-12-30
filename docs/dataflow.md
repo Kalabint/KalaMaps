@@ -370,7 +370,7 @@ All three take `device=serverId:deviceId` and authorise with `requireDeviceParam
 
 - `GET /api/drives/compare?device=&from=&to=`: one drive of at most 24 h against the device's earlier passes of the same route, direction and pace; `null` when the drive has too few fixes.
 - `GET /api/drives/timeline?device=[&tz=]`: `{today, days}`, `days` = `[local day, activity]` for every day of the history that has any. `activity` is a relative measure, not km.
-- `POST /api/groove?device=` with `{anchors: [{t, lon, lat, h, m}], departed?}` (at most 2000, in time order; `t` epoch ms, `h` heading, `m` metres): the drive so far against the device's own earlier passes of that path. `departed: true` says the first anchor is a departure that was seen.
+- `POST /api/groove?device=` with `{anchors: [{t, lon, lat, h, m}], departed?}` (at most 2000, in time order; `t` epoch ms, `h` heading, `m` metres): the drive so far against the device's own earlier passes of that path. `departed: true` says the first anchor is a departure that was seen. `ahead` (optional, same shape) names anchors on the way ahead with the times expected there; the answer's `ahead` then holds the groove's clocks at them (`{m, q1S, medS, q3S, vals}`), from the newest 200 members, ending before the first one fewer than 5 still reach. A member goes on as far as three times the expected time, at least 2 minutes; missing two anchors running without a gap in its record drops it.
 
 ---
 
