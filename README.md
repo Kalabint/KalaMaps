@@ -4,7 +4,7 @@
 
 ![KalaMaps: years of tracks at once, coloured by speed](docs/screenshots/map.png)
 
-KalaMaps puts your entire position history on one map, from Traccar, from phones that send directly, or from imported files. Years of tracks appear at once, and the closer you zoom, the more detail you get. It runs with over 130 million stored positions, and adds Insights into your drives and places, trip replay and live positions.
+KalaMaps puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with statistics tools and trip replay on top. It takes different data sources, preferably Traccar and phones over the OsmAnd protocol.
 
 ## Key Features
 
