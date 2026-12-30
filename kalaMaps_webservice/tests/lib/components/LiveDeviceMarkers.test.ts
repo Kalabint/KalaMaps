@@ -144,6 +144,7 @@ describe('LiveDeviceMarkers', () => {
 		expect(group?.getAttribute('title')).toBe('B\nA');
 		// MapLibre names a marker without a label of its own "Map marker".
 		expect(group?.getAttribute('aria-label')).toBe('B\nA');
+		expect(group?.getAttribute('role')).toBe('button');
 		expect(names()).toEqual([]);
 	});
 

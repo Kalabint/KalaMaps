@@ -106,6 +106,7 @@
 	 * the marker's alone: no map click (a route pick) and no double-tap zoom.
 	 */
 	function onTap(root: HTMLElement, tap: () => void): void {
+		root.setAttribute('role', 'button');
 		let down: MouseEvent | null = null;
 		root.addEventListener('mousedown', (ev) => (down = ev));
 		root.addEventListener('click', (ev) => {
