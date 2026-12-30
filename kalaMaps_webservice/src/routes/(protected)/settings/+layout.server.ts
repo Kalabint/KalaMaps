@@ -2,6 +2,7 @@ import type { RequestEvent } from '@sveltejs/kit';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { logger } from '$lib/logger';
 import { buildSettingsNav } from '$lib/settingsNav';
+import { commentsEnabled } from '$lib/server/commentsAccess';
 
 // Keep this CHEAP — it runs on every settings navigation (it is the settings layout).
 // The nav gater decides the sidebar items from locals.user (reliable + synchronous on
@@ -12,7 +13,7 @@ import { buildSettingsNav } from '$lib/settingsNav';
 export const load = async (event: RequestEvent) => {
 	const user = event.locals.user!;
 	const isAdmin = user.isAdmin;
-	const nav = buildSettingsNav({ isAdmin });
+	const nav = buildSettingsNav({ isAdmin, comments: isAdmin && (await commentsEnabled()) });
 
 	let disabledUsers = 0;
 	if (isAdmin) {
