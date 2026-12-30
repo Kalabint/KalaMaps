@@ -12,7 +12,7 @@ import { formatISO, isValid } from 'date-fns';
 import { cacheableRange } from '$lib/utils/cacheRange';
 import { turboColor } from '$lib/utils/colormap';
 import { deviceRefKey, encodeDeviceRefs } from '$lib/deviceRef';
-import { deviceRgb } from '$lib/utils/deviceColor';
+import { deviceRgb, ownColorsStamp } from '$lib/utils/deviceColor';
 import { PointOrderExtension } from '$lib/utils/pointOrder';
 import type { BinaryPoints } from '$lib/utils/tileTrail';
 import { FadeMVTLayer, TileFadeExtension } from '$lib/utils/tileFade';
@@ -220,7 +220,8 @@ export function buildTrackPointsConfig(opts: {
 		return color === 'speed' ? getColorForSpeed(f?.properties?.speed) : st.rgba;
 	};
 	const filterOf = (f: MvtFeature) => (styleOf(f).on ? 1 : 0);
-	const style = `${color} ${[...keys].join()}`;
+	const own = color === 'device' ? ownColorsStamp() : '';
+	const style = `${color} ${[...keys].join()} ${own}`;
 	// deck.gl takes ready arrays in a binary tile's `attributes` and then calls no accessor.
 	// New content is new data to the sublayer, so another selection reaches it.
 	const styleTile = (content: { points?: BinaryPoints } | null) => {

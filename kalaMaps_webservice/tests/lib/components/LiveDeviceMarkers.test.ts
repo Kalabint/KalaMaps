@@ -134,6 +134,16 @@ describe('LiveDeviceMarkers', () => {
 		expect(icon('A').textContent).toBe('location_on');
 	});
 
+	it("wears the user's own icon over the category's, and drops it again", async () => {
+		const r = render(LiveDeviceMarkers, { map: map as never, looks: { 'trc:1': { icon: 'pets' } } });
+		iconLayer_data.set([entry('trc', 'A', 1)]);
+		await tick();
+		const icon = () => document.querySelector('.ldm-icon')!.textContent;
+		expect(icon()).toBe('pets');
+		await r.rerender({ looks: {} });
+		expect(icon()).toBe('location_on');
+	});
+
 	it('groups close markers of two servers under ref keys without joining bare ids', async () => {
 		const zoomedOut = movable(1, 5);
 		render(LiveDeviceMarkers, { map: zoomedOut as never });
