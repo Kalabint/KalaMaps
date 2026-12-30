@@ -64,6 +64,7 @@ from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+import demo_import
 import psycopg2
 import psycopg2.extras
 import requests
@@ -381,12 +382,12 @@ def bootstrap(km):
 
 
 def reclaim_orphans(km):
-    """A loader.fetch left 'running' by a crashed loader is requeued on startup
-    (claim only picks 'queued', so it would otherwise leak forever)."""
+    """A loader.fetch or loader.demo left 'running' by a stopped loader is requeued on
+    startup (claims only pick 'queued', so it would otherwise leak forever)."""
     with km.cursor() as cur:
         cur.execute(
             "UPDATE km_jobs SET status='queued', worker=NULL, started_at=NULL "
-            "WHERE kind='loader.fetch' AND status='running'"
+            "WHERE kind IN ('loader.fetch', 'loader.demo') AND status='running'"
         )
         n = cur.rowcount
     km.commit()
@@ -1505,10 +1506,13 @@ def _drain_in_flight(km):
 # live catch-up never waits for one and a file that ends its worker ends nothing else.
 _import_pool = None
 _import_task = None  # (AsyncResult, file id)
+LOOK_S = 1  # how often a sleeping loop looks for a waiting file or job
 
 
 def import_tick(km):
-    """Start the next waiting file, or end one whose worker has gone quiet."""
+    """Start the next waiting file, or end one whose worker has gone quiet. True while a
+    file is with the worker: the loop re-ticks soon then, so that the next waiting one does
+    not sit out a steady-state tick."""
     global _import_pool, _import_task
     if _import_task is not None:
         result, file_id = _import_task
@@ -1528,13 +1532,31 @@ def import_tick(km):
                 _import_pool.terminate()
                 _import_pool = _import_task = None
                 track_import.fail(km, file_id, "The loader stopped while working on this file.")
-            return
+            return True  # after a lost worker: the next one waits for a fresh pool
     file_id = track_import.claim(km)
     if file_id is None:
-        return
+        return False
     if _import_pool is None:
         _import_pool = mp.get_context("spawn").Pool(1, initializer=_worker_init, maxtasksperchild=1)
     _import_task = (_import_pool.apply_async(track_import.work, (file_id,)), file_id)
+    return True
+
+
+def demo_tick(km):
+    """The demo data's job (demo_import.py), whole: it writes a ready archive."""
+    demo_import.run_waiting(km, lambda: _stop, lambda: (_tick(), beat(km)))
+
+
+def rest(km, seconds):
+    """The loop's sleep. A file or the demo data's job does not wait it out: they alone run
+    then, so no data source is asked before its tick."""
+    until = time.monotonic() + seconds
+    while not _stop and (left := until - time.monotonic()) > 0:
+        time.sleep(min(LOOK_S, left))
+        if time.monotonic() < until:
+            demo_tick(km)
+            if track_import.waiting(km):
+                import_tick(km)
 
 
 def _shutdown_pool(grace_s=8.0):
@@ -1889,6 +1911,7 @@ def reconcile_deleted(km):
                 (server_id, device_id) + gone_args,
             )
             if cur.rowcount == 1:
+                demo_import.forget(cur, server_id, device_id)
                 _deleted_purge_started.discard(key)
                 log.info(f"reconcile_deleted: server={server_id} dev={device_id} purge finished")
             else:
@@ -2427,15 +2450,16 @@ def main():
                     # second burst arriving mid-chain goes stale (LATE_RECENT_S) before any tick
                     # re-scans it. One run_tick between claims keeps the inline detector live.
 
-                import_tick(km)
+                demo_tick(km)
+                importing = import_tick(km)
                 # a slice per run, so that loading goes on beside a long check
                 rechecking = recheck_tick(km, BACKFILL_DRAIN_S)
                 if not (srcs or pushed):
                     # idle: no data source, no push unit. The rows of a deleted device still
                     # have to go: it may have been the only one (an import, a phone).
                     purging = reconcile_deleted(km)
-                    busy = purging or rechecking
-                    time.sleep(BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
+                    busy = purging or rechecking or importing
+                    rest(km, BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
                     continue
 
                 t0 = time.perf_counter()
@@ -2448,8 +2472,8 @@ def main():
                     f"tick: +{inserted} positions in {(time.perf_counter() - t0) * 1000:.0f}ms"
                     + (" (catching up)" if busy else "")
                 )
-                busy = busy or purging or rechecking
-                time.sleep(BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
+                busy = busy or purging or rechecking or importing
+                rest(km, BACKFILL_BUSY_SLEEP_S if busy else settings["tick_s"])
 
             except psycopg2.Error as e:
                 log.error(f"DB error: {e!r} — recovering")

@@ -1,6 +1,7 @@
 """The demo's people (demo/): their files laid on the calendar and handed out in time."""
 
 import gzip
+import re
 import sys
 from datetime import UTC, date, datetime, timedelta
 from itertools import islice
@@ -9,9 +10,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "demo"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "demo"))
 
 import cars  # noqa: E402
+import demo_people  # noqa: E402
 
 ZURICH = ZoneInfo("Europe/Zurich")
 HEADER = (
@@ -110,7 +113,7 @@ def test_a_time_the_spring_change_skips_is_left_out(tmp_path):
 def test_the_weeks_end_with_the_current_one(today):
     monday = cars.first_monday(today)
     assert monday == date(2026, 6, 29)
-    assert monday + timedelta(weeks=cars.WEEKS) == date(2026, 12, 28)
+    assert monday + timedelta(weeks=demo_people.WEEKS) == date(2026, 12, 28)
 
 
 def test_the_file_starts_over_after_its_weeks(tmp_path):
@@ -259,3 +262,18 @@ def test_a_failed_request_is_asked_again_and_a_failed_job_is_an_error(monkeypatc
             cars.finish_setup(km, {"early": device}, {"early": feed}, True)
     assert len(km.asked) == 4
     assert km.switched == (job == "done")
+
+
+def test_the_webservice_names_the_same_people():
+    ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
+    named = re.findall(r"\{ key: '(\w+)', name: '([^']+)' \}", ts)
+    assert named == [(p.key, p.name) for p in demo_people.PEOPLE]
+
+
+def test_the_webservice_frames_their_homes_and_works():
+    ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
+    block = re.search(r"DEMO_BOUNDS[^=]*= \[(.*?)\n\];", ts, re.S)[1]
+    west, south, east, north = map(float, re.findall(r"\d+\.\d+", block))
+    spots = [spot for p in demo_people.PEOPLE for _, _, spot in demo_people.spots(p)]
+    lats, lons = zip(*spots)
+    assert (west, south, east, north) == (min(lons), min(lats), max(lons), max(lats))

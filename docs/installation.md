@@ -5,7 +5,7 @@ nav_order: 3
 
 # Installation
 
-To look around first, [the demo stack](https://github.com/Kalabint/KalaMaps/blob/main/demo/README.md) fills a throwaway KalaMaps with four made-up people's drives and needs no Traccar.
+To look around first, [the demo stack](https://github.com/Kalabint/KalaMaps/blob/main/demo/README.md) fills a throwaway KalaMaps with four simulated people's drives and needs no Traccar. A KalaMaps without any device also offers them itself: **Try it with demo data** (administrators), removed again with **Remove demo data**.
 
 ## Prerequisites
 

@@ -115,6 +115,7 @@
 	import InsightsMenuSheet from '$lib/components/insights/InsightsMenuSheet.svelte';
 	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
+	import { tileRevision } from '$lib/utils/trackTiles';
 	import { loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import {
@@ -672,7 +673,14 @@
 	let pointsLoading = $state(false);
 	const setPointsLoading = (on: boolean) => (pointsLoading = on);
 	let trackUrl = $derived(
-		trackPointsUrl(baseUrl, trackDevices ?? $selectedDevices, t_start, t_end, DENSITY_FACTOR)
+		trackPointsUrl(
+			baseUrl,
+			trackDevices ?? $selectedDevices,
+			t_start,
+			t_end,
+			DENSITY_FACTOR,
+			$tileRevision
+		)
 	);
 	let g = $derived({
 		tracks: layers.tracks ?? (layersOn.has(TRACKS) ? 'always' : 'off'),

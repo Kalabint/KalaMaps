@@ -39,6 +39,8 @@ export interface HeatQuery {
 	s: HeatSettings;
 	g: HeatGrid;
 	tier: Tier;
+	/** Set while the archive is being written (demo.ts): part of every cache key. */
+	stamp?: string;
 }
 
 type ReadStats = HeatStats & { rows: number; dbMs: number; decodeMs: number; rasterMs: number };
@@ -172,7 +174,8 @@ async function readParts(
 		r.x0,
 		r.y0,
 		r.w,
-		parts.map((p, i) => `${p.from}-${p.to}-${want[i]}`).join(',')
+		parts.map((p, i) => `${p.from}-${p.to}-${want[i]}`).join(','),
+		q.stamp
 	].join('|');
 	let made = false;
 	const region = await regionCounts(
@@ -276,9 +279,13 @@ async function readWindow(
 	// The cells under the read box, 1e-7 degrees.
 	const [bw, bs, be, bn] = [west, south, east, north].map((v) => v * 1e7);
 	const size = 2 ** Math.ceil(Math.log2(Math.max(be - bw, bn - bs) + 2));
-	const key = [refs.map(deviceRefKey).sort().join(','), sql, params.slice(2).join(','), size].join(
-		'|'
-	);
+	const key = [
+		refs.map(deviceRefKey).sort().join(','),
+		sql,
+		params.slice(2).join(','),
+		size,
+		q.stamp
+	].join('|');
 	const span = (a: number, b: number) => {
 		const [i, j] = [Math.floor(a / size), Math.floor(b / size)];
 		return i === j ? [i] : [i, j];
@@ -420,7 +427,7 @@ export async function heatBlock(
 ): Promise<{ body: Buffer; parts: string[]; stats?: ReadStats }> {
 	const devices = q.refs.map(deviceRefKey).sort();
 	const id = [devices.join(','), Object.values(q.s).join(','), q.g.zr, q.g.x0, q.g.y0, q.g.w, q.g.h]
-		.concat(q.tier.log2M)
+		.concat(q.tier.log2M, q.stamp ?? '')
 		.join('|');
 	const ps = rangeParts(q.from.getTime(), q.to.getTime());
 	const keyOf = (p: Part) => `${id}|${p.from}|${p.to}`;

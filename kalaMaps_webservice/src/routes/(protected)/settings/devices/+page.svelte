@@ -9,6 +9,7 @@
 	import PhoneCard, { type CardState } from '../PhoneCard.svelte';
 	import CardRow from '../CardRow.svelte';
 	import TrackImport from './TrackImport.svelte';
+	import DemoData from '$lib/components/DemoData.svelte';
 	import FileList from './FileList.svelte';
 	import { searchDevices } from '$lib/utils/deviceSearch';
 	import DeviceSearchRow from '$lib/components/DeviceSearchRow.svelte';
@@ -513,6 +514,13 @@
 			>
 		</div>
 		<div class="dev-frame">
+			<DemoData kind="line" onchange={() => fileList?.refresh()} />
+			{#if data.devices.length === 0 && data.isAdmin}
+				<div class="no-devices">
+					<p>No devices yet.</p>
+					<DemoData kind="offer" onchange={() => fileList?.refresh()} />
+				</div>
+			{/if}
 			{#if data.devices.length > 0}
 				<DeviceSearchRow
 					bind:query
@@ -901,6 +909,11 @@
 </div>
 
 <style>
+	.no-devices {
+		padding: 1.25rem 1rem;
+		text-align: center;
+		color: var(--km-text-2);
+	}
 	.import-open {
 		margin-bottom: 1rem;
 	}

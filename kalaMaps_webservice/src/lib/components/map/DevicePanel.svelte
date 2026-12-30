@@ -37,6 +37,7 @@
 	import { page } from '$app/stores';
 	import { searchDevices } from '$lib/utils/deviceSearch';
 	import DeviceSearchRow from '$lib/components/DeviceSearchRow.svelte';
+	import DemoData from '$lib/components/DemoData.svelte';
 	import TrackRange from '$lib/components/insights/TrackRange.svelte';
 	import FoldLine from '$lib/components/insights/FoldLine.svelte';
 	import { deviceCss } from '$lib/utils/deviceColor';
@@ -259,6 +260,7 @@
 		<div
 			class="absolute left-0 right-0 top-0 h-px bg-gradient-to-r from-transparent via-[color:var(--km-divider)] to-transparent"
 		></div>
+		<DemoData kind="line" />
 		<DeviceSearchRow
 			bind:query
 			checked={allShown}
@@ -415,6 +417,7 @@
 							<a href="/settings/connections?guide=1">Connect Traccar</a>
 							<a href="/settings/connections?guide=phone">Add a phone</a>
 						</div>
+						<DemoData kind="offer" />
 					{:else}
 						<p class="who">An administrator has to connect Traccar or add a phone.</p>
 					{/if}

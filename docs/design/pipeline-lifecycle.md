@@ -52,6 +52,24 @@ the stored ones again. The statistics are different: they rebuild from `km_prune
 So pin the parameters (tiers, despike) before bootstrap, and treat a change as a
 deliberate, announced backfill.
 
+## Demo data arrives archived
+
+The demo data of an empty KalaMaps ([endpoint](../dataflow.md#demo-data)) is a ready
+`km_pruned` in `demo/archive.xz`, made by the pruner itself (`demo/make_archive.py`):
+parsing, despiking and pruning at the press would leave an empty map for minutes. It has
+no statistics, which are too large for the repository and are built from the archive, and
+of the raw positions only each device's newest fix, which the live marker and the device
+list's battery, voltage and ignition are read from. A pruner band starting on that row
+would prune one row, keep nothing and delete its bead, so the device's pruner state keeps
+the commit ceiling short of it until newer rows arrive. What
+reads a stretch of raw rows gets that one alone: the live trail and the arrival
+prediction of a share.
+
+The file holds times on the local clock since a Monday, so any week can be its last.
+The loader writes it newest week first and commits each, so tracks show at once, then
+switches the speed statistics on, which walk forward only. A demo device is one with
+source `import` and an identifier `demo:<key>`; deleting it leaves no marker.
+
 ## Whoever consumes km_pruned
 
 A consumer may read **all** of a device's rows, whatever their `d_log2`/`t_log2`:

@@ -3,6 +3,14 @@
  * the fog of war (fogLayer.ts): a URL is asked of the server once however many want it, so that
  * neither waits for a request of its own.
  */
+import { writable } from 'svelte/store';
+
+/**
+ * Counted up when more of the history is in the database (DemoData.svelte). The maps put it into
+ * their tile URLs, so that nothing kept under an address answers for it: not this store, not the
+ * browser's cache, not the tiles a layer holds.
+ */
+export const tileRevision = writable(0);
 
 /** Bytes of recent tiles that are kept, least recently used out first. */
 const KEPT_BYTES = 32 * 2 ** 20;
@@ -57,7 +65,7 @@ export function createTrackTiles(keptBytes = KEPT_BYTES): TrackTiles {
 		if (!r.ok)
 			throw Object.assign(new Error(`${r.status} ${r.statusText}: ${url}`), { status: r.status });
 		const bytes = await r.arrayBuffer();
-		keep(url, bytes);
+		if (!r.headers?.get('Cache-Control')?.includes('no-store')) keep(url, bytes);
 		return bytes;
 	}
 

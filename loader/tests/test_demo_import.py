@@ -1,0 +1,137 @@
+"""The demo data's job (demo_import.py) and its archive (demo/demo_archive.py)."""
+
+import io
+import json
+import os
+import sys
+from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "pruner"))
+
+import demo_import  # noqa: E402
+
+import pruner  # noqa: E402
+
+people, archive = demo_import._demo()
+
+
+def zurich_ms(*wall):
+    return int(datetime(*wall, tzinfo=people.TZ).timestamp() * 1000)
+
+
+def block(**rows):
+    columns = {name: [""] * len(rows["t"]) for name in archive.COLUMNS}
+    return {**columns, **rows}
+
+
+def test_a_block_comes_back_as_it_was_written(tmp_path):
+    written = block(
+        t=["60000", "1000"],
+        lon=["800000", "-3"],
+        lat=["4700000", "5"],
+        speed=["19.4", ""],
+        attributes=['{"a":"b\\"c"}', "{}"],
+    )
+    archive.write(
+        tmp_path / "a.xz",
+        [("early", 10, written), ("early", 9, block(t=["5"], lon=["1"], lat=["1"]))],
+    )
+    (key, week, got), (_, older, _) = archive.read(tmp_path / "a.xz")
+    assert (key, week, older) == ("early", 10, 9)
+    assert (got["t"], got["lon"], got["lat"]) == (
+        [60000, 61000],
+        [800000, 799997],
+        [4700000, 4700005],
+    )
+    assert got["speed"] == ["19.4", ""] and got["attributes"] == written["attributes"]
+
+
+def test_the_weeks_end_with_the_current_one_on_the_local_clock():
+    now = zurich_ms(2026, 12, 30, 12)
+    monday = archive.monday_of(now)
+    assert monday == datetime(2026, 10, 19)
+    epoch = archive.clock(monday)
+    # the Monday after the autumn change is still at the same time of day
+    assert epoch(2 * archive.WEEK_MS + 8 * archive.HOUR_MS) == zurich_ms(2026, 11, 2, 8)
+    spring = archive.clock(datetime(2026, 3, 23))
+    two_thirty = 6 * 86_400_000 + 2 * archive.HOUR_MS + 1_800_000
+    assert spring(two_thirty) is None
+    assert spring(two_thirty + archive.HOUR_MS) == zurich_ms(2026, 3, 29, 3, 30)
+
+
+def test_rows_older_than_ten_weeks_or_still_to_come_are_left_out():
+    now = zurich_ms(2026, 12, 30, 12)
+    monday = archive.monday_of(now)
+    wall = [(2026, 10, 21, 11, 59), (2026, 10, 21, 13), (2026, 12, 30, 12), (2026, 12, 30, 12, 1)]
+    t = [int((datetime(*w) - monday).total_seconds() * 1000) for w in wall]
+    # ten weeks before noon in winter is 13:00 of a summer day on the clock
+    got = [ms for _, ms in archive.laid({"t": t}, archive.clock(monday), now)]
+    assert got == [zurich_ms(*wall[1]), zurich_ms(*wall[2])]
+
+
+def test_a_row_as_copy_reads_it():
+    out = io.StringIO()
+    columns = block(
+        t=[0],
+        lon=[800000],
+        lat=[4700000],
+        attributes=['{"a":"\\\\"}'],
+        d_log2=["7"],
+        claimed=["2"],
+        idsum=["-3000"],
+    )
+    n = demo_import._copy_lines(out, "osmand", 5, columns, [(0, 1000)], notes=True)
+    line = out.getvalue().rstrip("\n").split("\t")
+    assert n == 1
+    assert line[:5] == [
+        "osmand",
+        "-1000",
+        "5",
+        "1970-01-01 00:00:01",
+        "SRID=4326;POINT(8.00000 47.00000)",
+    ]
+    assert line[5:9] == ["\\N"] * 4
+    assert line[9] == '{"a":"\\\\\\\\"}'  # COPY's escape of each backslash
+    # the two fixes it stands for were 1 and 2 s before: their ids were 0 and 1000 - 2000
+    assert line[10:] == ["7", "\\N", "2", "1000", "\\N"]
+
+
+class Cursor:
+    def __init__(self, marker):
+        self.marker, self.sql = marker, []
+
+    def execute(self, sql, params=()):
+        assert sql.count("%s") == len(params)
+        self.sql.append((" ".join(sql.split()), params))
+
+    def fetchone(self):
+        return self.marker
+
+
+def test_only_a_demo_device_takes_places_and_jobs_along():
+    other = Cursor(None)
+    demo_import.forget(other, "osmand", 3)
+    assert len(other.sql) == 1 and "LIKE 'demo:%%'" in other.sql[0][0]
+
+    cur = Cursor(("retired",))
+    demo_import.forget(cur, "osmand", 3)
+    assert cur.sql[1][0].startswith("DELETE FROM km_jobs")
+    home = next(p for p in people.PEOPLE if p.key == "retired").home
+    assert [params for sql, params in cur.sql if "km_user_places" in sql] == [home]
+
+
+def test_the_newest_fix_is_a_raw_row_the_pruner_stays_short_of():
+    newest = datetime(2026, 12, 30, 12)
+    cur = Cursor((newest,))
+    demo_import._complete(cur, "osmand", 3)
+    assert cur.sql[0][0].startswith("INSERT INTO km_positions")
+    assert cur.sql[0][0].endswith("ON CONFLICT (server_id, deviceid, id) DO NOTHING")
+    state = json.loads(cur.sql[-1][1][2])
+    at = newest.replace(tzinfo=timezone.utc).timestamp()
+    assert state["last_fixtime"] > at and state["despiked_seen"] > at
+    # the pruner's ceiling is HORIZON_S short of the row for as long as no newer one comes
+    now = at + 10 * 365 * 86_400
+    ceiling = pruner.commit_ceiling(at, state, now)[0]
+    assert ceiling < at
