@@ -176,6 +176,8 @@
 	--km-place-home: light-dark(#235fae, #365d8a);
 	--km-place-work: light-dark(#0f766e, #196e65);
 	--km-place-other: light-dark(#805e00, #806513);
+	/* The label of new ground, on the base map. */
+	--km-place-new: light-dark(#a3200a, #ff9b85);
 
 	/* ── Canvas charts (FlyByPanel, route analysis) ── */
 	--km-chart-own-halo: light-dark(#ffffff, #000000);
