@@ -201,7 +201,7 @@
 		 * value for shows all rows and stays for the next drive.
 		 */
 		openRow?: string | null;
-		/** Takes over DriveNav where `bar` is false: what it shows, null with all rows. */
+		/** What DriveNav shows, null with all rows; where `bar` is false, drawing it is the taker's. */
 		offerNav?: (nav: RowNav | null) => void;
 		/** The window each time a gesture here moves it. */
 		onview?: (view: Win | null) => void;
