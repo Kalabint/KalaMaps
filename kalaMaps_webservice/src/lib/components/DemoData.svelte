@@ -1,3 +1,17 @@
+<script module lang="ts">
+	/** Asked at the press; what it returns runs once the demo devices are added. */
+	type Framer = () => (() => void) | undefined;
+	let framer: Framer | null = null;
+
+	/** A map page says how to bring the demo's places into view; returns the undo. */
+	export function frameDemoWith(frame: Framer): () => void {
+		framer = frame;
+		return () => {
+			if (framer === frame) framer = null;
+		};
+	}
+</script>
+
 <!--
   The demo data (/api/demo), for administrators: `offer` where there is no device yet,
   `line` above a device list and `add` in the step that adds a real device. The last two
@@ -63,7 +77,9 @@
 	}
 
 	async function load() {
-		await call('POST');
+		// taken before the request: a move the user makes meanwhile keeps the camera
+		const frame = framer?.();
+		if (await call('POST')) frame?.();
 		await invalidateAll();
 		onchange();
 	}

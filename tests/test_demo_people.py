@@ -268,3 +268,12 @@ def test_the_webservice_names_the_same_people():
     ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
     named = re.findall(r"\{ key: '(\w+)', name: '([^']+)' \}", ts)
     assert named == [(p.key, p.name) for p in demo_people.PEOPLE]
+
+
+def test_the_webservice_frames_their_homes_and_works():
+    ts = (ROOT / "kalaMaps_webservice/src/lib/shared/demo.ts").read_text()
+    block = re.search(r"DEMO_BOUNDS[^=]*= \[(.*?)\n\];", ts, re.S)[1]
+    west, south, east, north = map(float, re.findall(r"\d+\.\d+", block))
+    spots = [spot for p in demo_people.PEOPLE for _, _, spot in demo_people.spots(p)]
+    lats, lons = zip(*spots)
+    assert (west, south, east, north) == (min(lons), min(lats), max(lons), max(lats))

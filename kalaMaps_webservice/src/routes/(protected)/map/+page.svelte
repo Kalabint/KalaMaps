@@ -13,6 +13,8 @@
 	import { browser } from '$app/environment';
 	import MapWorkspace, { type MapTool } from '$lib/components/map/MapWorkspace.svelte';
 	import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
+	import { frameDemoWith } from '$lib/components/DemoData.svelte';
+	import { DEMO_BOUNDS } from '$lib/shared/demo';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import FogTuner from '$lib/components/insights/FogTuner.svelte';
 	import HeatControls from '$lib/components/insights/HeatControls.svelte';
@@ -122,6 +124,17 @@
 				selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, false);
 		}
 	}
+
+	// "Try it with demo data" takes the camera to where the four live, unless the user
+	// has moved the map since the press.
+	onDestroy(
+		frameDemoWith(() => {
+			const vm = viewport;
+			if (!vm) return;
+			const since = vm.userMoveCount;
+			return () => vm.fitBoundsSettled(DEMO_BOUNDS, {}, since);
+		})
+	);
 
 	// A live position for a device this page does not list (added after the layout
 	// loaded) re-runs the layout load once. The list is the FULL authorised one:

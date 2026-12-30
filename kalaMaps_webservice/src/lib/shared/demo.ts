@@ -18,6 +18,12 @@ export const DEMO_LOAD_ORDER: (typeof DEMO_PEOPLE)[number]['key'][] = [
 	'early'
 ];
 
+/** [[west, south], [east, north]] of their homes and works (tests/test_demo_people.py). */
+export const DEMO_BOUNDS: [[number, number], [number, number]] = [
+	[8.75118, 47.51092],
+	[8.90946, 47.58651]
+];
+
 export const demoDeviceId = (key: string): string => `demo:${key}`;
 
 export const isDemoId = (uniqueId: string | null | undefined): boolean =>

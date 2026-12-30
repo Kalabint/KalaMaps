@@ -15,7 +15,7 @@ vi.mock('$app/navigation', () => ({ invalidateAll: vi.fn().mockResolvedValue(und
 vi.mock('$lib/confirm/store', () => ({ askConfirm: vi.fn() }));
 vi.mock('$lib/utils/live/traccar_ws', () => ({ resyncTRCWebSocket: vi.fn() }));
 
-import DemoData from '$lib/components/DemoData.svelte';
+import DemoData, { frameDemoWith } from '$lib/components/DemoData.svelte';
 import { askConfirm } from '$lib/confirm/store';
 import { resyncTRCWebSocket } from '$lib/utils/live/traccar_ws';
 import { selectedDevices } from '$lib/stores/devices';
@@ -58,6 +58,28 @@ describe('DemoData', () => {
 
 		isAdmin = false;
 		expect(render(DemoData, { kind: 'offer' }).container.textContent?.trim()).toBe('');
+	});
+
+	it('frames the demo only once it is added, with the camera noted at the press', async () => {
+		const run = vi.fn();
+		const order: string[] = [];
+		const undo = frameDemoWith(() => {
+			order.push('noted');
+			return run;
+		});
+		fetchMock.mockImplementationOnce(async () => {
+			order.push('posted');
+			return answer({ message: 'no' }, false);
+		});
+		const { getByText } = render(DemoData, { kind: 'offer' });
+		await fireEvent.click(getByText('Try it with demo data'));
+		expect(order).toEqual(['noted', 'posted']);
+		expect(run).not.toHaveBeenCalled();
+		await fireEvent.click(getByText('Try it with demo data'));
+		await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+		undo();
+		await fireEvent.click(getByText('Try it with demo data'));
+		expect(order.filter((x) => x === 'noted')).toHaveLength(2);
 	});
 
 	it('has no line without a demo device, whatever another identifier looks like', () => {
