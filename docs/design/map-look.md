@@ -97,10 +97,12 @@ own, day or night by the same `mapDark`.
   and Place names go with any. A tool's `rank` says which kind it is (`layerRules.ts`).
 - **An address naming several keeps one:** Travel-time, then Tracks, Traffic map, Heatmap, the one
   that lay over the others. The address is written back without a new history entry.
-- **The date range shows where it is used:** Tracks, Heatmap and Fog of war (`ranged`). The Traffic
-  map and Travel-time read all recorded data. On the computer the closed panel keeps one line with
-  the range; it does not count as covering the map for the camera, also while its dates are open.
-  The device list and the tab tools always have the dates.
+- **The date range is always there:** whatever layers are on, so that switching one moves nothing
+  above the rows. Tracks, Heatmap, Fog of war and Passes read it; the Traffic map (cells and flow)
+  and Travel-time read all recorded data. On the computer the closed panel keeps one line with the
+  range; it does not count as covering the map for the camera, also while its dates are open.
+- **A line that comes and goes keeps its place** (loading, hints, states), or shares one that is
+  there anyway. A layer's controls open under its row and move the rows below.
 
 ## Loading indicator
 
