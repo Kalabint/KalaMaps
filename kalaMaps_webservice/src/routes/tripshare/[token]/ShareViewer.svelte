@@ -12,6 +12,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { escStopsFollow } from '$lib/utils/follow/escStopsFollow';
+	import { showBackLink } from './backLink';
 	import maplibregl from 'maplibre-gl';
 	import { page } from '$app/state';
 	import MapShell from '$lib/components/map/MapShell.svelte';
@@ -1064,6 +1065,7 @@
 		mapEl = container;
 		container.classList.add('tripshare-map');
 		applyCtrlOffset();
+		const hideBackLink = data.back ? showBackLink(container) : null;
 		// The link owner's names, when the link shows them.
 		const labels = data.places.length ? mountPlaceLabels(m) : null;
 		labels?.set(data.places);
@@ -1072,6 +1074,7 @@
 			framing.map();
 		});
 		return () => {
+			hideBackLink?.();
 			labels?.destroy();
 			refineScheduler.cancel();
 			viewportManager?.destroy();

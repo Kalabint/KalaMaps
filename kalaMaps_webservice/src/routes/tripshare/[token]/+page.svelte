@@ -5,11 +5,17 @@
 	import { enhance } from '$app/forms';
 	import { isLostSubmit, LOST_SUBMIT_MESSAGE } from '$lib/utils/forms';
 	import ShareViewer from './ShareViewer.svelte';
+	import { showBackLink } from './backLink';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
 	let lost = $state(false);
+
+	// On the password form; the viewer places its own.
+	$effect(() => {
+		if (data.locked && data.back) return showBackLink(document.body);
+	});
 </script>
 
 <svelte:head>

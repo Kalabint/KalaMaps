@@ -8,6 +8,8 @@ declare global {
 			message: string;
 			/** No answer from the server, set by hooks.client.ts. */
 			connectionLost?: boolean;
+			/** A signed-in viewer's share page has a way back into the app. */
+			back?: true;
 		}
 		interface Locals {
 			user?: SessionUser;

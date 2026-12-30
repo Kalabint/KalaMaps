@@ -9,6 +9,11 @@
 -->
 <script lang="ts">
 	import { page } from '$app/state';
+	import { showBackLink } from './backLink';
+
+	$effect(() => {
+		if (page.error?.back) return showBackLink(document.body);
+	});
 
 	// Anything that isn't a bad token (a 500 from the DB, say) is our fault, not the
 	// link's — don't send that visitor off to badger the person who shared it.
