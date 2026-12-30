@@ -132,7 +132,9 @@
 	import { switchLayer, tidyLayers } from '$lib/utils/layerRules';
 	import {
 		clearPointRoute,
+		pointRouteError,
 		pointRouteLoading,
+		pointRouteStats,
 		selectPointRoute,
 		TRIP_GAP_S
 	} from '$lib/stores/pointRoute';
@@ -235,6 +237,7 @@
 		insightsMenuHref = null,
 		insightsMenuOpen = $bindable(false),
 		insightsBusy = false,
+		driveArriving = false,
 		mapBackground,
 		buildings3d = true,
 		viewport = $bindable(null),
@@ -307,6 +310,8 @@
 		insightsMenuOpen?: boolean;
 		/** InsightsFrame's busy. */
 		insightsBusy?: boolean;
+		/** The page's link names a drive that is not asked for yet, the server's markup included. */
+		driveArriving?: boolean;
 		/** MapShell's background. */
 		mapBackground?: string;
 		/** MapShell's buildings3d. */
@@ -1132,6 +1137,11 @@
 			bind:filtersOpen
 			bind:menuOpen={insightsMenuOpen}
 			busy={insightsBusy}
+			drive={g.pointRoute &&
+				(driveArriving ||
+					$pointRouteLoading ||
+					$pointRouteError !== null ||
+					$pointRouteStats !== null)}
 			bind:insetTop={frameTop}
 			bind:insetLeft={frameLeft}
 			bind:insetBottom={frameBottom}
