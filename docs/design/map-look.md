@@ -92,3 +92,9 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
   map and Travel-time read all recorded data. On the computer the closed panel keeps one line with
   the range; it does not count as covering the map for the camera, also while its dates are open.
   The device list and the tab tools always have the dates.
+
+## Loading indicator
+
+One indicator names the layers that are loading (`MapLoadingChip`), Flow's among them as Traffic.
+It sits in the free middle of the top bar, by what was just touched, and is cut with an ellipsis
+so that the icons never move. The statistics layout has no top bar: there it lies over the map.

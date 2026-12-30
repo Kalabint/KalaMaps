@@ -1,6 +1,7 @@
 <!--
   The Traffic map overlay's furniture on the map: the cell inspector cards (pinned, and the hovered
-  cell beside it), and for the flow the line that says why there is none.
+  cell beside it), and for the flow the line that says why there is none. That it is loading is the
+  map's loading indicator's to say (MapLoadingChip).
 -->
 <script lang="ts">
 	import type { TrafficState } from '$lib/utils/trafficLayer';
@@ -9,12 +10,10 @@
 	let { view = null, onunpin }: { view?: TrafficState | null; onunpin: () => void } = $props();
 </script>
 
-{#if view?.flow && view.flow.status !== 'ready'}
+{#if view?.flow && view.flow.status !== 'ready' && view.flow.status !== 'loading'}
 	<div class="flow-bar">
 		{#if view.flow.status === 'zoom'}
 			<span class="flow-note">Zoom in to see the flow</span>
-		{:else if view.flow.status === 'loading'}
-			<span class="flow-note">Loading the flow…</span>
 		{:else if view.flow.status === 'failed'}
 			<span class="flow-note">The flow could not be drawn</span>
 		{:else}

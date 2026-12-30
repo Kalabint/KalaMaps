@@ -37,7 +37,8 @@
 		<span class="material-icons">{devicesOpen ? 'map' : 'groups'}</span>
 	</button>
 
-	<div class="spacer"></div>
+	<!-- The free middle: whatever the page has to say there. -->
+	<div class="spacer"><slot /></div>
 
 	{#if pointRoute !== null}
 		<button
@@ -113,6 +114,10 @@
 
 	.spacer {
 		flex: 1;
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		overflow: hidden;
 	}
 
 	.icon-button {
