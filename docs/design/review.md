@@ -43,7 +43,7 @@ nav_order: 18
 
 - **Counted per place, not stacked translucent:** both were drawn over the same data. Translucent lines saturate after a few passes, so a commute and a daily errand look alike; a count per grid cell on a log scale keeps four steps apart, on both grounds, and draws a stretch driven fifty times once.
 - Brighter (on a bright ground deeper) and wider is more often. Speed colours are not used: this is not a speed.
-- The camera fits where the device mostly was (4 % of the way's length left out on each side); "All" appears only where the whole track is noticeably larger.
+- **Main area:** the page's map, the picture and the video fit where the device was on most of its days (`framesOf`): each side reaches as far as all but a tenth of the driven days stayed within, and the usual place is inside. Days count, not length, so one trip of 900 km does not turn a year into half a continent, two regions lived in both show, and with fewer than 10 driven days nothing is left out. "Everything" (a button on the page, a switch in the sheet) is there only where the whole track is noticeably larger; the figures count the far trips either way.
 - **One calm change per period:** what is shown stays, dimmed, until its successor is there, lines and figures each on their own; blanking them moved the foot and fitted the map twice. "All" and "Picture" wait for both, so a picture is never a mixture. The camera moves on new bounds and on a resize, not on the page's padding alone.
 - Days are Turbo by distance, straight up to about 10 km and a logarithm above (`picture/calendar.ts`), so the many short days stay apart beside the few long ones. Empty outline: no data; quiet fill: on record, no drive.
 

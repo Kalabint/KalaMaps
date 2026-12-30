@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	boundsOf,
+	framesOf,
 	countWays,
 	countWaysBy,
 	waysByDay,
@@ -8,7 +9,6 @@ import {
 	LEVELS,
 	decodeTrack,
 	namedSpots,
-	reachesFurther,
 	type Way
 } from '$lib/picture/reviewTrack';
 import { dayShare, monthsOf } from '$lib/picture/calendar';
@@ -197,12 +197,50 @@ describe('the ways of a review', () => {
 		});
 	});
 
-	it('fits to where the device mostly was, and knows when the rest is far off', () => {
-		const ways = [...Array.from({ length: 100 }, () => line(0, 2000)), line(2000, 9000)];
-		const mostly = boundsOf(ways, 0.04)!;
-		expect(mostly[1][0]).toBeLessThan(p(2500, 0)[0]);
-		expect(reachesFurther(mostly, boundsOf(ways)!)).toBe(true);
+	it('knows the bounds of everything', () => {
+		expect(boundsOf([line(0, 2000), line(2000, 9000)])![1][0]).toBeCloseTo(p(9000, 0)[0]);
 		expect(boundsOf([])).toBeNull();
+	});
+});
+
+describe('the main area', () => {
+	/** A way per day, noon by noon, from the first of January. */
+	const noon = (day: number) => new Date(2026, 0, day, 12).getTime() / 1000;
+	const daily = (ways: Way[], usual: [number, number] | null = null) =>
+		framesOf(
+			ways,
+			ways.map((_, i) => noon(1 + i)),
+			usual
+		)!;
+	const east = (b: NonNullable<ReturnType<typeof boundsOf>>) => metres(p(0, 0), [b[1][0], 47]);
+	const times = (n: number, way: Way) => Array.from({ length: n }, () => way);
+	const near = line(0, 20_000);
+	const far = line(0, 800_000, 10_000);
+
+	it('leaves out a far trip of a few days, however long it is', () => {
+		const f = daily([...times(100, near), ...times(5, far)]);
+		expect(east(f.main!)).toBeCloseTo(20_000, -3);
+		expect(f.all).toEqual(boundsOf([near, far]));
+	});
+
+	it('shows both of two regions, and has nothing else to offer then', () => {
+		const ways = [...times(15, line(0, 5000)), ...times(15, line(200_000, 205_000))];
+		expect(daily(ways)).toEqual({ all: boundsOf(ways), main: null });
+	});
+
+	it('shows a single long journey whole, and one day alone', () => {
+		const legs = Array.from({ length: 10 }, (_, i) => line(i * 100_000, (i + 1) * 100_000, 10_000));
+		expect(daily(legs).main).toBeNull();
+		expect(daily([line(0, 3000)])).toEqual({ all: boundsOf([line(0, 3000)]), main: null });
+		expect(framesOf([], [], null)).toBeNull();
+	});
+
+	it('counts the ways of one day as one day, and holds the usual place', () => {
+		const ways = [...times(40, line(0, 2000)), ...times(10, line(0, 90_000, 1000))];
+		// Ten runs on one day of forty-one are one rare day.
+		const starts = ways.map((_, i) => noon(i < 40 ? 1 + i : 41));
+		expect(east(framesOf(ways, starts, null)!.main!)).toBeCloseTo(2000, -2);
+		expect(east(framesOf(ways, starts, p(7000, 0))!.main!)).toBeCloseTo(7000, -2);
 	});
 });
 

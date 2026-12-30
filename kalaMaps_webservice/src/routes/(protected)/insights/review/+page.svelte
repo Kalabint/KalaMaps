@@ -44,13 +44,7 @@
 	} from '$lib/picture/calendar';
 	import { openShare } from '$lib/share/open';
 	import { recordableType } from '$lib/picture/record';
-	import {
-		MOSTLY_TRIM,
-		boundsOf,
-		decodeTrack,
-		reachesFurther,
-		type Way
-	} from '$lib/picture/reviewTrack';
+	import { decodeTrack, framesOf, type Way } from '$lib/picture/reviewTrack';
 	import { turboColor } from '$lib/utils/colormap';
 	import { placeAt } from '$lib/utils/places';
 	import { fmtKm } from '$lib/utils/pulseCurves';
@@ -197,11 +191,14 @@
 	const oldFigures = $derived(!!figuresAnswer && figuresAnswer.key !== wanted);
 	const oldTrack = $derived(!!trackAnswer && trackAnswer.key !== wanted);
 
-	const mostly = $derived(ways && boundsOf(ways, MOSTLY_TRIM));
-	const everywhere = $derived(ways && boundsOf(ways));
-	const further = $derived(!!mostly && !!everywhere && reachesFurther(mostly, everywhere));
+	/** Of the figures that belong to the lines on screen, or none yet. */
+	const usual = $derived(
+		figuresAnswer && figuresAnswer.key === trackAnswer?.key ? figuresAnswer.data.usualPlace : null
+	);
+	const frames = $derived(ways && framesOf(ways, trackAnswer!.data.starts, usual));
 	// Where the whole track is hardly larger, show it whole: nothing to tap for.
-	const bounds = $derived(all || !further ? everywhere : mostly);
+	const further = $derived(!!frames?.main);
+	const bounds = $derived(frames && ((!all && frames.main) || frames.all));
 	const padding = $derived({ top: headH, bottom: footH });
 
 	const f = $derived(review?.figures ?? null);

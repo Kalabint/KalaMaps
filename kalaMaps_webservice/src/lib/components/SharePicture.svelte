@@ -33,7 +33,7 @@
 	} from '$lib/picture/model';
 	import { renderBasemap, type BasemapRequest } from '$lib/picture/basemap';
 	import type { PictureDrive, PictureReview } from '$lib/share/open';
-	import { MOSTLY_TRIM, boundsOf, namedSpots, reachesFurther } from '$lib/picture/reviewTrack';
+	import { framesOf, namedSpots } from '$lib/picture/reviewTrack';
 	import { lookupPlaces } from '$lib/picture/places';
 	import { loadPlaces } from '$lib/stores/places';
 	import { placeAt } from '$lib/utils/places';
@@ -228,13 +228,18 @@
 	// An answer counts only for the ends it was asked for.
 	const wantPlaces = $derived(drawing.placeNames);
 	/** A review's ways as they are drawn, and what the line art is fitted to. */
+	const frames = $derived(
+		loaded?.review
+			? framesOf(loaded.review.ways, loaded.review.starts, loaded.review.review.usualPlace)
+			: null
+	);
+	/** The frame picked in the sheet; until then the page's. */
+	let picked = $state<boolean | null>(null);
+	const everything = $derived(picked ?? !!loaded?.review?.all);
 	const review = $derived.by(() => {
 		const r = loaded?.review;
 		if (!r) return null;
-		const everywhere = boundsOf(r.ways);
-		const mostly = boundsOf(r.ways, MOSTLY_TRIM);
-		const further = !!mostly && !!everywhere && reachesFurther(mostly, everywhere);
-		const bounds = r.all || !further ? everywhere : mostly;
+		const bounds = frames && ((!everything && frames.main) || frames.all);
 		return { data: r.review, ways: r.ways, starts: r.starts, bounds };
 	});
 	const ends = $derived(
@@ -469,6 +474,15 @@
 						type="button"
 						aria-pressed={choices.ground === value}
 						onclick={() => pick({ ground: value })}>{label}</button
+					>
+				{/each}
+			</div>
+		{/if}
+		{#if frames?.main}
+			<div class="seg" role="group" aria-label="Area">
+				{#each [[false, 'Main area'], [true, 'Everything']] as const as [value, label] (label)}
+					<button type="button" aria-pressed={everything === value} onclick={() => (picked = value)}
+						>{label}</button
 					>
 				{/each}
 			</div>
