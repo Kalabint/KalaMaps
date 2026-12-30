@@ -37,7 +37,8 @@ describe('a row exactly when the position has the key', () => {
 		const p = { address: null, altitude: undefined, attributes: {} } as never;
 		const keys = ['address', 'altitude', 'batteryLevel', 'ignition', 'status', 'constructor'];
 		const info = { battery: 40, ignition: true, status: 'online' } as DeviceDetail;
-		expect(build(keys, { position: p })).toEqual([]);
+		// "Status" alone always has its word.
+		expect(shown(build(keys, { position: p }))).toEqual([['status', 'Unknown']]);
 		// The position decides, not what the device detail remembers.
 		expect(shown(build(keys, { position: p, info }))).toEqual([['status', 'Online']]);
 	});
@@ -158,5 +159,20 @@ describe('the note', () => {
 		]);
 		expect(build(['note'])).toEqual([]);
 		expect(build(['note'], { note: null })).toEqual([]);
+	});
+});
+
+describe('what is a value', () => {
+	it('"Status" is the word alone, since when stands in "Last update"', () => {
+		const info = { status: 'offline', lastUpdate: new Date(NOW - 1320_000).toISOString() };
+		expect(shown(build(['status'], { info: info as DeviceDetail }))).toEqual([
+			['status', 'Offline']
+		]);
+	});
+
+	it('takes no mark of this app for a value of the device', () => {
+		const position = { ...pos, stored: true, serverId: 'a', outdated: false, fixes: [] };
+		const known = Object.keys(mergeKnown({}, [{ ...position, fixTime: new Date(NOW).toISOString() }]));
+		for (const mark of ['stored', 'serverId', 'outdated', 'fixes']) expect(known).not.toContain(mark);
 	});
 });
