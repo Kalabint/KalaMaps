@@ -169,6 +169,7 @@
 	import { pointRoutePath, type TrackPoint } from '$lib/stores/pointRoute';
 	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { browser } from '$app/environment';
+	import { DataFilterExtension } from '@deck.gl/extensions';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
@@ -178,6 +179,8 @@
 		futurePathForecast,
 		scatterplot_data,
 		pendingTrail_data,
+		followPoint,
+		trailSeconds,
 		type PathHop,
 		type ScatterEntry
 	} from '$lib/stores/shared';
@@ -199,7 +202,7 @@
 	import { processData } from '$lib/utils/live/dataProcessing';
 	import { startLiveBackfill } from '$lib/utils/live/liveBackfill';
 	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
-	import { anchorPrediction } from '$lib/utils/flybyCorridor';
+	import { anchorPrediction, leadIn } from '$lib/utils/flybyCorridor';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { escStopsFollow } from '$lib/utils/follow/escStopsFollow';
@@ -668,6 +671,10 @@
 		});
 	});
 
+	// Deck's filter keeps the trail's points up to the followed vehicle (trailSeconds).
+	const TRAIL_WHOLE = 1e9;
+	const TRAIL_FILTER = [new DataFilterExtension({ filterSize: 1 })];
+
 	// ── Shared layer groups ──────────────────────────────────────────────────────
 	const baseUrl = browser ? `${window.location.protocol}//${window.location.host}` : '';
 	let pointsLoading = $state(false);
@@ -697,24 +704,50 @@
 		trackDevices ? new Set(trackDevices.map(deviceRefKey)) : $selectedDeviceKeys
 	);
 	let drawnPointRoute = $derived(pointRouteLine ?? $pointRoutePath);
-	// Apart from allLayers, which live fixes rebuild: the trip's chevrons and its line
+	// Apart from the layer lists, which live fixes rebuild: the trip's chevrons and its line
 	// are built again only when the trip is.
 	let pointRouteSegments = $derived(
 		drawnPointRoute.length > 1 ? buildTrackSegments(drawnPointRoute) : []
 	);
 	const forecastSegments = (hops: PathHop[]) =>
 		hops.map((h, idx) => ({ idx, path: h.path, speed: h.speed_kmh, share: h.share }));
+	// The followed vehicle as the follow draws it, behind its newest fix.
+	let followedAt = $derived(
+		$followPoint && $followPoint.key === $followDevice ? $followPoint : null
+	);
+	// The live trail's points of that device end there. A number, so that the layers
+	// change as a fix is passed, not with every frame.
+	let trailEnd = $derived(followedAt ? trailSeconds(followedAt.passedTs) : TRAIL_WHOLE);
+
 	// The prediction is held while the car stays on it (future_path.js); it is
-	// drawn from the followed car's newest fix, not from behind it.
-	let drawnPrediction = $derived.by(() => {
+	// joined at the followed car's newest fix, not behind it, and led in from where
+	// the car is drawn.
+	let anchoredPrediction = $derived.by(() => {
 		const segments = forecastSegments($futurePathData);
 		const p = $followDevice === null ? undefined : $LiveData.positions?.[$followDevice];
 		if (!p || !Number.isFinite(p.longitude) || !Number.isFinite(p.latitude)) return segments;
 		return anchorPrediction(segments, [p.longitude, p.latitude]);
 	});
+	let drawnPrediction = $derived(
+		anchoredPrediction.length ? leadIn(anchoredPrediction, followedAt) : anchoredPrediction
+	);
+	// A list of its own: it changes with every follow frame, the others must not.
+	let forecastLayers = $derived(
+		g.prediction
+			? predictionLayers('future-path', drawnPrediction, {
+					guess: $futurePathForecast?.source === 'statistics',
+					branches: $futurePathForecast?.branches.map(forecastSegments)
+				})
+			: []
+	);
+	const trailProps = (followed: string | null, end: number) => ({
+		getFilterValue: (d: ScatterEntry) =>
+			d.key === followed && d.t !== undefined ? d.t : -TRAIL_WHOLE,
+		filterRange: [-2 * TRAIL_WHOLE, end]
+	});
 	// 'off' builds no layer: deck's TileLayer fetches the viewport's tiles in
 	// updateState whether or not it is visible, so a hidden cloud still loaded.
-	let allLayers = $derived([
+	let lowerLayers = $derived([
 		...(g.tracks === 'off'
 			? []
 			: [
@@ -729,13 +762,9 @@
 					})
 				]),
 		...toolLayers,
-		...(g.plannedRoute ? $routeLayerData.map((c) => ({ ...c, type: 'PathLayer' })) : []),
-		...(g.prediction
-			? predictionLayers('future-path', drawnPrediction, {
-					guess: $futurePathForecast?.source === 'statistics',
-					branches: $futurePathForecast?.branches.map(forecastSegments)
-				})
-			: []),
+		...(g.plannedRoute ? $routeLayerData.map((c) => ({ ...c, type: 'PathLayer' })) : [])
+	]);
+	let upperLayers = $derived([
 		...(g.pointRoute && drawnPointRoute.length > 1
 			? [
 					...trackLineLayers({
@@ -759,7 +788,10 @@
 						id: 'live-track-scatterplot-layer',
 						type: 'ScatterplotLayer',
 						pickable: false,
+						extensions: TRAIL_FILTER,
+						updateTriggers: { getFilterValue: [$followDevice] },
 						props: {
+							...trailProps($followDevice, trailEnd),
 							data: $scatterplot_data,
 							getPosition: (d: ScatterEntry) => d.position,
 							getRadius: (d: ScatterEntry) => d.size ?? 1,
@@ -771,7 +803,10 @@
 						id: 'live-track-pending-scatterplot-layer',
 						type: 'ScatterplotLayer',
 						pickable: false,
+						extensions: TRAIL_FILTER,
+						updateTriggers: { getFilterValue: [$followDevice] },
 						props: {
+							...trailProps($followDevice, trailEnd),
 							data: $pendingTrail_data,
 							getPosition: (d: ScatterEntry) => d.position,
 							getRadius: (d: ScatterEntry) => d.size ?? 1,
@@ -865,7 +900,13 @@
 			}
 		];
 	});
-	let deckLayers = $derived([...allLayers, ...pulseLineLayers, ...pulseLayer]);
+	let deckLayers = $derived([
+		...lowerLayers,
+		...forecastLayers,
+		...upperLayers,
+		...pulseLineLayers,
+		...pulseLayer
+	]);
 	$effect(() => {
 		if (!$pointRouteLoading) stopPulse();
 	});
@@ -897,17 +938,24 @@
 	let deviceCard = $state<HTMLDivElement | null>(null);
 
 	function pushFix(p: TraccarPosition | undefined): void {
-		// typeof NaN === 'number', so isFinite has to be explicit: a bad fix would
-		// interpolate to a NaN centre and crash MapLibre ("failed to invert matrix").
-		if (!p || !Number.isFinite(p.latitude) || !Number.isFinite(p.longitude)) return;
-		viewportManager?.pushFix({
-			ts: Date.now(),
-			lat: p.latitude,
-			lng: p.longitude,
-			course: typeof p.course === 'number' && Number.isFinite(p.course) ? p.course : undefined,
-			// Traccar reports knots; the VM buffer is km/h.
-			speed: typeof p.speed === 'number' && Number.isFinite(p.speed) ? p.speed * KNOTS_TO_KMH : 0
-		});
+		if (!p) return;
+		viewportManager?.pushFix(
+			// typeof NaN === 'number', so isFinite has to be explicit: a bad fix would
+			// interpolate to a NaN centre and crash MapLibre ("failed to invert matrix").
+			(p.fixes ?? [p]).flatMap((f) => {
+				const ts = Date.parse(f.fixTime ?? '');
+				if (!Number.isFinite(ts)) return [];
+				return {
+					ts,
+					lat: f.latitude,
+					lng: f.longitude,
+					course: typeof f.course === 'number' && Number.isFinite(f.course) ? f.course : undefined,
+					// Traccar reports knots; the VM buffer is km/h.
+					speed:
+						typeof f.speed === 'number' && Number.isFinite(f.speed) ? f.speed * KNOTS_TO_KMH : 0
+				};
+			})
+		);
 	}
 
 	// A device list that grows (a late device's refresh) draws its icon without

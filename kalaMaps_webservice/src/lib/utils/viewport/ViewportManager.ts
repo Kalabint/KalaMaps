@@ -2,7 +2,7 @@ import type { Map, AnimationOptions, CameraOptions, MapLibreEvent } from '$lib/t
 import { ViewportPriority } from '$lib/types/mapbox';
 import { easeCubicInOut } from 'd3-ease';
 import { get } from 'svelte/store';
-import { followDevice } from '$lib/stores/shared';
+import { followDevice, followPoint, type FollowPoint } from '$lib/stores/shared';
 import { viewStateStore, type ViewState } from '$lib/stores/viewState';
 import { updateURL } from '$lib/utils/viewStateUrl';
 import { HeadingSpring } from '$lib/utils/viewport/headingSpring';
@@ -147,7 +147,7 @@ export interface ViewportManagerOptions {
  *
  * Follow sessions:
  * - live feed: `beginFollow()` + `pushFix()` per fix — the internal FollowEngine
- *   buffers and the loop samples it at (now - adaptive lag);
+ *   buffers, the loop samples it behind the feed and publishes the point (followPoint);
  * - playback/scrub: `beginFollow(source)` — the source returns the per-frame
  *   target from the page's own clock (trackSample at a playhead);
  * - /map's session is driven by the followDevice store (subscription below).
@@ -200,6 +200,7 @@ export class ViewportManager {
 	private followActive = false;
 	private followRaf: number | null = null;
 	private pageDriven = false; // followNow ran since the loop's last callback
+	private publishes = false; // followPoint holds this session's point
 	private storeDriven = false; // session came from the followDevice store
 	private storeDeviceId: string | null = null; // subscription dedupe
 	private pendingEngageZoom: number | undefined;
@@ -326,6 +327,7 @@ export class ViewportManager {
 		this.transientFollow = false;
 		this.storeDriven = false;
 		this.engine.reset();
+		this.publishPoint(null);
 		this.resetFollowSmoothing();
 		if (wasActive) {
 			console.log('[ViewportManager] ending follow');
@@ -335,18 +337,15 @@ export class ViewportManager {
 	}
 
 	/**
-	 * Feed a live fix into the follow buffer (any clock/rate; the adaptive lag
-	 * turns it into smooth motion). Movement also drives the heading spring's
-	 * input-rate measurement, so callers don't signal that separately.
+	 * Feed the live fixes of one update into the follow buffer, at their own fix
+	 * times (followEngine).
 	 */
-	public pushFix(fix: FollowFix): void {
-		if (!Number.isFinite(fix.lat) || !Number.isFinite(fix.lng)) return;
-		if (fix.lat === 0 && fix.lng === 0) return; // Traccar default for "no fix"
-		const last = this.engine.latest;
-		if (!last || last.lat !== fix.lat || last.lng !== fix.lng) {
-			this.headingSpring.noteInputFix();
-		}
-		this.engine.push(fix);
+	public pushFix(fix: FollowFix | FollowFix[]): void {
+		const good = (Array.isArray(fix) ? fix : [fix]).filter(
+			// (0, 0) is Traccar's default for "no fix".
+			(f) => Number.isFinite(f.lat) && Number.isFinite(f.lng) && (f.lat !== 0 || f.lng !== 0)
+		);
+		this.engine.push(good);
 	}
 
 	/**
@@ -391,12 +390,35 @@ export class ViewportManager {
 	}
 
 	// Ask the session source for a target (playback/scrub), fall back to the live
-	// buffer sampled at (now - adaptive lag), and animate one frame toward it.
+	// buffer, and animate one frame toward it. A live target is published first:
+	// what marks the vehicle moves with it, also while a gesture holds the camera.
 	private runFollowFrame(): void {
-		const target =
-			(this.followSource ? this.followSource() : null) ??
-			this.engine.sampleAt(Date.now() - this.engine.lagMs);
+		let target = this.followSource ? this.followSource() : null;
+		if (target) this.publishPoint(null);
+		else {
+			const step = this.engine.step(Date.now());
+			if (step) {
+				// Per fix the vehicle reaches, not per delivery: a batch is no burst.
+				for (let i = 0; i < step.crossed; i++) this.headingSpring.noteInputFix();
+				const { sample, ts, passedTs, ahead } = step;
+				this.publishPoint({
+					key: this.storeDriven ? this.storeDeviceId : null,
+					lat: sample.latitude,
+					lng: sample.longitude,
+					ts,
+					passedTs,
+					ahead
+				});
+				target = sample;
+			}
+		}
 		if (target) this.followFrame(target);
+	}
+
+	private publishPoint(point: FollowPoint | null): void {
+		if (!point && !this.publishes) return;
+		this.publishes = point !== null;
+		followPoint.set(point);
 	}
 
 	/**
