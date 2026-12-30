@@ -688,7 +688,7 @@
 		<div class="ldc-read">
 			{#if newest}<b class="t">{clock(newest.t)}</b>{/if}
 			<b>{readout.km.toFixed(2)} km</b>
-			{#if readout.sp}<span>you <b>{f0(readout.sp.v)}</b> km/h</span>{/if}
+			{#if readout.sp}<span><b>{f0(readout.sp.v)}</b> km/h</span>{/if}
 			{#if readout.sb}<span class="k"
 					>usual <b>{f0(readout.sb.mid)}</b> ({f0(readout.sb.lo)}–{f0(readout.sb.hi)})</span
 				>{/if}
@@ -857,7 +857,7 @@
 						>{/if}
 					{#if tip.when?.ahead}<span>Δ <b>{f1(tip.when.deltaS)}</b> s</span>{/if}
 				{:else}
-					{#if tip.sp}<span>you <b>{f0(tip.sp.v)}</b> km/h</span>{/if}
+					{#if tip.sp}<span><b>{f0(tip.sp.v)}</b> km/h</span>{/if}
 					{#if tip.de}<span>Δ <b>{f1(tip.de.v)}</b> s</span>{/if}
 					{#if tip.td}<span>vs groove <b>{fms(tip.td.v)}</b></span>{/if}
 				{/if}
