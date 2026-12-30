@@ -986,9 +986,10 @@
 		if (viewportManager) {
 			viewportManager.coveredLeft = (canvasLeft) =>
 				sidebarCover(sidebarEl, panelOpen && !isMobileView, canvasLeft);
-			// Beside a live vehicle's gauges a desktop's card stands at the side: the camera takes
-			// no notice of it there.
-			viewportManager.coveredBottom = (canvas) =>
+			// A phone's bottom slot (menu, drive card, band) lies over the map, and so does the
+			// card above it. Beside a live vehicle's gauges a desktop's card stands at the side:
+			// the camera takes no notice of it there.
+			const overBottom = (canvas: DOMRect) =>
 				!isMobileView && container.querySelector(':scope > .gauges.live')
 					? 0
 					: cardCover(
@@ -1000,9 +1001,15 @@
 							},
 							deviceCard?.getBoundingClientRect()
 						);
-			// Read per frame: the strip is the map page's overlay, rendered inside the container.
+			viewportManager.coveredBottom = (canvas) => Math.max(cardInset, overBottom(canvas));
+			// Read per frame: the strip is the map page's overlay, rendered inside the container,
+			// and a phone's top bar lies over the map too.
 			viewportManager.coveredTop = (canvas) =>
-				cardCoverTop(canvas, container.querySelector('.strip')?.getBoundingClientRect());
+				Math.max(
+					...[container.querySelector('.strip'), sidebarEl?.querySelector('.sidebar-header')].map(
+						(el) => cardCoverTop(canvas, el?.getBoundingClientRect())
+					)
+				);
 			viewportManager.lookAhead(true);
 		}
 		viewport = viewportManager;
