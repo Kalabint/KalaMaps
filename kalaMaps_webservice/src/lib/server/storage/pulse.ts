@@ -477,7 +477,9 @@ export const pulseTripOf = (row: PulseTripRow): PulseTrip => ({
 /**
  * The device's last km_pruned row, then every km_positions row after it that is
  * not a spike: the stretch the pruner has not reached yet. Nothing when the
- * last pruned row is older than $3 hours.
+ * last pruned row is older than $3 hours. km_positions carries that bound too,
+ * though the join implies it: the planner puts the join alone at a third of the
+ * device's rows, and at that estimate it can scan the whole table.
  */
 export const PULSE_TAIL_SQL = `
 	WITH last AS (
@@ -493,6 +495,7 @@ export const PULSE_TAIL_SQL = `
 	SELECT (extract(epoch FROM p.fixtime) * 1000)::float8, p.lon, p.lat, p.speed
 	FROM km_positions p, last
 	WHERE p.server_id = $1 AND p.deviceid = $2 AND p.fixtime > last.fixtime
+	  AND p.fixtime > (now() AT TIME ZONE 'UTC') - make_interval(hours => $3)
 	  AND p.is_spike IS NOT TRUE
 	ORDER BY 1`;
 
