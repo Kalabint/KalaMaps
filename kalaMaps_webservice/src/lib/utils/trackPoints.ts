@@ -150,7 +150,8 @@ function pointArrays(
 	const n = positions.value.length / positions.size;
 	const ids = numericProps.deviceid?.value;
 	const speeds = numericProps.speed?.value;
-	const colors = new Uint8Array(4 * n);
+	// The array type deck.gl makes for a unorm8 colour itself; it warns at any other.
+	const colors = new Uint8ClampedArray(4 * n);
 	const filter = new Float32Array(n);
 	const p: NonNullable<MvtFeature['properties']> = {};
 	const feature: MvtFeature = { properties: p };
