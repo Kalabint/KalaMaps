@@ -4,6 +4,8 @@
  * or as an attribute. Names and formats are in values.ts.
  *
  * "Speed" and "Parked since" share one place, as only one of them says something.
+ * A line that waits for where the device stands is there at once, empty, so that the card
+ * does not grow by it when the answer comes.
  * A row the card has shown stays (`held`), with the last value it had.
  */
 import { STOP_S } from '$lib/shared/trips';
@@ -109,6 +111,15 @@ export function readValue(key: string, has: Map<string, unknown>, s: CardSource)
 const line = (key: string, r: Reading | null): Omit<CardRow, 'slot'> | null =>
 	r && { key, label: valueName(key), ...r };
 
+/** "Parked since" alone: a standing device has the line before the answer is in. */
+function parkedOnly(has: Map<string, unknown>, s: CardSource): Omit<CardRow, 'slot'> | null {
+	const since = line('parkedSince', readValue('parkedSince', has, s));
+	if (since) return since;
+	return s.parked === undefined && !underWay(has, s.now)
+		? line('parkedSince', { value: '' })
+		: null;
+}
+
 /** The one place of "Speed" and "Parked since": driving says the speed, standing since when. */
 function speedOrParked(has: Map<string, unknown>, s: CardSource): Omit<CardRow, 'slot'> | null {
 	const speed = line('speed', readValue('speed', has, s));
@@ -132,7 +143,12 @@ export function buildCardRows(
 		const two = shared && (key === 'speed' || key === 'parkedSince');
 		const slot = two ? 'speed' : key;
 		if (rows.has(slot)) continue;
-		const row = (two ? speedOrParked(has, s) : line(key, readValue(key, has, s))) ?? held.get(slot);
+		const own = two
+			? speedOrParked(has, s)
+			: key === 'parkedSince'
+				? parkedOnly(has, s)
+				: line(key, readValue(key, has, s));
+		const row = own ?? held.get(slot);
 		if (!row) continue;
 		const age = row.at === undefined ? undefined : agoSeconds((s.now - row.at) / 1000);
 		rows.set(slot, { ...row, slot, ...(age !== undefined && { age }) });

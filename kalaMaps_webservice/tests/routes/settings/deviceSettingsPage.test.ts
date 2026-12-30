@@ -53,6 +53,8 @@ function open(given: Partial<typeof USER_PREFS_DEFAULTS> = {}, status = 200) {
 	const page = render(Page, {
 		data: {
 			ref: REF,
+			details: { source: 'traccar', edited: [], values: { name: 'Invented van' } },
+			canEdit: false,
 			values: { door: { value: true, at: Date.now() - 3_600_000 } },
 			prefs: { ...USER_PREFS_DEFAULTS, positionItems: 'speed,address', ...given },
 			authorizedDevices: [
