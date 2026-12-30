@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // The docs/screenshots/*.png, rendered from the rows below against the demo stack
 // (demo/README.md): made-up people only. A row is a page plus its URL camera, as in
-// the /demo beats, and the look of its map: frame a shot in the app and copy
-// longitude/latitude/zoom/pitch/bearing from its URL.
+// the /demo beats: frame a shot in the app and copy longitude/latitude/zoom/pitch/
+// bearing from its URL. Each row is photographed in both looks, page and map alike:
+// <id>.png dark, <id>-bright.png bright.
 // For the photograph only, the map's credit line starts with a mark and FICTIONAL.
-// Usage: NODE_PATH=<dir holding puppeteer-core> node tests/ui/doc_shots.cjs [base] [id ...]
+// Usage: NODE_PATH=<dir holding puppeteer-core> node tests/ui/doc_shots.cjs [base] [picture ...]
+// A picture is its file name without .png: map, map-bright.
 // (mints a km_sessions row; puppeteer-core is not a webservice dependency)
 const crypto = require('crypto');
 const path = require('path');
@@ -24,11 +26,11 @@ const DRIVE = {
 	to: '2026-12-16T21:44:48Z'
 };
 
-// id, route, look, lat, lng, zoom, pitch, bearing, query, then
+// id, route, lat, lng, zoom, pitch, bearing, query, then
 const SHOTS = [
-	['map', '/map', 'dark', 47.522, 8.765, 11.7, 55, -12, {}, everyPoint],
-	['heatmap', '/map', 'dark', 47.499, 8.712, 13.2, 60, 25, { layers: 'traffic' }, cellsOnly],
-	['replay', '/trip-replay', 'dark', 47.4876, 8.7033, 15, 60, 20, DRIVE, seek('2026-12-16T21:41:00Z')]
+	['map', '/map', 47.522, 8.765, 11.7, 55, -12, {}, everyPoint],
+	['heatmap', '/map', 47.499, 8.712, 13.2, 60, 25, { layers: 'traffic' }, cellsOnly],
+	['replay', '/trip-replay', 47.4876, 8.7033, 15, 60, 20, DRIVE, seek('2026-12-16T21:41:00Z')]
 ];
 
 /** Map: the device panel's All range, so every stored point shows; then the panel closed. */
@@ -80,6 +82,23 @@ function seek(at) {
 		await page.waitForSelector('[data-testid="route-strip"] .median', { timeout: 20000 });
 		return shown;
 	};
+}
+
+/**
+ * In the page before its scripts: hold the root's mode and map look, which the server
+ * and the layout fill from the user's preferences (theme.ts reads both).
+ */
+function holdLook(look) {
+	const set = () => {
+		const data = document.documentElement?.dataset;
+		if (data && data.theme !== look) data.theme = look;
+		if (data && data.map !== look) data.map = look;
+	};
+	new MutationObserver(set).observe(document, {
+		subtree: true,
+		childList: true,
+		attributeFilter: ['data-theme', 'data-map']
+	});
 }
 
 /**
@@ -141,8 +160,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 		});
 		await page.setViewport(VIEWPORT);
 		await page.setCookie({ name: 'km_session', value: token, url: BASE });
-		for (const [id, route, look, lat, lng, zoom, pitch, bearing, query = {}, then] of SHOTS) {
-			if (ONLY.length && !ONLY.includes(id)) continue;
+		const pictures = SHOTS.flatMap((row) =>
+			['dark', 'bright'].map((look) => [look === 'dark' ? row[0] : `${row[0]}-${look}`, look, ...row.slice(1)])
+		);
+		for (const [name, look, route, lat, lng, zoom, pitch, bearing, query = {}, then] of pictures) {
+			if (ONLY.length && !ONLY.includes(name)) continue;
 			const q = new URLSearchParams({
 				...query,
 				longitude: String(lng),
@@ -151,17 +173,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 				pitch: String(pitch),
 				bearing: String(bearing)
 			});
+			const held = await page.evaluateOnNewDocument(holdLook, look);
 			await page.goto(`${BASE}${route}?${q}`, { waitUntil: 'networkidle2', timeout: 90000 });
-			// The page takes its map's look from the user's preference; the row's wins.
-			await page.evaluate((l) => (document.documentElement.dataset.map = l), look);
 			const note = then ? await then(page) : '';
 			// Up to 2 open requests count as idle, as networkidle2 does: a font or a
 			// basemap tile from a CDN sometimes never completes.
 			await page.waitForNetworkIdle({ idleTime: 1500, concurrency: 2, timeout: 90000 });
 			await sleep(2500);
 			await markCredit(page);
-			await page.screenshot({ path: path.join(OUT, `${id}.png`) });
-			console.log(`${id}.png  ${route}${note ? `  ${note}` : ''}`);
+			await page.screenshot({ path: path.join(OUT, `${name}.png`) });
+			await page.removeScriptToEvaluateOnNewDocument(held.identifier);
+			console.log(`${name}.png  ${route}${note ? `  ${note}` : ''}`);
 		}
 	} finally {
 		if (browser) await browser.close();
