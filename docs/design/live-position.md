@@ -16,22 +16,31 @@ received positions ahead of the icon by what the feed needs: whoever follows a
 device to meet it believes it is not there yet. The same was decided before
 for the marker alone (the marker stands on the newest fix).
 
-**Rule** (`followEngine.ts`): run on from the newest fix at its speed, less
-while braking, along the forecast's way or the heading.
+**Condition.** At a steady speed the speed on screen stays within a quarter of
+the driven one, at every speed and every feed spacing up to 5 s. It is not
+traded for a shorter overrun at stops: an icon that stands before each update
+and is then thrown forward reads as lag, however close it is on average.
 
-| bound | why |
+**Rule** (`followEngine.ts`): run on from the newest fix at its speed, along
+the forecast's way or the heading.
+
+| what shortens or slows the run-on | why |
 | --- | --- |
-| one usual spacing of the feed, at most 5 s, then to rest | past it the guess has nothing to stand on |
-| never further than the way in which the device could still stop (hard braking, after half a second) | a device that stops is not run far past |
-| a correction never goes backwards; ahead, the icon slows or stands | no hop, no way back |
+| the braking the last fixes show | a device that stops is not run far past |
+| forecast stretches driven much slower than here | earlier drives brake there |
+| an even slowing to rest, from a little past the usual spacing (at most 5 s) on | past it the guess has nothing to stand on |
+| a correction of at most a fifth of the speed, never backwards | no surge, no hop, no way back |
 | a long way is run in about 2 s | no jump |
 
-The second bound costs: at 70 km/h with updates every 5 s the icon reaches it
-before the next update and waits.
+The costs: an abrupt stop with updates every 5 s is overrun by several seconds
+of driving, and after a change of speed the icon takes seconds to close the
+last metres, with the newest fix ahead of it until then.
 
-**Measured** against a glide to the newest fix without running on (never a
-guess, but up to one spacing behind) and against the delayed clock, over
-recorded feeds of a phone in a train, a car and the demo taxis: running on put
-the icon several times closer to the device's true place than either, in bends
-as well, and ran past a stop by some metres, a few times by some tens, where the other
-two hardly did.
+A limit on the run-on by the way in which the device could still stop was
+tried: under 40 km/h at 2 s it cut the run short of one spacing, and the icon
+pulsed with every update.
+
+**Measured** against a glide to the newest fix without running on and against
+the delayed clock, over recorded feeds of a phone in a train, a car and the
+demo taxis: running on puts the icon several times closer to the device's true
+place than either.

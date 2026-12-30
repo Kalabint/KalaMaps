@@ -71,14 +71,6 @@ describe('a followed vehicle stands where it is now', () => {
 		}
 	});
 
-	// Every 5 s at 72 km/h the run-on ends where a stop could still be made.
-	it('is at a batch every 5 s soon after it arrives', () => {
-		const frames = from(watch(feed(60, 5), 55), 20);
-		const behind = frames.filter((f) => (f.s - 4.3) % 5 > 2 && (f.s - 4.3) % 5 < 4.9);
-		expect(behind.length).toBeGreaterThan(100);
-		expect(Math.max(...behind.map((f) => f.newest - f.m))).toBeLessThan(1);
-	});
-
 	it('never goes back where updates come late and unevenly', () => {
 		const late = [0.2, 1.4, 0.3, 0.2, 2.5, 0.4, 0.2, 0.9];
 		const updates: Feed = Array.from({ length: 60 }, (_, s) => [s + late[s % 8], [drive(s)]]);
@@ -100,14 +92,13 @@ describe('a followed vehicle stands where it is now', () => {
 		for (const step of steps(from(frames, 20))) expect(step).toBeGreaterThanOrEqual(0);
 	});
 
-	it('runs on from a feed gone silent no further than it could still stop, and rests', () => {
+	it('runs on from a feed gone silent for a little over its spacing, and rests', () => {
 		const engine = new FollowEngine();
 		const frames = watch(feed(20, 1), 60, engine);
 		const newest = V * 19;
 		const end = frames.at(-1)!.m;
-		expect(end).toBeGreaterThan(newest);
-		expect(end - newest).toBeLessThan((V * V) / 8 + V * 0.5);
-		expect(end - newest).toBeLessThan(1.6 * V);
+		expect(end).toBeGreaterThan(newest + V);
+		expect(end).toBeLessThan(newest + 2 * V);
 		expect(frames.at(-500)!.m).toBeCloseTo(end, 1);
 		expect(engine.step(T0 + 60_000)!.settled).toBe(true);
 	});
@@ -203,6 +194,47 @@ describe('a followed vehicle stands where it is now', () => {
 		for (let ms = 3000; ms <= 6000; ms += FRAME) crossed += engine.step(T0 + ms)!.crossed;
 		expect(crossed).toBe(2);
 	});
+});
+
+describe('a steady speed', () => {
+	/** Per half second, the speed on screen over the driven one, after the feed is learnt. */
+	function ratios(kmh: number, spacing: number, pairs: boolean, jitter: number): number[] {
+		const v = kmh / 3.6;
+		const fix = (s: number) => at(s, v * s, v);
+		const engine = new FollowEngine();
+		const out: number[] = [];
+		const late = [0, 1, 0.3, 0.8, 0.1, 0.6];
+		let k = 0;
+		let was: number | null = null;
+		for (let ms = 0; ms <= spacing * 40_000; ms += FRAME) {
+			while (ms >= (k * spacing + 0.2 + jitter * late[k % late.length]) * 1000) {
+				const s = k++ * spacing;
+				engine.push(pairs ? [fix(s - spacing / 2), fix(s)] : [fix(s)], T0 + ms);
+			}
+			const step = engine.step(T0 + ms);
+			if (!step || ms % 500) continue;
+			const m = north(step.sample.latitude);
+			if (was !== null && ms > spacing * 15_000) out.push((m - was) / 0.5 / v);
+			was = m;
+		}
+		return out;
+	}
+
+	const cases = [4, 10, 25, 50, 110].flatMap((kmh) =>
+		[1, 2, 5].flatMap((spacing) =>
+			[false, true].flatMap((pairs) => [0, 0.3].map((jitter) => [kmh, spacing, pairs, jitter]))
+		)
+	) as [number, number, boolean, number][];
+
+	it.each(cases)(
+		'%i km/h every %i s (pairs: %s, %s s of jitter): on screen within a quarter',
+		(kmh, spacing, pairs, jitter) => {
+			const r = ratios(kmh, spacing, pairs, jitter);
+			expect(r.length).toBeGreaterThan(40);
+			expect(Math.min(...r)).toBeGreaterThan(0.75);
+			expect(Math.max(...r)).toBeLessThan(1.25);
+		}
+	);
 });
 
 describe('FollowEngine course', () => {

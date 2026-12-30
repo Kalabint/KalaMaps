@@ -353,8 +353,8 @@ export class ViewportManager {
 	}
 
 	/** The forecast's way ahead of the followed device, for it to run on between fixes. */
-	public setWay(way: [number, number][]): void {
-		this.engine.setWay(way);
+	public setWay(way: [number, number][], kmh?: number[]): void {
+		this.engine.setWay(way, kmh);
 	}
 
 	/**

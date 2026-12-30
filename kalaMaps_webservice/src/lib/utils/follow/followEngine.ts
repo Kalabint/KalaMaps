@@ -6,13 +6,16 @@
 // what the feed needs; do not bring it back.
 //
 //   - A fix that arrives is where the icon goes.
-//   - Between fixes it runs on from the newest one: at its speed, less where the
-//     device is braking, along the forecast's way where one fits, else on its
-//     heading. No longer than the feed's usual spacing, then it comes to rest,
-//     and never further than the way in which it could still stop from that
-//     speed, so a device that stops is not run far past.
-//   - What the next fix says otherwise is worked off over about that spacing.
-//     The icon never goes back: too far ahead it slows or stands.
+//   - Between fixes it runs on from the newest one at its speed, along the
+//     forecast's way where one fits, else on its heading. At a steady speed the
+//     speed on screen stays within a quarter of the driven one, at any spacing
+//     up to 5 s; nothing may cut the run-on short of that. It is shortened only
+//     by the braking the last fixes show, by stretches of the forecast that are
+//     driven much slower, and by an even slowing to rest from a little past the
+//     feed's usual spacing on.
+//   - What the next fix says otherwise is worked off by at most a fifth of the
+//     speed on top or below, over longer if it needs to. The icon never goes
+//     back: too far ahead it slows or stands.
 //   - No jumps: a long way is run in a moment.
 //
 // Only fix times and arrival times are compared with each other and with now, so
@@ -61,11 +64,18 @@ type Buffered = FollowFix & { at: number; paired: boolean };
 type Point = [number, number];
 
 const M_PER_DEG = 111_195;
-/** The longest the icon runs on, however rarely the feed sends. */
+/** The longest spacing the run-on is laid out for, however rarely the feed sends. */
 const RUN_MAX_MS = 5000;
-/** The hardest stop the run-on allows for, m/s2, and the time until it starts, s. */
-const BRAKE = 4;
-const REACT_S = 0.5;
+/** Past the usual spacing, how late an update may be before the slowing starts: a share of
+ *  the spacing, at most this many seconds. */
+const LATE_SHARE = 0.25;
+const LATE_MAX_S = 0.5;
+/** What a correction adds to the speed or takes off it, as a share of it. */
+const CORRECT_SPEED = 0.2;
+/** The speed a standing icon closes a gap with, m/s. */
+const CORRECT_SPEED_MIN = 2;
+/** A forecast's stretch driven slower than this share of the speed at the fix is braking. */
+const WAY_SLOWER = 0.75;
 /** The braking is read over at least this long, so that one reading does not decide. */
 const BRAKE_OVER_MS = 2500;
 /** The most of the feed's steady delay that is made up for: more may be the device's clock. */
@@ -205,6 +215,8 @@ export class FollowEngine {
 	/** The newest fix time heard; a pair's second holds its place later than its own time. */
 	private heardTs = 0;
 	private way: [number, number][] = [];
+	/** The usual speed on each stretch of `way`, km/h. */
+	private wayKmh: readonly number[] = [];
 
 	private drawn: Point | null = null;
 	/** The plane's east scale, kept while `drawn` is held in it. */
@@ -271,8 +283,9 @@ export class FollowEngine {
 	}
 
 	/** The forecast's way ahead of the device, [lng, lat]; empty where there is none. */
-	setWay(way: [number, number][]): void {
+	setWay(way: [number, number][], kmh: readonly number[] = []): void {
 		this.way = way;
+		this.wayKmh = kmh;
 	}
 
 	/** Put the sample at its place at the next step, without the way there. */
@@ -311,21 +324,15 @@ export class FollowEngine {
 			break;
 		}
 		const h = Math.min(this.spacingMs, RUN_MAX_MS) / 1000;
-		const stopping = (v * v) / (2 * BRAKE) + v * REACT_S;
+		const full = h + Math.min(LATE_MAX_S, h * LATE_SHARE);
 		const run = (ageS: number) => {
-			// Full pace for one spacing, then to rest over another half.
-			const e =
-				h <= 0
-					? 0
-					: ageS <= h
-						? Math.max(0, ageS)
-						: h + (h / 2) * (1 - Math.exp(-(ageS - h) / (h / 2)));
+			// Full pace until an update is overdue, then evenly to rest over one spacing.
+			const late = Math.min(Math.max(0, ageS - full), h);
+			const e = h <= 0 ? 0 : Math.min(Math.max(0, ageS), full) + late - (late * late) / (2 * h);
 			const t = braking < 0 ? Math.min(e, v / -braking) : e;
-			const metres = v * t + (braking * t * t) / 2;
-			const share = stopping > 0 ? metres / stopping : 0;
-			return { t, metres: share > 0 ? metres / (1 + share ** 4) ** 0.25 : 0 };
+			return { t, metres: v * t + (braking * t * t) / 2 };
 		};
-		return { n, from, v, braking, run, h };
+		return { n, from, v, braking, run, rest: full + h };
 	}
 
 	/** The point `metres` on from the newest fix, and the direction there. */
@@ -363,11 +370,18 @@ export class FollowEngine {
 		let at: Point = [a[0] + head[0] * t, a[1] + head[1] * t];
 		const beside: Point = [from[0] - at[0], from[1] - at[1]];
 		let left = metres;
+		const usual = this.wayKmh[first - 1];
 		for (let i = first; ; i++) {
 			const d = Math.hypot(to[0] - at[0], to[1] - at[1]);
 			if (d > 0) head = [(to[0] - at[0]) / d, (to[1] - at[1]) / d];
-			if (left <= d || i + 1 >= this.way.length) break;
-			left -= d;
+			// Where earlier drives brake, the same time covers less of the way.
+			const share = usual > 0 ? Math.min(1, this.wayKmh[i - 1] / usual / WAY_SLOWER) : 1;
+			const pace = share > 0 ? share : 1;
+			if (left * pace <= d || i + 1 >= this.way.length) {
+				left *= pace;
+				break;
+			}
+			left -= d / pace;
 			at = to;
 			to = this.xy(this.way[i + 1][1], this.way[i + 1][0]);
 		}
@@ -398,7 +412,7 @@ export class FollowEngine {
 		this.steppedAt = now;
 		const frame = dt > PAUSE_MS ? 0 : Math.max(0, dt);
 
-		const { n, from, v, braking, run, h } = this.runOn();
+		const { n, from, v, braking, run, rest } = this.runOn();
 		const least = Math.min(...this.delays);
 		const made =
 			Math.max(0, Math.min(least, LATENCY_MAX_MS)) * Math.max(0, 1 - least / OWN_CLOCK_MS);
@@ -428,7 +442,11 @@ export class FollowEngine {
 		const crossed = this.buf.filter((f) => f.ts > this.passedTs && f.ts <= passedTs).length;
 		const first = this.passedTs === -Infinity;
 		this.passedTs = passedTs;
-		const off = Math.hypot(target.point[0] - drawn[0], target.point[1] - drawn[1]);
+		const dx = target.point[0] - drawn[0];
+		const dy = target.point[1] - drawn[1];
+		const off = Math.hypot(dx, dy);
+		// Short of where a device stands, the icon still has to get there.
+		const closing = !!this.head && dx * this.head[0] + dy * this.head[1] > 0.5;
 		return {
 			sample: {
 				latitude: drawn[1] / M_PER_DEG,
@@ -441,7 +459,8 @@ export class FollowEngine {
 			ahead,
 			crossed: first ? 0 : crossed,
 			// Past the run-on, or standing, and there: nothing is left to move.
-			settled: (v === 0 || age > 4 * h) && (off < 0.5 || (v === 0 && this.catching === 0))
+			settled:
+				(v === 0 || age > rest) && (off < 0.5 || (v === 0 && this.catching === 0 && !closing))
 		};
 	}
 
@@ -472,10 +491,15 @@ export class FollowEngine {
 			return;
 		}
 		// Ahead of the target it slows or stands, never backwards; sideways it closes in.
+		// Either way by a part of the speed only, or the correction would show as a surge.
+		const most = Math.max(CORRECT_SPEED * v, CORRECT_SPEED_MIN) * (frame / 1000);
+		const bounded = (m: number) => Math.max(-most, Math.min(most, m));
 		const cx = ex - forward * head[0];
 		const cy = ey - forward * head[1];
-		const go = Math.max(0, own + (forward - own) * k);
-		this.drawn = [drawn[0] + go * head[0] + cx * k, drawn[1] + go * head[1] + cy * k];
+		const side = Math.hypot(cx, cy) * k;
+		const sideways = side > 0 ? (k * bounded(side)) / side : 0;
+		const go = Math.max(0, own + bounded((forward - own) * k));
+		this.drawn = [drawn[0] + go * head[0] + cx * sideways, drawn[1] + go * head[1] + cy * sideways];
 	}
 
 	// Old driving stays in the buffer while a device stands: its repeats push it out.
