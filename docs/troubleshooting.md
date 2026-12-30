@@ -23,7 +23,7 @@ OIDC_INTERNAL_BASE=http://traccar_server:8082
 
 ## Traccar login button missing / "No login method is available"
 
-**Cause:** the saved issuer differs from the `issuer` in the provider's discovery document. KalaMaps refuses the document then and hides the button. Releases before 2026-12-12 did not compare the two, so an older setup with just the Traccar address as issuer loses the button on upgrade. The webservice log names both values:
+**Cause:** the saved issuer differs from the `issuer` in the provider's discovery document. KalaMaps refuses the document then and hides the button. The webservice log names both values:
 
 ```
 OIDC discovery rejected: issuer "https://traccar.example/api/oidc" differs from configured "https://traccar.example"
@@ -49,6 +49,7 @@ No restart is needed. With OIDC configured through the environment, change `OIDC
 1. **`km_pruned` is empty**: the loader and pruner services fill it continuously;
    on a fresh install they first have to work through the position backlog. Check
    their progress:
+
    ```bash
    docker compose logs --tail 20 kalamaps_loader kalamaps_pruner
    ```
