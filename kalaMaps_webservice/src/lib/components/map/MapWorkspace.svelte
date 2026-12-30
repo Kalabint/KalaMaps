@@ -203,7 +203,7 @@
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { processData } from '$lib/utils/live/dataProcessing';
 	import { startLiveBackfill } from '$lib/utils/live/liveBackfill';
-	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
+	import { updateFuturePath, clearFuturePath, mapLine } from '$lib/utils/future_path.js';
 	import { anchorPrediction, leadIn } from '$lib/utils/flybyCorridor';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
@@ -713,11 +713,13 @@
 	// change as a fix is passed, not with every frame.
 	let trailEnd = $derived(followedAt ? trailSeconds(followedAt.passedTs) : TRAIL_WHOLE);
 
+	// What is held reaches further than the line is drawn.
+	let drawnWay = $derived(mapLine($futurePathData, $futurePathForecast?.branches ?? []));
 	// The prediction is held while the car stays on it (future_path.js); it is
 	// joined at the followed car's newest fix, not behind it, and led in from where
 	// the car is drawn.
 	let anchoredPrediction = $derived.by(() => {
-		const segments = forecastSegments($futurePathData);
+		const segments = forecastSegments(drawnWay.hops);
 		const p = $followDevice === null ? undefined : $LiveData.positions?.[$followDevice];
 		if (!p || !Number.isFinite(p.longitude) || !Number.isFinite(p.latitude)) return segments;
 		return anchorPrediction(segments, [p.longitude, p.latitude]);
@@ -730,7 +732,7 @@
 		g.prediction
 			? predictionLayers('future-path', drawnPrediction, {
 					guess: $futurePathForecast?.source === 'statistics',
-					branches: $futurePathForecast?.branches.map(forecastSegments)
+					branches: drawnWay.branches.map(forecastSegments)
 				})
 			: []
 	);
