@@ -21,3 +21,25 @@ export const viewStateStore = writable<ViewState>({
 	pitch: 0,
 	bearing: 0
 });
+
+type Camera = Pick<ViewState, 'longitude' | 'latitude' | 'zoom' | 'pitch' | 'bearing'>;
+
+/** Reads the map on screen; MapShell hands it over. */
+let onScreen: (() => Camera) | null = null;
+
+/** Returns the release, which leaves a map that has taken over in place. */
+export function registerCamera(read: () => Camera): () => void {
+	onScreen = read;
+	return () => {
+		if (onScreen === read) onScreen = null;
+	};
+}
+
+/**
+ * Writes the camera as it is now into the store, for a change of page. The store lags
+ * the map: a follow writes the centre and the heading, never the tilt, and a gesture
+ * is written when it ends.
+ */
+export function commitViewState(): void {
+	if (onScreen) viewStateStore.update((v) => ({ ...v, ...onScreen!() }));
+}

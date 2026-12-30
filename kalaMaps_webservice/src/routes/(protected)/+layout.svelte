@@ -8,6 +8,7 @@
 	import { setDeviceOrder } from '$lib/utils/deviceColor';
 	import type { FrontendDevice } from './layout-helpers';
 	import { carryQuery, keepsFollow } from '$lib/utils/urlCarry';
+	import { commitViewState } from '$lib/stores/viewState';
 	import { followDevice } from '$lib/stores/shared';
 	import { cardOpen } from '$lib/stores/cardDismissed';
 	import { isMobileSidebarOpen } from '$lib/stores/ui';
@@ -54,17 +55,18 @@
 
 	// Another page starts with the device card closed; a change of the query alone
 	// is the same page. Leaving the pages that follow a device ends the follow.
-	// A link without a query to a page that reads `device` and the camera gets
-	// them from here (urlCarry.ts): the menus link bare paths.
+	// A link to a page that reads the camera gets it from here, as it is at the
+	// press, and a link without a query the device too (urlCarry.ts).
 	beforeNavigate((nav) => {
 		const to = nav.to?.url;
 		if (!to || nav.willUnload || to.origin !== window.location.origin) return;
 		if (nav.from?.url.pathname !== to.pathname) cardOpen.close();
 		clearNotice(LOST_SUBMIT_NOTICE);
 		if (!keepsFollow(to.pathname)) followDevice.set(null);
-		if (nav.type === 'popstate' || to.search) return;
-		const q = carryQuery(to.pathname, new URL(window.location.href));
-		if (!q.size) return;
+		if (nav.type === 'popstate') return;
+		commitViewState();
+		const q = carryQuery(to, new URL(window.location.href));
+		if (!q) return;
 		nav.cancel();
 		void goto(`${to.pathname}?${q}${to.hash}`);
 	});

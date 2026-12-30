@@ -963,7 +963,9 @@
 	// Only a trip opened from a link is framed; one picked on the map is in view.
 	let linkedOpen = false;
 	const frameDrive = createDriveFramer();
-	$: if (linkedOpen) frameDrive(viewport, $pointRouteStats, $pointRoutePath);
+	// A camera in the URL is the user's (urlCarry.ts): the frame stays out of its way.
+	const hasCamera = Object.values(urlSlice('camera').read(get(page).url)).some((v) => v !== null);
+	$: if (linkedOpen && !hasCamera) frameDrive(viewport, $pointRouteStats, $pointRoutePath);
 
 	let stopFeed = () => {};
 	let stopLinked = () => {};

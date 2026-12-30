@@ -7,7 +7,7 @@
 	import * as maplibregl from 'maplibre-gl';
 	import { createKalaMap } from '$lib/utils/mapInit';
 	import { FADE, fadeTo } from '$lib/utils/fade';
-	import { viewStateStore } from '$lib/stores/viewState';
+	import { viewStateStore, registerCamera, commitViewState } from '$lib/stores/viewState';
 	import { cancelPendingUrlUpdate, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 
@@ -56,6 +56,7 @@
 	let firstSize: ResizeObserver | null = null;
 	/** The corners with the scale and the credit line, which the notice pill keeps clear of. */
 	let corners: ReturnType<typeof noticeClear>[] = [];
+	let releaseCamera = () => {};
 
 	onMount(() => build(initialViewState));
 
@@ -77,6 +78,16 @@
 		});
 		firstSize.observe(mapContainer);
 		map = m;
+		releaseCamera = registerCamera(() => {
+			const c = m.getCenter();
+			return {
+				longitude: c.lng,
+				latitude: c.lat,
+				zoom: m.getZoom(),
+				pitch: m.getPitch(),
+				bearing: m.getBearing()
+			};
+		});
 		corners.forEach((c) => c.destroy());
 		corners = [
 			...mapContainer.querySelectorAll(
@@ -112,6 +123,7 @@
 		firstSize = null;
 		mapReadyCleanup?.();
 		mapReadyCleanup = null;
+		releaseCamera();
 		old.remove();
 		styleLoaded = false;
 		lastInset = null;
@@ -156,14 +168,14 @@
 		};
 	});
 
-	// Leaving a map page writes its committed camera (viewStateStore) into the URL
+	// Leaving a map page writes its camera as it is (commitViewState) into the URL
 	// of the entry being left, so Back lands where the map was. The camera's URL write
 	// is debounced (viewStateUrl), and its timer would otherwise land the old camera on
 	// the next page's URL. On a popstate the browser is already on the destination
-	// entry, so nothing is written. The committed camera, not the live one: a framing
-	// flight in progress has its destination there, a follow its current frame.
+	// entry, so nothing is written into it.
 	beforeNavigate((nav) => {
 		cancelPendingUrlUpdate();
+		commitViewState();
 		if (nav.type === 'popstate') return;
 		const v = get(viewStateStore);
 		// 0/0 is viewStateStore's never-written value.
@@ -174,6 +186,7 @@
 		firstSize?.disconnect();
 		corners.forEach((c) => c.destroy());
 		mapReadyCleanup?.();
+		releaseCamera();
 		map?.remove();
 		map = null;
 	});
