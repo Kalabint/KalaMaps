@@ -42,7 +42,8 @@ const EDGE_PX = 1.5;
 
 /**
  * A line marked `darkEdge`: the edge and the core over it. The mark is true, or
- * tells which segments are still ahead; those stay fainter in both.
+ * tells which segments are still ahead; those stay fainter in both. `edgeButt` is
+ * for a line that carries on from another: a round edge would cross that one's core.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function edged(config: any): any[] {
@@ -63,6 +64,7 @@ function edged(config: any): any[] {
 			updateTriggers,
 			props: {
 				...props,
+				...(config.edgeButt ? { capRounded: false } : {}),
 				getColor: (d: TrackSegment) => (ahead(d) ? EDGE_AHEAD : EDGE_COLOR_DARK_MAP),
 				// A width in metres cannot take a margin in pixels: half as wide again.
 				getWidth: props.getWidth * 1.5,

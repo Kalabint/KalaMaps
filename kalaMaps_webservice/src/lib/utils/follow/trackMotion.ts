@@ -37,6 +37,7 @@ interface Node {
 	s: number; // metres of line from the first node
 	v: number; // km/h
 	way: number; // metres of reported speed from the first node
+	i: number; // the last record it stands for
 }
 
 interface Block {
@@ -84,7 +85,7 @@ function buildBlock(points: readonly TrackPoint[], from: number): Block {
 	while (i <= end) {
 		let j = i + 1;
 		while (j <= end && sameRecord(points[j - 1], points[j])) j++;
-		const node: Node = { t: 0, lat: 0, lng: 0, s: 0, v: 0, way: 0 };
+		const node: Node = { t: 0, lat: 0, lng: 0, s: 0, v: 0, way: 0, i: j - 1 };
 		for (let k = i; k < j; k++) {
 			node.t += points[k].ts / (j - i);
 			node.lat += points[k].lat / (j - i);
@@ -181,7 +182,7 @@ function limited(block: Block, g: number, lo: number, hi: number): number {
 	return Math.max(min, out);
 }
 
-/** The place at ts, and the line's direction there. ts inside the track. */
+/** The place at ts, the line's direction there and the last fix behind it. ts inside the track. */
 function place(points: readonly TrackPoint[], ts: number) {
 	const from = Math.floor(ts / BLOCK_MS) * BLOCK_MS;
 	if (cache?.points !== points || cache.length !== points.length || cache.from !== from) {
@@ -190,7 +191,8 @@ function place(points: readonly TrackPoint[], ts: number) {
 	const block = cache;
 	const { nodes } = block;
 	// All records one: nothing to run along.
-	if (nodes.length < 2) return { lat: nodes[0].lat, lng: nodes[0].lng, course: undefined };
+	if (nodes.length < 2)
+		return { lat: nodes[0].lat, lng: nodes[0].lng, course: undefined, passed: nodes[0].i };
 
 	const t = Math.min(nodes[nodes.length - 1].t, Math.max(nodes[0].t, ts));
 	let k = floorOf(nodes.length, (i) => nodes[i].t, t);
@@ -215,8 +217,26 @@ function place(points: readonly TrackPoint[], ts: number) {
 	return {
 		lat: a.lat + (b.lat - a.lat) * f,
 		lng: a.lng + (b.lng - a.lng) * f,
-		course: bearingBetween(a.lat, a.lng, b.lat, b.lng)
+		course: bearingBetween(a.lat, a.lng, b.lat, b.lng),
+		passed: a.i
 	};
+}
+
+/** The sample at ts and the index of the last fix of `points` the icon has passed. */
+function along(points: readonly TrackPoint[], ts: number) {
+	const at = interpolateFix(points as TrackPoint[], ts);
+	if (!at) return null;
+	const n = points.length;
+	if (n < 2 || ts <= points[0].ts) return { sample: at, passed: 0 };
+	if (ts >= points[n - 1].ts) return { sample: at, passed: n - 1 };
+	const on = place(points, ts);
+	const sample: FollowSample = {
+		latitude: on.lat,
+		longitude: on.lng,
+		course: at.speed > 0 ? (on.course ?? at.course) : at.course,
+		speed: at.speed
+	};
+	return { sample, passed: on.passed };
 }
 
 /**
@@ -225,22 +245,21 @@ function place(points: readonly TrackPoint[], ts: number) {
  * first and after the last fix the end points hold. `points` ascend by ts.
  */
 export function trackSample(points: readonly TrackPoint[], ts: number): FollowSample | null {
-	const at = interpolateFix(points as TrackPoint[], ts);
-	const n = points.length;
-	if (!at || n < 2 || ts <= points[0].ts || ts >= points[n - 1].ts) return at;
-	const on = place(points, ts);
-	return {
-		latitude: on.lat,
-		longitude: on.lng,
-		course: at.speed > 0 ? (on.course ?? at.course) : at.course,
-		speed: at.speed
-	};
+	return along(points, ts)?.sample ?? null;
 }
 
-/** The same as a track point, for the marker. Altitude is blended by time. */
-export function trackPoint(points: readonly TrackPoint[], ts: number): TrackPoint | null {
-	const s = trackSample(points, ts);
-	if (!s) return null;
+/**
+ * The same as a track point, for the marker. Altitude is blended by time. `passed` is the
+ * fix the drawn line behind the marker runs through: along the line, so it need not be the
+ * last one before ts.
+ */
+export function trackPoint(
+	points: readonly TrackPoint[],
+	ts: number
+): (TrackPoint & { passed: number }) | null {
+	const on = along(points, ts);
+	if (!on) return null;
+	const { sample: s, passed } = on;
 	const i = floorOf(points.length, (k) => points[k].ts, ts);
 	const a = points[i],
 		b = points[i + 1] ?? a;
@@ -251,6 +270,7 @@ export function trackPoint(points: readonly TrackPoint[], ts: number): TrackPoin
 		lng: s.longitude,
 		speed: s.speed,
 		course: s.course ?? a.course,
-		alt: a.alt + (b.alt - a.alt) * f
+		alt: a.alt + (b.alt - a.alt) * f,
+		passed
 	};
 }

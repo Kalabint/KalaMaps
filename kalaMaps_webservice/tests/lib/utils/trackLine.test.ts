@@ -198,4 +198,12 @@ describe('onDarkMap', () => {
 		expect(edge.props.getColor(ahead)).toEqual(EDGE_COLOR_DARK_MAP);
 		expect(core.props.getColor(ahead)[3]).toBe(255);
 	});
+
+	it('ends the edge square where a line carries on from another, the core round', () => {
+		const config = line(true);
+		const props = { ...config.props, capRounded: true };
+		const [edge, core] = onDarkMap({ ...config, props, edgeButt: true });
+		expect([edge.props.capRounded, core.props.capRounded]).toEqual([false, true]);
+		expect(onDarkMap({ ...config, props })[0].props.capRounded).toBe(true);
+	});
 });
