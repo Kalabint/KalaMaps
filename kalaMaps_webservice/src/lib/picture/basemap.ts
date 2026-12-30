@@ -5,11 +5,10 @@
  * allow few.
  */
 import type { StyleSpecification } from 'maplibre-gl';
-import { DATA_CREDIT, MAP_STYLE_URL } from '$lib/publicConfig';
+import { DATA_CREDIT, MAP_CREDIT, MAP_STYLE_URL } from '$lib/publicConfig';
 import { MAP_RATIO, type MapView, type PictureGround } from './model';
 
-/** The licences' condition for every picture that shows the map. */
-export const MAP_CREDIT = '© OpenStreetMap · © OpenMapTiles · OpenFreeMap';
+export { MAP_CREDIT };
 /** The data's and the map's, joined as MapLibre joins the app's own. */
 export const FULL_CREDIT = `${DATA_CREDIT} | ${MAP_CREDIT}`;
 
