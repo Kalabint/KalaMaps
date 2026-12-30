@@ -70,17 +70,20 @@ The file holds times on the local clock since a Monday, so any week can be its l
 The loader writes it newest week first and commits each, so tracks show at once, then
 switches the speed statistics on, which walk forward only.
 
-The people are parked most of the time and, loaded this way, never move again. The taxi
-is what moves whenever somebody looks: one day of 24 h that ends where it begins, so it
-follows itself without a gap. The file holds it once, the middle one of three days pruned
-in a row, so that a day is joined to the next as the pruner joins them; the loader lays it
-on each of the last 14. From then on the web service sends what has become due through the
-phones' ingest, every few seconds and a day back at most, so that its fixes are stored,
-despiked, pruned and shown like any phone's. The id of a fix is its millisecond, in the
-history as in what is sent: a restart or a second web service stores nothing twice. The
-identifier is public, so whoever reaches `/api/osmand` can add fixes to the taxi.
+The people are parked most of the time and, loaded this way, never move again. Two taxis
+are what moves whenever somebody looks. Both drive one day of 24 h that ends where it
+begins, so it follows itself without a gap; the day has long stands, so the second drives
+it 200 minutes later and one of the two is moving far more of the time. The file holds the
+day once, the middle one of three pruned in a row, so that a day is joined to the next as
+the pruner joins them; the loader lays it on each of the last 14 days, for each taxi by
+its shift, which is a number beside its name. From then on the web service sends what has
+become due through the phones' ingest, every few seconds and a day back at most, so that
+the fixes are stored, despiked, pruned and shown like any phone's. The id of a fix is its
+millisecond, in the history as in what is sent: a restart or a second web service stores
+nothing twice. The identifiers are public, so whoever reaches `/api/osmand` can add fixes
+to the taxis.
 
-A demo device has an identifier `demo:<key>`, the people with source `import`, the taxi
+A demo device has an identifier `demo:<key>`, the people with source `import`, the taxis
 `osmand`; deleting one leaves no marker.
 
 ## Whoever consumes km_pruned

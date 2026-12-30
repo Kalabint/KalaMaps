@@ -88,7 +88,7 @@
 	async function remove() {
 		const ok = await askConfirm({
 			title: 'Remove demo data?',
-			body: 'The simulated people and the taxi, their drives, places and speed statistics are deleted.',
+			body: 'The simulated people and taxis, their drives, places and speed statistics are deleted.',
 			confirm: 'Remove',
 			danger: true
 		});
@@ -153,7 +153,9 @@
 			<button type="button" class="demo-btn" disabled={busy} onclick={load}>
 				Try it with demo data
 			</button>
-			<p class="what">Four simulated people and a taxi, ten weeks of drives</p>
+			<p class="what">
+				Fictional data, based on travel statistics. Any resemblance to real people is coincidental.
+			</p>
 		</div>
 	{/if}
 {:else if present}
@@ -190,6 +192,7 @@
 		margin: 0.75rem 0 0;
 		font-size: 0.8125rem;
 		color: var(--km-text-muted);
+		text-wrap: balance;
 	}
 	.line {
 		display: flex;
