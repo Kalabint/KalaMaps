@@ -11,8 +11,9 @@
 //     speed on screen stays within a quarter of the driven one, at any spacing
 //     up to 5 s; nothing may cut the run-on short of that. It is shortened only
 //     by the braking the last fixes show, by stretches of the forecast that are
-//     driven much slower, and by an even slowing to rest from a little past the
-//     feed's usual spacing on.
+//     driven much slower, and by an even slowing to rest once the next update is
+//     overdue. Overdue counts from the last arrival, not from the fix: a feed
+//     that delivers late is not slow.
 //   - What the next fix says otherwise is worked off by at most a fifth of the
 //     speed on top or below, over longer if it needs to. The icon never goes
 //     back: too far ahead it slows or stands.
@@ -249,6 +250,8 @@ export class FollowEngine {
 		}
 		if (this.buf.length) {
 			if (last.ts <= this.heardTs) return;
+			// The first fix was too old to run on from: its way is run, not crept after.
+			if (!this.gaps.length && this.drawn && this.stale) this.catching = -1;
 			this.gaps.push(last.ts - this.heardTs);
 			if (this.gaps.length > 16) this.gaps.shift();
 			const spacing = this.spacingMs;
@@ -323,16 +326,24 @@ export class FollowEngine {
 			if (dt > 0 && dt < 10 && p.speed !== undefined) braking = Math.min(0, v - p.speed / 3.6) / dt;
 			break;
 		}
-		const h = Math.min(this.spacingMs, RUN_MAX_MS) / 1000;
+		// Before the second update tells the spacing, a fresh fix may be one of a slow feed.
+		const spacing = this.gaps.length ? this.spacingMs : this.stale ? 0 : RUN_MAX_MS;
+		const h = Math.min(spacing, RUN_MAX_MS) / 1000;
 		const full = h + Math.min(LATE_MAX_S, h * LATE_SHARE);
-		const run = (ageS: number) => {
-			// Full pace until an update is overdue, then evenly to rest over one spacing.
-			const late = Math.min(Math.max(0, ageS - full), h);
-			const e = h <= 0 ? 0 : Math.min(Math.max(0, ageS), full) + late - (late * late) / (2 * h);
+		const run = (ageS: number, sinceS: number) => {
+			// Full pace until the next update is overdue, then evenly to rest over one spacing.
+			const overdue = Math.max(0, sinceS - full);
+			const late = Math.min(overdue, h);
+			const e = h <= 0 ? 0 : Math.max(0, ageS - overdue) + late - (late * late) / (2 * h);
 			const t = braking < 0 ? Math.min(e, v / -braking) : e;
 			return { t, metres: v * t + (braking * t * t) / 2 };
 		};
 		return { n, from, v, braking, run, rest: full + h };
+	}
+
+	/** Only one fix is known and it arrived long after it was taken: a stored place. */
+	private get stale(): boolean {
+		return this.delays[0] >= RUN_MAX_MS;
 	}
 
 	/** The point `metres` on from the newest fix, and the direction there. */
@@ -417,10 +428,12 @@ export class FollowEngine {
 		const made =
 			Math.max(0, Math.min(least, LATENCY_MAX_MS)) * Math.max(0, 1 - least / OWN_CLOCK_MS);
 		const age = (now - least + made - n.at) / 1000;
-		const { t, metres } = run(age);
+		const since = (now - this.arrivedAt) / 1000;
+		const { t, metres } = run(age, since);
 		const target = this.along(from, metres);
 		if (target.head) this.head = target.head;
-		if (this.drawn) this.approach(target.point, metres - run(age - frame / 1000).metres, v, frame);
+		const s = frame / 1000;
+		if (this.drawn) this.approach(target.point, metres - run(age - s, since - s).metres, v, frame);
 		else this.drawn = target.point;
 		const drawn = this.drawn!;
 
@@ -460,7 +473,7 @@ export class FollowEngine {
 			crossed: first ? 0 : crossed,
 			// Past the run-on, or standing, and there: nothing is left to move.
 			settled:
-				(v === 0 || age > rest) && (off < 0.5 || (v === 0 && this.catching === 0 && !closing))
+				(v === 0 || since > rest) && (off < 0.5 || (v === 0 && this.catching === 0 && !closing))
 		};
 	}
 
