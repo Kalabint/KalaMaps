@@ -100,6 +100,8 @@ export async function renderBasemap(
 			pixelRatio: MAP_RATIO,
 			interactive: false,
 			attributionControl: false,
+			// As on the app's map (mapInit.ts).
+			zoomLevelsToOverscale: undefined,
 			canvasContextAttributes: { preserveDrawingBuffer: true },
 			fadeDuration: 0,
 			trackResize: false
