@@ -211,3 +211,27 @@ describe('a link from "now"', () => {
 		expect(s.ws.sent[0]).toContain(new Date(T0).toISOString());
 	});
 });
+
+describe('a link whose switches change', () => {
+	it('tells the open page once, and cuts the frames by the new switches', async () => {
+		const { ws, send, view } = await open();
+		current = link({ shows: { name: false, speed: false, to: 7 } });
+		publishShareChange();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ws.sent).toEqual(['{"changed":true}']);
+		expect(view.speed).toBe(false);
+		publishShareChange();
+		await vi.advanceTimersByTimeAsync(0);
+		send('next');
+		expect(ws.sent).toEqual(['{"changed":true}', 'next']);
+		expect(ws.closed).toEqual([]);
+	});
+
+	it('tells it of place names switched', async () => {
+		const { ws } = await open();
+		current = link({ placesUserId: 5 });
+		publishShareChange();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(ws.sent).toEqual(['{"changed":true}']);
+	});
+});

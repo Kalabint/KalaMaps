@@ -227,6 +227,15 @@ describe('share.visit audit', () => {
 		const ips = audit.mock.calls.filter((c) => c[1] === 'share.visit').map((c) => c[3].ip);
 		expect(ips).toEqual(['192.168.1.5', '']);
 	});
+
+	it('counts no visit when the open page reads a changed link anew', async () => {
+		row = baseRow(null);
+		audit.mockClear();
+		kmQuery.mockClear();
+		await call(load, { ...loadEv(cookies()), isDataRequest: true });
+		expect(audit).not.toHaveBeenCalled();
+		expect(kmQuery.mock.calls.some(([sql]) => /visit_count/.test(sql))).toBe(false);
+	});
 });
 
 describe('share link without a secret', () => {
