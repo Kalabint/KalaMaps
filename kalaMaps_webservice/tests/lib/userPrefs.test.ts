@@ -80,7 +80,7 @@ describe('positionItems pref', () => {
 		expect(ok('')).toBe(true);
 		expect(ok('a.b,c-d, e_f')).toBe(true);
 		expect(ok('<b>')).toBe(false);
-		expect(ok('x'.repeat(301))).toBe(false);
+		expect(ok('x'.repeat(2001))).toBe(false);
 		expect(ok(['speed'])).toBe(false);
 		expect(normalizeUserPrefs({ positionItems: '<b>' }).positionItems).toBe(
 			'fixTime,address,speed,parkedSince,totalDistance'
@@ -204,7 +204,7 @@ describe('card rows of one device', () => {
 	});
 
 	it('a bad list is dropped on read and refused on write, the rest of the entry kept', () => {
-		for (const bad of ['', ' , ', 'a<b', 'x'.repeat(301), 3, ['speed']]) {
+		for (const bad of ['', ' , ', 'a<b', 'x'.repeat(2001), 3, ['speed']]) {
 			const looks = { 'osm:4': { color: 1, positionItems: bad } };
 			expect(normalizeUserPrefs({ deviceLooks: looks }).deviceLooks).toEqual({
 				'osm:4': { color: 1 }

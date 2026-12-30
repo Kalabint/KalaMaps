@@ -46,24 +46,6 @@ beforeEach(() => {
 	});
 });
 
-/** Preference writes that are not answered before `stored()`: every tap comes before the read back. */
-function heldWrites() {
-	const sent: unknown[] = [];
-	let stored!: () => void;
-	const answer = new Promise<void>((r) => (stored = r));
-	vi.stubGlobal(
-		'fetch',
-		vi.fn(async (url: string, init?: RequestInit) => {
-			if (url === '/api/user/prefs') {
-				sent.push(JSON.parse(String(init?.body)));
-				await answer;
-			}
-			return Response.json({ shares: [] });
-		})
-	);
-	return { sent, stored };
-}
-
 describe('DeviceCard', () => {
 	it('a standing device gets "Parked since" and its place', async () => {
 		const fetchSpy = vi.fn(async (url: string) =>
@@ -87,7 +69,7 @@ describe('DeviceCard', () => {
 			await vi.waitFor(() =>
 				expect(card.querySelector('.dc-head .dc-here')).toHaveAttribute('title', 'At Home')
 			);
-			// Moving off empties both, and takes no line away.
+			// Moving off gives the place to the speed, and takes no line away.
 			LiveData.update((d) => ({
 				...d,
 				positions: { ...d.positions, 'a1b2:7': { ...d.positions['a1b2:7'], latitude: 46.01 } }
@@ -95,7 +77,8 @@ describe('DeviceCard', () => {
 			await tick();
 			expect(spot()).toBeDisabled();
 			expect(spot()).toHaveAttribute('title', 'Name this place: once it is parked');
-			expect(card.querySelector('[data-row=parkedSince] td')?.textContent).toBe('driving');
+			expect(card.querySelector('[data-row=speed] td')?.textContent).toBe('7.4 km/h');
+			expect(card.querySelector('[data-row=parkedSince]')).toBeNull();
 			expect(card.querySelector('.dc-here')).toBeNull();
 			expect(fetchSpy.mock.calls.filter(([u]) => u.includes('/parked'))).toHaveLength(1);
 		} finally {
@@ -116,27 +99,26 @@ describe('DeviceCard', () => {
 		try {
 			const { getByTestId } = render(DeviceCard, {
 				devices,
-				prefs: { ...prefs, positionItems: 'parkedSince,address' }
+				prefs: { ...prefs, positionItems: 'parkedSince,speed' }
 			});
 			const lines = () =>
 				[...getByTestId('device-card').querySelectorAll('tr, [data-action]')].map(
-					(e) => e.getAttribute('data-row') ?? e.getAttribute('data-action')
+					(e) => (e.tagName === 'TR' ? 'row' : e.getAttribute('data-action'))
 				);
-			const since = () =>
-				getByTestId('device-card').querySelector('[data-row=parkedSince] td')?.textContent;
+			const cell = () => getByTestId('device-card').querySelector('tr td')?.textContent;
 			pick('a1b2:8');
 			await tick();
 			const first = lines();
-			expect(since()).toBe('');
+			expect(cell()).toBe('0 km/h');
 			pick('osm:7');
 			await tick();
 			// Device 8's answer arrives under the other name.
 			late[0](Response.json({ parked: { since: 1000, lat: 46, lon: 7 }, moving: false }));
 			await new Promise((r) => setTimeout(r));
 			await tick();
-			expect(since()).toBe('');
+			expect(cell()).toBe('19 km/h');
 			late[1](Response.json({ parked: { since: 1000, lat: 47, lon: 8 }, moving: false }));
-			await vi.waitFor(() => expect(since()).toContain('1970'));
+			await vi.waitFor(() => expect(cell()).toContain('1970'));
 			expect(lines()).toEqual(first);
 		} finally {
 			vi.unstubAllGlobals();
@@ -368,8 +350,8 @@ describe('DeviceCard', () => {
 			'/insights/drives?device=a1b2%3A7',
 			'/insights?device=a1b2%3A7',
 			'/insights/route-analysis?device=a1b2%3A7',
-			// The gear unfolds the card's own part; the last one opens the sheet.
-			null,
+			'/settings/devices/a1b2:7',
+			// Opens the sheet.
 			null
 		]);
 		expect(actions[2].querySelector('.material-icons')?.textContent).toBe('timeline');
@@ -408,207 +390,32 @@ describe('DeviceCard', () => {
 		);
 	});
 
-	it('the gear unfolds "For you" with no way to the settings pages, and folds it again', async () => {
-		const { queryByTestId, getByTestId, getByLabelText } = render(DeviceCard, { devices, prefs });
+	it('a device with its own list shows it, another one the common list', async () => {
+		const { getByTestId } = render(DeviceCard, {
+			devices,
+			prefs: { ...prefs, deviceLooks: { 'a1b2:7': { positionItems: 'address' } } }
+		});
+		const rows = () =>
+			[...getByTestId('device-card').querySelectorAll('tr')].map((r) => r.dataset.row);
 		pick('a1b2:7');
 		await tick();
-		const gear = getByLabelText('Device settings');
-		expect(queryByTestId('device-you')).toBeNull();
-		await fireEvent.click(gear);
-		expect(gear).toHaveAttribute('aria-expanded', 'true');
-		expect(getByTestId('device-you').querySelector('a')).toBeNull();
-		await fireEvent.click(gear);
-		expect(queryByTestId('device-you')).toBeNull();
-	});
-
-	/** The card with its list of values open. */
-	async function values(
-		given: Partial<typeof USER_PREFS_DEFAULTS> = {},
-		device = 'a1b2:7'
-	) {
-		const card = render(DeviceCard, { devices, prefs: { ...prefs, ...given } });
-		pick(device);
-		await tick();
-		await fireEvent.click(card.getByLabelText('Device settings'));
-		await fireEvent.click(card.getByText('Values on this card'));
-		return card;
-	}
-	const line = (k: string) => document.querySelector(`[data-value="${k}"]`)!;
-	const lines = () =>
-		[...document.querySelectorAll<HTMLElement>('[data-value]')].map((e) => e.dataset.value);
-	const rows = () => [...document.querySelectorAll<HTMLElement>('tr')].map((r) => r.dataset.row);
-
-	it('the list of values: chosen first, the rows follow each switch, no line moves', async () => {
-		const { sent, stored } = heldWrites();
-		try {
-			const { queryByTestId, getByTestId, getByText, getByLabelText } = await values({
-				positionItems: 'address,speed,custom'
-			});
-			expect(queryByTestId('device-you')).toBeNull();
-			const first = lines();
-			expect(first.slice(0, 4)).toEqual(['address', 'speed', 'custom', 'fixTime']);
-			expect(line('speed')).toHaveTextContent('7.4 km/h');
-			expect(line('odometer')).toHaveTextContent('–');
-			await fireEvent.click(line('address'));
-			expect(rows()).toEqual(['speed']);
-			await fireEvent.click(line('address'));
-			expect(rows()).toEqual(['speed', 'address']);
-			// The last one stays on: an empty choice reads as the default.
-			await fireEvent.click(line('address'));
-			await fireEvent.click(line('custom'));
-			await fireEvent.click(line('speed'));
-			expect(line('speed')).toHaveAttribute('aria-checked', 'true');
-			expect(line('speed')).toHaveAttribute('title', expect.stringContaining('stays on'));
-			await fireEvent.click(getByText('Default'));
-			expect(line('fixTime')).toHaveAttribute('aria-checked', 'true');
-			expect(document.querySelector('.dc-default')).toBeNull();
-			expect(lines()).toEqual(first);
-			stored();
-			await vi.waitFor(() => expect(sent).toHaveLength(5));
-			expect(sent).toEqual(
-				['speed,custom', 'speed,custom,address', 'speed,custom', 'speed', ''].map((positionItems) => ({
-					positionItems
-				}))
-			);
-			await fireEvent.click(getByLabelText('Back'));
-			expect(getByTestId('device-you')).toBeInTheDocument();
-		} finally {
-			vi.unstubAllGlobals();
-		}
-	});
-
-	it('"This device" starts as a copy, changes only that device, and goes back', async () => {
-		const { sent, stored } = heldWrites();
-		try {
-			const { getByText, queryByText } = await values({
-				positionItems: 'speed,address',
-				deviceLooks: { 'a1b2:7': { icon: 'pets' } }
-			});
-			await fireEvent.click(getByText('This device'));
-			expect(queryByText('Default')).toBeNull();
-			await fireEvent.click(line('speed'));
-			expect(rows()).toEqual(['address']);
-			await fireEvent.click(line('address'));
-			expect(line('address')).toHaveAttribute('aria-checked', 'true');
-			await fireEvent.click(getByText('All devices'));
-			expect(rows()).toEqual(['speed', 'address']);
-			stored();
-			await vi.waitFor(() => expect(sent).toHaveLength(3));
-			const looks = (own?: string) => ({
-				deviceLooks: { 'a1b2:7': { icon: 'pets', ...(own && { positionItems: own }) } }
-			});
-			expect(sent).toEqual([looks('speed,address'), looks('address'), looks()]);
-		} finally {
-			vi.unstubAllGlobals();
-		}
-	});
-
-	it('a device with its own list shows it, another one the common list', async () => {
-		const { getByText } = await values({
-			deviceLooks: { 'a1b2:7': { positionItems: 'address' } }
-		});
 		expect(rows()).toEqual(['address']);
-		expect(getByText('This device')).toHaveAttribute('aria-checked', 'true');
 		pick('osm:7');
 		await tick();
 		expect(rows()).toEqual(['speed', 'address']);
-		// The list folds with another device, as "For you" does.
-		expect(document.querySelector('[data-testid=device-values]')).toBeNull();
 	});
 
-	it('a choice that cannot be saved goes back', async () => {
-		vi.stubGlobal(
-			'fetch',
-			vi.fn(async (url: string) =>
-				url === '/api/user/prefs'
-					? Response.json({ message: 'no' }, { status: 500 })
-					: Response.json({ shares: [] })
-			)
+	it('keeps a row a later fix comes without, with its last value', async () => {
+		const { getByTestId } = render(DeviceCard, { devices, prefs });
+		pick('a1b2:7');
+		await tick();
+		LiveData.update((d) => ({
+			...d,
+			positions: { ...d.positions, 'a1b2:7': { ...d.positions['a1b2:7'], address: null } }
+		}));
+		await tick();
+		expect(getByTestId('device-card').querySelector('[data-row=address] td')?.textContent).toBe(
+			'Bern'
 		);
-		try {
-			await values();
-			await fireEvent.click(line('speed'));
-			await vi.waitFor(() => expect(line('speed')).toHaveAttribute('aria-checked', 'true'));
-			expect(rows()).toContain('speed');
-		} finally {
-			vi.unstubAllGlobals();
-		}
-	});
-
-	it('"For you" folds with another device and with the card', async () => {
-		const { queryByTestId, getByLabelText } = render(DeviceCard, { devices, prefs });
-		const unfold = async () => {
-			await tick();
-			await fireEvent.click(getByLabelText('Device settings'));
-		};
-		pick('a1b2:7');
-		await unfold();
-		pick('a1b2:8');
-		await tick();
-		expect(queryByTestId('device-you')).toBeNull();
-		pick('a1b2:7');
-		await tick();
-		expect(queryByTestId('device-you')).toBeNull();
-		await unfold();
-		await fireEvent.click(getByLabelText('Close the card'));
-		pick('a1b2:7');
-		await tick();
-		expect(queryByTestId('device-you')).toBeNull();
-	});
-
-	it('each switch writes its preference, a second tap builds on the first', async () => {
-		const { sent, stored } = heldWrites();
-		try {
-			const { getByTestId, getByLabelText } = render(DeviceCard, {
-				devices: devices.map((d) => ({ ...d, category: 'van' })),
-				prefs: { ...prefs, deviceLooks: { 'osm:7': { icon: 'train' } } }
-			});
-			pick('a1b2:7');
-			await tick();
-			await fireEvent.click(getByLabelText('Device settings'));
-			const you = getByTestId('device-you');
-			const el = (q: string) => you.querySelector<HTMLElement>(q)!;
-			const [main, atStart] = [...you.querySelectorAll('[role=switch]')];
-			expect(el('[data-icon=airport_shuttle]')).toHaveAttribute('aria-checked', 'true');
-			expect(el('[data-colour=auto]')).toHaveAttribute('aria-checked', 'true');
-			await fireEvent.click(atStart);
-			await fireEvent.click(el('[data-icon=pets]'));
-			await fireEvent.click(el('[data-colour]:not([data-colour=auto])'));
-			await fireEvent.click(main);
-			expect(main).toHaveAttribute('aria-checked', 'true');
-			stored();
-			await vi.waitFor(() => expect(sent).toHaveLength(4));
-			const other = { 'osm:7': { icon: 'train' } };
-			const colour = Number(el('[data-colour]:not([data-colour=auto])').dataset.colour);
-			expect(sent).toEqual([
-				{ deviceLooks: { ...other, 'a1b2:7': { atStart: false } } },
-				{ deviceLooks: { ...other, 'a1b2:7': { atStart: false, icon: 'pets' } } },
-				{ deviceLooks: { ...other, 'a1b2:7': { atStart: false, icon: 'pets', color: colour } } },
-				{ mainDevice: 'a1b2:7' }
-			]);
-		} finally {
-			vi.unstubAllGlobals();
-		}
-	});
-
-	it('picking the automatic colour and the category icon stores nothing for them', async () => {
-		const { sent, stored } = heldWrites();
-		try {
-			const { getByTestId, getByLabelText } = render(DeviceCard, {
-				devices,
-				prefs: { ...prefs, deviceLooks: { 'a1b2:7': { color: 2, icon: 'pets' } } }
-			});
-			pick('a1b2:7');
-			await tick();
-			await fireEvent.click(getByLabelText('Device settings'));
-			const you = getByTestId('device-you');
-			await fireEvent.click(you.querySelector('[data-colour=auto]')!);
-			await fireEvent.click(you.querySelector('[data-icon=location_on]')!);
-			stored();
-			await vi.waitFor(() => expect(sent).toHaveLength(2));
-			expect(sent[1]).toEqual({ deviceLooks: {} });
-		} finally {
-			vi.unstubAllGlobals();
-		}
 	});
 });

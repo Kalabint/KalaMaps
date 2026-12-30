@@ -25,7 +25,7 @@
 	// writes each permission the moment it is ticked; the owner debounces this.
 	const dispatch = createEventDispatcher<{ change: Id[] }>();
 
-	// The shared menu logic of the device picker and the Device card rows picker: chips for
+	// The menu logic under the device pickers: chips for
 	// the chosen items in the order chosen, a panel with a filter, All/None on the filtered
 	// list, checkable options and the keyboard. What an item is stays with the owner.
 	export let items: Item[] = [];
@@ -41,9 +41,6 @@
 	export let single = false;
 	// A chosen id the list does not (or no longer) have.
 	export let fallback: (id: Id) => Item = (id) => ({ id, label: String(id) });
-	// Returns the id for filter text typed as an item the list lacks, or null for none.
-	// Set = the panel offers "Add <text>" when no item has that id.
-	export let custom: ((text: string) => Id | null) | null = null;
 
 	// The selection lives HERE, in a Set, not in DOM checkbox state. That is the whole
 	// point: form.reset() (and Svelte's property-only value/checked writes, which leave
@@ -71,10 +68,6 @@
 	$: filtered = q
 		? items.filter((d) => `${d.label} ${d.hint ?? ''}`.toLowerCase().includes(q))
 		: items;
-	// The typed text as a new item, offered as the last option when nothing has that id.
-	$: typed = custom && q ? custom(filter.trim()) : null;
-	$: extra = typed !== null && !byId.has(typed) ? typed : null;
-	$: optCount = filtered.length + (extra !== null ? 1 : 0);
 
 	// A mutated Set is invisible to reactivity; a fresh one is unambiguously a new value,
 	// where `sel = sel` relies on legacy safe-not-equal semantics still holding.
@@ -94,15 +87,6 @@
 		}
 		if (sel.has(id)) sel.delete(id);
 		else sel.add(id);
-		commit();
-	}
-
-	// A typed id joins the end of the selection; the owner then lists it as an item.
-	function addTyped() {
-		if (extra === null) return;
-		sel.add(extra);
-		filter = '';
-		hi = 0;
 		commit();
 	}
 
@@ -188,8 +172,8 @@
 	onDestroy(unlisten);
 
 	function move(delta: number) {
-		if (optCount === 0) return;
-		hi = (hi + delta + optCount) % optCount;
+		if (filtered.length === 0) return;
+		hi = (hi + delta + filtered.length) % filtered.length;
 		optEls[hi]?.scrollIntoView({ block: 'nearest' });
 	}
 
@@ -206,7 +190,6 @@
 			e.preventDefault();
 			const d = filtered[hi];
 			if (d) toggleId(d.id);
-			else if (extra !== null && hi === filtered.length) addTyped();
 		} else if (e.key === 'Escape') {
 			e.preventDefault();
 			e.stopPropagation();
@@ -311,23 +294,7 @@
 						{#if d.off && d.tag}<span class="otag">{d.tag}</span>{/if}
 					</button>
 				{/each}
-				{#if extra !== null}
-					<button
-						type="button"
-						role="option"
-						tabindex="-1"
-						on:keydown={onFilterKey}
-						class="opt"
-						class:hi={hi === filtered.length}
-						aria-selected={false}
-						bind:this={optEls[filtered.length]}
-						on:mousemove={() => (hi = filtered.length)}
-						on:click={addTyped}
-					>
-						<span class="tick plus" aria-hidden="true">+</span>
-						<span class="oname">Add “{extra}”</span>
-					</button>
-				{:else if filtered.length === 0}
+				{#if filtered.length === 0}
 					<p class="empty">No {noun} matches “{filter}”</p>
 				{/if}
 			</div>
@@ -537,10 +504,6 @@
 		font-size: 0.6875rem;
 		line-height: 1;
 		color: transparent;
-	}
-
-	.tick.plus {
-		color: var(--km-text-muted);
 	}
 
 	.tick.on {

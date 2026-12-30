@@ -22,36 +22,23 @@
   a navigation is not doubled by a close.
   Dragged by its header with plain pointer events, kept inside that wrapper.
 
-  The gear unfolds "For you" (colour, icon, main device, tracks when the map
-  opens: the user's own preferences). It stands above the button row: the card
-  hangs from its foot, so it grows upwards and the gear stays under the finger.
-  The rows give way first. Its last line swaps it, at the same height, for the
-  choice of rows: the common one (positionItems) or this device's own.
+  The gear is a link to the device's settings page (/settings/devices/[ref]).
 
   The first picture is the last shape: what an answer fills in has its place
-  from the start (parked since, the naming button, the place's name in the
+  from the start (parked since or the speed, the naming button, the place's name in the
   head), own shares are read before a card asks, and every line stays one line.
 -->
 <script lang="ts">
-	import { tick } from 'svelte';
 	import { noticeClear } from '$lib/notices/place';
 	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { cardNode, cardOpen, stripNode } from '$lib/stores/cardDismissed';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { deviceHref } from '$lib/utils/urlState';
-	import { apiFetch } from '$lib/utils/settingsPage';
-	import { deviceCss, setOwnColors, swatches, type Swatch } from '$lib/utils/deviceColor';
-	import { DEVICE_ICONS, categoryIcon, withLook, type DeviceLook } from '$lib/utils/deviceLooks';
 	import { pointRouteStats } from '$lib/stores/pointRoute';
-	import {
-		DEFAULT_POSITION_ITEMS,
-		deviceCardKeys,
-		USER_PREFS_DEFAULTS,
-		type UserPrefs
-	} from '$lib/userPrefs';
-	import { buildCardRows, positionItemList, togglePositionItem } from '$lib/utils/deviceCardRows';
-	import { ParkedWatch, type Parked } from '$lib/utils/parked';
+	import { deviceCardKeys, USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
+	import { buildCardRows, type CardRow } from '$lib/utils/deviceCardRows';
+	import { watchParked } from '$lib/utils/parkedState.svelte';
 	import { cardCoverTop, clampOffset, FOLLOW_BAND_PX } from '$lib/utils/cardPlacement';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { nameSpot, places } from '$lib/stores/places';
@@ -67,13 +54,7 @@
 		leftInset = 0,
 		card: cardEl = $bindable()
 	}: {
-		devices?: {
-			serverId: string;
-			deviceId?: number;
-			id?: number;
-			name?: string;
-			category?: string;
-		}[];
+		devices?: { serverId: string; deviceId?: number; id?: number; name?: string }[];
 		prefs?: UserPrefs;
 		bottomInset?: number;
 		/** Px of the map's left a side panel floats over. */
@@ -108,42 +89,26 @@
 		return () => clearInterval(t);
 	});
 
-	let inList = $derived(
-		devices.find(
-			(d) => deviceRefKey({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id)! }) === id
-		)
-	);
 	let name = $derived.by(() => {
 		if (id === null) return '';
+		const listed = devices.find(
+			(d) => deviceRefKey({ serverId: d.serverId, deviceId: (d.deviceId ?? d.id)! }) === id
+		);
 		return (
-			inList?.name ?? $LiveData.devices[id]?.name ?? `Device ${parseDeviceRefKey(id)?.deviceId}`
+			listed?.name ?? $LiveData.devices[id]?.name ?? `Device ${parseDeviceRefKey(id)?.deviceId}`
 		);
 	});
 	let position = $derived(id === null ? undefined : $LiveData.positions[id]);
 	let info = $derived(id === null ? null : ($deviceInfo.byDevice[id] ?? null));
 
-	// Since when it stands (ParkedWatch: asked as the card opens and as the device
-	// comes to rest, not per fix). An answer is read only under its own device.
-	let answer = $state.raw<{ key: string; parked: Parked | null; moving: boolean } | null>(null);
-	let stand = $derived(answer && answer.key === id ? answer : null);
+	// Since when it stands: asked as the card opens and as the device comes to rest.
+	const watched = watchParked(
+		() => (open ? id : null),
+		() => position,
+		() => now
+	);
+	let stand = $derived(watched.stand);
 	let parked = $derived(stand?.parked ?? null);
-	let watch: ParkedWatch | null = null;
-	$effect(() => {
-		answer = null;
-		if (!open || id === null) return;
-		const key = id;
-		const w = (watch = new ParkedWatch(key, (p, moving) => (answer = { key, parked: p, moving })));
-		w.ask();
-		return () => {
-			w.stop();
-			watch = null;
-		};
-	});
-	// After the effect above, so that the watch of a new selection sees its position.
-	$effect(() => {
-		const at = position;
-		watch?.see(at, now);
-	});
 
 	// The place it stands in, by the same answer.
 	let here = $derived(parked ? placeAt($places, parked.lat, parked.lon) : null);
@@ -202,153 +167,20 @@
 		for (const s of shared) await endShare(s.id);
 	}
 
-	// ── For you: the user's own preferences of this device ──
-	/** The device whose part is unfolded; another device or a closed card folds it. */
-	let youFor = $state<string | null>(null);
-	let you = $derived(open && youFor === id);
-	$effect(() => {
-		if (!open || youFor !== id) youFor = null;
-	});
-
-	/** Chosen and not yet read back, so that a second tap builds on the first. */
-	let draft = $state.raw<Partial<Pick<UserPrefs, 'deviceLooks' | 'mainDevice' | 'positionItems'>>>(
-		{}
-	);
-	let mine = $derived({ ...prefs, ...draft });
-	let look = $derived(id === null ? {} : (mine.deviceLooks[id] ?? {}));
-	let unsaved = 0;
-	let saving = Promise.resolve();
-	/** One write at a time, in the order tapped; apiFetch reads the page's data again. */
-	function save(patch: typeof draft): void {
-		draft = { ...draft, ...patch };
-		unsaved++;
-		saving = saving.then(async () => {
-			try {
-				await apiFetch('PUT', '/api/user/prefs', patch);
-			} catch {
-				// Not stored: the switch goes back to what is.
-			}
-			if (--unsaved === 0) draft = {};
-		});
-	}
-	function setLook(change: Partial<DeviceLook>): void {
-		if (id !== null) save({ deviceLooks: withLook(mine.deviceLooks, id, change) });
-	}
-
-	let dot = $derived.by(() => {
-		if (!you || !target) return '';
-		setOwnColors(mine.deviceLooks);
-		return deviceCss(target);
-	});
-	let choices = $derived.by(() => {
-		if (!you || !target) return [];
-		void devices; // their order gives the automatic colour
-		return swatches(target, look.color);
-	});
-	const chosen = (s: Swatch) => (look.color === undefined ? s.auto : s.slot === look.color);
-
-	let autoIcon = $derived(categoryIcon(inList?.category));
-	let icon = $derived(look.icon ?? autoIcon);
-	/** The row of icons scrolls: it opens with the chosen one in view. */
-	function showChosen(node: HTMLElement) {
-		const at = node.querySelector<HTMLElement>('[aria-checked=true]');
-		if (at) node.scrollLeft = at.offsetLeft - (node.clientWidth - at.offsetWidth) / 2;
-	}
-
-	let switches = $derived([
-		{
-			icon: 'star',
-			label: 'Main device',
-			on: mine.mainDevice === id,
-			flip: () => save({ mainDevice: mine.mainDevice === id ? null : id })
-		},
-		{
-			icon: 'map',
-			label: 'Show tracks when the map opens',
-			title: 'Ticks this device in the list when the map opens',
-			on: look.atStart !== false,
-			flip: () => setLook({ atStart: look.atStart === false ? undefined : false })
-		}
-	]);
-
-	// ── Values on this card ──
-	let shownKeys = $derived(deviceCardKeys(mine, id));
-	let ownList = $derived(look.positionItems !== undefined);
-	/** The list's lines, sorted as it opens so that none moves under the finger; null = shut. */
-	let listed = $state.raw<{ key: string; label: string }[] | null>(null);
-	/** The height of the part the list stands in for. */
-	let listHeight = $state(0);
-	let youEl = $state<HTMLDivElement>();
-	$effect(() => {
-		if (!you) listed = null;
-	});
-	function openValues(): void {
-		listHeight = youEl?.offsetHeight ?? 0;
-		// The common list's raw keys too: "All devices" brings them back.
-		const all = positionItemList([...shownKeys, ...deviceCardKeys(mine, null)]);
-		listed = [
-			...shownKeys.map((key) => all.find((i) => i.key === key)!),
-			...all.filter((i) => !shownKeys.includes(i.key))
-		];
-	}
-	function choose(keys: string[]): void {
-		const positionItems = keys.join(',');
-		if (ownList) setLook({ positionItems });
-		else save({ positionItems });
-		void keepInside();
-	}
-	function scope(own: boolean): void {
-		if (own === ownList) return;
-		setLook({ positionItems: own ? shownKeys.join(',') : undefined });
-		void keepInside();
-	}
-	function restore(): void {
-		save({ positionItems: '' });
-		void keepInside();
-	}
-
-	// A card dragged up has no room above it to grow into.
-	async function keepInside(): Promise<void> {
-		await tick();
-		if (!cardEl || !wrapEl) return;
-		const rect = cardEl.getBoundingClientRect();
-		const over = wrapEl.getBoundingClientRect().top - rect.top;
-		if (over > 0) off = { x: off.x, y: off.y + over };
-	}
-	function unfold(): void {
-		youFor = you ? null : id;
-		void keepInside();
-	}
-
 	/** Rows this device has shown: a fix without the reading does not take one away. */
 	let held = $derived.by(() => {
 		void id;
-		return new Set<string>();
-	});
-	let reading = $derived({
-		position,
-		info,
-		now,
-		parked: parked
-			? parked.since
-			: stand
-				? stand.moving
-					? ('driving' as const)
-					: null
-				: undefined,
-		satAt
+		return new Map<string, CardRow>();
 	});
 	let rows = $derived.by(() => {
-		const built = buildCardRows(shownKeys, reading, held);
-		for (const r of built) held.add(r.key);
-		return built;
-	});
-	/** What the device reports right now, for the list's lines. */
-	let reports = $derived.by(() => {
-		const keys = (listed ?? []).map((i) => i.key);
-		return new Map(
-			buildCardRows(keys, reading).map((r) => [r.key, r.age ? `${r.value} (${r.age})` : r.value])
+		const built = buildCardRows(
+			deviceCardKeys(prefs, id),
+			{ position, info, now, parked: stand ? (parked?.since ?? null) : undefined, satAt },
+			held
 		);
+		// A line still waiting for its value is not held.
+		for (const r of built) if (r.value !== '') held.set(r.slot, r);
+		return built;
 	});
 	/** The naming button's title; without a place it says what it waits for. */
 	let spotTitle = $derived(
@@ -516,7 +348,6 @@
 				onpointerup={drop}
 				onpointercancel={drop}
 			>
-				{#if dot}<span class="dc-dot" style:background={dot}></span>{/if}
 				<span class="dc-title">
 					<span class="dc-name" title={name}>{name}</span>
 					{#if here}
@@ -549,9 +380,9 @@
 				{#if rows.length}
 					<table>
 						<tbody>
-							{#each rows as r (r.key)}
+							{#each rows as r (r.slot)}
 								<tr data-row={r.key}>
-									<th scope="row"><div class="dc-label">{r.label}</div></th>
+									<th scope="row" title={r.key}><div class="dc-label">{r.label}</div></th>
 									<td class:dc-time={r.age} title={r.age ? `${r.value} (${r.age})` : r.value}
 										>{r.age ? `${r.value} ` : r.value}{#if r.age}<span class="dc-age"
 												>({r.age})</span
@@ -561,7 +392,7 @@
 							{/each}
 						</tbody>
 					</table>
-				{:else}
+				{:else if !position && stand}
 					<p class="dc-empty">No position data for this device yet.</p>
 				{/if}
 				{#if target}
@@ -602,131 +433,22 @@
 					</div>
 				{/if}
 			</div>
-			{#if you && listed}
-				<div class="dc-values" data-testid="device-values" style:height="{listHeight}px">
-					<div class="dc-values-head">
-						<button
-							type="button"
-							class="dc-back"
-							title="Back"
-							aria-label="Back"
-							onclick={() => (listed = null)}
-						>
-							<span class="material-icons">arrow_back</span>
-						</button>
-						<div class="dc-scope" role="radiogroup" aria-label="Values on this card, for">
-							<button
-								type="button"
-								role="radio"
-								aria-checked={!ownList}
-								onclick={() => scope(false)}>All devices</button
-							>
-							<button type="button" role="radio" aria-checked={ownList} onclick={() => scope(true)}
-								>This device</button
-							>
-						</div>
-						{#if !ownList && shownKeys.join() !== DEFAULT_POSITION_ITEMS}
-							<button type="button" class="dc-default" onclick={restore}>Default</button>
-						{/if}
-					</div>
-					<div class="dc-values-list km-scroll">
-						{#each listed as v (v.key)}
-							{@const on = shownKeys.includes(v.key)}
-							{@const only = on && shownKeys.length === 1}
-							{@const report = reports.get(v.key) || '–'}
-							<button
-								type="button"
-								class="dc-row"
-								role="switch"
-								aria-checked={on}
-								aria-disabled={only}
-								data-value={v.key}
-								title={only
-									? 'The last value stays on: with none, the card shows the default'
-									: `${v.label}: ${report}`}
-								onclick={() => !only && choose(togglePositionItem(shownKeys, v.key))}
-							>
-								<span class="dc-row-text">
-									<span class="dc-cut">{v.label}</span>
-									<span class="dc-cut dc-report">{report}</span>
-								</span>
-								<span class="dc-switch"></span>
-							</button>
-						{/each}
-					</div>
-				</div>
-			{:else if you}
-				<div class="dc-you km-scroll" data-testid="device-you" bind:this={youEl}>
-					<p class="dc-you-head">For you</p>
-					<div class="dc-swatches" role="radiogroup" aria-label="Colour">
-						{#each choices as s, i (i)}
-							<button
-								type="button"
-								role="radio"
-								aria-checked={chosen(s)}
-								aria-label={s.auto ? 'Automatic colour' : `Colour ${i + 1}`}
-								data-colour={s.auto ? 'auto' : s.slot}
-								onclick={() => setLook({ color: s.auto ? undefined : s.slot! })}
-							>
-								<span class="dc-swatch" style:background={s.css}>
-									{#if chosen(s)}<span class="material-icons">check</span>{/if}
-								</span>
-								<span class="dc-auto">{s.auto ? 'auto' : ''}</span>
-							</button>
-						{/each}
-					</div>
-					<div class="dc-icons km-scroll" role="radiogroup" aria-label="Icon" use:showChosen>
-						{#each DEVICE_ICONS as g (g)}
-							<button
-								type="button"
-								role="radio"
-								aria-checked={g === icon}
-								aria-label={g.replaceAll('_', ' ')}
-								data-icon={g}
-								onclick={() => setLook({ icon: g === autoIcon ? undefined : g })}
-							>
-								<span class="material-icons">{g}</span>
-							</button>
-						{/each}
-					</div>
-					{#each switches as s (s.label)}
-						<button
-							type="button"
-							class="dc-row"
-							role="switch"
-							title={s.title}
-							aria-checked={s.on}
-							onclick={s.flip}
-						>
-							<span class="material-icons">{s.icon}</span>
-							<span class="dc-row-text">{s.label}</span>
-							<span class="dc-switch"></span>
-						</button>
-					{/each}
-					<button type="button" class="dc-row dc-more" onclick={openValues}>
-						<span class="material-icons">list</span>
-						<span class="dc-row-text">Values on this card</span>
-						<span class="material-icons">chevron_right</span>
-					</button>
-				</div>
-			{/if}
 			<div class="dc-foot">
 				{#each actions as a (a.label)}
 					<a href={a.href} title={a.label} aria-label={a.label} data-action={a.label}>
 						<span class="material-icons">{a.icon}</span>
 					</a>
 				{/each}
-				<button
-					type="button"
-					class="dc-gear"
-					title="Device settings"
-					aria-label="Device settings"
-					aria-expanded={you}
-					data-action="Device settings"
-					onclick={unfold}
-				>
-					<span class="material-icons">settings</span>
-				</button>
+				{#if ref}
+					<a
+						href="/settings/devices/{ref}"
+						title="Device settings"
+						aria-label="Device settings"
+						data-action="Device settings"
+					>
+						<span class="material-icons">settings</span>
+					</a>
+				{/if}
 				<button
 					type="button"
 					class="dc-place"
@@ -923,9 +645,8 @@
 	.dc-foot .material-icons {
 		font-size: 20px;
 	}
-	/* The rows give way long before "For you" does. */
 	.dc-mid {
-		flex: 0 10000 auto;
+		flex: 0 1 auto;
 		overflow-y: auto;
 		min-height: 0;
 		padding-top: 4px;
@@ -933,222 +654,6 @@
 	.dc-head,
 	.dc-foot {
 		flex: none;
-	}
-	.dc-dot {
-		flex: none;
-		width: 10px;
-		height: 10px;
-		border-radius: 50%;
-	}
-	.dc-foot .dc-gear[aria-expanded='true'] {
-		background: var(--km-accent);
-		color: var(--km-on-accent);
-	}
-	.dc-you {
-		flex: 0 1 auto;
-		min-height: 0;
-		overflow-y: auto;
-		padding: 6px 12px 0;
-		border-top: 1px solid var(--km-divider);
-		font-size: 13px;
-	}
-	.dc-you button,
-	.dc-values button {
-		border: 0;
-		background: transparent;
-		color: inherit;
-		font: inherit;
-		cursor: pointer;
-	}
-	.dc-you-head {
-		margin: 0 0 6px;
-		font-size: 12px;
-		color: var(--km-text-muted);
-	}
-	.dc-swatches {
-		display: flex;
-		justify-content: space-between;
-	}
-	.dc-you .dc-swatches button {
-		display: flex;
-		flex: 1;
-		flex-direction: column;
-		align-items: center;
-		min-width: 0;
-		padding: 2px 0 0;
-	}
-	.dc-swatch {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 26px;
-		height: 26px;
-		border-radius: 50%;
-	}
-	[aria-checked='true'] > .dc-swatch {
-		box-shadow:
-			0 0 0 2px var(--km-surface-sunk),
-			0 0 0 4px var(--km-text-strong);
-	}
-	.dc-swatch .material-icons {
-		font-size: 18px;
-		/* theme-lint: data colour (the tick on a device's colour) */
-		color: #111;
-	}
-	.dc-auto {
-		height: 15px;
-		font-size: 11px;
-		color: var(--km-text-muted);
-	}
-	.dc-icons {
-		display: flex;
-		position: relative;
-		overflow-x: auto;
-		gap: 4px;
-		padding: 4px 0;
-	}
-	.dc-you .dc-icons button {
-		display: flex;
-		flex: none;
-		align-items: center;
-		justify-content: center;
-		/* Narrow enough that the next icon peeks in on a phone: the row scrolls. */
-		width: 34px;
-		height: 36px;
-		border: 1px solid transparent;
-		border-radius: 6px;
-		color: var(--km-text-4);
-	}
-	.dc-you .dc-icons button[aria-checked='true'] {
-		border-color: var(--km-accent);
-		background: var(--km-tint-10);
-		color: var(--km-text-strong);
-	}
-	.dc-icons .material-icons {
-		font-size: 20px;
-	}
-	.dc-you .dc-row,
-	.dc-values .dc-row {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		width: 100%;
-		min-height: 40px;
-		padding: 0;
-		text-align: left;
-	}
-	.dc-row .material-icons {
-		font-size: 18px;
-		color: var(--km-text-muted);
-	}
-	.dc-row-text {
-		flex: 1;
-		min-width: 0;
-	}
-	.dc-switch {
-		position: relative;
-		flex: none;
-		width: 34px;
-		height: 20px;
-		border-radius: 10px;
-		background: var(--km-border-strong);
-	}
-	.dc-switch::after {
-		content: '';
-		position: absolute;
-		top: 2px;
-		left: 2px;
-		width: 16px;
-		height: 16px;
-		border-radius: 50%;
-		background: var(--km-on-accent);
-	}
-	[aria-checked='true'] > .dc-switch {
-		background: var(--km-accent);
-	}
-	[aria-checked='true'] > .dc-switch::after {
-		left: 16px;
-	}
-	.dc-you .dc-more {
-		border-top: 1px solid var(--km-divider);
-	}
-	.dc-values {
-		display: flex;
-		box-sizing: border-box;
-		flex: 0 1 auto;
-		flex-direction: column;
-		min-height: 0;
-		border-top: 1px solid var(--km-divider);
-		font-size: 13px;
-	}
-	/* One height with and without "Default": no line below it moves. */
-	.dc-values-head {
-		display: flex;
-		flex: none;
-		align-items: center;
-		gap: 6px;
-		height: 44px;
-		padding: 0 6px;
-		border-bottom: 1px solid var(--km-divider);
-	}
-	.dc-values .dc-back {
-		display: flex;
-		flex: none;
-		align-items: center;
-		justify-content: center;
-		width: 32px;
-		height: 32px;
-		padding: 0;
-	}
-	.dc-back .material-icons {
-		font-size: 20px;
-	}
-	.dc-scope {
-		display: flex;
-		flex: 1;
-		min-width: 0;
-		border: 1px solid var(--km-border-strong);
-		border-radius: 6px;
-		overflow: hidden;
-	}
-	.dc-values .dc-scope button {
-		flex: 1;
-		min-height: 32px;
-		padding: 0 4px;
-		white-space: nowrap;
-	}
-	.dc-values .dc-scope button[aria-checked='true'] {
-		background: var(--km-accent);
-		color: var(--km-on-accent);
-		font-weight: 600;
-	}
-	.dc-values .dc-default {
-		flex: none;
-		min-height: 32px;
-		padding: 0 4px;
-		font-weight: 600;
-		color: var(--km-accent);
-	}
-	.dc-values-list {
-		flex: 1;
-		min-height: 0;
-		overflow-y: auto;
-	}
-	.dc-values .dc-row {
-		padding: 2px 12px;
-	}
-	.dc-values .dc-row[aria-disabled='true'] {
-		cursor: default;
-	}
-	[aria-disabled='true'] > .dc-switch {
-		opacity: 0.5;
-	}
-	.dc-row-text .dc-cut {
-		display: block;
-	}
-	.dc-report {
-		font-size: 12px;
-		color: var(--km-text-muted);
 	}
 	/* Fixed: the columns do not follow the values, and a picture of the page (it
 	   copies computed widths) comes out as the screen does. */
