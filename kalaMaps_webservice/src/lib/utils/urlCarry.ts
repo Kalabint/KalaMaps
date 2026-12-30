@@ -20,11 +20,12 @@ export function carries(path: string): boolean {
 }
 
 /**
- * Whether a followed device stays followed on `path`: the map and the insights
- * tools. Anywhere else the follow ends with the navigation; Replay's camera
- * would run after the live device.
+ * Whether a followed device stays followed on `path`: the map, the insights tools and a
+ * device's own settings page, whose way back is to the map with it chosen. Anywhere else
+ * the follow ends with the navigation; Replay's camera would run after the live device.
  */
 export function keepsFollow(path: string): boolean {
+	if (/^\/settings\/devices\/[^/]+(:|%3A)\d+$/i.test(path)) return true;
 	return ['/map', '/insights'].some((p) => path === p || path.startsWith(`${p}/`));
 }
 

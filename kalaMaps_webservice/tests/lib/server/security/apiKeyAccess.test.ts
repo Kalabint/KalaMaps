@@ -55,7 +55,13 @@ function database() {
 						name: 'One',
 						disabled: false,
 						unique_id: 'secret-id',
-						last_fixtime: null
+						last_fixtime: null,
+						category: 'van',
+						model: 'Tracker',
+						phone: 'secret-phone',
+						contact: 'secret-contact',
+						note: 'secret-note',
+						edited: ['phone']
 					}
 				]
 			};
@@ -392,12 +398,12 @@ describe("a key reads its owner's devices only", () => {
 		expect(sql.some((s) => /km_positions|km_pruned/.test(s))).toBe(false);
 	});
 
-	it('gets its device list without the identifier a phone posts with', async () => {
+	it('gets its device list without the identifier a phone posts with and the personal details', async () => {
 		const devices = await import('../../../../src/routes/(protected)/api/devices/+server');
 		const r = await get(devices, '/(protected)/api/devices', '/api/devices');
 		expect(r.body).toEqual([
-			{ serverId: 'a', id: 1, name: 'One', disabled: false, lastFixtime: null }
+			{ serverId: 'a', id: 1, name: 'One', disabled: false, lastFixtime: null, category: 'van', model: 'Tracker' }
 		]);
-		expect(JSON.stringify(r.body)).not.toContain('secret-id');
+		expect(JSON.stringify(r.body)).not.toContain('secret-');
 	});
 });

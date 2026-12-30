@@ -6,6 +6,7 @@
  */
 import { get } from 'svelte/store';
 import { deviceRefKey } from '$lib/deviceRef';
+import { DEVICE_FIELDS } from '$lib/shared/deviceFields';
 import { goneDevices, selectedDevices } from '$lib/stores/devices';
 import {
 	deviceListHint,
@@ -21,6 +22,12 @@ interface Listed {
 	id: number;
 	name: string;
 	disabled: boolean;
+	category?: string;
+	model?: string;
+	phone?: string;
+	contact?: string;
+	note?: string;
+	edited?: string[];
 }
 
 const keyOf = (d: Listed) => deviceRefKey({ serverId: d.serverId, deviceId: d.id });
@@ -37,10 +44,14 @@ export function goneAfter(
 	return next;
 }
 
-/** Whether a page would show anything else: devices, names, switches. */
+/** Whether a page would show anything else: devices, their details, switches. */
 export function listChanged(held: readonly Listed[], read: readonly Listed[]): boolean {
 	const all = (list: readonly Listed[]) =>
-		JSON.stringify(list.map((d) => [keyOf(d), d.name, d.disabled]).sort());
+		JSON.stringify(
+			list
+				.map((d) => [keyOf(d), d.disabled, d.edited, ...DEVICE_FIELDS.map((f) => d[f.key])])
+				.sort()
+		);
 	return all(held) !== all(read);
 }
 

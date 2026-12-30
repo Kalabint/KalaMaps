@@ -1,5 +1,5 @@
 import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
-import { importDevicesForUser } from './devices';
+import { importDevicesForUser, type TraccarDevice } from './devices';
 import { setUserPrefs } from './userPrefs';
 import { prefsFromTraccarUser } from '$lib/userPrefs';
 import type { SessionUser } from '$lib/types';
@@ -434,20 +434,10 @@ export async function syncServerUsers(
 		try {
 			const dResp = await fetch(`${base}/devices?userId=${traccarId}`, { headers });
 			if (!dResp.ok) throw new Error(`${dResp.status} ${dResp.statusText}`);
-			const dBody = (await dResp.json()) as {
-				id?: number;
-				name?: string;
-				uniqueId?: string;
-				lastUpdate?: string | null;
-			}[];
-			const devices = (Array.isArray(dBody) ? dBody : [])
-				.filter((d) => d && typeof d.id === 'number')
-				.map((d) => ({
-					id: d.id as number,
-					name: d.name ?? `Device ${d.id}`,
-					uniqueId: d.uniqueId,
-					lastUpdate: d.lastUpdate ?? null
-				}));
+			const dBody = (await dResp.json()) as TraccarDevice[];
+			const devices = (Array.isArray(dBody) ? dBody : []).filter(
+				(d) => d && typeof d.id === 'number'
+			);
 			await importDevicesForUser(serverId, kmUserId, devices);
 			result.grants += devices.length;
 		} catch {

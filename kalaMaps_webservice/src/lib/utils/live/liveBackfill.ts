@@ -16,12 +16,10 @@
 import { get } from 'svelte/store';
 import {
 	LiveData,
-	deviceCategories,
 	liveBridge,
 	websocket_connection_lost,
 	type BridgeFix
 } from '$lib/stores/shared';
-import { deviceRefKey } from '$lib/deviceRef';
 import { liveServerId } from '$lib/stores/deviceInfo';
 import { seedTrail } from './dataProcessing';
 
@@ -47,33 +45,27 @@ export const newestHeld = (): number | null =>
 	newestOf(Object.values(get(LiveData).positions ?? {}));
 
 /**
- * One /api/live-bridge answer, its fixes and categories under device refs;
- * throws when there is none. Also the fly-by feed's read for its one device.
+ * One /api/live-bridge answer, its fixes under their server; throws when there is
+ * none. Also the fly-by feed's read for its one device.
  */
 export async function fetchBridge(
 	query: string,
 	signal: AbortSignal
-): Promise<{ positions: BridgeFix[]; categories: Record<string, string> }> {
+): Promise<{ positions: BridgeFix[] }> {
 	const res = await fetch(`/api/live-bridge${query}`, { signal });
 	if (!res.ok) throw new Error(`HTTP ${res.status}`);
-	// Fixes and categories carry bare device ids of the one upstream the answer
-	// names, a fix from another server (a push device) its own serverId; the
-	// refs are built here, as for /api/devices/details.
+	// Fixes carry bare device ids of the one upstream the answer names, a fix from
+	// another server (a push device) its own serverId.
 	const body = (await res.json()) as {
 		serverId?: string | null;
 		positions?: (Omit<BridgeFix, 'serverId'> & { serverId?: string })[];
-		categories?: Record<string, string>;
 	};
 	const serverId = body.serverId ?? get(liveServerId);
 	const positions: BridgeFix[] = (body.positions ?? []).flatMap((p) => {
 		const own = p.serverId ?? serverId;
 		return own ? [{ ...p, serverId: own }] : [];
 	});
-	const categories: Record<string, string> = {};
-	if (serverId)
-		for (const [id, c] of Object.entries(body.categories ?? {}))
-			categories[deviceRefKey({ serverId, deviceId: Number(id) })] = c;
-	return { positions, categories };
+	return { positions };
 }
 
 /**
@@ -107,9 +99,8 @@ export function startLiveBackfill(): () => void {
 		if (from !== null) since = null;
 		const query = from === null ? '' : `?from=${Math.floor(from - OVERLAP_MS)}`;
 		try {
-			const { positions, categories } = await fetchBridge(query, ctl.signal);
+			const { positions } = await fetchBridge(query, ctl.signal);
 			liveBridge.set({ seq: get(liveBridge).seq + 1, positions });
-			deviceCategories.set(categories);
 			seedTrail(positions);
 			if (from !== null) {
 				console.log(

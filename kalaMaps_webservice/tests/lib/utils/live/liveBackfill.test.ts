@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 import {
 	LiveData,
-	deviceCategories,
 	liveBridge,
 	websocket_connection_lost
 } from '$lib/stores/shared';
@@ -36,11 +35,7 @@ function stubFetch() {
 						answer: async (positions) => {
 							resolve(
 								new Response(
-									JSON.stringify({
-										serverId: 's',
-										positions,
-										categories: { [positions[0]?.deviceId ?? 0]: 'car' }
-									})
+									JSON.stringify({ serverId: 's', positions })
 								)
 							);
 							await flush();
@@ -89,7 +84,6 @@ describe('startLiveBackfill', () => {
 		visibility = 'visible';
 		websocket_connection_lost.set(false);
 		liveBridge.set({ seq: 0, positions: [] });
-		deviceCategories.set({});
 		hold();
 		seedTrail.mockReset();
 		stubFetch();
@@ -111,7 +105,6 @@ describe('startLiveBackfill', () => {
 			seq: 1,
 			positions: batch.map((p) => ({ ...p, serverId: 's' }))
 		});
-		expect(get(deviceCategories)).toEqual({ 's:1': 'car' });
 		expect(seedTrail).toHaveBeenCalledWith(batch.map((p) => ({ ...p, serverId: 's' })));
 		expect(get(LiveData)).toBe(before);
 	});

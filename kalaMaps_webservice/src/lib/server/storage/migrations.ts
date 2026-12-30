@@ -128,6 +128,21 @@ export const MIGRATIONS: MigrationStep[] = [
 		])
 	},
 	{
+		id: 'device-details',
+		since: '2026-12-30',
+		what: 'km_devices without its details → category, model, phone, contact, note text, nullable, and edited text[] NOT NULL DEFAULT {}',
+		removeWhen: REMOVE_WHEN,
+		runs: 'before-schema',
+		sql: addColumnsIfMissing('km_devices', [
+			['category', 'text'],
+			['model', 'text'],
+			['phone', 'text'],
+			['contact', 'text'],
+			['note', 'text'],
+			['edited', "text[] NOT NULL DEFAULT '{}'"]
+		])
+	},
+	{
 		id: 'user-places-rename',
 		since: '2026-12-28',
 		what: 'km_places (the named places, told apart by its user_id column) → km_user_places; a km_places of another shape is not ours and stays',

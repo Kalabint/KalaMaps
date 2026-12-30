@@ -65,7 +65,7 @@ export interface UserPrefs {
 	/**
 	 * The rows of the map's device card, comma-separated keys in order: Traccar's
 	 * `positionItems` (its Preferences page), same default. A key shows when the
-	 * position has it as a field or an attribute; see parsePositionItems.
+	 * position has it as a field or an attribute (deviceCardRows.ts); see parsePositionItems.
 	 */
 	positionItems: string;
 	/** deviceRefKey of the device Pulse opens on; null = pick automatically. */
@@ -123,9 +123,9 @@ export function parsePositionItems(v: string | null | undefined): string[] {
 	return keys.length ? keys : DEFAULT_POSITION_ITEMS.split(',');
 }
 
-/** Attribute names are word characters, dots and dashes; the length keeps the blob small. */
+/** Attribute names are word characters, dots and dashes; the length keeps the blob small and holds every value of a tracker. */
 function isPositionItems(v: unknown): v is string {
-	return typeof v === 'string' && v.length <= 300 && /^[\w.\- ,]*$/.test(v);
+	return typeof v === 'string' && v.length <= 2000 && /^[\w.\- ,]*$/.test(v);
 }
 
 /**

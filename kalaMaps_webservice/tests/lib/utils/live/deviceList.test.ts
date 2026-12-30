@@ -41,6 +41,8 @@ describe('listChanged', () => {
 		expect(mod.listChanged(held, [dev(1)])).toBe(true);
 		expect(mod.listChanged(held, [dev(1), dev(2, 'Other')])).toBe(true);
 		expect(mod.listChanged(held, [dev(1), dev(2, 'D2', true)])).toBe(true);
+		expect(mod.listChanged(held, [dev(1), { ...dev(2), category: 'van' }])).toBe(true);
+		expect(mod.listChanged(held, [dev(1), { ...dev(2), edited: ['name'] }])).toBe(true);
 	});
 });
 

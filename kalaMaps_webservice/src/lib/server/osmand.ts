@@ -5,6 +5,7 @@ import { kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { coverageWindowDays } from '$lib/server/devices';
 import { publishListChange, publishPush, type PushEvent } from '$lib/shared/pushBus';
+import { writeDeviceFields } from '$lib/server/deviceDetails';
 
 /**
  * OsmAnd-protocol ingest: phones and trackers send fixes straight into km_positions.
@@ -532,10 +533,13 @@ export async function editPhone(
 			);
 			if (dup.rowCount) return 'taken';
 		}
-		await db.query(
-			'UPDATE km_devices SET name = $3, unique_id = $4 WHERE server_id = $1 AND device_id = $2',
-			[sid, deviceId, name, uniqueId]
-		);
+		if (change.name !== undefined)
+			await writeDeviceFields(db, sid, deviceId, { name: change.name });
+		if (change.uniqueId !== undefined)
+			await db.query(
+				'UPDATE km_devices SET unique_id = $3 WHERE server_id = $1 AND device_id = $2',
+				[sid, deviceId, uniqueId]
+			);
 		return { old: { name: row.name, uniqueId: row.unique_id }, name, uniqueId };
 	});
 	if (typeof done === 'object') publishListChange();

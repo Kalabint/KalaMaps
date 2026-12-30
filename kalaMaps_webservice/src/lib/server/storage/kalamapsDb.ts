@@ -151,6 +151,14 @@ CREATE TABLE IF NOT EXISTS km_devices (
 	server_id text NOT NULL DEFAULT 'traccar',
 	device_id bigint NOT NULL,
 	name text NOT NULL,
+	-- the details kept here (lib/shared/deviceFields.ts); edited = the fields changed in
+	-- KalaMaps, which the Traccar sync leaves alone
+	category text,
+	model text,
+	phone text,
+	contact text,
+	note text,
+	edited text[] NOT NULL DEFAULT '{}',
 	-- Traccar's uniqueId (IMEI etc.) — the physical-tracker fingerprint; the
 	-- duplicate-server detector matches on it across connections
 	unique_id text,

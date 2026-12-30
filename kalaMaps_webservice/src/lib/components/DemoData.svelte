@@ -167,7 +167,7 @@
 			{#if status?.loading}
 				<span class="state">Loading {status.pct} %</span>
 			{:else if status?.failed}
-				<span class="state">Loading failed, see Settings &gt; Devices</span>
+				<span class="state">Loading failed, see Settings &gt; Stored data</span>
 			{/if}
 		</span>
 		{#if admin}

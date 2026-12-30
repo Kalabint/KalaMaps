@@ -10,8 +10,9 @@ import type { DeviceDetail } from '$lib/types';
 
 /**
  * Load-time snapshot of the live device state the map sidebar shows beside the
- * name: connection status, last update, the descriptive Traccar fields, and the
- * battery from each device's last known position.
+ * name: connection status, last update, identifier, and the battery from each
+ * device's last known position. What a device is called and what it is comes
+ * with the device list (km_devices), not from here.
  *
  * Why a snapshot at all: the WS relay only carries CHANGES, so a device that
  * reports nothing during the session would render blank forever. Traccar's own
@@ -36,10 +37,6 @@ interface TraccarDeviceRow {
 	status?: string;
 	lastUpdate?: string | null;
 	uniqueId?: string | null;
-	phone?: string | null;
-	model?: string | null;
-	contact?: string | null;
-	category?: string | null;
 }
 
 interface TraccarLatestPosition {
@@ -95,10 +92,6 @@ export async function GET(event: RequestEvent) {
 				status: d.status ?? 'unknown',
 				lastUpdate: d.lastUpdate ?? null,
 				uniqueId: d.uniqueId ?? null,
-				phone: d.phone ?? null,
-				model: d.model ?? null,
-				contact: d.contact ?? null,
-				category: d.category ?? null,
 				battery: num(attrs.batteryLevel),
 				charging: typeof attrs.charge === 'boolean' ? attrs.charge : null,
 				// Teltonika/OBD trackers report the vehicle supply as `power` (volts)

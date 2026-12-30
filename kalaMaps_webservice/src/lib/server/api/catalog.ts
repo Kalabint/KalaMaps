@@ -115,7 +115,9 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				id: 'Device id, unique within a server only',
 				name: 'Name',
 				disabled: 'Disabled at its source',
-				lastFixtime: 'Last contact, ISO 8601; null if never'
+				lastFixtime: 'Last contact, ISO 8601; null if never',
+				category: 'Kind of vehicle or person; absent if none',
+				model: 'Absent if none'
 			}
 		]
 	},
