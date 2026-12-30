@@ -214,6 +214,12 @@ describe('stored and live positions of one device', () => {
 		expect(held().id).toBe(1);
 	});
 
+	it('follows the later frame between two live fixes, also with the clock set back', () => {
+		send(at(1, NEW));
+		send(at(2, OLD));
+		expect(held().id).toBe(2);
+	});
+
 	it('takes the live one of the same fix time, in either order', () => {
 		send(at(1, OLD, true));
 		send(at(2, OLD));

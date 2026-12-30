@@ -162,10 +162,12 @@ function onWebSocketMessage(event: MessageEvent): void {
 }
 
 /**
- * The one rule between two positions of a device, stored or live: the newer fix
- * wins; of one fix time, the live one.
+ * The one rule between a stored position and another one of a device: the newer
+ * fix wins; of one fix time, the live one. Between two live ones the later frame
+ * stands: a device whose clock is set back goes on moving.
  */
 function outdated(p: TraccarPosition, held: TraccarPosition): boolean {
+	if (!p.stored && !held.stored) return false;
 	const t = Date.parse(p.fixTime ?? '');
 	const was = Date.parse(held.fixTime ?? '');
 	return t < was || (t === was && !!p.stored && !held.stored);

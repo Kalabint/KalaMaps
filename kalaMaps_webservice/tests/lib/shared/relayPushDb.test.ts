@@ -26,6 +26,11 @@ describe('latestStoredPositions', () => {
 		// The archive serves a device whose rows have rolled out of the buffer.
 		expect(sql).toMatch(/km_positions q .*UNION ALL .*FROM km_pruned a .*LIMIT 1\) p ON true/);
 		expect(sql).toContain('ST_X(a.geom) = 0 AND ST_Y(a.geom) = 0');
+		// A fix stamped in the future is in neither table's answer.
+		for (const t of ['q', 'a'])
+			expect(sql).toContain(
+				`${t}.fixtime <= (now() AT TIME ZONE 'UTC') + interval '5 minutes'`
+			);
 		// Every device, not the push ones alone: no filter outside the probe.
 		expect(sql.split('p ON true')[1]).not.toContain('WHERE');
 	});
