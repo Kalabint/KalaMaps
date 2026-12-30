@@ -4,7 +4,7 @@
  */
 import maplibregl from 'maplibre-gl';
 import { createSourceSwap } from '$lib/utils/sourceSwap';
-import { fogComing, tileUnpacked, trackTile } from '$lib/utils/trackTiles';
+import { fogComing, fogFills, tileUnpacked, tileUrl, trackTile } from '$lib/utils/trackTiles';
 import { mountCover, type Cover, type CoverLook, type Ground } from '$lib/utils/fogCover';
 
 export interface FogSettings extends CoverLook {
@@ -141,9 +141,7 @@ function mountAhead(m: maplibregl.Map, source: () => { id: string; url: string }
 		const b = m.getBounds();
 		const [x0, y0] = mercator(b.getWest(), b.getNorth());
 		const [x1, y1] = mercator(b.getEast(), b.getSouth());
-		queue = tilesAhead(m.getZoom(), [x0, y0, x1, y1]).map(([z, x, y]) =>
-			s.url.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y))
-		);
+		queue = tilesAhead(m.getZoom(), [x0, y0, x1, y1]).map((t) => tileUrl(s.url, ...t));
 		next();
 	}
 
@@ -216,7 +214,13 @@ export interface Fog {
  * and `idle` then comes seconds late. `set` and `paint` before that are kept and
  * applied then. A map still loading has the fog from its first picture.
  */
-export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground): Fog {
+export function mountFog(
+	m: maplibregl.Map,
+	initial: FogSettings,
+	ground: Ground,
+	/** Told when the fog starts and stops waiting for tiles of the view. */
+	onloading?: (loading: boolean) => void
+): Fog {
 	let settings = initial;
 	let url = '';
 	let swap: ReturnType<typeof createSourceSwap> | null = null;
@@ -227,6 +231,36 @@ export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground
 	/** Tells the points that what they wait for is shown, or will not be. */
 	let shows: (() => void) | null = null;
 	const source = (u: string) => u && `${PROTOCOL}://${u}`;
+	let busy = false;
+	const say = (b: boolean) => {
+		if (b !== busy) onloading?.((busy = b));
+	};
+	// Before the style is ready there is no source yet to ask.
+	const tell = () => onloading && say(!!url && (swap?.loading ?? true));
+	/** While the first view fills tile by tile: the points take each tile along. */
+	let fill: ReturnType<typeof fogFills> | null = null;
+	const fillEnd = () => {
+		fill?.end();
+		fill = null;
+	};
+	const filled = (e: {
+		sourceId?: string;
+		tile?: { state: string; tileID: { canonical: { z: number; x: number; y: number } } };
+	}) => {
+		if (!fill || !live || e.sourceId !== live.id) return;
+		// The picture has it from the next frame, in which the points draw it too.
+		if (e.tile?.state === 'loaded') {
+			const { z, x, y } = e.tile.tileID.canonical;
+			fill.drew(tileUrl(live.url, z, x, y));
+		}
+		// Asked before a tile has been, a source says that it is loaded.
+		if (e.tile && m.isSourceLoaded(live.id)) fillEnd();
+	};
+	/** A failed tile brings no event of its own: at rest the picture has all it will. */
+	const rested = () => {
+		if (live) fillEnd();
+	};
+	const LOADING_EVENTS = ['sourcedataloading', 'sourcedata', 'idle'] as const;
 	/** The source being shown and its URL. */
 	let live: { id: string; url: string } | null = null;
 	const ready = () => {
@@ -252,7 +286,12 @@ export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground
 		});
 		// Nothing ahead while another range or device set is on its way.
 		ahead = mountAhead(m, () => (live?.url === url ? live : null));
+		// After the swap's own handlers, which show a layer that has loaded.
+		if (onloading) for (const e of LOADING_EVENTS) m.on(e, tell);
+		m.on('sourcedata', filled);
+		m.on('idle', rested);
 		swap.set(source(url));
+		tell();
 	};
 	m.on('style.load', ready);
 	ready();
@@ -262,9 +301,12 @@ export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground
 				ahead?.halt();
 				shows?.();
 				shows = u ? fogComing(u) : null;
+				fillEnd();
+				if (u && !live) fill = fogFills(u);
 			}
 			url = u;
 			swap?.set(source(url));
+			tell();
 		},
 		paint(s) {
 			settings = s;
@@ -274,6 +316,11 @@ export function mountFog(m: maplibregl.Map, initial: FogSettings, ground: Ground
 		destroy() {
 			m.off('style.load', ready);
 			shows?.();
+			fillEnd();
+			m.off('sourcedata', filled);
+			m.off('idle', rested);
+			if (onloading) for (const e of LOADING_EVENTS) m.off(e, tell);
+			say(false);
 			ahead?.destroy();
 			ahead = null;
 			swap?.destroy();

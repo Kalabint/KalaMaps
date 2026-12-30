@@ -10,16 +10,16 @@
  *      zoom   -> visible placeholder tiles (ancestors / descendants) get heldUntil
  *      reload -> the previous sublayers join tile.under, each entry with its own end (fade.gone)
  *  - FadeMVTLayer: draws the held placeholders and the under sublayers (filterSubLayer / renderLayers).
- *    With `wholeView` it starts the fades of a new query together, once its view is in, as the fog's
- *    heatmap does (sourceSwap.ts).
+ *    With `wholeView` it starts the fades of a later query together, once its view is in, as the
+ *    fog's heatmap does (sourceSwap.ts); the first one comes tile by tile.
  *
  * deck.gl's tile and layer internals are not typed for these ad-hoc fields, so they are `any` here.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { LayerExtension } from '@deck.gl/core';
 import { MVTLayer } from '@deck.gl/geo-layers';
-import { FADE, fadeAlpha, stackedAlpha } from '$lib/utils/fade';
-import { fogToShow } from '$lib/utils/trackTiles';
+import { FADE, VIEW_CAP_MS, fadeAlpha, stackedAlpha } from '$lib/utils/fade';
+import { fogDraws, fogToShow, tileUrl } from '$lib/utils/trackTiles';
 /** Keep requesting frames this long after alpha hits 1, so the underlay's removal is drawn. */
 const TAIL_MS = 50;
 
@@ -119,10 +119,7 @@ export function newFade(onStart?: (start: number) => void): Fade {
 /** Deadline for what a load holds before its first draw, in case it never draws. */
 const HOLD_CAP_MS = 5000;
 
-/** The longest a view is waited for: the server's limit for one tile's query. */
-const VIEW_CAP_MS = 30_000;
-
-/** The longest a view that is in waits for the fog's picture: its points are never held for good. */
+/** The longest points that are in wait for the fog's picture: they are never held for good. */
 const FOG_CAP_MS = 3000;
 
 /** One query's view, shown together: `open` once all its tiles are in. */
@@ -177,7 +174,8 @@ function isEmpty(content: any): boolean {
 export function fadeOnTileLoad(tile: any): void {
 	const now = performance.now();
 	const view: View | undefined = waiting(tile.view) ? tile.view : undefined;
-	const cap = view ? view.until : now + HOLD_CAP_MS;
+	// A waiting tile's fade starts at view.until at the latest.
+	const cap = (view ? view.until : now) + HOLD_CAP_MS;
 	const empty = isEmpty(tile.content);
 	tile.gen = (tile.gen ?? 0) + 1;
 	// reload: replaced content stays underneath, oldest first
@@ -221,7 +219,8 @@ export function fadeOnTileLoad(tile: any): void {
 		if (tile.fade === fade) release(start);
 	});
 	tile.fade = fade;
-	if (view) fade.wait = () => waiting(view);
+	const fog: (() => boolean) | undefined = tile.fogWait;
+	if (view || fog) fade.wait = () => waiting(view) || !!fog?.();
 	// Nothing to draw, so no draw starts it: what it replaces fades out from now, or with its view.
 	if (!empty) return;
 	if (view) view.release.push(() => release(performance.now() - FADE.ms));
@@ -276,18 +275,51 @@ export class FadeMVTLayer extends MVTLayer<any> {
 		onTileLoad: { type: 'function', value: fadeOnTileLoad, compare: false }
 	};
 
-	// A new query: another period or device set, and the first one.
+	// A new query: another period or device set. The first one has no picture to keep.
 	override updateState(params: any): void {
 		const self = this as any;
-		if (params.changeFlags.dataChanged)
-			self.state.view = self.props.wholeView
-				? { open: false, until: performance.now() + VIEW_CAP_MS, release: [] }
-				: undefined;
+		if (params.changeFlags.dataChanged) {
+			const before = self.state.query;
+			self.state.query = self.props.data;
+			self.state.view =
+				self.props.wholeView && before
+					? { open: false, until: performance.now() + VIEW_CAP_MS, release: [] }
+					: undefined;
+			// Nothing else may draw when the cap is up. A timer can fire a little early.
+			if (self.state.view) setTimeout(() => this.askAgain(), VIEW_CAP_MS + 20);
+		}
 		super.updateState(params);
+	}
+	/** Asks for another round; the layer may be gone by then. */
+	askAgain(): void {
+		if ((this as any).internalState) this.setNeedsUpdate();
+	}
+	override finalizeState(): void {
+		const self = this as any;
+		if (self.state.loading) self.props.onLoading?.(false);
+		super.finalizeState();
 	}
 	_onTileLoad(tile: any): void {
 		tile.view = (this as any).state.view;
+		tile.fogWait = this.fogWait(tile);
 		(MVTLayer.prototype as any)._onTileLoad.call(this, tile);
+	}
+
+	/** On a first view: true while the fog has yet to draw this tile. */
+	fogWait(tile: any): (() => boolean) | undefined {
+		const { data } = this.props as any;
+		const { x, y, z } = tile.index;
+		const drawn = data && fogDraws(data, tileUrl(data, z, x, y));
+		if (!drawn) return undefined;
+		let waits = true;
+		const end = () => {
+			if (!waits) return;
+			waits = false;
+			if ((this as any).internalState) this.setNeedsRedraw();
+		};
+		void drawn.then(end);
+		setTimeout(end, FOG_CAP_MS);
+		return () => waits;
 	}
 
 	// A new sublayer id per load: the old sublayer keeps its id (and GPU buffers) while it sits underneath.
@@ -301,30 +333,50 @@ export class FadeMVTLayer extends MVTLayer<any> {
 	}
 	/** Shows the view, after the fog has shown its own picture of it. */
 	openView(view: View, now: number): void {
-		const update = () => {
-			// The layer may be gone by then.
-			if ((this as any).internalState) this.setNeedsUpdate();
-		};
-		const fog = fogToShow((this.props as any).data);
+		const update = () => this.askAgain();
+		// At the view's cap the fog goes over to tile by tile too: nothing to wait for.
+		const fog = now < view.until ? fogToShow((this.props as any).data) : undefined;
 		if (fog && !view.fogUntil) {
 			view.fogUntil = now + FOG_CAP_MS;
 			void fog.then(update);
 			setTimeout(update, FOG_CAP_MS);
 		}
 		if (fog && now < view.fogUntil!) return;
+		this.dropOld(now);
 		view.open = true;
 		for (const release of view.release.splice(0)) release();
 		this.setNeedsRedraw();
 	}
-	override renderLayers(): any {
-		const layers = super.renderLayers();
+	/** Fades out what tiles still hold of the query before: at the cap the old picture goes. */
+	dropOld(now: number): void {
+		for (const tile of (this as any).state.tileset.tiles) {
+			if (tile.isLoaded || !tile.layers || !tile.fade?.start) continue;
+			leave(tile.fade, now + FADE.ms);
+			(tile.under ??= []).push({ layers: tile.layers, fade: tile.fade });
+			tile.layers = tile.content = tile.fade = null;
+		}
+	}
+	/** Says when tiles of the view are waited for, for the map's loading indicator. */
+	tellLoading(): void {
 		const self = this as any;
-		if (!self.state?.tileset) return layers;
-		fadeCachedSwap(self.state.tileset.tiles);
+		const { data, visible, onLoading } = self.props;
+		const { view, tileset } = self.state;
+		const loading = !!data && visible !== false && (!tileset.isLoaded || view?.open === false);
+		if (loading === !!self.state.loading) return;
+		self.state.loading = loading;
+		onLoading?.(loading);
+	}
+	override renderLayers(): any {
+		const self = this as any;
 		const now = performance.now();
-		const view: View | undefined = self.state.view;
-		if (view && !view.open && (self.state.tileset.isLoaded || now >= view.until))
+		const view: View | undefined = self.state?.view;
+		// Before the sublayers are collected: opening may move old ones underneath.
+		if (view && !view.open && (self.state.tileset?.isLoaded || now >= view.until))
 			this.openView(view, now);
+		const layers = super.renderLayers();
+		if (!self.state?.tileset) return layers;
+		this.tellLoading();
+		fadeCachedSwap(self.state.tileset.tiles);
 		const under: any[] = [];
 		const { opacity, pickable } = self.props;
 		for (const tile of self.state.tileset.tiles) {

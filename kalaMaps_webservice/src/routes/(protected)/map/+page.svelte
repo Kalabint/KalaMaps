@@ -308,6 +308,8 @@
 	let fogSettings: FogSettings = { ...FOG_DEFAULTS, ...readSavedTuning(FOG_TUNING_KEY) };
 	$: writeSavedTuning(FOG_TUNING_KEY, fogSettings);
 	let fog: Fog | null = null;
+	/** Named on the loading indicator by MapWorkspace, which knows whether the points are on too. */
+	let fogLoading = false;
 	$: fog?.set(
 		trackPointsUrl(
 			`${location.protocol}//${location.host}`,
@@ -397,7 +399,7 @@
 			// The tuner is dev-only: no controls otherwise.
 			controls: import.meta.env.DEV ? fogControls : undefined,
 			onmapready: (m, _container, dark) => {
-				const f = mountFog(m, fogSettings, dark);
+				const f = mountFog(m, fogSettings, dark, (on) => (fogLoading = on));
 				fog = f;
 				return () => {
 					f.destroy();
@@ -541,6 +543,7 @@
 	bind:t_end
 	{initialViewState}
 	layers={{ pointRoute: driveOpen || $passesMode }}
+	{fogLoading}
 	tools={$statsAccess ? tools : tools.filter((t) => !STATS_TOOL_NAMES.has(t.name))}
 	bind:viewport
 	onmapready={setupMap}

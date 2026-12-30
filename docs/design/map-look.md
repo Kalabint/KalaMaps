@@ -63,9 +63,11 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
     a layer switched on later has at once what the other one holds. The browser's cache alone left two
     loaders, one of them always ahead. The fog reaches it through a MapLibre protocol.
   - Neither shows first: the fog takes a tile once the points have unpacked it (the slower of the two),
-    its easing and the points' fade in run over the same time, and with both on a new period or device
-    set, like the first view, shows in both once it is in (the fog's heatmap cannot swap tile by
-    tile; the points wait 3 s for it at most). Neither waits for the other's failed tile.
+    its easing and the points' fade in run over the same time. With nothing shown yet both fill tile
+    by tile, the points' tile once the fog has drawn it (3 s at most): waiting for the whole view of a
+    long period left an empty map under closed fog for seconds. A new period or device set keeps the old picture in both until the new one is whole
+    (the fog's heatmap cannot swap tile by tile; the points wait 3 s for it at most), for 8 s; then
+    both go over to tile by tile. Neither waits for the other's failed tile.
   - A resting view fetches, at low priority and two at a time, the tiles of one level further out and
     those around it into that store: beyond the tiles already there the fog is closed, with a
     straight edge. Not on a data-saving connection.
@@ -104,3 +106,5 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
 One indicator names the layers that are loading (`MapLoadingChip`), Flow's among them as Traffic.
 It sits in the free middle of the top bar, by what was just touched, and is cut with an ellipsis
 so that the icons never move. The statistics layout has no top bar: there it lies over the map.
+Track points and fog of war come from the same tiles and have one name, "Tracks", while either
+waits for tiles of the view; "Fog of war" while the fog is on alone.

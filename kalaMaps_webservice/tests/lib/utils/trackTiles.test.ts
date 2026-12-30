@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { createTrackTiles, tileUnpacked, unpackingTile } from '$lib/utils/trackTiles';
+import {
+	createTrackTiles,
+	fogDraws,
+	fogFills,
+	tileUnpacked,
+	tileUrl,
+	unpackingTile
+} from '$lib/utils/trackTiles';
 
 /** A server that answers when told to. */
 function server() {
@@ -156,5 +163,30 @@ describe('a tile the points are unpacking', () => {
 			await vi.advanceTimersByTimeAsync(0);
 			expect(is()).toBe(true);
 		}
+	});
+});
+
+describe('a first view the fog fills', () => {
+	const settled = async (p: Promise<void>) => {
+		let is = false;
+		void p.then(() => (is = true));
+		await Promise.resolve();
+		return () => is;
+	};
+
+	it('is waited for tile by tile, until drawn or given up', async () => {
+		expect(tileUrl('/{z}/{x}/{y}?q', 3, 1, 2)).toBe('/3/1/2?q');
+		expect(fogDraws('/t', '/a')).toBeUndefined();
+		const fill = fogFills('/t');
+		const [a, b] = [await settled(fogDraws('/t', '/a')!), await settled(fogDraws('/t', '/b')!)];
+		fill.drew('/a');
+		fill.drew('/c');
+		await Promise.resolve();
+		expect([a(), b()]).toEqual([true, false]);
+		expect(fogDraws('/t', '/c')).toBeUndefined();
+		fill.end();
+		await Promise.resolve();
+		expect(b()).toBe(true);
+		expect(fogDraws('/t', '/d')).toBeUndefined();
 	});
 });
