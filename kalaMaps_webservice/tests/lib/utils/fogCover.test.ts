@@ -115,9 +115,9 @@ describe('the brush', () => {
 });
 
 describe('followed', () => {
-	it('goes 1 - 1/e of the way in 250 ms, however it is cut into pictures', () => {
+	it('goes 1 - 1/e of the way in the points fade, 400 ms, however it is cut into pictures', () => {
 		let left = 1;
-		for (let i = 0; i < 5; i++) left *= 1 - followed(50);
+		for (let i = 0; i < 8; i++) left *= 1 - followed(50);
 		expect(1 - left).toBeCloseTo(1 - Math.exp(-1));
 		expect(followed(0)).toBe(0);
 	});
@@ -228,14 +228,14 @@ describe('the eased opening', () => {
 	it('draws at full speed until 5 time constants after a change of view or data', () => {
 		const f = mount();
 		f.picture(16);
-		f.picture(1200);
+		f.picture(1900);
 		expect(f.map.triggerRepaint).toHaveBeenCalled();
 		f.picture(100);
 		expect(f.map.triggerRepaint).not.toHaveBeenCalled();
 		f.events.get('sourcedata')!({ sourceId: 'fog-1' });
 		f.picture(16);
 		expect(f.map.triggerRepaint).toHaveBeenCalled();
-		f.picture(1300);
+		f.picture(2100);
 		f.picture(16, new Array(16).fill(1));
 		expect(f.map.triggerRepaint).toHaveBeenCalled();
 	});

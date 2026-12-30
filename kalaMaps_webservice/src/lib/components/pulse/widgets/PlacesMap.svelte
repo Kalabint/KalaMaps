@@ -47,7 +47,7 @@
 	import { mountPlaceLabels, type PlaceLabels } from '$lib/utils/placeLabels';
 	import { cssColour, mapDark, themeVersion } from '$lib/theme';
 	import { parseDeviceRefKey } from '$lib/deviceRef';
-	import { FOG_DEFAULTS, mountFog, type Fog } from '$lib/utils/fogLayer';
+	import type { Fog } from '$lib/utils/fogLayer';
 
 	let { ctx }: { ctx: PulseWidgetCtx } = $props();
 
@@ -229,9 +229,11 @@
 		if (!el || !near) return;
 		let dead = false;
 		let made: maplibregl.Map | null = null;
-		const build = ([{ createKalaMap }, tiles]: [
+		// The fog with the map's modules: it brings MapLibre along.
+		const build = ([{ createKalaMap }, tiles, { FOG_DEFAULTS, mountFog }]: [
 			typeof import('$lib/utils/mapInit'),
-			typeof import('$lib/utils/trackPoints')
+			typeof import('$lib/utils/trackPoints'),
+			typeof import('$lib/utils/fogLayer')
 		]) => {
 			if (dead) return;
 			const m = createKalaMap(el, { longitude: 8.2, latitude: 46.8, zoom: 6 });
@@ -289,10 +291,11 @@
 				styleReady = true;
 			});
 		};
-		void Promise.all([import('$lib/utils/mapInit'), import('$lib/utils/trackPoints')]).then(
-			build,
-			() => startReconnect(location.href)
-		);
+		void Promise.all([
+			import('$lib/utils/mapInit'),
+			import('$lib/utils/trackPoints'),
+			import('$lib/utils/fogLayer')
+		]).then(build, () => startReconnect(location.href));
 		return () => {
 			dead = true;
 			styleReady = false;

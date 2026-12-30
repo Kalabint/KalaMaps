@@ -709,6 +709,7 @@
 						keys: trackKeys,
 						visible: tracksVisible,
 						color: trackColor,
+						together: layersOn.has('fog'),
 						under3d: toolLayers.some((c) => c.props?.extruded)
 					})
 				]),

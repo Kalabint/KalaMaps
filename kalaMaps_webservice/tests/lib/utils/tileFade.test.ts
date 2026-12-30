@@ -5,8 +5,10 @@ import {
 	TileFadeExtension,
 	fadeOnTileLoad,
 	newFade,
-	type Fade
+	type Fade,
+	type View
 } from '$lib/utils/tileFade';
+import { fogComing } from '$lib/utils/trackTiles';
 import { FADE, stackedAlpha } from '$lib/utils/fade';
 
 let now = 0;
@@ -357,5 +359,111 @@ describe('FadeMVTLayer loads over loads', () => {
 		expect(underneath(tile).map((l) => [l.name, l.props.opacity, l.props.pickable])).toEqual([
 			['A', 0.25, false]
 		]);
+	});
+});
+
+describe('a tile of a view shown as a whole', () => {
+	const view = (until = now + 30_000): View => ({ open: false, until, release: [] });
+
+	/** A tile whose earlier content is on screen. */
+	function shown(content: unknown, v?: View) {
+		const old = newFade();
+		old.start = 1;
+		const tile = { content, view: v, fade: old, layers: ['old'], children: [], parent: null };
+		// As deck.gl's untyped tile.
+		return tile as typeof tile & Record<'under' | 'held', unknown>;
+	}
+
+	it('starts its fade only once the view is open', () => {
+		const v = view();
+		const tile = shown(FULL, v);
+		fadeOnTileLoad(tile);
+		expect(draw(tile.fade)).toEqual({ alpha: 0, redraw: false });
+		expect(frames).toHaveLength(0);
+		v.open = true;
+		draw(tile.fade);
+		expect(frames).toHaveLength(1);
+	});
+
+	it('keeps what an empty tile replaces until the view opens', () => {
+		const v = view();
+		const tile = shown(EMPTY, v);
+		const old = tile.fade;
+		fadeOnTileLoad(tile);
+		expect(old.gone).toBe(v.until);
+		v.open = true;
+		v.release.forEach((r) => r());
+		expect(old.gone).toBeLessThan(v.until);
+	});
+
+	it('waits for no view that is open or has taken too long', () => {
+		for (const v of [undefined, { ...view(), open: true }, view(0)]) {
+			const tile = shown(EMPTY, v);
+			const old = tile.fade;
+			fadeOnTileLoad(tile);
+			expect(tile.fade.wait).toBeUndefined();
+			expect(old.gone - now).toBeLessThan(1000);
+		}
+	});
+
+	it('is opened by the layer when the last tile is in', () => {
+		const release = vi.fn();
+		const v: View = { ...view(), release: [release] };
+		const tileset = { isLoaded: false, tiles: [] };
+		const layer = Object.assign(Object.create(FadeMVTLayer.prototype), { setNeedsRedraw: vi.fn() });
+		Object.defineProperties(layer, {
+			state: { value: { view: v, tileset } },
+			props: { value: {} }
+		});
+		vi.spyOn(MVTLayer.prototype, 'renderLayers').mockReturnValue([] as never);
+		FadeMVTLayer.prototype.renderLayers.call(layer);
+		expect(v.open).toBe(false);
+		tileset.isLoaded = true;
+		FadeMVTLayer.prototype.renderLayers.call(layer);
+		expect([v.open, release.mock.calls.length]).toEqual([true, 1]);
+	});
+});
+
+describe('a view whose fog is still coming', () => {
+	afterEach(() => vi.useRealTimers());
+
+	function loaded(url: string) {
+		const view: View = { open: false, until: now + 30_000, release: [] };
+		const layer = { props: { data: url }, internalState: {}, setNeedsUpdate: vi.fn() };
+		const open = () =>
+			FadeMVTLayer.prototype.openView.call(
+				{ ...layer, setNeedsRedraw: () => {} } as never,
+				view,
+				now
+			);
+		return { view, layer, open };
+	}
+
+	it('opens once the fog shows, and is drawn for it', async () => {
+		const shows = fogComing('/a');
+		const { view, layer, open } = loaded('/a');
+		open();
+		expect(view.open).toBe(false);
+		shows();
+		await Promise.resolve();
+		expect(layer.setNeedsUpdate).toHaveBeenCalled();
+		open();
+		expect(view.open).toBe(true);
+	});
+
+	it('opens without it after 3 s, and at once for other tiles', () => {
+		vi.useFakeTimers({ toFake: ['setTimeout'] });
+		const shows = fogComing('/b');
+		const other = loaded('/c');
+		other.open();
+		expect(other.view.open).toBe(true);
+		const { view, layer, open } = loaded('/b');
+		open();
+		now += 3000;
+		vi.advanceTimersByTime(3000);
+		expect(layer.setNeedsUpdate).toHaveBeenCalled();
+		open();
+		expect(view.open).toBe(true);
+		shows();
 	});
 });

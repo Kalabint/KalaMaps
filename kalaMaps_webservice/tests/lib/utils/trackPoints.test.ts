@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { buildTrackPointsConfig, getColorForSpeed, type MvtFeature } from '$lib/utils/trackPoints';
 import { deviceRgb } from '$lib/utils/deviceColor';
 
@@ -48,5 +48,33 @@ describe('buildTrackPointsConfig', () => {
 		const under = buildTrackPointsConfig({ ...opts, under3d: true });
 		expect([flat.depthTest, flat.extensions.length]).toEqual([true, 3]);
 		expect([under.depthTest, under.extensions.length]).toEqual([false, 2]);
+	});
+});
+
+describe('the points fetch', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('takes the bytes from the store and parses them with the layer loaders', async () => {
+		const server = vi.fn(async () => ({
+			ok: true,
+			arrayBuffer: async () => new TextEncoder().encode('tile').buffer
+		}));
+		vi.stubGlobal('fetch', server);
+		const loader = {
+			name: 'text',
+			id: 'text',
+			module: 'test',
+			version: '0',
+			extensions: ['mvt'],
+			mimeTypes: ['application/x-protobuf'],
+			options: {},
+			parse: async (bytes: ArrayBuffer) => new TextDecoder().decode(bytes)
+		};
+		const { props } = buildTrackPointsConfig({ url: 'u', keys: new Set(), visible: true });
+		const loadOptions = { core: { mimeType: 'application/x-protobuf' } };
+		const o = { layer: { props: { loaders: [loader] } }, loadOptions };
+		expect(await props.fetch('http://p/0/0/0.mvt', o)).toBe('tile');
+		expect(await props.fetch('http://p/0/0/0.mvt', o)).toBe('tile');
+		expect(server).toHaveBeenCalledTimes(1);
 	});
 });

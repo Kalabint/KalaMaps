@@ -11,7 +11,7 @@
  * the last view to this one on the ground.
  */
 import type maplibregl from 'maplibre-gl';
-import type { SelfFading } from '$lib/utils/fade';
+import { FADE, type SelfFading } from '$lib/utils/fade';
 
 export interface CoverLook {
 	/** [zoom, radius px] stops of the brush, interpolated exponentially (base 2) between them. */
@@ -171,12 +171,13 @@ const DRIFT = [
 ];
 /** The swells are so slow that more pictures a second show nothing. */
 const FRAME_MS = 66;
-const OPEN_MS = 900;
+/** Half open after as long as the track points take to half appear (fade.ts). */
+const OPEN_MS = 600;
 const DOWN_MS = 700;
 /** The most of the brush's radius the edge may move, or the swells push the opening off a narrow road. */
 const EDGE_OF_RADIUS = 0.65;
-/** Time constant of the opening's easing. */
-const TAU_MS = 250;
+/** Time constant of the opening's easing, the track points' fade in (fade.ts): neither shows first. */
+const TAU_MS = FADE.ms;
 /** Pictures at full speed this long after the last change: what is left of it is under 1 %. */
 const SETTLE_MS = 5 * TAU_MS;
 /** A late picture takes no longer a step than this, or it would show as a jump. */
