@@ -671,7 +671,7 @@ interface Job {
 | `GET /api/devices/{id}/processing` | `?server=<serverId>`              | `{ h3: bool, optInAllowed: {h3: bool} }` | device access required                                                                                                                            |
 | `PUT /api/devices/{id}/processing` | `{ "serverId": str, "h3": bool }` | `200` same shape                         | device access; any change needs `fuposta.opt_in_allowed` (admins bypass), in either direction; the ingestor's devscan reconcile handles the purge |
 
-UI: Settings > Devices. Any user
+UI: Settings > Stored data. Any user
 with access to a device may toggle it (multi-user grants: last write wins,
 audited).
 

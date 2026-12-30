@@ -45,7 +45,7 @@ after its device ("Home · Apprentice"). A later start gives a place there that 
 "Home" or "Work" the device's name too. The taxis have no places.
 
 A demo that holds other devices keeps them: start it as above, the four and the taxis are
-added beside them. Delete the ones that get no more fixes in Settings > Devices.
+added beside them. Delete the ones that get no more fixes in Settings > Stored data.
 
 ## Stop and remove
 

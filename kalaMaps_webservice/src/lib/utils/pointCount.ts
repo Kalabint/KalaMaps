@@ -1,5 +1,5 @@
 // How many positions a device has stored: the shape the progress feed carries and its
-// wording on Settings > Devices.
+// wording on Settings > Stored data.
 
 /** 'estimate' from the database's statistics, 'exact' counted, 'atLeast' the count's bound. */
 export interface PointCount {

@@ -1,5 +1,5 @@
 /**
- * The pure rules of the Settings → Devices "Deleted devices" list: what state a
+ * The pure rules of the Settings → Stored data "Deleted devices" list: what state a
  * deleted-device marker is in, when Undo may be used, and what to call the device
  * (its name left with its km_devices row, so the identifier is what is left).
  */

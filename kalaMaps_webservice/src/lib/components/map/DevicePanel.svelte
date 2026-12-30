@@ -302,7 +302,7 @@
 					class:followed={onpick ? selected : isFollowed(device, currentFollowedDeviceId)}
 					class:coverage-off={device.disabled}
 					title={device.disabled
-						? 'Not loaded — set this device’s coverage under Settings → Devices'
+						? 'Not loaded — set this device’s coverage under Settings → Stored data'
 						: onpick
 							? 'Show only this device’s drives'
 							: undefined}

@@ -1,6 +1,6 @@
 <!--
   The row above a device list: the tick for every device shown, the search and
-  its icon. The map's device panel and Settings > Devices both wear it.
+  its icon. The map's device panel and the settings' device lists wear it.
 -->
 <script lang="ts">
 	export let query = '';
