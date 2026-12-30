@@ -68,7 +68,7 @@
 	// State: the URL effect below has to run again once it turns true.
 	let deviceChecked = $state(false);
 
-	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/statistics')!;
+	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/insights')!;
 	let menuOpen = $state(false);
 	if (browser) rememberInsightsTool(TOOL.href);
 	$effect(() => {
@@ -764,7 +764,7 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Statistics · Pulse</title>
+	<title>KalaMaps - Insights · Pulse</title>
 </svelte:head>
 
 <InsightsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom />

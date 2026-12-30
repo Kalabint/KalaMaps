@@ -1,5 +1,5 @@
 <!--
-  The track date range for a statistics panel: one line of presets and the
+  The track date range for an insights panel: one line of presets and the
   range; the range opens the full DatePanel in place.
 -->
 <script lang="ts">

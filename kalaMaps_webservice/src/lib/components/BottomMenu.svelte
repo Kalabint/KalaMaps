@@ -104,7 +104,7 @@
 	const menuItems = [
 		{ id: 'map', label: 'Map', icon: 'map', path: '/map' },
 		{ id: 'replay', label: 'Replay', icon: 'play_circle', path: '/trip-replay' },
-		{ id: 'statistics', label: 'Statistics', icon: 'bar_chart', path: '/statistics' },
+		{ id: 'insights', label: 'Insights', icon: 'bar_chart', path: '/insights' },
 		{ id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
 		{ id: 'account', label: 'Account', icon: 'person', action: 'toggleAccount' }
 	];
@@ -120,9 +120,9 @@
 			else accountMenuOpen = true;
 			return;
 		}
-		// Already inside a statistics tool: navigating to /statistics would just
+		// Already inside an insights tool: navigating to /insights would just
 		// redirect back here — open the tool selection instead.
-		if (item.id === 'statistics' && currentPath.startsWith('/statistics')) {
+		if (item.id === 'insights' && currentPath.startsWith('/insights')) {
 			insightsMenuRequest.update((n) => n + 1);
 			return;
 		}

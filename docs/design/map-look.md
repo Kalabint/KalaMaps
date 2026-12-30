@@ -103,4 +103,4 @@ The base map follows the app's mode, or the `mapLook` preference where that is n
 
 One indicator names the layers that are loading (`MapLoadingChip`), Flow's among them as Traffic.
 It sits in the free middle of the top bar, by what was just touched, and is cut with an ellipsis
-so that the icons never move. The statistics layout has no top bar: there it lies over the map.
+so that the icons never move. The Insights layout has no top bar: there it lies over the map.

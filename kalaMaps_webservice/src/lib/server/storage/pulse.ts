@@ -1,5 +1,5 @@
 /**
- * Pulse — the per-device activity summary behind /statistics (the statistics
+ * Pulse — the per-device activity summary behind /insights (the insights
  * hub). Reads km_pruned directly, one bounded window per request.
  *
  * WHY km_pruned AND NOT A DAY ROLLUP. A day rollup would have to be a

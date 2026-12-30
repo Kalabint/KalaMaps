@@ -16,16 +16,16 @@ const VIEWPORTS = [
 	['desktop', { width: 1440, height: 900 }],
 	['phone', { width: 390, height: 844, isMobile: true, hasTouch: true }]
 ];
-const PAGES = { map: '/map', replay: '/trip-replay', analysis: '/statistics/route-analysis' };
-/** BottomMenu's buttons; Statistics from inside a statistics page opens its menu instead. */
-const MENU = { '/map': 'Map', '/trip-replay': 'Replay', '/statistics': 'Statistics' };
+const PAGES = { map: '/map', replay: '/trip-replay', analysis: '/insights/route-analysis' };
+/** BottomMenu's buttons; Insights from inside an insights page opens its menu instead. */
+const MENU = { '/map': 'Map', '/trip-replay': 'Replay', '/insights': 'Insights' };
 /**
  * Where each page is left to: another map page for the wheel and release checks; for
- * Back, a page that writes no camera of its own on leaving (Route analysis' Statistics
+ * Back, a page that writes no camera of its own on leaving (Route analysis' Insights
  * button opens the tool menu, so Replay).
  */
-const NEXT = { '/map': '/trip-replay', '/trip-replay': '/map', '/statistics/route-analysis': '/map' };
-const AWAY = { '/map': '/statistics', '/trip-replay': '/statistics', '/statistics/route-analysis': '/trip-replay' };
+const NEXT = { '/map': '/trip-replay', '/trip-replay': '/map', '/insights/route-analysis': '/map' };
+const AWAY = { '/map': '/insights', '/trip-replay': '/insights', '/insights/route-analysis': '/trip-replay' };
 const BERN = 'longitude=7.4474&latitude=46.948&zoom=13';
 const KEEP_M = 50;
 const KEEP_DZ = 0.05;
@@ -208,7 +208,7 @@ ui.run(async ({ page, check, base }) => {
 			await ui.sleep(500);
 			const left = await camera(page);
 			await leave(page, AWAY[path]);
-			if (AWAY[path] !== '/statistics') await arrived(page, AWAY[path]);
+			if (AWAY[path] !== '/insights') await arrived(page, AWAY[path]);
 			else await ui.sleep(1500);
 			await page.goBack({ waitUntil: 'domcontentloaded' });
 			await arrived(page, path);

@@ -4,7 +4,7 @@
 
 ![KalaMaps: every stored GPS point at once, coloured by speed](docs/screenshots/map.png)
 
-KalaMaps is a Traccar add-on that puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with statistics tools and trip replay on top.
+KalaMaps is a Traccar add-on that puts your entire position history on screen at once: a zoom-adaptive point map built for big datasets (tested to 20 million points), with Insights tools and trip replay on top.
 
 ## Key Features
 

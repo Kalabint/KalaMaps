@@ -45,7 +45,7 @@ export function isToggleTap(
 }
 
 /**
- * A tap on a page that opens one row at a time (Statistics > Drives): the marks
+ * A tap on a page that opens one row at a time (Insights > Drives): the marks
  * after it, and the row that is open then. The open row follows the last mark.
  * A plain tap marks that row alone and opens it, or, on the row already open,
  * closes it and clears the marks; a toggling tap adds or removes the row, and

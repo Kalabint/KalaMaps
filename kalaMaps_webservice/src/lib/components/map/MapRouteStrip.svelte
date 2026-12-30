@@ -14,7 +14,7 @@
 	const fly = sharedFlyBy();
 	const feed = createLiveFeed(fly, { statsBody: stripStats });
 	// Route analysis first, Live delta right of it: the strip's two ways on.
-	const tools = ['/statistics/route-analysis', '/statistics/live-delta'].map(
+	const tools = ['/insights/route-analysis', '/insights/live-delta'].map(
 		(href) => INSIGHTS_TOOLS.find((t) => t.href === href)!
 	);
 	$: links = tools.map((tool) => ({
@@ -24,7 +24,7 @@
 			tool.href,
 			$followDevice ?? '',
 			// Live delta has no drive to show: it is live only.
-			tool.href === '/statistics/route-analysis' ? $pointRouteStats : null
+			tool.href === '/insights/route-analysis' ? $pointRouteStats : null
 		)
 	}));
 

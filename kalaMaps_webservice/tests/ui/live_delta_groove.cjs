@@ -59,10 +59,10 @@ ui.run(async ({ page, check, base }) => {
 		const fixes = ui.recordedDrive(dev.serverId, drive.deviceId, drive.from, drive.to);
 		if (!check(fixes.length > 100, `${tag}: recorded fixes`, `${fixes.length}`)) continue;
 		await page.goto(
-			`${base}/statistics/live-delta?device=${encodeURIComponent(`${dev.serverId}:${dev.id}`)}`,
+			`${base}/insights/live-delta?device=${encodeURIComponent(`${dev.serverId}:${dev.id}`)}`,
 			{ waitUntil: 'networkidle2', timeout: 60000 }
 		);
-		// A fresh browser opens the statistics tool menu over the page (on a phone it
+		// A fresh browser opens the insights tool menu over the page (on a phone it
 		// covers the dock): pick this tool from it.
 		await page.evaluate(() =>
 			[...document.querySelectorAll('a, button')]

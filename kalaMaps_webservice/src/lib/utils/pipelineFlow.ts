@@ -445,7 +445,7 @@ export function buildFlow(status: PipelineStatus, samples: FlowSample[]): FlowSt
 					: { label: 'Remaining', value: noH3 ? '—' : 'none' },
 			devices: d.h3Enabled,
 			detail: typeof ingestor?.detail.h3_mode === 'string' ? ingestor.detail.h3_mode : undefined,
-			feeds: 'Statistics'
+			feeds: 'Insights'
 		})
 	];
 }

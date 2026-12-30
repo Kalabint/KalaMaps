@@ -369,10 +369,6 @@
 	]);
 </script>
 
-<svelte:head>
-	<title>KalaMaps - Statistics · Vehicle</title>
-</svelte:head>
-
 {#snippet chart(c: Chart)}
 	{@const g = geom(c)}
 	<div class="chart">

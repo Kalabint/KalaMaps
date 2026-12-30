@@ -5,6 +5,6 @@ import { hasStatsAccess } from '$lib/shared/statsAccess';
 export const load: PageServerLoad = async ({ parent }) => {
 	const { user, authorizedDevices, mapDefaults } = await parent();
 	// Its endpoints answer 403 without a device grant: back to a tool that works.
-	if (!hasStatsAccess(user, authorizedDevices)) throw redirect(303, '/statistics');
+	if (!hasStatsAccess(user, authorizedDevices)) throw redirect(303, '/insights');
 	return { user, mapDefaults };
 };

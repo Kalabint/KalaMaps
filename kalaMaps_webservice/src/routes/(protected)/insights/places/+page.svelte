@@ -59,7 +59,7 @@
 		};
 	} = $props();
 
-	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/statistics/places')!;
+	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/insights/places')!;
 	/** Requests for stays at once; each holds two statements of the pool. */
 	const AT_ONCE = 3;
 	/** The least time between two hand-overs of answers to the page. */
@@ -371,7 +371,7 @@
 			if (s.drive !== null && s.arrived !== null && s.arrived > (last?.arrived ?? 0)) last = s;
 		const ref = last && parseDeviceRefKey(last.device);
 		return ref
-			? tripHref('/statistics/drives', { ...ref, from: last!.drive!, to: last!.arrived! })
+			? tripHref('/insights/drives', { ...ref, from: last!.drive!, to: last!.arrived! })
 			: null;
 	}
 
@@ -394,7 +394,7 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Statistics · Places</title>
+	<title>KalaMaps - Insights · Places</title>
 </svelte:head>
 
 <InsightsFrame current={TOOL.href} bind:menuOpen bind:isMobile bind:insetLeft bind:insetBottom />

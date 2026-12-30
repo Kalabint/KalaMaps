@@ -131,13 +131,13 @@
 	));
 
 	// ── Tool menu (see stats/tools.ts) ───────────────────────────────────────────
-	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
+	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/insights/route-analysis')!;
 	let menuOpen = false;
 	if (browser) {
 		menuOpen = insightsMenuOnArrival(get(page).url, data.authorizedDevices ?? []);
 		rememberInsightsTool(TOOL.href);
 	}
-	// Bottom-nav "Statistics" while already here = TOGGLE the tool sheet.
+	// Bottom-nav "Insights" while already here = TOGGLE the tool sheet.
 	$: if (browser && $insightsMenuRequest > 0) {
 		menuOpen = !menuOpen;
 		insightsMenuRequest.set(0);
@@ -255,7 +255,7 @@
 		rangeUrl.write({ period: formatPeriod(t_start, t_end) });
 		// A trip window, and the device it belongs to. The device is written
 		// SEPARATELY and never as null: `device` is the app-wide device
-		// selection (urlState.ts), shared with trip-replay and the statistics
+		// selection (urlState.ts), shared with trip-replay and the insights
 		// hub, and clearing it whenever no trip happened to be loaded wiped a
 		// device the user had chosen — so arriving on any other page lost it.
 		// With no trip, only from/to are touched, and they are cleared as a pair.
@@ -1171,7 +1171,7 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Statistics · Route analysis</title>
+	<title>KalaMaps - Insights · Route analysis</title>
 </svelte:head>
 
 <MapWorkspace

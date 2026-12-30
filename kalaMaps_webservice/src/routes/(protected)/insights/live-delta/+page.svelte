@@ -135,7 +135,7 @@
 		$showDisabledDevices
 	));
 
-	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/statistics/live-delta')!;
+	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/insights/live-delta')!;
 	let menuOpen = false;
 	if (browser) {
 		menuOpen = insightsMenuOnArrival(get(page).url, data.authorizedDevices ?? []);
@@ -614,7 +614,7 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Statistics · Live delta</title>
+	<title>KalaMaps - Insights · Live delta</title>
 </svelte:head>
 
 <MapWorkspace

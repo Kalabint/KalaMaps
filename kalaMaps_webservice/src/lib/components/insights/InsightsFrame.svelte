@@ -1,5 +1,5 @@
 <!--
-  The statistics layout (Traccar-Reports style), placed inside a MapShell: a
+  The insights layout (Traccar-Reports style), placed inside a MapShell: a
   filter bar over the map, the tool menu rail left of it (desktop), the bottom
   menu and, on a phone, the tool sheet. The map insets it needs come back
   through the bindable props.
@@ -174,7 +174,7 @@
 	<div class="ins-rail" style:width="{railW}px">
 		<div class="ins-rail-body km-scroll">
 			<NavRail
-				title="Statistics"
+				title="Insights"
 				groups={TOOL_GROUPS}
 				active={(href) => href === current}
 				{mini}
@@ -319,7 +319,7 @@
 		}
 	}
 
-	/* Filter bar fields, shared by every statistics page. */
+	/* Filter bar fields, shared by every insights page. */
 	:is(.ins-bar, .ins-panel) :global(.seg) {
 		display: flex;
 		gap: 4px;

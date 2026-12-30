@@ -37,7 +37,7 @@ vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return {
 		page: readable({
-			url: new URL('http://km.test/statistics/review?period=2025-10'),
+			url: new URL('http://km.test/insights/review?period=2025-10'),
 			data: {}
 		})
 	};

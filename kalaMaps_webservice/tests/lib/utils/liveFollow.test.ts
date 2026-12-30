@@ -357,7 +357,7 @@ describe('followLinked: the device a link names', () => {
 		{ serverId: 's', id: 5 },
 		{ serverId: 's', id: 6 }
 	];
-	const url = new URL('http://km.test/statistics/live-delta?device=s:5');
+	const url = new URL('http://km.test/insights/live-delta?device=s:5');
 
 	beforeEach(() => {
 		followDevice.set(null);
@@ -406,7 +406,7 @@ describe('followLinked: the device a link names', () => {
 	});
 
 	it('does not follow a device that is not live (another server, no position)', () => {
-		const stop = followLinked(new URL('http://km.test/statistics/route-analysis?device=o:5'), [
+		const stop = followLinked(new URL('http://km.test/insights/route-analysis?device=o:5'), [
 			{ serverId: 'o', id: 5 }
 		]);
 		server.set('s');

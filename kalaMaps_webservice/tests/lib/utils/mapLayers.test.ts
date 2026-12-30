@@ -124,7 +124,7 @@ describe('the traffic key', () => {
 		link.hold(true);
 		await settled();
 		link.leave();
-		history.replaceState({}, '', '/statistics?traffic=flow');
+		history.replaceState({}, '', '/insights?traffic=flow');
 		trafficShow.set('cells');
 		await settled();
 		expect(traffic()).toBe('flow');

@@ -116,7 +116,7 @@
 	//
 	// The page opens on the link's device, else the main device, else the first;
 	// leaving puts back the selection it replaced, as Route analysis does. A
-	// link may name a device with no trip window (what the statistics hub writes):
+	// link may name a device with no trip window (what the insights hub writes):
 	// that device is still the one the page opens on.
 	$: prefs = data.user?.prefs ?? USER_PREFS_DEFAULTS;
 	$: ({ devices: visibleDevices, disabledCount } = listDevices(
@@ -579,7 +579,7 @@
 				)
 			: basePositions;
 	// Live delta is live only, so Replay leads to Route analysis alone.
-	const routeTool = INSIGHTS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
+	const routeTool = INSIGHTS_TOOLS.find((t) => t.href === '/insights/route-analysis')!;
 	$: stripLinks =
 		loaded && oneDrive && $statsAccess
 			? [{ name: routeTool.name, icon: routeTool.icon, href: tripHref(routeTool.href, loaded) }]

@@ -33,7 +33,7 @@
 		};
 	} = $props();
 
-	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/statistics/drives')!;
+	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/insights/drives')!;
 	const tripUrl = urlSlice('trip');
 	const arrival = $page.url;
 	/**
@@ -206,7 +206,7 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Statistics · Drives</title>
+	<title>KalaMaps - Insights · Drives</title>
 </svelte:head>
 
 <svelte:window onkeydown={onKeydown} />
@@ -281,7 +281,7 @@
 								<!-- Route analysis redirects an account without stats access, so it gets the text only. -->
 								<svelte:element
 									this={$statsAccess ? 'a' : 'span'}
-									href={$statsAccess ? tripHref('/statistics/route-analysis', t) : undefined}
+									href={$statsAccess ? tripHref('/insights/route-analysis', t) : undefined}
 									title="Earlier passes covering 60 % of this drive's cells, same direction, median moving speed within 1.5x of {c?.paceKmh ??
 										'–'} km/h"
 								>

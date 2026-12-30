@@ -19,7 +19,7 @@ export const URL_KEYS = {
 	camera: ['longitude', 'latitude', 'zoom', 'pitch', 'bearing'],
 	/**
 	 * One recorded trip, and the DEVICE SELECTION with it: route-analysis,
-	 * trip-replay, drives and the statistics hub all read and write
+	 * trip-replay, drives and the insights hub all read and write
 	 * `device` here, and links between pages carry it (urlCarry.ts), so one
 	 * selection is shared by every page that has a device subject. `from`/`to`
 	 * are the trip window. Three pages write it: route-analysis and trip-replay

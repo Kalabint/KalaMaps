@@ -169,7 +169,7 @@
 
 	// Define SAFE fallback defaults (Restore this section)
 
-	// Prefer the shared store (populated by statistics or a previous map visit) when
+	// Prefer the shared store (populated by Insights or a previous map visit) when
 	// the URL carries no explicit position params — avoids snapping back to defaults.
 	// Reject stored 0,0 — that means the store was never set to a real position.
 	const storedView = browser ? get(viewStateStore) : null;

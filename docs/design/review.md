@@ -6,7 +6,7 @@ nav_order: 18
 
 # Review
 
-`/statistics/review?device=&period=YYYY-MM|YYYY`: a month or a year of one device. Code: `server/storage/review.ts` (reads and figures), `shared/review.ts` (periods, answers), `shared/stays.ts` with `PlaceTimes.svelte` (time at places), `picture/reviewTrack.ts` (geometry of the ways), the page with `ReviewMap.svelte`.
+`/insights/review?device=&period=YYYY-MM|YYYY`: a month or a year of one device. Code: `server/storage/review.ts` (reads and figures), `shared/review.ts` (periods, answers), `shared/stays.ts` with `PlaceTimes.svelte` (time at places), `picture/reviewTrack.ts` (geometry of the ways), the page with `ReviewMap.svelte`.
 
 ## Figures
 

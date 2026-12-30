@@ -28,9 +28,9 @@
 	// Icons as in the nav (tools.ts) and the "Replay the day" link.
 	const PAGES = [
 		['/map', 'Map', 'map', 'Open on the map'],
-		['/statistics/drives', 'Drives', 'directions_car', 'Open in Drives'],
+		['/insights/drives', 'Drives', 'directions_car', 'Open in Drives'],
 		['/trip-replay', 'Replay', 'play_circle', 'Replay this drive'],
-		['/statistics/route-analysis', 'Route analysis', 'route', 'Route analysis for this drive']
+		['/insights/route-analysis', 'Route analysis', 'route', 'Route analysis for this drive']
 	] as const;
 </script>
 
@@ -48,8 +48,8 @@
 					>
 						<span class="material-icons">{icon}</span><span class="lbl">{label}</span>
 					</span>
-				{:else if path === '/statistics/route-analysis' && (!routeAnalysis || !$statsAccess)}
-					<!-- Without stats access the page redirects to /statistics and the drive is lost. -->
+				{:else if path === '/insights/route-analysis' && (!routeAnalysis || !$statsAccess)}
+					<!-- Without stats access the page redirects to /insights and the drive is lost. -->
 					<span
 						class="off"
 						data-view={path}

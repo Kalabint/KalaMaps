@@ -63,7 +63,7 @@ describe('checkComment', () => {
 
 describe('scrub', () => {
 	it('leaves ordinary addresses alone, and hides what a name gives away', () => {
-		const url = '/statistics/review?device=traccar:7&from=2026-01-01&keyboard=1';
+		const url = '/insights/review?device=traccar:7&from=2026-01-01&keyboard=1';
 		expect(scrub(url)).toBe(url.replace('keyboard=1', 'keyboard=<hidden>'));
 		expect(scrub('/map?lat=1.5&lon=2')).toBe('/map?lat=1.5&lon=2');
 	});

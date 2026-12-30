@@ -7,7 +7,7 @@ import Places from '../../src/routes/(protected)/insights/places/+page.svelte';
 
 vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
-	return { page: readable({ url: new URL('http://km.test/statistics/places'), data: {} }) };
+	return { page: readable({ url: new URL('http://km.test/insights/places'), data: {} }) };
 });
 vi.mock('$app/navigation', () => ({
 	goto: vi.fn(),

@@ -196,7 +196,7 @@ async function main({ page, check }) {
 
 	// A pixel on a track point: route-analysis picks the cloud, /map does not.
 	const openRA = async () => {
-		await page.goto(`${BASE}/statistics/route-analysis?src=device`, { waitUntil: 'networkidle2', timeout: 60000 });
+		await page.goto(`${BASE}/insights/route-analysis?src=device`, { waitUntil: 'networkidle2', timeout: 60000 });
 		await page.waitForFunction(() => window.__kalaMap?.isStyleLoaded(), { timeout: 60000, polling: 300 });
 		await page.waitForFunction(
 			() => window.__kalaMap._controls.find((c) => c._deck)?._deck.props.layers.find((x) => x.id === 'device-tracks-mvt')?.props.pickable,
@@ -268,7 +268,7 @@ async function main({ page, check }) {
 	);
 	await firstLoad(`${BASE}/map?longitude=${pt.lng}&latitude=${pt.lat}&zoom=13.5&pitch=0&bearing=0`, 'a /map');
 	// The same on route-analysis, a fresh page; its camera is moved to the probe as soon as the map is up.
-	await firstLoad(`${BASE}/statistics/route-analysis?src=device&fadereal=1`, 'a route-analysis', true);
+	await firstLoad(`${BASE}/insights/route-analysis?src=device&fadereal=1`, 'a route-analysis', true);
 	await page.goto(`${BASE}/map?longitude=${pt.lng}&latitude=${pt.lat}&zoom=13.5&pitch=0&bearing=0`, { waitUntil: 'networkidle2', timeout: 60000 });
 	await settled(page);
 	await sleep(1500);
@@ -393,7 +393,7 @@ async function main({ page, check }) {
 	check((await clickAt()) > 0, 'click: a settled click on a track point asks for its trip', `${tries} press(es)`);
 	// Mid-fade, worst case: a fresh page whose clock stands still from the start, so the cloud loaded
 	// at the probe is at alpha 0 (nothing to see) for as long as the click takes.
-	await page.goto(`${BASE}/statistics/route-analysis?src=device&fadefreeze=1`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+	await page.goto(`${BASE}/insights/route-analysis?src=device&fadefreeze=1`, { waitUntil: 'domcontentloaded', timeout: 60000 });
 	await page.waitForFunction(
 		() => window.__kalaMap._controls.find((c) => c._deck)?._deck.props.layers.find((x) => x.id === 'device-tracks-mvt')?.props.pickable,
 		{ timeout: 30000, polling: 300 }

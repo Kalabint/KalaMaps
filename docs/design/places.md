@@ -9,7 +9,7 @@ A user names a spot ("Home", "Work") and the app says it where it would otherwis
 
 - **A place belongs to its namer.** Every read and write of `km_user_places` is bound to one user id; an administrator sees nobody else's. An access key reads its owner's.
 - **One rule for "which place"** (`utils/places.ts`, `placeAt`): the nearest place among those whose own radius holds the point. The browser applies it to its list and the drives' end points; the MCP tools apply the same function. Nothing is stored on a drive, so a renamed or moved place applies to all of history.
-- **Named where met, and on one page:** drive detail and drive card, Pulse's places map, a long press or right click on `/map`, the card of a standing device, and `/statistics/places`, which holds the list.
+- **Named where met, and on one page:** drive detail and drive card, Pulse's places map, a long press or right click on `/map`, the card of a standing device, and `/insights/places`, which holds the list.
 - **The place sheet gives the map the room** (`PlaceSheet.svelte`): all the height on a phone, beside the controls from 700 px, as the share sheet does; where the height is short the form scrolls and Save stays at its foot.
 - **Table `km_user_places`**, not `km_places`: an installation may hold a `km_places` of its own analysis, and `CREATE TABLE IF NOT EXISTS` would leave ours out without a word. The migration renames only a `km_places` that has `user_id`.
 - **Sharing is the namer's switch**, on at first: per share link (`km_share_tokens.places_user_id` = whose names) and in the drive picture (kept on the device).
@@ -21,7 +21,7 @@ Time and stays per place: [Review](review.html). Left out: address lookup from o
 
 ## The places page
 
-`/statistics/places`. Code: `shared/foundPlaces.ts` (spots, figures, home and work), `utils/placeSuggest.ts` and `utils/placeNaming.ts` (names), `server/storage/placeStays.ts`, `components/insights/PlacesOverview.svelte` (map).
+`/insights/places`. Code: `shared/foundPlaces.ts` (spots, figures, home and work), `utils/placeSuggest.ts` and `utils/placeNaming.ts` (names), `server/storage/placeStays.ts`, `components/insights/PlacesOverview.svelte` (map).
 
 - **Pulse's places map follows the same rule** ([Pulse widgets](pulse-widgets.html), "Places map"): these spots, names, Home and Work and the dismissed ones, over a year of one device's stays; its circles go by drives, not by the 1 % list, which would drop the places often driven to for a short while. With several devices selected the page clusters them together, so a spot shared by devices can sit a few metres apart there, and Home or Work carry a device's name only there.
 - **Devices and time are picked as elsewhere** (`DevicePanel` with `TrackRange`, the selection shared with the map); the page starts with the last year. List, words and the 1 % rule are of the selected devices and the range. The head is inert while a tap is saved, since "Save all" names from the list it started with.

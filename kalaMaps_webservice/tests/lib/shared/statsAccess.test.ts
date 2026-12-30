@@ -19,10 +19,10 @@ describe('visibleInsightsTools', () => {
 	it('keeps the per-device tools and drops the fleet-wide ones without access', () => {
 		const without = visibleInsightsTools(false).map((t) => t.href);
 		expect(without).toEqual([
-			'/statistics',
-			'/statistics/drives',
-			'/statistics/review',
-			'/statistics/places'
+			'/insights',
+			'/insights/drives',
+			'/insights/review',
+			'/insights/places'
 		]);
 		expect(visibleInsightsTools(true)).toEqual(INSIGHTS_TOOLS);
 	});

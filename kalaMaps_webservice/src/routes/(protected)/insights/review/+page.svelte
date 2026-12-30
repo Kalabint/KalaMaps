@@ -59,7 +59,7 @@
 		};
 	} = $props();
 
-	const HREF = '/statistics/review';
+	const HREF = '/insights/review';
 	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === HREF)!;
 	const tripUrl = urlSlice('trip');
 	// The `period` key of the range slice, here a month or a year (parseReviewPeriod).
@@ -231,7 +231,7 @@
 	const km = (m: number) => `${fmtKm(m / 1000)} km`;
 	const driveHref = (d: ReviewDrive) => {
 		const ref = parseDeviceRefKey(figuresAnswer?.device ?? '');
-		return ref ? tripHref('/statistics/drives', { ...ref, from: d.startedAt, to: d.endedAt }) : '';
+		return ref ? tripHref('/insights/drives', { ...ref, from: d.startedAt, to: d.endedAt }) : '';
 	};
 
 	/** "▲ 12 km" against the period before; nothing where either side is missing. */
@@ -386,7 +386,7 @@
 </script>
 
 <svelte:head>
-	<title>KalaMaps - Statistics · Review</title>
+	<title>KalaMaps - Insights · Review</title>
 </svelte:head>
 
 <InsightsFrame current={TOOL.href} bind:menuOpen bind:isMobile bind:insetLeft bind:insetBottom />

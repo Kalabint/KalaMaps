@@ -20,14 +20,14 @@ const ALL = [...OWN, 'Route analysis', 'Live delta'];
 describe('InsightsToolMenu', () => {
 	it('lists only the per-device tools for an account with no device grant', () => {
 		pageData.value = { user: { isAdmin: false }, authorizedDevices: [] };
-		const { container } = render(InsightsToolMenu, { current: '/statistics' });
+		const { container } = render(InsightsToolMenu, { current: '/insights' });
 		expect(names(container)).toEqual(OWN);
 	});
 
 	it('lists every tool once the account has a device, or is an admin', () => {
 		pageData.value = { user: { isAdmin: false }, authorizedDevices: [{ id: 1 }] };
-		expect(names(render(InsightsToolMenu, { current: '/statistics' }).container)).toEqual(ALL);
+		expect(names(render(InsightsToolMenu, { current: '/insights' }).container)).toEqual(ALL);
 		pageData.value = { user: { isAdmin: true }, authorizedDevices: [] };
-		expect(names(render(InsightsToolMenu, { current: '/statistics' }).container)).toEqual(ALL);
+		expect(names(render(InsightsToolMenu, { current: '/insights' }).container)).toEqual(ALL);
 	});
 });

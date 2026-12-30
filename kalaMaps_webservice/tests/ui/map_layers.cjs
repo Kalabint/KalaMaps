@@ -29,12 +29,12 @@ const TRACKS_BOX = '.layers-panel [data-layer="tracks"] input';
  * layer, for one that draws with deck only), the prefix of their style layers,
  * their controls (none for Fog of war: its tuner is dev-only), and the page each replaced.
  */
-const FOG = { name: 'fog', label: 'Fog of war', mark: 'fog-cover', prefix: ['fog-'], controls: null, old: '/statistics/fog', fade: [{ name: 'fog heatmap', style: 'fog-' }] };
-const HEAT = { name: 'heat', label: 'Heatmap', mark: DARKEN, prefix: [DARKEN, 'trackheat'], controls: '.heat-controls', old: '/statistics/heat', one: true, fade: [{ name: 'heat raster', style: 'trackheat' }, { name: 'darkening', style: DARKEN }] };
-const TRAFFIC = { name: 'traffic', label: 'Traffic map', deck: 'h3-heatmap', prefix: [], controls: '.traffic-controls', old: '/statistics/heatmap', one: true, fade: [{ name: 'cells', deck: 'h3-heatmap' }] };
+const FOG = { name: 'fog', label: 'Fog of war', mark: 'fog-cover', prefix: ['fog-'], controls: null, old: '/insights/fog', fade: [{ name: 'fog heatmap', style: 'fog-' }] };
+const HEAT = { name: 'heat', label: 'Heatmap', mark: DARKEN, prefix: [DARKEN, 'trackheat'], controls: '.heat-controls', old: '/insights/heat', one: true, fade: [{ name: 'heat raster', style: 'trackheat' }, { name: 'darkening', style: DARKEN }] };
+const TRAFFIC = { name: 'traffic', label: 'Traffic map', deck: 'h3-heatmap', prefix: [], controls: '.traffic-controls', old: '/insights/heatmap', one: true, fade: [{ name: 'cells', deck: 'h3-heatmap' }] };
 const OVERLAYS = [FOG, HEAT, TRAFFIC];
 /** Travel-time is a mode, not an overlay: its row, its deck layers (cells, origin pin) and the routes it replaced. */
-const TRAVEL = { name: 'travel', label: 'Travel-time', cells: 'reachability', origin: 'reachability-origin', controls: '.tt-controls', one: true, gone: ['/statistics/travel-time', '/travel-time'] };
+const TRAVEL = { name: 'travel', label: 'Travel-time', cells: 'reachability', origin: 'reachability-origin', controls: '.tt-controls', one: true, gone: ['/insights/travel-time', '/travel-time'] };
 const boxOf = (t) => `.layers-panel [data-layer="${t.name}"] input`;
 /**
  * What is on beside `t` while it is switched. A "show one" row (`one`) takes Tracks
@@ -1095,15 +1095,15 @@ async function liveOnTop(page, check, id) {
 	}
 }
 
-/** A moved tool's old route is gone: 404, and not in the Statistics list. */
+/** A moved tool's old route is gone: 404, and not in the Insights list. */
 async function routeGone(page, check, t) {
 	for (const old of t.gone ?? [t.old]) {
 		const status = await page.evaluate(async (p) => (await fetch(p)).status, old);
 		check(status === 404, `${old} answers 404`, String(status));
 	}
-	await page.goto(`${BASE}/statistics`, { waitUntil: 'networkidle2', timeout: 60000 });
+	await page.goto(`${BASE}/insights`, { waitUntil: 'networkidle2', timeout: 60000 });
 	const listed = await page.evaluate((l) => document.body.innerText.includes(l), t.label);
-	check(!listed, `${t.label} is not in the Statistics list`);
+	check(!listed, `${t.label} is not in the Insights list`);
 }
 
 /** Desktop, then a phone, the legend stack with each scale. */

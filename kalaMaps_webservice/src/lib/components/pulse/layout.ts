@@ -7,7 +7,7 @@ export type PulsePart = (typeof PULSE_PARTS)[number];
 
 /**
  * Throws on the first problem. registry.ts runs it on import, so a bad definition fails
- * /statistics at request time (the build never evaluates it); the guard is the unit test
+ * /insights at request time (the build never evaluates it); the guard is the unit test
  * that imports the registry.
  */
 export function validateWidgetDefs(defs: readonly PulseWidgetDef[]): void {

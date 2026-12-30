@@ -230,7 +230,7 @@ export interface PulseCandidate {
 }
 
 /**
- * Which device the statistics hub opens on when the URL names none.
+ * Which device the insights hub opens on when the URL names none.
  *
  * NOT the one with the most distance. That was the first rule, and it was wrong
  * twice over: the largest total belonged to a device silent for four days, so

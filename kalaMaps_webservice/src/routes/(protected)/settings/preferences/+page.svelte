@@ -176,7 +176,7 @@
 		<div class="set-row">
 			<div class="set-info">
 				<div class="desc">
-					Your places and their names are on <a href="/statistics/places">Statistics, Places</a>.
+					Your places and their names are on <a href="/insights/places">Insights, Places</a>.
 				</div>
 			</div>
 		</div>

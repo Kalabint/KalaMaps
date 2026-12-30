@@ -26,7 +26,7 @@
 		'Helvetica Neue', sans-serif;
 }
 
-/* The rail's active icon: the settings accent; nav-rail.css has the statistics one. */
+/* The rail's active icon: the settings accent; nav-rail.css has the insights one. */
 .settings-layout .nav-item.active .material-icons {
 	color: var(--km-accent);
 }
@@ -42,7 +42,7 @@
 	font-size: 0.9em;
 }
 
-/* ===== Rail (NavRail, as in statistics) ===== */
+/* ===== Rail (NavRail, as in Insights) ===== */
 .settings-rail {
 	flex-shrink: 0;
 	background: var(--km-surface-sunk);

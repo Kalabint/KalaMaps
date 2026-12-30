@@ -18,7 +18,7 @@
 
 <div class="menu-head">
 	<span class="material-icons">bar_chart</span>
-	<span>Statistics</span>
+	<span>Insights</span>
 </div>
 <p class="menu-sub">Pick a tool — opens over the current map.</p>
 

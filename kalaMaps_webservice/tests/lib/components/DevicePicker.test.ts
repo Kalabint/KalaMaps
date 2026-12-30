@@ -1,4 +1,4 @@
-// The statistics pages' device picker: the menu's order, the arrows, the star.
+// The insights pages' device picker: the menu's order, the arrows, the star.
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, cleanup, fireEvent } from '@testing-library/svelte';
 import DevicePicker from '../../../src/lib/components/insights/DevicePicker.svelte';

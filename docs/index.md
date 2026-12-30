@@ -19,7 +19,7 @@ This project aims to show all the data in a Traccar DB simultaneously. It evolve
 - High-performance rendering: DeckGL + WebGL handles millions of points smoothly
 - Real-time integration: live position updates via WebSocket alongside historical data
 - Map tools, layers on `/map`: Traffic map (per-H3-cell speed, direction, and density, using Uber's H3 indexing), Travel-time isochrones, Fog of war, Heatmap, Passes
-- Statistics tools: Pulse, Drives, Review (a month or a year), Places, route analysis along a planned route, Live delta
+- Insights: Pulse, Drives, Review (a month or a year), Places, route analysis along a planned route, Live delta
 - Vector tile backend: zoom-adaptive MVT tiles for efficient data delivery
 - Trip replay: scrub through historical trips
 - A drive as a picture to send: the line coloured by speed and the drive's figures, as a story, a square or a transparent sticker; drawn in the browser; with the device's name, the places and an OpenStreetMap map behind the line, each a switch, and coordinates when switched on

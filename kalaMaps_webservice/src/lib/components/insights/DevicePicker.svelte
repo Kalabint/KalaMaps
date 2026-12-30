@@ -94,8 +94,8 @@
 			class="star"
 			class:on={mainDevice === selected}
 			title={mainDevice === selected
-				? 'Main device: statistics open on it. Click to unset.'
-				: 'Make this your main device: statistics open on it'}
+				? 'Main device: Insights opens on it. Click to unset.'
+				: 'Make this your main device: Insights opens on it'}
 			onclick={toggleMain}
 		>
 			<span class="material-icons">{mainDevice === selected ? 'star' : 'star_border'}</span>

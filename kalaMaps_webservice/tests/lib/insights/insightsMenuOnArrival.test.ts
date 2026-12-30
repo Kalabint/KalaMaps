@@ -4,7 +4,7 @@ import { rememberInsightsTool, insightsMenuOnArrival } from '$lib/components/ins
 const DEVICES = [{ serverId: 'a1b2', id: 30 }];
 const WINDOW = 'from=2026-11-14T07:12:03Z&to=2026-11-14T08:27:41Z';
 const menu = (query: string) =>
-	insightsMenuOnArrival(new URL(`http://km.test/statistics/route-analysis${query}`), DEVICES);
+	insightsMenuOnArrival(new URL(`http://km.test/insights/route-analysis${query}`), DEVICES);
 
 describe('insightsMenuOnArrival', () => {
 	beforeEach(() => localStorage.clear());
@@ -29,7 +29,7 @@ describe('insightsMenuOnArrival', () => {
 	});
 
 	it('stays closed once a tool is remembered', () => {
-		rememberInsightsTool('/statistics/live-delta');
+		rememberInsightsTool('/insights/live-delta');
 		expect(menu('')).toBe(false);
 	});
 });

@@ -77,7 +77,7 @@
 	/**
 	 * The map surface every map page is a mode of.
 	 *
-	 * /map, /trip-replay and /statistics/route-analysis are one workspace: the
+	 * /map, /trip-replay and /insights/route-analysis are one workspace: the
 	 * same maplibre canvas, the same deck overlay, the same device list, the same
 	 * route planner. Built three times they diverge, and the divergence is not
 	 * cosmetic: picking was left armed on one page and not another, which cost
@@ -301,7 +301,7 @@
 		/** Heading shown above the page's own panel content. */
 		panelTitle?: string | null;
 		scrollablePanel?: boolean;
-		/** Renders the statistics tool sheet over the bottom menu when set. */
+		/** Renders the insights tool sheet over the bottom menu when set. */
 		insightsMenuHref?: string | null;
 		insightsMenuOpen?: boolean;
 		/** InsightsFrame's busy. */
@@ -329,7 +329,7 @@
 		foldDriveCard?: boolean;
 		/**
 		 * A filter bar over the map in place of the top bar and sidebar (the
-		 * statistics layout, InsightsFrame).
+		 * insights layout, InsightsFrame).
 		 */
 		filters?: Snippet;
 		/** InsightsFrame's summary and filtersOpen. */
@@ -356,7 +356,7 @@
 	// less where the map would get under a third of the height (dockDefaultHeight).
 	let framed = $derived(filters !== undefined);
 	let frameTop = $state(0);
-	// The floor of the phone's stats layout: the menu plus the drive dock above it.
+	// The floor of the phone's insights layout: the menu plus the drive dock above it.
 	let frameBottom = $state(0);
 	let menuH = $derived(isMobileView ? (framed ? frameBottom : 56) : 0);
 	// Dragging the band's top edge overrides that; both keep 120 px of band and of
@@ -1092,11 +1092,11 @@
 			{#if g.plannedRoute}<RouteEndpointMarkers map={m} />{/if}
 			{#if g.live}<LiveDeviceMarkers map={m} {viewport} />{/if}
 		{/if}
-		<!-- Desktop statistics: the page's panel docks the route card. -->
+		<!-- Desktop insights: the page's panel docks the route card. -->
 		{#if g.plannedRoute && !(framed && insightsPanel && !isMobileView)}<RouteInfoPanel />{/if}
 		{#each enabledTools as t (t.name)}{@render t.overlay?.()}{/each}
 		<MapLegendStack />
-		<!-- The statistics layout has no top bar to hold it. -->
+		<!-- The insights layout has no top bar to hold it. -->
 		{#if framed && filters && insightsMenuHref}<MapLoadingChip />{/if}
 		{#if g.live}<DeviceCard
 				{devices}

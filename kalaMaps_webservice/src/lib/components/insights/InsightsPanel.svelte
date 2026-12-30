@@ -1,5 +1,5 @@
 <!--
-  A statistics tool's panel column. Modules stack top to bottom; a DevicePanel
+  An insights tool's panel column. Modules stack top to bottom; a DevicePanel
   inside docks edge to edge under a divider and takes the free height.
 -->
 <script lang="ts">
