@@ -73,7 +73,7 @@ export const KEPT_SQL = `
 		            THEN to_timestamp((params->>'to')::float8) AT TIME ZONE 'UTC' END AS until,
 		       CASE WHEN status IN ('running', 'cancel_requested') THEN 'infinity' ELSE finished_at END AS at
 		FROM km_jobs
-		WHERE kind IN ('pruner.reprune', 'pruner.rebuild', 'pruner.backfill')
+		WHERE kind IN ('pruner.reprune', 'pruner.backfill')
 		  AND (finished_at IS NOT NULL OR status IN ('running', 'cancel_requested'))
 	)
 	SELECT w.n::int AS n, k.value

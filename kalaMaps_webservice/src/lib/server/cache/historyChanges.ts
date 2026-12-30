@@ -1,7 +1,7 @@
 /**
  * Rewrites of km_pruned's past, as the pruner reports them in km_jobs:
- * pruner.reprune (a late upload burst: one device, an epoch range), pruner.rebuild
- * and pruner.backfill (whole devices). New rows of the present are not a change of
+ * pruner.reprune (an import: one device, an epoch range) and pruner.backfill (whole
+ * devices). New rows of the present are not a change of
  * the past; the pruner writes them minutes after the fix (FINAL_AFTER_MS).
  * Caches of anything drawn from km_pruned subscribe and drop what a change touches.
  */
@@ -44,7 +44,7 @@ export function historyChecked(): Promise<void> {
 async function poll(): Promise<void> {
 	const r = await kmQuery<{ params: Record<string, unknown>; at: number }>(
 		`SELECT params, extract(epoch FROM finished_at) * 1000 AS at FROM km_jobs
-		 WHERE kind IN ('pruner.reprune', 'pruner.rebuild', 'pruner.backfill') AND status = 'done'
+		 WHERE kind IN ('pruner.reprune', 'pruner.backfill') AND status = 'done'
 		   AND finished_at > to_timestamp($1 / 1000.0)
 		 ORDER BY finished_at`,
 		[since]

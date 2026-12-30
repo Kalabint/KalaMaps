@@ -26,7 +26,7 @@ Of finished days, the drives (drive list, routine tiles, places map, Pulse) and 
 - **What a stored value answers for,** checked on every use, or it is made again and replaced:
   - the same rows: per part the row before it, the number of rows and the sum of their times' hashes, so an import, a deletion, a late backlog or a jump check that drops rows shows at the next load;
   - the same code: a hash of the four statements and their constants (and `FORMAT`, raised by hand when `keptTrips.ts` shapes a value differently);
-  - no `pruner.reprune`, `rebuild` or `backfill` job of its device and range that finished after its stamp was taken, or runs: that is what sees a rewrite keeping every time (an import taken out and another put in), also one run while no web service was up. Read in the same statement, so `km_jobs` rows must not be pruned.
+  - no `pruner.reprune` or `backfill` job of its device and range that finished after its stamp was taken, or runs: that is what sees a rewrite keeping every time (an import taken out and another put in), also one run while no web service was up. Read in the same statement, so `km_jobs` rows must not be pruned.
 - **The stamp** comes with the cuts, in one statement, from `km_pruned_fix_idx`; the stored values of all parts and kinds come in a second. No writer rewrites what a figure reads without a job: raw rows are never updated, the pruner copies them, and what it rewrites in place (tiers, skip credit, notes) no drive or Pulse figure reads.
 - **Its price,** on real data over 63 days: median 44 ms, worst device 259 ms (without the stamp 18 and 35 ms for the cuts alone). One statement per server and request, for all its devices.
 - **Not from `km_device_hour_cells`:** it trails `km_pruned`, covers opted-in devices only, and a fix more in an hour and cell already logged leaves it as it was.
@@ -56,12 +56,12 @@ Distance is that of the drives, everywhere Pulse shows it (`driveCte`): a day's 
 
 Measured over 180 days, all devices, real data, 909 device-days, a day "differing" by more than 2 % and 1 km from the sum of its drives:
 
-| km of a day counted as | total km | differing days |
-|---|---|---|
-| every chord | 97,185 | 227 |
-| without silences | 77,262 | 103 |
-| the drives', by segment day | 76,852 | 28 (over midnight) |
-| the drives', by start day | 76,852 | 0 |
+| km of a day counted as      | total km | differing days     |
+| --------------------------- | -------- | ------------------ |
+| every chord                 | 97,185   | 227                |
+| without silences            | 77,262   | 103                |
+| the drives', by segment day | 76,852   | 28 (over midnight) |
+| the drives', by start day   | 76,852   | 0                  |
 
 - Of the 20,333 km that are no drive's, 19,818 are chords of 200 m or more across a silence (17,207 in 26 of over 100 km), 409 lie in runs that get nowhere (282 in runs with over 400 m of path) and the rest in shorter silences.
 - **Lost with it:** real moves under 200 m, and any real travel inside a silence.
@@ -82,14 +82,14 @@ Measured over 180 days, all devices, real data, 909 device-days, a day "differin
 
 Truth: ignition on in the raw fixes (off stretches under 60 s joined), 90 days per device, six real car trackers and the four simulated people. A start or end is off beyond 1 min of the window between ignition and movement.
 
-| | real, before | real, after | simulated, before | simulated, after |
-|---|---|---|---|---|
-| true drives | 1205 | | 813 | |
-| listed | 742 | 1072 | 614 | 762 |
-| swallowed by a neighbour | 467 | 153 | 201 | 61 |
-| cut in two | 2 | 9 | 1 | 8 |
-| start off | 76 of 735 | 35 of 1051 | 24 of 612 | 6 of 752 |
-| end off | 117 of 735 | 27 of 1051 | 14 of 612 | 6 of 752 |
+|                          | real, before | real, after | simulated, before | simulated, after |
+| ------------------------ | ------------ | ----------- | ----------------- | ---------------- |
+| true drives              | 1205         |             | 813               |                  |
+| listed                   | 742          | 1072        | 614               | 762              |
+| swallowed by a neighbour | 467          | 153         | 201               | 61               |
+| cut in two               | 2            | 9           | 1                 | 8                |
+| start off                | 76 of 735    | 35 of 1051  | 24 of 612         | 6 of 752         |
+| end off                  | 117 of 735   | 27 of 1051  | 14 of 612         | 6 of 752         |
 
 - **The pruner keeps the ignition changes** (first fix after a change that holds 60 s). Pruned again from the raw positions with that rule, 1,228 drives are listed for 1,205 true ones, none is swallowed, 10 are cut in two, the start is off in 16 of 1,203 and the end in 20. It reaches only what is pruned from then on; in what is stored, 153 stay swallowed.
 - **The new cuts** are mostly long waits with the engine running, which the kept rows cannot tell from a stop.
@@ -102,13 +102,13 @@ Truth: ignition on in the raw fixes (off stretches under 60 s joined), 90 days p
 
 Truth: trackers and simulated people whose ignition is hidden from the statement, against the drives the ignition tells, 180 days.
 
-| | cars, without the stay | with | simulated, without | with |
-|---|---|---|---|---|
-| true drives | 1657 | | 1600 | |
-| listed | 1114 | 1153 | 1293 | 1308 |
-| end late by over 5 min | 46 | 11 | 8 | 2 |
-| end early by over 5 min | 0 | 13 | 0 | 0 |
-| cut in pieces | 0 | 7 | 0 | 0 |
+|                         | cars, without the stay | with | simulated, without | with |
+| ----------------------- | ---------------------- | ---- | ------------------ | ---- |
+| true drives             | 1657                   |      | 1600               |      |
+| listed                  | 1114                   | 1153 | 1293               | 1308 |
+| end late by over 5 min  | 46                     | 11   | 8                  | 2    |
+| end early by over 5 min | 0                      | 13   | 0                  | 0    |
+| cut in pieces           | 0                      | 7    | 0                  | 0    |
 
 - **The early ends** are waits of a quarter of an hour with the engine running.
 - **Judged on the minutes** (`pieces`), not on the fixes: windows over every fix took four to six times the statement's time. A start or end is therefore up to a minute off.
@@ -120,16 +120,15 @@ Truth: trackers and simulated people whose ignition is hidden from the statement
 
 90 days per device, drives over 500 m. Real: five car trackers, truth the speed of the car's own bus integrated over drives it covers to 97 % (against the odometers of the three that send one it reads 0.4 to 1.9 % low). The tracker's own `odometer` is summed from its positions and `totalDistance` from Traccar's: neither is a truth. Simulated: the four people, truth the planned length of each trip. No phone has a truth.
 
-| distance, error | n | median | 90 % range | sum over all |
-|---|---|---|---|---|
-| real | 538 | +0.8 % | -1.7 to +8.0 % | +1.1 % |
-| real, under 2 km | 115 | +1.8 % | -2.0 to +18.9 % | +3.7 % |
-| real, over 50 km | 82 | +0.9 % | -0.5 to +2.9 % | +1.1 % |
-| simulated | 660 | +0.1 % | -0.9 to +3.7 % | +0.1 % |
+| distance, error  | n   | median | 90 % range      | sum over all |
+| ---------------- | --- | ------ | --------------- | ------------ |
+| real             | 538 | +0.8 % | -1.7 to +8.0 %  | +1.1 %       |
+| real, under 2 km | 115 | +1.8 % | -2.0 to +18.9 % | +3.7 %       |
+| real, over 50 km | 82  | +0.9 % | -0.5 to +2.9 %  | +1.1 %       |
+| simulated        | 660 | +0.1 % | -0.9 to +3.7 %  | +0.1 %       |
 
 - **Within what the positions allow** and left alone: on the two cars whose odometer is read on every drive the sum of all drives is 0.8 % and 0.0 % under it. A short drive's error is some 20 m.
 - **Days and months** of simulated drives err by +0.2 and +0.1 % in the median; the real ones keep the bus speed's lean, so they add up.
 - **Top speed** against the bus: median -3 to +2 km/h per car, 95th percentile 0 to +5.
 - **Moving time** takes of the gap before a moving fix at most twice the time its chord needs at the fix's speed (`movingGap`); gaps of 2 s or less are taken whole. Drive card, per car, error against the bus, 9 in 10 drives within: 17.6, 15.5, 4.8, 8.1, 8.1 % before; 4.1, 7.7, 4.6, 3.0, 8.1 % with it. Simulated, against 1 Hz speeds: about 1 % both ways.
 - **A window's own chords are not the drive's.** With ignition off no longer setting a moving row aside, the busiest flickering tracker's drives with window and list over 100 m apart went from 35 to 3 of 320, with the same drives and km.
-

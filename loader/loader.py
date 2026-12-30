@@ -1794,56 +1794,6 @@ def retention(km, retention_days):
         )
 
 
-def reconcile_disabled(km):
-    """OFF = kill the raw buffer (km_positions) + its cursor (km_loader_state) for every
-    disabled device, so a disabled device leaves no raw data behind. KEEP km_pruned +
-    km_pruner_state — the precious archive persists; re-enabling re-fetches raw and prune_gaps
-    reconciles it. h3 is purged separately by the ingestor (its desired set is
-    `h3_enabled AND NOT disabled`). Bounded per tick so a huge device's purge spreads over
-    ticks instead of stalling one; the cursor is dropped only once the device's raw is fully
-    gone (a re-enable mid-purge would otherwise resume on a half-empty buffer). Returns True
-    while more raw remains to purge (busy)."""
-    cap = 500000
-    with km.cursor() as cur:
-        # Per-device, not one table-wide join. The join form has no index to stand on
-        # (km_devices.disabled isn't indexed, and the planner can't push the predicate into
-        # km_positions), so it seq-scans all of km_positions EVERY tick — including the
-        # steady state where the disabled devices' raw is long gone and it deletes nothing.
-        # Measured (the full km_positions, one disabled device with 0 rows left):
-        # the join form still cost 6.1 s per tick; keyed per device it rides the
-        # (server_id, deviceid, id) index and costs 0.12 ms. The cap still bounds a tick's
-        # total deletes (each device's LIMIT is what's left of it), so one huge device's
-        # purge spreads over ticks as before.
-        # fetchall() first: it drains the result set, so re-executing on the same cursor
-        # inside the loop is safe.
-        cur.execute("SELECT server_id, device_id FROM km_devices WHERE disabled")
-        pos = 0
-        for server_id, device_id in cur.fetchall():
-            if pos >= cap:
-                break
-            cur.execute(
-                """DELETE FROM km_positions WHERE ctid IN (
-                     SELECT ctid FROM km_positions
-                     WHERE server_id = %s AND deviceid = %s
-                     LIMIT %s)""",
-                (server_id, device_id, cap - pos),
-            )
-            pos += cur.rowcount
-        cur.execute(
-            """DELETE FROM km_loader_state ls USING km_devices d
-               WHERE d.disabled AND d.server_id = ls.server_id AND d.device_id = ls.deviceid
-                 AND NOT EXISTS (SELECT 1 FROM km_positions p
-                                 WHERE p.server_id = ls.server_id AND p.deviceid = ls.deviceid)"""
-        )
-        st = cur.rowcount
-    km.commit()
-    if pos or st:
-        log.info(
-            f"reconcile_disabled: purged {pos} km_positions + {st} km_loader_state rows (disabled devices)"
-        )
-    return pos >= cap
-
-
 # Markers whose purge this run has started (logged once per device, not per tick).
 # A loader restart re-logs "started" for a purge already under way; the rows purged
 # so far are unaffected (the purge itself is driven by purged_at, never by this set).
@@ -1854,11 +1804,10 @@ def reconcile_deleted(km):
     """DELETED = purge the rows of the devices the admin deleted. The webservice's
     deleteDevice writes a km_deleted_devices marker (purged_at NULL) in one short
     transaction; this walks each such marker and deletes the device's km_positions and
-    km_pruned rows in capped ctid batches — the reconcile_disabled shape and cap, per
-    device keyed on the (server_id, deviceid, ...) indexes, one commit per tick, so a
-    tens-of-millions-of-rows device spreads over ticks instead of stalling one. Once
-    both tables are empty for a device (the emptiness predicate guards the statements),
-    its km_loader_state and km_pruner_state rows go and purged_at is stamped: undo
+    km_pruned rows in capped ctid batches, per device keyed on the (server_id, deviceid, ...)
+    indexes, one commit per tick, so a tens-of-millions-of-rows device spreads over ticks
+    instead of stalling one. Once both tables are empty for a device (the emptiness predicate
+    guards the statements), its km_loader_state and km_pruner_state rows go and purged_at is stamped: undo
     waits for that stamp, the list endpoint shows it. h3 is NOT touched here: deleting
     the km_devices row took the device out of the ingestor's desired set
     (h3_enabled AND NOT disabled), so the ingestor's reconcile_dropped frees its cursor
@@ -2228,8 +2177,7 @@ def main():
                 t0 = time.perf_counter()
                 inserted, busy = run_tick(km, now_ts)
                 trim_windows(km)  # drop-on-shrink: rolling now-window trim (always on)
-                purging = reconcile_disabled(km)  # OFF = kill raw + cursor for disabled devices
-                purging = reconcile_deleted(km) or purging  # DELETED = purge marked devices' rows
+                purging = reconcile_deleted(km)  # DELETED = purge marked devices' rows
                 if settings["retention_enabled"]:
                     retention(km, settings["retention_days"])  # now-all raw-buffer cap (opt-in)
                 log.info(

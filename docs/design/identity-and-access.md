@@ -112,8 +112,8 @@ device's queued/running jobs (queued -> cancelled, running -> cancel_requested, 
 row stays), deletes its access grants and share tokens, deletes the `km_devices` row and
 writes the `km_deleted_devices` marker (pair, `unique_id`, `deleted_at`, `deleted_by`,
 `purged_at` NULL). The loader's `reconcile_deleted` then purges the device's
-`km_positions` and `km_pruned` rows in capped batches, one commit per tick (the
-`reconcile_disabled` shape), and stamps `purged_at` once both are empty, dropping the
+`km_positions` and `km_pruned` rows in capped batches, one commit per tick,
+and stamps `purged_at` once both are empty, dropping the
 loader and pruner cursors with them: one request could not delete tens of millions of
 rows without holding row locks and the WAL for the length of the request. The h3 tables
 are the ingestor's: the deleted `km_devices` row leaves the ingestor's desired set
