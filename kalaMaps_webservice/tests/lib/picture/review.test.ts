@@ -4,6 +4,7 @@ import {
 	framesOf,
 	countWays,
 	countWaysBy,
+	cellAtZoom,
 	waysByDay,
 	cellFor,
 	LEVELS,
@@ -241,6 +242,94 @@ describe('the main area', () => {
 		const starts = ways.map((_, i) => noon(i < 40 ? 1 + i : 41));
 		expect(east(framesOf(ways, starts, null)!.main!)).toBeCloseTo(2000, -2);
 		expect(east(framesOf(ways, starts, p(7000, 0))!.main!)).toBeCloseTo(7000, -2);
+	});
+});
+
+describe('the ways at any grid', () => {
+	/** A region driven again and again, and one trip of 9000 km away from it. */
+	const web: Way[] = Array.from({ length: 60 }, (_, i) =>
+		Array.from({ length: 40 }, (_, k) =>
+			p(k * 500 * Math.cos(i), k * 500 * Math.sin(i) + Math.sin(k / 3) * 300)
+		)
+	);
+	const trip: Way = Array.from({ length: 4001 }, (_, k) => p(k * 2250, 0));
+	const ways = [...web, trip];
+
+	/** The share of the ways' metres that lies within `near` of a drawn line. */
+	function covered(of: Way[], levels: Way[][], near: number): number {
+		const lines = levels.flat();
+		const cell = new Set<string>();
+		const key = (q: [number, number], dx = 0, dy = 0) =>
+			`${Math.floor((q[0] * 111_320 * 0.682) / near) + dx},${Math.floor((q[1] * 110_540) / near) + dy}`;
+		const walk = (way: Way, at: (q: [number, number], m: number) => void) => {
+			for (let i = 1; i < way.length; i++) {
+				const [a, b] = [way[i - 1], way[i]];
+				const length = metres(a, b);
+				const n = Math.max(1, Math.ceil(length / (near / 2)));
+				for (let j = 0; j < n; j++) {
+					const f = (j + 0.5) / n;
+					at([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], length / n);
+				}
+			}
+		};
+		for (const way of lines) walk(way, (q) => cell.add(key(q)));
+		let all = 0;
+		let seen = 0;
+		for (const way of of)
+			walk(way, (q, m) => {
+				all += m;
+				if ([-1, 0, 1].some((x) => [-1, 0, 1].some((y) => cell.has(key(q, x, y))))) seen += m;
+			});
+		return seen / all;
+	}
+
+	/** Metres of line further out than the region reaches, on the trip's way there. */
+	const away = (of: Way[]) =>
+		of.reduce(
+			(sum, way) =>
+				sum +
+				way.slice(1).reduce((n, b, i) => {
+					const from = Math.max(metres(p(0, 0), [way[i][0], 47]), 100_000);
+					const to = Math.max(metres(p(0, 0), [b[0], 47]), 100_000);
+					return n + Math.abs(to - from);
+				}, 0),
+			0
+		);
+
+	it.each([
+		['with everything in view', 37_000],
+		['over a country', 3000],
+		['over the region', 70],
+		['close in', 10]
+	])('stay lines %s', (_, grid) => {
+		const drawn = countWays(ways, grid).flat();
+		// The trip is one straight way of 9000 km: all of it shows, not dashes of it.
+		expect(away(drawn) / away([trip])).toBeGreaterThan(0.99);
+		expect(covered(ways, [drawn], Math.max(grid, 100))).toBeGreaterThan(0.99);
+	});
+
+	it('keeps one class along a road of far-apart points', () => {
+		const road: Way = Array.from({ length: 30 }, (_, k) => p(k * 1300, k * 970));
+		const drawn = countWays(
+			Array.from({ length: 10 }, () => road),
+			120
+		);
+		expect(drawn.slice(0, LEVELS - 1).flat()).toEqual([]);
+	});
+
+	it('takes the grid of a map from its zoom, a line’s width on screen', () => {
+		expect(cellAtZoom(3, 47)).toBeGreaterThan(20_000);
+		expect(cellAtZoom(14, 47)).toBeLessThan(20);
+		expect(cellAtZoom(10, 47)).toBe(cellAtZoom(9.95, 47));
+	});
+
+	it('keeps the frame of a picture from the frame, not from the track', () => {
+		const frame = boundsOf(ways)!;
+		expect(covered(ways, countWays(ways, cellFor(frame)), 2 * cellFor(frame))).toBeGreaterThan(0.99);
+	});
+
+	it('marks a way that never leaves one cell', () => {
+		expect(countWays([[p(0, 0), p(30, 0)]], 5000).flat()).toHaveLength(1);
 	});
 });
 

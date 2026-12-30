@@ -17,6 +17,8 @@ vi.mock('maplibre-gl', () => ({
 	setWorkerUrl: () => {},
 	Map: class {
 			fitBounds = map.fitBounds;
+			getZoom = () => 9;
+			getCenter = () => ({ lat: 46 });
 			setPaintProperty = map.setPaintProperty;
 			once = (_: string, cb: () => void) => queueMicrotask(cb);
 			on = (_: string, cb: () => void) => map.resize.push(cb);
