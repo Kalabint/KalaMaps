@@ -2,7 +2,7 @@
 // axis, and the row of times under the km ticks of the distance views.
 
 import { scaleTime } from 'd3-scale';
-import { clockAt, clockSecAt } from '$lib/utils/dateLabels';
+import { clockAt, clockSecAt, shortDate } from '$lib/utils/dateLabels';
 import type { Win } from './chartZoom';
 
 /** The least distance between two time ticks, px: a time with seconds fits. */
@@ -31,9 +31,6 @@ export function timeTicks(
 	return [];
 }
 
-const dateAt = (ms: number) =>
-	new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-
 /**
  * The dates on a drive that touches more than one day, for the window
  * [from, to] drawn `width` px wide: the day the window starts on and each
@@ -48,10 +45,10 @@ export function dayMarks(
 	const marks = [];
 	const day = new Date(from);
 	for (day.setHours(24, 0, 0, 0); day.getTime() <= to; day.setHours(24, 0, 0, 0))
-		marks.push({ ms: day.getTime(), label: dateAt(day.getTime()) });
+		marks.push({ ms: day.getTime(), label: shortDate(day.getTime()) });
 	// The window's own day gives way to a midnight close behind its start.
 	if (!marks.length || ((marks[0].ms - from) / (to - from)) * width >= DATE_PX)
-		marks.unshift({ ms: from, label: dateAt(from) });
+		marks.unshift({ ms: from, label: shortDate(from) });
 	return marks;
 }
 

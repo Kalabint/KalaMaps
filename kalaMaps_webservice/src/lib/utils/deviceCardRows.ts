@@ -6,6 +6,7 @@
  * A row exists only for a value that exists: a missing reading is left out,
  * never shown as 0.
  */
+import { stamp } from '$lib/utils/dateLabels';
 import { KNOTS_TO_KMH } from '$lib/shared/units';
 import type { TraccarPosition } from '$lib/stores/shared';
 import type { DeviceDetail } from '$lib/types';
@@ -51,15 +52,11 @@ const km = (m: number) => `${(m / 1000).toFixed(1)} km`;
 /** What a row shows: the value, and for a time its age. */
 type Reading = string | Pick<CardRow, 'value' | 'age'>;
 
-/** "11 Dec 2026, 14:03:09" and "2m ago": local absolute time plus relative age. */
+/** "11.12.2026 14:03:09" and "2m ago": local absolute time plus relative age. */
 function timeWithAge(iso: string, s: CardSource): Reading | null {
 	const t = new Date(iso);
 	if (isNaN(t.getTime())) return null;
-	const abs = t.toLocaleString('en-GB', {
-		dateStyle: 'medium',
-		timeStyle: 'medium',
-		timeZone: s.timeZone
-	});
+	const abs = stamp(t, s.timeZone);
 	return { value: abs, age: agoSeconds((s.now - t.getTime()) / 1000) };
 }
 

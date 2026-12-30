@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { fullDate } from '$lib/utils/dateLabels';
 	import type { ActionData, PageData } from './$types';
 	import { enhance } from '$app/forms';
 	import { confirmSubmit, lostSubmit } from '$lib/utils/forms';
@@ -276,7 +277,7 @@
 							<!-- The old Status column folded "expired" into its wording; with the date
 							     itself on show, an elapsed one is coloured instead so nothing is lost. -->
 							<td class="exp" class:expired={isExpired(user)}>
-								{user.expiresAt ? user.expiresAt.slice(0, 10) : ''}
+								{user.expiresAt ? fullDate(user.expiresAt.slice(0, 10)) : ''}
 							</td>
 							<td>
 								{#if user.isAdmin}

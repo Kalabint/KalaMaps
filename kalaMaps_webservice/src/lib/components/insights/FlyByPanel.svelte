@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { clockSecAt } from '$lib/utils/dateLabels';
 	/**
 	 * The route-analysis corridor as a window that moves with the device.
 	 *
@@ -745,7 +746,7 @@
 					<span class="k">drive</span>
 					<b>{hoverKmh.toFixed(0)} km/h</b>
 					{#if hoverTs != null}<span class="k">·</span>
-						<b>{new Date(hoverTs).toLocaleTimeString('en-GB')}</b>{/if}
+						<b>{clockSecAt(hoverTs)}</b>{/if}
 					<span class="k">·</span>
 					{hoverKm.toFixed(2)} km
 					{#if driveBelow != null}<span class="k">·</span> faster than {pct(driveBelow)}{/if}

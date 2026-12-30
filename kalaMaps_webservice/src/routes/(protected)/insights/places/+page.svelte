@@ -7,6 +7,7 @@
 	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { DATE_FLOOR } from '$lib/components/KmDateInput.svelte';
+	import { dateText, shortDate } from '$lib/utils/dateLabels';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import PlacesOverview from '$lib/components/insights/PlacesOverview.svelte';
@@ -376,11 +377,7 @@
 	}
 
 	const day = (ms: number) =>
-		new Date(ms).toLocaleDateString('en-GB', {
-			day: 'numeric',
-			month: 'short',
-			...(new Date(ms).getFullYear() !== new Date().getFullYear() && { year: 'numeric' })
-		});
+		new Date(ms).getFullYear() === new Date().getFullYear() ? shortDate(ms) : dateText(ms);
 	const figures = (r: Row) =>
 		r.visits
 			? [

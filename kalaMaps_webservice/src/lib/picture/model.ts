@@ -2,6 +2,7 @@
  * The drive picture as drawing data: what goes where, in output pixels. Track,
  * totals and choices in; draw.ts paints the result and adds nothing of its own.
  */
+import { clockAt, dateText, fullDate, shortDate, weekdayDate } from '$lib/utils/dateLabels';
 import { knownHeights } from '$lib/shared/height';
 import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
 import { fmtKm } from '$lib/utils/pulseCurves';
@@ -612,21 +613,12 @@ function frame(
 /** Both ends, or the one when they read the same. */
 const once = ([a, b]: readonly string[]) => (a === b ? [a] : [a, b]);
 
-const clockFormat: Intl.DateTimeFormatOptions = {
-	hour: '2-digit',
-	minute: '2-digit',
-	hourCycle: 'h23'
-};
-
 /** When the drive ran; an end on another day names it. */
 function span(from: number, to: number): string {
-	const a = new Date(from);
-	const b = new Date(to);
-	const times = new Intl.DateTimeFormat(undefined, clockFormat);
-	// formatRange says one time where both read the same.
-	if (a.toDateString() === b.toDateString()) return times.formatRange(a, b);
-	const day = b.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-	return `${times.format(a)} – ${day}, ${times.format(b)}`;
+	const end = clockAt(to);
+	// One time where both read the same.
+	if (dateText(from) === dateText(to)) return once([clockAt(from), end]).join('–');
+	return `${clockAt(from)} – ${shortDate(to)} ${end}`;
 }
 
 export function buildPicture(
@@ -640,24 +632,18 @@ export function buildPicture(
 	const runs = splitRuns(points);
 	const plane = project(runs);
 	const values = figuresOf(stats);
-	const when = new Date(from);
 	const ends = pictureEnds(points);
 	const said = choices.placeNames && ends ? names.places : null;
 	const coords =
 		choices.coordinates && ends
 			? ends.map((e) => `${e.lat.toFixed(5)}, ${e.lng.toFixed(5)}`)
 			: null;
-	const day = when.toLocaleDateString(undefined, {
-		weekday: 'long',
-		day: 'numeric',
-		month: 'long'
-	});
-	const year = String(when.getFullYear());
+	const day = weekdayDate(from);
 	const clock = span(from, to);
 	const device = choices.deviceName && names.device;
 	const words: Words = {
 		title: device || day,
-		sub: device ? `${day} ${year} · ${clock}` : `${year} · ${clock}`,
+		sub: device ? `${day} · ${clock}` : clock,
 		named: !!device,
 		places: said ? once(said) : null,
 		coords: coords && once(coords)
@@ -746,9 +732,7 @@ export function buildReview(
 ): PictureModel {
 	const period = parseReviewPeriod(data.period)!;
 	const title = periodTitle(period);
-	const sub = data.running
-		? `so far, to ${new Date(`${data.today}T12:00:00Z`).toLocaleDateString(undefined, { day: 'numeric', month: 'long', timeZone: 'UTC' })}`
-		: 'in review';
+	const sub = data.running ? `so far, to ${fullDate(data.today)}` : 'in review';
 	const values = reviewFigures(data);
 	const device = choices.deviceName && names.device;
 	const words: Words = {

@@ -76,7 +76,7 @@
 		hasDriveRows
 	} from '$lib/components/insights/DriveChart.svelte';
 	import InsightsPanel from '$lib/components/insights/InsightsPanel.svelte';
-	import { dayLabel } from '$lib/utils/dayLabel';
+	import { clockAt, clockSecAt, dateText, minuteStamp, shortDate } from '$lib/utils/dateLabels';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
 	import { selectedDevices, selectStartDevice } from '$lib/stores/devices';
@@ -827,22 +827,12 @@
 				: source === 'planned'
 					? 'Planned route'
 					: '';
-	const driveStart = (ms: number) =>
-		new Date(ms).toLocaleString('en-GB', {
-			day: 'numeric',
-			month: 'short',
-			hour: '2-digit',
-			minute: '2-digit'
-		});
+	const driveStart = (ms: number) => `${shortDate(ms)} ${clockAt(ms)}`;
 	/** dd.mm.yyyy HH:MM–HH:MM, the end date written out only when it differs. */
 	function tripWhen(from: number, to: number): string {
-		const a = new Date(from);
-		const b = new Date(to);
-		const p = (n: number) => String(n).padStart(2, '0');
-		const hm = (d: Date) => `${p(d.getHours())}:${p(d.getMinutes())}`;
-		return dayLabel(a) === dayLabel(b)
-			? `${dayLabel(a)} ${hm(a)}–${hm(b)}`
-			: `${dayLabel(a)} ${hm(a)} – ${dayLabel(b)} ${hm(b)}`;
+		return dateText(from) === dateText(to)
+			? `${minuteStamp(from)}–${clockAt(to)}`
+			: `${minuteStamp(from)} – ${minuteStamp(to)}`;
 	}
 	// Sections name the stretch a cursor is on; with nothing travelling the
 	// corridor they are unlabelled lines, so they are not drawn.
@@ -1196,7 +1186,7 @@
 			ctx.stroke();
 			ctx.restore();
 			const d = new Date(clockMs);
-			const label = `now ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+			const label = `now ${clockAt(d.getTime())}`;
 			ctx.font = '10px sans-serif';
 			ctx.fillStyle = colour('--km-text-strong');
 			ctx.textAlign = 'right';
@@ -1372,7 +1362,7 @@
 {#snippet filterSummary()}
 	{source === 'live'
 		? `${liveLabel} · live`
-		: `${$selectedDevices.length} device${$selectedDevices.length === 1 ? '' : 's'} · ${dayLabel(t_start)} – ${dayLabel(t_end)}`}
+		: `${$selectedDevices.length} device${$selectedDevices.length === 1 ? '' : 's'} · ${dateText(t_start)} – ${dateText(t_end)}`}
 {/snippet}
 
 {#snippet controlPanel()}
@@ -1467,7 +1457,7 @@
 					<b>{hoverKm.toFixed(2)} km</b>
 					<span class="k">·</span>
 					{#if foldTs !== null}
-						<b>{new Date(foldTs).toLocaleTimeString('en-GB')}</b>
+						<b>{clockSecAt(foldTs)}</b>
 						<span class="k">·</span>
 					{/if}
 					<b>{foldCell.when}</b>

@@ -7,10 +7,86 @@
  * needs it, not before, and not by copying a local helper into a second
  * file; that second page has now arrived).
  *
- * These are pure display helpers with no timezone-conversion logic of their
- * own: the CALLER decides what "today" is (pulseWindow.ts / pulse.ts's
- * zonedMidnight), these just render an already-resolved instant or label.
+ * The one form of dates in the app, whatever the browser's language: 18.12.2026,
+ * short 18.12., "Fri 18.12.2026", 18.12.2026 04:53:56, clocks of 24 h, words in
+ * English. The CALLER decides what "today" is (pulseWindow.ts's zonedMidnight);
+ * an instant is read in the browser's zone unless a time zone is given.
  */
+
+/** An instant: epoch ms or a Date. */
+type When = number | Date;
+
+const FIELDS: Intl.DateTimeFormatOptions = {
+	weekday: 'short',
+	day: '2-digit',
+	month: '2-digit',
+	year: 'numeric',
+	hour: '2-digit',
+	minute: '2-digit',
+	second: '2-digit',
+	hourCycle: 'h23'
+};
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+function fields(at: When, timeZone?: string) {
+	const key = timeZone ?? '';
+	let format = formats.get(key);
+	// The browser's zone is read at each call: it can change while the page is open.
+	if (!format || !timeZone) {
+		format = new Intl.DateTimeFormat('en-GB', { ...FIELDS, timeZone });
+		formats.set(key, format);
+	}
+	const parts = format.formatToParts(at);
+	const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)!.value;
+	return {
+		weekday: get('weekday'),
+		day: get('day'),
+		month: get('month'),
+		year: get('year'),
+		hour: get('hour'),
+		minute: get('minute'),
+		second: get('second')
+	};
+}
+
+/** "18.12.2026" */
+export function dateText(at: When, timeZone?: string): string {
+	const f = fields(at, timeZone);
+	return `${f.day}.${f.month}.${f.year}`;
+}
+
+/** "18.12." */
+export function shortDate(at: When, timeZone?: string): string {
+	const f = fields(at, timeZone);
+	return `${f.day}.${f.month}.`;
+}
+
+/** "Fri 18.12.2026" */
+export function weekdayDate(at: When, timeZone?: string): string {
+	return `${fields(at, timeZone).weekday} ${dateText(at, timeZone)}`;
+}
+
+/** "Fri 18.12." */
+export function shortWeekdayDate(at: When, timeZone?: string): string {
+	return `${fields(at, timeZone).weekday} ${shortDate(at, timeZone)}`;
+}
+
+/** "04:53" in a named zone; clockAt is the browser's own. */
+export function zoneClock(at: When, timeZone: string): string {
+	const f = fields(at, timeZone);
+	return `${f.hour}:${f.minute}`;
+}
+
+/** "18.12.2026 04:53", for instants entered to the minute. */
+export function minuteStamp(at: When, timeZone?: string): string {
+	const f = fields(at, timeZone);
+	return `${dateText(at, timeZone)} ${f.hour}:${f.minute}`;
+}
+
+/** "18.12.2026 04:53:56" */
+export function stamp(at: When, timeZone?: string): string {
+	return `${minuteStamp(at, timeZone)}:${fields(at, timeZone).second}`;
+}
 
 /** "15:32" in the browser's zone; 24 h whatever its language, as every clock time here. */
 export function clockAt(ms: number): string {
@@ -37,36 +113,39 @@ export function isoLocal(at: Date): string {
 	return `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}`;
 }
 
-/** "today 15:32" / "22 Sep 13:32" — the day matters once it is not today. */
+/** "today 15:32" / "22.09. 13:32": the day matters once it is not today. */
 export function whenLabel(ms: number, todayLabel: string | null): string {
-	const at = new Date(ms);
-	const sameDay = isoLocal(at) === (todayLabel ?? '');
-	return sameDay
-		? `today ${clockAt(ms)}`
-		: `${at.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} ${clockAt(ms)}`;
+	const sameDay = isoLocal(new Date(ms)) === (todayLabel ?? '');
+	return `${sameDay ? 'today' : shortDate(ms)} ${clockAt(ms)}`;
 }
 
-/** "Mon" / "Tue" — the day chart's x-axis label for a YYYY-MM-DD. Noon avoids
- * any DST-edge midnight ambiguity in the browser's own zone. */
+/** A YYYY-MM-DD as an instant. Noon avoids any DST-edge midnight ambiguity. */
+const noon = (day: string) => new Date(`${day}T12:00:00`);
+
+/** "Mon" / "Tue": the day chart's x-axis label for a YYYY-MM-DD. */
 export function dayLabel(day: string): string {
-	const d = new Date(`${day}T12:00:00`);
-	return d.toLocaleDateString(undefined, { weekday: 'short' });
+	return fields(noon(day)).weekday;
 }
 
-/** "26/09/2026" in the browser's locale: a day label with its year. */
+/** "26.09.2026": a day label with its year. */
 export function fullDate(day: string): string {
-	return new Date(`${day}T12:00:00`).toLocaleDateString(undefined, {
-		day: '2-digit',
-		month: '2-digit',
-		year: 'numeric'
-	});
+	return dateText(noon(day));
 }
 
-/** "Saturday 26 September" — the day heading above the hero. */
+/** "26.09.": a tick of a day axis. */
+export function shortDay(day: string): string {
+	return shortDate(noon(day));
+}
+
+/** "Sat 26.09.2026": the day heading above the hero. */
 export function longDay(day: string): string {
-	return new Date(`${day}T12:00:00`).toLocaleDateString(undefined, {
-		weekday: 'long',
-		day: 'numeric',
-		month: 'long'
+	return weekdayDate(noon(day));
+}
+
+/** "December", "Dec 2026": a month where a period is named, from any of its days. */
+export function monthWord(day: string, opts: { long?: boolean; year?: boolean } = {}): string {
+	return noon(day).toLocaleDateString('en-GB', {
+		month: opts.long ? 'long' : 'short',
+		...(opts.year && { year: 'numeric' })
 	});
 }

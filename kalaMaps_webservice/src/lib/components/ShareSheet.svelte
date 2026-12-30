@@ -295,7 +295,9 @@
 							{#if length === 'time'}
 								<input
 									class="time"
-									type="time"
+									type="text"
+									inputmode="decimal"
+									placeholder="17:30"
 									bind:value={time}
 									oninput={() => (err = '')}
 									aria-label="Until when today"

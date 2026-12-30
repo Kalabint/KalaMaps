@@ -4,6 +4,7 @@
   and the hours. The address holds device and period.
 -->
 <script lang="ts">
+	import { fullDate, monthWord, shortWeekdayDate } from '$lib/utils/dateLabels';
 	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
@@ -219,15 +220,8 @@
 		period = { kind, year: period.year, month: kind === 'year' ? 1 : month };
 	}
 
-	const date = (day: string, opts: Intl.DateTimeFormatOptions) =>
-		new Date(`${day}T12:00:00Z`).toLocaleDateString(undefined, { ...opts, timeZone: 'UTC' });
-	const dayName = (day: string) => date(day, { weekday: 'short', day: 'numeric', month: 'short' });
-	const driveDay = (d: ReviewDrive) =>
-		new Date(d.startedAt).toLocaleDateString(undefined, {
-			weekday: 'short',
-			day: 'numeric',
-			month: 'short'
-		});
+	const dayName = (day: string) => shortWeekdayDate(Date.parse(`${day}T12:00:00Z`), 'UTC');
+	const driveDay = (d: ReviewDrive) => shortWeekdayDate(d.startedAt);
 	const km = (m: number) => `${fmtKm(m / 1000)} km`;
 	const driveHref = (d: ReviewDrive) => {
 		const ref = parseDeviceRefKey(figuresAnswer?.device ?? '');
@@ -334,7 +328,7 @@
 			shown.kind === 'year'
 				? days.flatMap((day, i) =>
 						day.endsWith('-01')
-							? [{ col: Math.floor((lead + i) / 7) + 1, label: date(day, { month: 'short' }) }]
+							? [{ col: Math.floor((lead + i) / 7) + 1, label: monthWord(day) }]
 							: []
 					)
 				: [];
@@ -513,7 +507,7 @@
 			{/if}
 			{#if review.since && review.since > review.from}
 				<p class="quiet">
-					Records begin {date(review.since, { day: 'numeric', month: 'long', year: 'numeric' })}.
+					Records begin {fullDate(review.since)}.
 				</p>
 			{/if}
 
