@@ -135,9 +135,19 @@ export function buildTrackPointsConfig(opts: {
 	under3d?: boolean;
 	/** The fog is on too: a new period or device set shows once its view is in, as the fog's does. */
 	together?: boolean;
+	/** Told when the points start and stop waiting for tiles of the view. */
+	onLoading?: (loading: boolean) => void;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 }): any {
-	const { url, keys, visible, color = 'speed', under3d = false, together = false } = opts;
+	const {
+		url,
+		keys,
+		visible,
+		color = 'speed',
+		under3d = false,
+		together = false,
+		onLoading
+	} = opts;
 	// Deck calls each accessor once per point; selection and device colour are
 	// per device, so they are computed once per (server_id, deviceid) here.
 	const devices = new Map<string | undefined, Map<number | undefined, DeviceStyle>>();
@@ -172,6 +182,7 @@ export function buildTrackPointsConfig(opts: {
 			data: url,
 			fetch: fetchTrackPoints,
 			wholeView: together,
+			onLoading,
 			// The store and the browser queue the requests. The points ask for a whole view at once, as the
 			// fog does, which waits for those they have asked for.
 			maxRequests: 32,

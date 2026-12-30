@@ -3,6 +3,7 @@ import { FOG_DEFAULTS, fogPaint, loadFogTile, mountFog, tilesAhead } from '$lib/
 import type { Box } from '$lib/utils/fogLayer';
 import { dayLabel } from '$lib/utils/dayLabel';
 import { fakeMap } from './fakeMap';
+import { fogDraws } from '$lib/utils/trackTiles';
 
 const protocols = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('maplibre-gl', () => ({
@@ -66,6 +67,47 @@ describe('mountFog', () => {
 		f.fire('style.load');
 		expect(f.layers.size).toBe(0);
 		expect(f.listeners()).toBe(0);
+	});
+});
+
+describe('the fog loading', () => {
+	it('is told from the URL until the tiles of the view are in', () => {
+		const f = fakeMap(false);
+		let loaded = false;
+		Object.assign(f.map, { isSourceLoaded: () => loaded });
+		const said: boolean[] = [];
+		const fog = mountFog(f.map, FOG_DEFAULTS, { onDark: false }, (b) => said.push(b));
+		fog.set('http://l/a');
+		expect(said).toEqual([true]);
+		f.fire('sourcedata');
+		expect(said).toEqual([true]);
+		fog.destroy();
+		expect(said).toEqual([true, false]);
+		expect(f.listeners()).toBe(0);
+		loaded = true;
+	});
+});
+
+describe('a first view', () => {
+	it('tells the points each tile the picture has, until it has all', () => {
+		const f = fakeMap(true);
+		let loaded = false;
+		Object.assign(f.map, { isSourceLoaded: () => loaded, triggerRepaint: () => {} });
+		const fog = mountFog(f.map, FOG_DEFAULTS, { onDark: false });
+		const url = 'http://v/{z}/{x}/{y}';
+		fog.set(url);
+		const tile = (x: number) => ({
+			sourceId: 'fog-1',
+			tile: { state: 'loaded', tileID: { canonical: { z: 3, x, y: 0 } } }
+		});
+		expect(fogDraws(url, 'http://v/3/1/0')).toBeDefined();
+		f.fire('sourcedata', tile(1));
+		expect(fogDraws(url, 'http://v/3/1/0')).toBeUndefined();
+		expect(fogDraws(url, 'http://v/3/2/0')).toBeDefined();
+		loaded = true;
+		f.fire('sourcedata', tile(2));
+		expect(fogDraws(url, 'http://v/3/5/0')).toBeUndefined();
+		fog.destroy();
 	});
 });
 

@@ -32,6 +32,7 @@ export function fakeMap(styleLoaded: boolean) {
 		getStyle: () => (styleLoaded ? {} : undefined),
 		isSourceLoaded: () => false,
 		areTilesLoaded: () => true,
+		triggerRepaint: () => {},
 		getZoom: () => 12,
 		on: (ev: string, fn: () => void) => handlers.set(ev, [...(handlers.get(ev) ?? []), fn]),
 		once: (ev: string, fn: () => void) => {
@@ -50,7 +51,8 @@ export function fakeMap(styleLoaded: boolean) {
 		sources,
 		fire(ev: string, e?: unknown) {
 			if (ev === 'style.load') styleLoaded = true;
-			for (const fn of [...(handlers.get(ev) ?? [])]) fn(e);
+			// MapLibre hands every listener an event object.
+			for (const fn of [...(handlers.get(ev) ?? [])]) fn(e ?? {});
 		},
 		listeners: () => [...handlers.values()].reduce((n, l) => n + l.length, 0)
 	};
