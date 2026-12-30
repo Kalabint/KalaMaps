@@ -180,3 +180,24 @@ describe('followDeviceList', () => {
 		expect(fetch).toHaveBeenCalledTimes(2);
 	});
 });
+
+describe('a hidden device', () => {
+	it('is gone from the open page, also where it was never listed, and comes back', () => {
+		mod.takeList([dev(1)], [dev(2)]);
+		expect([...get(devices.goneDevices)]).toEqual(['s:2']);
+		mod.takeList([dev(1), dev(2)]);
+		expect([...get(devices.goneDevices)]).toEqual([]);
+		devices.selectedDevices.setAll([ref(1), ref(2)]);
+		mod.takeList([dev(1)], [dev(2)]);
+		expect(get(devices.selectedDevices)).toEqual([ref(1)]);
+	});
+
+	it('is one the address names while it is listed, so it stays', () => {
+		mod.takeList([dev(1), dev(2)], [dev(2)]);
+		expect([...get(devices.goneDevices)]).toEqual([]);
+	});
+
+	it('changes the list', () => {
+		expect(mod.listChanged([dev(1)], [{ ...dev(1), hidden: true as const }])).toBe(true);
+	});
+});

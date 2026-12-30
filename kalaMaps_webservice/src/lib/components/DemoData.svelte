@@ -51,7 +51,7 @@
 	const admin = $derived(!!$page.data?.user?.isAdmin);
 	const demo = $derived(
 		(
-			($page.data?.authorizedDevices ?? []) as {
+			($page.data?.everyDevice ?? $page.data?.authorizedDevices ?? []) as {
 				serverId: string;
 				id: number;
 				uniqueId?: string;

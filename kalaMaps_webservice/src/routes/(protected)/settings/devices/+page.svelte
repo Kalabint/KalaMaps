@@ -30,6 +30,9 @@
 	let query = '';
 	$: shown = searchDevices(data.devices, query);
 	$: showSections = severalServers(data.devices);
+	// Hidden ones end their section. By the stored looks: no line moves under a tap.
+	const lastOf = (list: Dev[], stored: DeviceLooks) =>
+		[...list].sort((a, b) => +!!stored[keyOf(a)]?.hidden - +!!stored[keyOf(b)]?.hidden);
 
 	let errorMsg = '';
 	let busy = false;
@@ -194,11 +197,13 @@
 						{#if showSections}
 							<ServerRow {serverId} name={data.serverNames[serverId]} count={devices.length} />
 						{/if}
-						{#each devices as d (keyOf(d))}
+						{#each lastOf(devices, data.looks) as d (keyOf(d))}
 							{@const key = keyOf(d)}
 							{@const info = $deviceInfo.byDevice[key]}
 							{@const state = deviceState(info, d, now)}
-							<tr class="dev-line" class:km-open={isRow(card, d)}>
+							{@const hidden = !!data.looks[key]?.hidden}
+							<!-- not the class "hidden": Tailwind's takes a line off the page -->
+							<tr class="dev-line" class:put-away={hidden} class:km-open={isRow(card, d)}>
 								<td>
 									<div class="line">
 										<label class="tick">
@@ -226,7 +231,13 @@
 															aria-label="Main device">star</span
 														>{/if}</svelte:fragment
 												>
-												{#if pending(d)}
+												{#if hidden}
+													<span
+														><span class="material-icons off" aria-hidden="true"
+															>visibility_off</span
+														>Hidden</span
+													>
+												{:else if pending(d)}
 													<span>Waiting to be accepted</span>
 												{:else}
 													<span class={state.kind}>{state.text}</span>
@@ -352,6 +363,15 @@
 	}
 	.icon {
 		flex: none;
+	}
+	/* muted, the line still leads to the device's page */
+	.put-away .lead {
+		opacity: 0.55;
+	}
+	.off {
+		margin-right: 3px;
+		font-size: 13px;
+		vertical-align: -2px;
 	}
 	.star {
 		margin-left: 4px;

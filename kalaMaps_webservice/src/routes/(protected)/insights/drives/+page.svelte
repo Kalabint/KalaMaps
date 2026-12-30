@@ -24,6 +24,7 @@
 	import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
 	import type { FrontendDevice } from '../../layout-helpers';
 	import { goneDevices } from '$lib/stores/devices';
+	import { shownDevices } from '$lib/utils/deviceLooks';
 	import { stillListed } from '$lib/utils/live/deviceList';
 
 	let {
@@ -108,7 +109,8 @@
 				name: string;
 				disabled?: boolean;
 				lastFixtime?: string | null;
-			}[] = res.ok ? await res.json() : [];
+				hidden?: true;
+			}[] = shownDevices(res.ok ? await res.json() : [], arrival.searchParams.get('device'));
 			// A linked device is shown even when disabled: the link names it.
 			link = linkedTrip(arrival, list);
 			const linkedKey = link && deviceRefKey(link.device);

@@ -4,12 +4,13 @@
 -->
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
+	import { get } from 'svelte/store';
+	import { goneDevices } from '$lib/stores/devices';
 	import { afterNavigate, beforeNavigate, goto, invalidateAll } from '$app/navigation';
 	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { cardOpen, isMapPath } from '$lib/stores/cardDismissed';
 	import { deviceInfo, loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
-	import { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import { parseDeviceRefKey } from '$lib/deviceRef';
 	import { agoSeconds } from '$lib/utils/settingsPage';
 	import { setOwnColors, swatches, type Swatch } from '$lib/utils/deviceColor';
@@ -36,9 +37,7 @@
 	let ref = $derived(data.ref);
 	let target = $derived(parseDeviceRefKey(ref)!);
 	let listed = $derived(
-		(data.authorizedDevices ?? []).find(
-			(d) => d.serverId === target.serverId && d.id === target.deviceId
-		)
+		(data.everyDevice ?? []).find((d) => d.serverId === target.serverId && d.id === target.deviceId)
 	);
 	let name = $derived(listed?.name ?? `Device ${target.deviceId}`);
 	let synced = $derived(data.details.source === 'traccar');
@@ -55,6 +54,7 @@
 			uniqueId: listed?.uniqueId ?? '',
 			color: look.color,
 			atStart: look.atStart !== false,
+			hidden: look.hidden === true,
 			main: data.prefs.mainDevice === data.ref,
 			forAll: look.positionItems === undefined,
 			common: parsePositionItems(data.prefs.positionItems),
@@ -87,9 +87,8 @@
 			.map((c) => ({ value: c, label: sentence(c), icon: CATEGORY_ICONS[c] ?? DEFAULT_ICON }))
 	]);
 
-	// The automatic colour follows the order of the whole list, as on the map.
+	// The automatic colour follows the order of every device (the layout sets it).
 	let choices = $derived.by(() => {
-		listDevices(data.authorizedDevices ?? [], data.prefs, true);
 		setOwnColors(data.prefs.deviceLooks);
 		return swatches(target, draft.color);
 	});
@@ -203,6 +202,7 @@
 		const look: Partial<DeviceLook> = {};
 		if (draft.color !== start.color) look.color = draft.color;
 		if (draft.atStart !== start.atStart) look.atStart = draft.atStart ? undefined : false;
+		if (draft.hidden !== start.hidden) look.hidden = draft.hidden || undefined;
 		const own = draft.own.join(',');
 		if (draft.forAll) {
 			if (!start.forAll) look.positionItems = undefined;
@@ -253,6 +253,8 @@
 	});
 	onDestroy(() => {
 		if (typeof window === 'undefined' || !toMap || !isMapPath(window.location.pathname)) return;
+		// Hidden just now: there is nothing to follow.
+		if (get(goneDevices).has(ref)) return;
 		followDevice.set(ref);
 		cardOpen.show();
 	});
@@ -324,6 +326,12 @@
 					</label>
 					<label class="tick">
 						<Tick bind:checked={draft.atStart} />Show tracks when the map opens
+					</label>
+					<label
+						class="tick"
+						title="It leaves the map and the device lists. Its data goes on being loaded."
+					>
+						<Tick bind:checked={draft.hidden} />Hide this device
 					</label>
 					{#if data.canEdit && phone && start.uniqueId}
 						<button type="button" class="btn btn-ghost qr" aria-expanded={!!qrCard} onclick={showQr}

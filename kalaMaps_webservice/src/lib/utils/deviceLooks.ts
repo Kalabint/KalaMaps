@@ -40,6 +40,8 @@ export interface DeviceLook {
 	color?: number;
 	/** false = not ticked as the map opens; absent = ticked. */
 	atStart?: false;
+	/** true = off this user's map and device lists (shownDevices); absent = shown. */
+	hidden?: true;
 	/** The device's own card rows, as the `positionItems` preference; absent = that one. */
 	positionItems?: string;
 }
@@ -59,6 +61,24 @@ export function withLook(
 	if (Object.keys(entry).length === 0) delete next[key];
 	return next;
 }
+
+/**
+ * The one place that decides what a user's "Hide this device" leaves out: the list the
+ * pages are given. `hidden` is the mark /api/devices puts on a session's list; a device
+ * the address names (`device=`) stays, so that a link to it works.
+ */
+export function shownDevices<T extends { serverId: string; id: number; hidden?: true }>(
+	devices: readonly T[],
+	named: string | null
+): T[] {
+	return devices.filter(
+		(d) => !d.hidden || deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === named
+	);
+}
+
+/** The devices a user has hidden, by deviceRefKey. */
+export const hiddenKeys = (looks: DeviceLooks): string[] =>
+	Object.keys(looks).filter((k) => looks[k].hidden);
 
 /**
  * The devices ticked as a map opens without a selection: those with data to draw,

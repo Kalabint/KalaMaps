@@ -50,7 +50,7 @@ function open({
 			canEdit: admin,
 			values: { door: { value: true, at: Date.now() - 3_600_000 } },
 			prefs: { ...USER_PREFS_DEFAULTS, positionItems: 'speed,address', ...prefs },
-			authorizedDevices: [
+			everyDevice: [
 				{
 					serverId: 'a1b2',
 					id: 7,
@@ -264,5 +264,24 @@ describe('the settings page of a device', () => {
 		expect(all).toHaveAttribute('title', expect.stringContaining('one stays ticked'));
 		await fireEvent.click(all);
 		expect(lines().filter((k) => tick_(k!).checked)).toEqual([lines()[0]]);
+	});
+
+	it('hides the device for this user alone, and takes the flag off again', async () => {
+		const p = open({ admin: false });
+		const box = p.getByLabelText('Hide this device');
+		expect(box.closest('label')).toHaveAttribute(
+			'title',
+			'It leaves the map and the device lists. Its data goes on being loaded.'
+		);
+		await fireEvent.click(box);
+		await p.save();
+		expect(p.sent).toEqual([
+			['PUT', '/api/user/prefs', { deviceLooks: { [REF]: { hidden: true } } }]
+		]);
+		cleanup();
+		const again = open({ prefs: { deviceLooks: { [REF]: { hidden: true } } } });
+		await fireEvent.click(again.getByLabelText('Hide this device'));
+		await again.save();
+		expect(again.sent).toEqual([['PUT', '/api/user/prefs', { deviceLooks: {} }]]);
 	});
 });

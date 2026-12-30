@@ -28,6 +28,7 @@ interface Listed {
 	contact?: string;
 	note?: string;
 	edited?: string[];
+	hidden?: true;
 }
 
 const keyOf = (d: Listed) => deviceRefKey({ serverId: d.serverId, deviceId: d.id });
@@ -49,7 +50,13 @@ export function listChanged(held: readonly Listed[], read: readonly Listed[]): b
 	const all = (list: readonly Listed[]) =>
 		JSON.stringify(
 			list
-				.map((d) => [keyOf(d), d.disabled, d.edited, ...DEVICE_FIELDS.map((f) => d[f.key])])
+				.map((d) => [
+					keyOf(d),
+					d.disabled,
+					d.hidden,
+					d.edited,
+					...DEVICE_FIELDS.map((f) => d[f.key])
+				])
 				.sort()
 		);
 	return all(held) !== all(read);
@@ -74,11 +81,13 @@ let listed: Set<string> | null = null;
 
 /**
  * Takes a list that was read. What it no longer holds leaves the selection, the
- * follow (and with it the card), the live positions, markers and trail.
+ * follow (and with it the card), the live positions, markers and trail, as does what
+ * the user has `hidden`, also where it was never listed: the live feed carries it.
  */
-export function takeList(list: readonly Listed[]): void {
+export function takeList(list: readonly Listed[], hidden: readonly Listed[] = []): void {
 	const after = new Set(list.map(keyOf));
 	const gone = goneAfter(get(goneDevices), listed ?? [], after);
+	for (const k of hidden.map(keyOf)) if (!after.has(k)) gone.add(k);
 	// A device that joins has its place only in the socket's first frames. They
 	// arrive after this call, so the gone keys below are in force by then.
 	if (listed && [...after].some((k) => !listed!.has(k))) resyncTRCWebSocket();

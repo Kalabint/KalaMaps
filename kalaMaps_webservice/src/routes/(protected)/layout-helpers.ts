@@ -10,6 +10,8 @@ export interface FrontendDevice {
 	/** ISO time of the newest fix; null when the device has none. */
 	lastFixtime?: string | null;
 	uniqueId?: string;
+	/** The user's "Hide this device". */
+	hidden?: true;
 	category?: string;
 	model?: string;
 	phone?: string;

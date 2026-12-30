@@ -44,6 +44,7 @@
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { LiveData } from '$lib/stores/shared';
 	import { goneDevices } from '$lib/stores/devices';
+	import { shownDevices } from '$lib/utils/deviceLooks';
 	import { stillListed } from '$lib/utils/live/deviceList';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
@@ -299,7 +300,7 @@
 		}
 		try {
 			const res = await fetch('/api/devices');
-			if (res.ok) takeDevices(await res.json());
+			if (res.ok) takeDevices(shownDevices(await res.json(), linked));
 		} catch {
 			/* the list of the page's load stays */
 		}

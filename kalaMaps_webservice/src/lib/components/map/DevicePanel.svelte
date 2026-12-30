@@ -7,22 +7,20 @@
   which then sizes to its rows instead of scrolling itself.
 -->
 <script lang="ts" module>
-	import { setDeviceOrder, setOwnColors } from '$lib/utils/deviceColor';
+	import { setOwnColors } from '$lib/utils/deviceColor';
 	import type { UserPrefs } from '$lib/userPrefs';
 
 	/**
 	 * The devices a page lists, from the user's whole list: the hideDisabledDevices
 	 * pref drops coverage-off ones unless the session peek (showDisabledDevices) is
 	 * on. disabledCount is what the pref could hide, not what is hidden, so the
-	 * panel's "Show all devices" survives its own toggle. Track colours follow the
-	 * whole list, so a device keeps its colour on every page.
+	 * panel's "Show all devices" survives its own toggle.
 	 */
 	export function listDevices<T extends { serverId: string; id: number; disabled: boolean }>(
 		all: T[],
 		prefs: UserPrefs,
 		peek: boolean
 	): { devices: T[]; disabledCount: number } {
-		setDeviceOrder(all.map((d) => ({ serverId: d.serverId, deviceId: d.id })));
 		setOwnColors(prefs.deviceLooks);
 		const hide = prefs.hideDisabledDevices;
 		return {

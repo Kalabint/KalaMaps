@@ -1,6 +1,8 @@
 import { json, type RequestEvent } from '@sveltejs/kit';
 import { logger, genReqId } from '$lib/logger';
 import { listDevices, listUserDevices, type KmDevice } from '$lib/server/devices';
+import { hiddenKeys } from '$lib/utils/deviceLooks';
+import { deviceRefKey } from '$lib/deviceRef';
 
 /**
  * A device as an access key gets it. Without the uniqueId, which a phone posts positions
@@ -25,5 +27,14 @@ export async function GET(event: RequestEvent) {
 	const devices = user.isAdmin ? await listDevices() : await listUserDevices(user.id);
 
 	logger.debug(`API /api/devices [${reqId}]: ok`, { count: devices.length });
-	return json(locals.apiKey ? devices.map(forKey) : devices);
+	// What the user hid is theirs for the app's own pages; a key's list is the same as ever.
+	if (locals.apiKey) return json(devices.map(forKey));
+	const hidden = new Set(hiddenKeys(user.prefs.deviceLooks));
+	return json(
+		devices.map((d) =>
+			hidden.has(deviceRefKey({ serverId: d.serverId, deviceId: d.id }))
+				? { ...d, hidden: true }
+				: d
+		)
+	);
 }

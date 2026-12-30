@@ -164,6 +164,7 @@ const DEVICE_LOOKS_MAX = 2000;
 const LOOK_GUARDS: { [K in keyof DeviceLook]-?: (v: unknown) => boolean } = {
 	color: (v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) < SWATCH_COUNT,
 	atStart: (v) => v === false,
+	hidden: (v) => v === true,
 	// An own list names a key: an empty one would read as the default.
 	positionItems: (v) => isPositionItems(v) && /[^, ]/.test(v)
 };

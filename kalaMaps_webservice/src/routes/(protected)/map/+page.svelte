@@ -95,6 +95,7 @@
 	interface PageData {
 		user: SessionUser;
 		authorizedDevices?: FrontendDevice[]; // Updated property name and type
+		everyDevice?: FrontendDevice[];
 		serverNames?: Record<string, string>;
 		mapDefaults: { latitude: number; longitude: number; zoom: number };
 		tiers: HeatTier[];
@@ -564,7 +565,7 @@
 	onmapready={setupMap}
 >
 	{#snippet overlayExtras(m)}
-		{#if !m && (!data.authorizedDevices || data.authorizedDevices.length === 0)}
+		{#if !m && !(data.everyDevice ?? data.authorizedDevices)?.length}
 			<p class="no-devices-message">No authorized devices found for this user.</p>
 		{/if}
 		<VehicleGauges />

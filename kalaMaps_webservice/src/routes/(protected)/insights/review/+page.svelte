@@ -49,6 +49,7 @@
 	import { fmtDuration } from '$lib/utils/route_eta.js';
 	import type { FrontendDevice } from '../../layout-helpers';
 	import { goneDevices } from '$lib/stores/devices';
+	import { shownDevices } from '$lib/utils/deviceLooks';
 	import { stillListed } from '$lib/utils/live/deviceList';
 	import { tripHref, urlSlice } from '$lib/utils/urlState';
 
@@ -128,7 +129,9 @@
 		selected = early;
 		const res = await fetch('/api/devices');
 		if (!res.ok && early) return;
-		const fresh = takeDevices(res.ok ? await res.json() : []);
+		const fresh = takeDevices(
+			shownDevices(res.ok ? await res.json() : [], tripUrl.read($page.url).device)
+		);
 		// A device picked in between stays.
 		if (selected === early) selected = fresh;
 		noDevices = !selected;
