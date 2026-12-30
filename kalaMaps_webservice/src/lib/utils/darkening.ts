@@ -11,7 +11,7 @@
  * mapPalette.ts) the same request lays only DARK_SHARE of them, so that what is
  * under it stays to be seen.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { holdDarkMap } from '$lib/theme';
 import { addFaded, FADE, fadeTo } from '$lib/utils/fade';
 import { DARK_GROUND, parseColour } from '$lib/utils/mapPalette';

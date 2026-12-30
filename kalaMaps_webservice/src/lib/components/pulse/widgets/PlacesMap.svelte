@@ -16,7 +16,7 @@
 	import '../widgets.css';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import { onDestroy, tick, untrack } from 'svelte';
-	import type maplibregl from 'maplibre-gl';
+	import type * as maplibregl from 'maplibre-gl';
 	import { loadOnVisible } from '$lib/utils/loadOnVisible';
 	import { startReconnect } from '$lib/utils/reconnect';
 	import { rangeLabel } from '../helpers';

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { get } from 'svelte/store';
-	import maplibregl from 'maplibre-gl';
+	import * as maplibregl from 'maplibre-gl';
 	import { routeEndpoints, routePoints } from '$lib/stores/shared';
 	import { queryOSRMAndDisplayRoute } from '$lib/utils/osrm_router.js';
 

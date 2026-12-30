@@ -22,7 +22,7 @@
 import { tick, untrack } from 'svelte';
 import { fromStore, get } from 'svelte/store';
 import { browser } from '$app/environment';
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import type { Drive } from '$lib/components/insights/DriveList.svelte';
 import type { ViewportManager } from '$lib/utils/viewport/ViewportManager';
 import { selectedDevices } from '$lib/stores/devices';

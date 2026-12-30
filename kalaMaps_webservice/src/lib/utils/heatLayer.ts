@@ -7,7 +7,7 @@
  * the 5 x 5 blocks around it, blended between the four nearest tile centres. The
  * map engine covers pan, tilt and zoom as it does for the basemap.
  */
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import { readSavedTuning, writeSavedTuning } from '$lib/utils/devTuning';
 import { encodeDeviceRefs, type DeviceRef } from '$lib/deviceRef';
 import { cacheableRange } from '$lib/utils/cacheRange';

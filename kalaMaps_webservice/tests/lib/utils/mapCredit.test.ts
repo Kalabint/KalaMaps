@@ -7,7 +7,7 @@ import { MAP_ATTRIBUTION } from '$lib/publicConfig';
 const HOSTILE = vi.hoisted(() => '<img src=x onerror=alert(1)>');
 
 // What the map host's TileJSON answers, in place of the request the library makes.
-vi.mock('maplibre-gl/src/util/ajax', async (original) => ({
+vi.mock('../../../node_modules/maplibre-gl/src/util/ajax', async (original) => ({
 	...(await original<object>()),
 	getJSON: async () => ({
 		data: { tiles: ['https://tiles.invalid/t'], attribution: HOSTILE }
@@ -55,6 +55,7 @@ function mounted(): StyleSpecification {
 	const map = {
 		getContainer: () => document.createElement('div'),
 		on: () => {},
+		setMissingStyleImageResolver: () => {},
 		once: (_: string, f: () => void) => (removed = f),
 		setStyle: (_: string, o: { transformStyle: (p: undefined, n: unknown) => unknown }) => {
 			given = o.transformStyle(undefined, hostile) as StyleSpecification;

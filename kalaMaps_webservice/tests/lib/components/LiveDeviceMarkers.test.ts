@@ -43,10 +43,10 @@ vi.mock('maplibre-gl', () => {
 			];
 		}
 	}
-	return { default: { Marker, LngLatBounds } };
+	return { Marker, LngLatBounds };
 });
 
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import LiveDeviceMarkers from '$lib/components/map/LiveDeviceMarkers.svelte';
 import {
 	followDevice,
@@ -62,7 +62,7 @@ const map = {
 	project: ([lng]: [number, number]) => ({ x: lng * 1000, y: 0 }),
 	getZoom: () => 18,
 	getCenter: () => ({ lng: 0, lat: 0 }),
-	transform: { width: 3000, height: 600 },
+	getContainer: () => ({ clientWidth: 3000, clientHeight: 600 }),
 	on() {},
 	off() {},
 	doubleClickZoom: { enable: vi.fn(), disable: vi.fn() }
@@ -157,6 +157,7 @@ describe('LiveDeviceMarkers', () => {
 		expect(group?.getAttribute('title')).toBe('B\nA');
 		// MapLibre names a marker without a label of its own "Map marker".
 		expect(group?.getAttribute('aria-label')).toBe('B\nA');
+		expect(group?.getAttribute('role')).toBe('button');
 		expect(names()).toEqual([]);
 	});
 

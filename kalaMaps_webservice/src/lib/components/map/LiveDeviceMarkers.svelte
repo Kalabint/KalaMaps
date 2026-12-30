@@ -18,7 +18,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { selectDevice } from '$lib/stores/cardDismissed';
-	import maplibregl from 'maplibre-gl';
+	import * as maplibregl from 'maplibre-gl';
 	import { groupPoints } from '$lib/utils/markerGroups';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { deviceInfo } from '$lib/stores/deviceInfo';
@@ -97,6 +97,7 @@
 	 * the marker's alone: no map click (a route pick) and no double-tap zoom.
 	 */
 	function onTap(root: HTMLElement, tap: () => void): void {
+		root.setAttribute('role', 'button');
 		let down: MouseEvent | null = null;
 		root.addEventListener('mousedown', (ev) => (down = ev));
 		root.addEventListener('click', (ev) => {
@@ -162,7 +163,7 @@
 	}
 
 	function inView(m: maplibregl.Map, { x, y }: { x: number; y: number }): boolean {
-		const { width, height } = m.transform;
+		const { clientWidth: width, clientHeight: height } = m.getContainer();
 		return x >= -MARGIN_PX && y >= -MARGIN_PX && x <= width + MARGIN_PX && y <= height + MARGIN_PX;
 	}
 

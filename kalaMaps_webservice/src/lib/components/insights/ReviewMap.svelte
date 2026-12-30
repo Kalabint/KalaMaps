@@ -9,7 +9,8 @@
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	// Static on purpose: preloaded beside the page's code. An import() on mount lands
 	// while the figures are read and drawn, and holds them up.
-	import maplibregl from 'maplibre-gl';
+	import * as maplibregl from 'maplibre-gl';
+	import '$lib/utils/mapWorker';
 	import { FULL_CREDIT, quietMapStyle } from '$lib/picture/basemap';
 	import { DATA_CREDIT } from '$lib/publicConfig';
 	import { WEB_TOKENS } from '$lib/picture/draw';

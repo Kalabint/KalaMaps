@@ -79,8 +79,8 @@ export async function renderBasemap(
 	let map: import('maplibre-gl').Map | undefined;
 	try {
 		if (signal.aborted) return null;
-		const [{ default: maplibregl }, style] = await Promise.all([
-			import('maplibre-gl'),
+		const [maplibregl, style] = await Promise.all([
+			import('$lib/utils/mapWorker').then(() => import('maplibre-gl')),
 			quietMapStyle(req.ground, req.placeNames, ctl.signal)
 		]);
 		if (ctl.signal.aborted) return null;
@@ -100,6 +100,8 @@ export async function renderBasemap(
 			pixelRatio: MAP_RATIO,
 			interactive: false,
 			attributionControl: false,
+			// As on the app's map (mapInit.ts).
+			zoomLevelsToOverscale: undefined,
 			canvasContextAttributes: { preserveDrawingBuffer: true },
 			fadeDuration: 0,
 			trackResize: false

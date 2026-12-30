@@ -2,7 +2,7 @@
  * Where the flow is on the map: Web Mercator world units (0..1 both ways, y southwards), the
  * ground the screen shows as a polygon, and the flow tiles that polygon touches.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 
 /** Below this map zoom there is no flow: a view holds more cells than it could show. */
 export const FLOW_MIN_ZOOM = 10;

@@ -4,7 +4,7 @@
 	import type { Snippet } from 'svelte';
 	import { get } from 'svelte/store';
 	import { beforeNavigate } from '$app/navigation';
-	import maplibregl from 'maplibre-gl';
+	import * as maplibregl from 'maplibre-gl';
 	import { createKalaMap } from '$lib/utils/mapInit';
 	import { FADE, fadeTo } from '$lib/utils/fade';
 	import { viewStateStore } from '$lib/stores/viewState';

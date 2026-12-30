@@ -5,8 +5,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render } from '@testing-library/svelte';
 
 const deck = vi.hoisted(() => ({ layers: [] as { id: string; props: { opacity: number } }[] }));
-vi.mock('@deck.gl/mapbox', () => ({
-	MapboxOverlay: class {
+vi.mock('@deck.gl/maplibre', () => ({
+	MapLibreOverlay: class {
 		setProps(p: { layers: typeof deck.layers }) {
 			deck.layers = p.layers;
 		}

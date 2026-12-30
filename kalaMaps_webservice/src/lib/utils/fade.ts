@@ -11,7 +11,7 @@
  *      A custom layer has no paint and fades itself (SelfFading).
  *  - deck layers: deckFader, an opacity factor per layer id (DeckGLOverlay).
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 
 export const FADE = { ms: 400 };
 
@@ -43,7 +43,16 @@ export function fadePaint(opacity: string, ms: number = FADE.ms): Record<string,
 	return { [`${opacity}-transition`]: { duration: ms }, [opacity]: 0 };
 }
 
-type FadeMap = Pick<maplibregl.Map, 'addLayer' | 'setPaintProperty'>;
+/**
+ * A map's paint and layout by name. MapLibre types each property's name and value; ours are
+ * worked out at run time.
+ */
+export interface PaintMap {
+	getPaintProperty(id: string, name: string): unknown;
+	setPaintProperty(id: string, name: string, value: unknown, options?: object): unknown;
+}
+
+type FadeMap = Pick<maplibregl.Map, 'addLayer'> & Pick<PaintMap, 'setPaintProperty'>;
 
 /** Adds the layer at opacity 0 and sets its target, which MapLibre's paint transition then fades in. */
 export function addFaded(
@@ -63,7 +72,7 @@ export function addFaded(
 	m.setPaintProperty(spec.id, opacity, target);
 }
 
-export type LayerMap = Pick<maplibregl.Map, 'getLayer' | 'getPaintProperty' | 'setPaintProperty'>;
+export type LayerMap = Pick<maplibregl.Map, 'getLayer'> & PaintMap;
 
 /**
  * The paint property that carries a layer's opacity: `${type}-opacity`

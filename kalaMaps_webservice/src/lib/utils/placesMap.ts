@@ -2,7 +2,7 @@
  * The layers of the map in Pulse's Places card: the roads driven, the new ground's
  * outline, the places as dots and their names. MapLibre places the names itself.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import { turboHex } from './colormap';
 import type { NewGround, PlaceKind, Road } from './pulsePlaces';
 import {
@@ -314,7 +314,14 @@ export function arrangeNames(map: maplibregl.Map, d: PlacesMapData): boolean {
 	map.setLayoutProperty(
 		'pm-names',
 		'text-variable-anchor-offset',
-		sides.length ? ['match', ['coalesce', ['get', 'match'], ['get', 'key']], ...sides, all] : all
+		sides.length
+			? ([
+					'match',
+					['coalesce', ['get', 'match'], ['get', 'key']],
+					...sides,
+					all
+				] as unknown as maplibregl.ExpressionSpecification)
+			: all
 	);
 	(map.getSource('pm-names') as maplibregl.GeoJSONSource).setData(collection(names));
 	return !d.ground || spot !== null;

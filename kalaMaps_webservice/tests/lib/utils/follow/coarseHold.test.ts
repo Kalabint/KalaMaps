@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 import {
 	CoarseHold,
 	holdCoarse,
@@ -19,7 +19,7 @@ const { Tile } = await import(/* @vite-ignore */ `${TILE_SOURCE}/tile.ts`);
 const { OverscaledTileID } = await import(/* @vite-ignore */ `${TILE_SOURCE}/tile_id.ts`);
 
 // Which tiles a view takes is the test's to say, not the camera maths'.
-vi.mock('maplibre-gl/src/geo/projection/covering_tiles', async (original) => ({
+vi.mock('../../../../node_modules/maplibre-gl/src/geo/projection/covering_tiles', async (original) => ({
 	...(await original<object>()),
 	coveringTiles: (t: { view: () => unknown[] }) => t.view(),
 	coveringZoomLevel: () => 15
@@ -69,13 +69,14 @@ describe('holdCoarse', () => {
 		cache._outOfViewCache = new TileCache(0, cache._unloadTile.bind(cache));
 
 		let view: Id[] = [];
-		const transform = { center: { lng: 8 }, width: 412, height: 890, view: () => view };
+		const camera = { center: { lng: 8 }, width: 412, height: 890, view: () => view };
+		const world = { wraps: false };
 		/** The request's answer has gone through the manager once this settles. */
 		const settle = () => new Promise((r) => setTimeout(r));
 		/** One MapLibre update with this view. */
 		const look = (...ids: Id[]) => {
 			view = ids;
-			cache.update(transform);
+			cache.update(camera, world);
 		};
 		const sent = () => asked.map((a) => name(a.tile.tileID));
 		const answer = async (which: string, err?: Error) => {
