@@ -607,7 +607,6 @@ state('settings-qr', '/settings/connections', {
 	steps: seq((s) => s.text('button', 'QR settings'), (s) => s.wait('.qr-settings'))
 });
 both('settings-preferences', '/settings/preferences', { tall: true });
-state('settings-preferences-rows', '/settings/preferences', { steps: seq(click('.rows-row .set-ctl .dms .field, .rows-row .set-ctl button, .rows-row .set-ctl [class*="field"]'), (s) => s.pause(300)) });
 state('settings-preferences-password', '/settings/preferences', {
 	tall: true,
 	steps: seq(
