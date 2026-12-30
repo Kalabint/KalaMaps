@@ -1,10 +1,10 @@
 ---
-title: Loader & Control Plane (current)
+title: Loader & Control Plane
 parent: Design
 nav_order: 6
 ---
 
-# Loader & control plane: current design
+# Loader & control plane
 
 Source of truth: `loader/loader.py` + `loader/schema.sql`. This doc owns the
 control-plane table roster.
@@ -17,61 +17,42 @@ Stored positions never depend on Traccar at request time. The webservice's live
 reads (live bridge, device details, the replay's live tail) and the grant sync at
 login do ask Traccar, and degrade without it.
 
-- **Config plane: server-manager UI (admin, config-time).** Owns
-  `km_connections`. On add/refresh it calls Traccar `/api/devices` (+ grants)
-  once, populating `km_devices` / `km_device_access`. Admin sets per-device
-  consent. Traccar devices enter only this way; the webservice's device poller
-  refreshes `last_fixtime`.
+- **Config plane: server-manager UI (admin, config-time).** Owns `km_connections`. Sync
+  reads Traccar's devices (and, with an OIDC issuer, its users and their devices) into
+  `km_devices` / `km_device_access`. The webservice's device poller and an OIDC login add
+  devices too; all Traccar devices arrive switched off. Admin sets coverage and consent.
 - **Data plane: loader (continuous).** Reads `km_connections` (which Traccar +
   credential) and `km_devices` (which devices); its Traccar calls are
   `/api/positions` and the `reports/summary` earliest probe. Writes `km_positions`.
-- **Read plane: webservice (per request).** Every position read intersects
-  `km_device_access`, so a user sees only their granted devices regardless of
+- **Read plane: webservice (per request).** Every position read of an account intersects
+  `km_device_access` (a share link is its own grant, [Sharing](sharing.html)), so a user sees only their granted devices regardless of
   the loader's broad ingestion scope.
 
 **Principle 5, refined:** the loader owns the continuous position data plane; no
 KM service reads `traccar_db`.
 
-### The authorization invariant (load-bearing)
+### The authorisation invariant
 
-**Ingestion scope ≠ read scope.** The loader's service token is admin-scope (all
-devices), an _ingestion_ credential. It fills `km_positions` wide and must
-never widen what a _user_ sees.
+**Ingestion scope ≠ read scope.** The loader's token sees all devices, an _ingestion_
+credential. It fills `km_positions` wide and must never widen what a _user_ sees.
 
-**Enforcement is a chokepoint, not a convention.** `km_device_access ⊆ Traccar
-grants` guarantees the _contents_ of the grant table, but a guarantee on
-contents is worthless if a read forgets to consult it. So every position read
-goes through **one shared intersection helper**, with a **guard test** that fails
-if a position-/track-reading route bypasses it. (Postgres RLS is the stronger
-"empty-on-forget" form and stays a later option; the chokepoint + test is the
-v1.)
+**Enforcement is a chokepoint, not a convention.** Every position read goes through
+`authorizeDevices` or `requireDeviceAccess`, with a **guard test**
+(`positionRouteAuthz.test.ts`) that fails if a route reading a position table uses neither.
 
-**Allow − block, deny-overrides.** Effective access is computed:
+**Grants** are `km_device_access` rows, effective = `allow − block`:
 
-- **Traccar-logged-in user:** their Traccar grant list is **priority-1, the base
-  allow-set** (`tc_user_device`), synced **per login _and_ by the admin's connection Sync** (so a revocation does not
-  wait on the revoked user re-logging in; a scheduled re-sync is not built).
-  KalaMaps can only **subtract** via _blocks_; it never adds → `⊆ Traccar` holds
-  by construction. **`sub → Traccar user` is a direct mapping** (Traccar is the
-  IdP, so the OIDC `sub` _is_ the Traccar user id); a non-Traccar IdP would break
-  this, out of scope.
-- **Local user** (no Traccar identity): allow-set **admin-managed**; blocks still
-  subtract.
-- A **block wins over a grant**. Blocks are **non-admin-only** in v1 (admins read
-  via the all-devices path); documented, revisit if admin-blocking is wanted.
+- An OIDC login and a connection Sync **add** the devices Traccar grants the user. They
+  never remove one: a revocation in Traccar does not reach KalaMaps.
+- An admin sets a user's devices under Users, which replaces the whole allow set, with any
+  device, for Traccar and local accounts alike.
+- A block row wins over a grant; no page or endpoint writes one.
 
-**Storage discipline** (mirrors `km_devices` consent): the synced allow-set is
-_replace-on-sync_ (scoped to `(server_id, user_id, kind='allow')`); _blocks_ are
-KalaMaps-owned and **never clobbered**. No live per-request Traccar check.
+There is no live per-request Traccar check.
 
-**Threat-model assumption (recorded, not a bug):** the aggregate/derived
-endpoints (`h3-cells`, `fuposta`, `reachability`, the statistics behind
-`predict-path`, `route-eta`) are device-agnostic and do not intersect
-`km_device_access`; they are gated by `requireStatsAccess` (admin, or at least one device grant). So **any account
-holding a grant sees all-device aggregates**; fine while every account is
-trusted; it returns the day a restricted user (granted only their own device)
-exists. Per-device authz cannot fix device-agnostic aggregates; that needs a
-separate privacy-unit decision, out of this phase.
+The fleet-wide statistics have no device dimension and are not filtered by grants
+([open points](identity-and-access.html#open-points)); per-device authorisation cannot fix
+that, it needs a separate privacy-unit decision.
 
 ## Loader I/O contract
 
@@ -80,10 +61,10 @@ separate privacy-unit decision, out of this phase.
 | From                                     | What                                                                                                                                                                                                                                                          | Notes                                                                                                                                                                      |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `km_connections`                         | `api_url`, `internal_base`, `service_token`, `enabled` per data-source row                                                                                                                                                                                    | which Traccar + credential; idle until an `enabled` data-source row or a push unit exists (the gate, no `loader.enabled`; push units: [OsmAnd ingest](osmand-ingest.html)) |
-| `km_settings` (`loader.*`)               | `tick_seconds`; `coverage_window_days` (default 180, window length for now-window devices, applied when a device is next set to Window); `retention_days` (default 365) + `retention_enabled` (opt-in now-all cap)                                            | runtime knobs                                                                                                                                                              |
+| `km_settings` (`loader.*`)               | `tick_seconds`; `coverage_window_days`; `retention_days` + `retention_enabled`; the five position filter thresholds ([registry](contracts.html#km_settings-scalar-runtime-settings))                                                                          | runtime knobs                                                                                                                                                              |
 | `km_devices`                             | the device list for an enabled connection                                                                                                                                                                                                                     | loader READS it; never calls `/api/devices`                                                                                                                                |
 | `km_jobs` (`loader.fetch`)               | `{server_id?, device_ids?, from?, to?, full_history?}` (whole history starts at `earliest_fixtime`; the loader's own late-upload jobs add `late_recovery`, `recon`, `follow`); `progress` `{pct, device}` per fetched page; cancel takes effect between pages | discrete backfills; the manual way to pick up supplements weeks back                                                                                                       |
-| `km_jobs` (`loader.recheck`) | `{device_ids?, from_fixtime?}`; `progress` `{pct, recheck}`; runs a slice per loop pass beside the loading | applies changed filter settings to stored positions |
+| `km_jobs` (`loader.recheck`)             | `{device_ids?, from_fixtime?}`; `progress` `{pct, recheck}`; runs a slice per loop pass beside the loading                                                                                                                                                    | applies changed filter settings to stored positions                                                                                                                        |
 | `km_loader_state` (own) + `km_positions` | `backfill_at` / `despiked_*` / `earliest_fixtime` / `grow_floor`; backward edge = `MIN(km_positions.fixtime)`                                                                                                                                                 | the cursor, see below                                                                                                                                                      |
 | Traccar REST                             | `/api/positions?deviceId=&from=&to=`                                                                                                                                                                                                                          | the data call; the earliest-history probe is `reports/summary` (see the decision appendix)                                                                                 |
 | tick clock                               | steady cadence                                                                                                                                                                                                                                                | n/a                                                                                                                                                                        |
@@ -94,11 +75,13 @@ separate privacy-unit decision, out of this phase.
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
 | `km_positions`                   | raw rows (upsert); `is_spike` set in place                                                                         | the product _and_ the cursor                                  |
 | `km_workers`                     | per-tick liveness heartbeat (`name`, `last_seen`)                                                                  | one cheap UPDATE/tick; the System-page liveness source        |
-| `km_jobs`                        | status of its claimed `loader.fetch` jobs                                                                          | demand-path visibility                                        |
+| `km_jobs`                        | status and progress of `loader.fetch` and `loader.recheck`                                                         | demand-path visibility                                        |
 | `km_positions` retention deletes | drop raw below the coverage window, **only what a completed archive check confirmed** (archive-gated `reap_below`) | `trim_windows` always on; `retention()` opt-in; see retention |
 | `/health` (in-process)           | readiness from in-memory `last_tick`                                                                               | a probe, not the liveness source                              |
 
-There is no `km_data_available` NOTIFY: consumers poll on their tick.
+Also written: `km_devices.last_fixtime` (push units), `km_connections.last_auth_error`,
+`km_file_import` ([track import](track-import.html)) and the purge of a deleted device's rows.
+Consumers poll on their tick.
 
 ### The cursor: `km_loader_state`, backward edge derived
 
@@ -125,9 +108,7 @@ real_low)` (`window_start` = `now − window` for now-window, or `real_low` for
   and a purely level-triggered check never settles.
 - **Despike edge, stored, not derived:** `despiked_fixtime` / `despiked_id` is the
   despike-resolved frontier (fixtime master, id tiebreak). The pruner reads below
-  `despiked_fixtime`. The work-queue is the `is_spike IS NULL` rows with `fixtime <
-now() − 300 s`; the frontier never advances past an open excursion (re-resolves
-  next tick).
+  `despiked_fixtime`. For push units and fetch jobs the work-queue is the `is_spike IS NULL` rows older than 300 s.
 - **`earliest_fixtime`** caches the `reports/summary` `real_low` probe (the one value
   not derivable from `km_positions`), so a now-all device is not re-probed every tick.
 
@@ -156,17 +137,16 @@ messages would wait up to 15 minutes after each departure.
 
 ### Control flow
 
-Each tick claims a `loader.fetch` job first and runs it to completion
-(cooperative `cancel_requested` between pages), then makes one pump pass. On
-startup, orphaned `running` jobs are reset (a crash mid-job otherwise leaks a
-stuck row). The pump takes every behind device of an enabled connection (and
+Each tick claims a `loader.fetch` job first and runs it to completion (cooperative
+`cancel_requested` between pages), gives the file import and a `loader.recheck` their turn,
+then makes one pump pass. On startup, orphaned `loader.fetch` jobs are requeued. The pump takes every behind device of an enabled connection (and
 every push unit) from its cursor towards its target, on a **persistent spawn
 pool** (`KM_LOADER_WORKERS`, default cpu−2): every free worker takes the next
 behind-device's chunk (FIFO, **priority tier first**, `km_devices.priority`), at
 most one in flight per device, and a still-behind device re-queues at the back.
 So a long backfill holds one worker while light devices race to the live edge.
-**Per-device fetch is isolated** (one unreachable connection must not abort the
-tick), with **backoff** on Traccar errors.
+**Per-device fetch is isolated**: a device whose Traccar call fails is skipped until the
+next pass.
 
 **Late uploads.** The pump only moves forward. Two things fetch what lands behind
 it: a detector (a row Traccar received within `KM_LOADER_LATE_RECENT_S`, 600 s,
@@ -191,10 +171,9 @@ refreshed.
 The position and identity tables (`km_positions`, `km_pruned`, `km_devices`,
 `km_device_access`) carry `server_id` in **composite keys** (`(server_id,
 deviceid, id)` etc.), and every `PARTITION BY deviceid` / `WHERE deviceid` /
-upsert conflict key includes it: a `server_id` column outside the key with the
-queries unchanged looks ready and silently cross-contaminates at the first second
-server. `deviceid` is `bigint`; `server_id` is a text slug from
-`km_connections`.
+upsert conflict key includes it. `deviceid` is `bigint`; `server_id` is a text slug from
+`km_connections` (push devices have one without a row there). Why:
+[decisions](auth-loader-multiserver.html).
 
 ## Control-plane tables (lean set)
 
@@ -211,7 +190,7 @@ the tables it defines.
 | `km_users` / `km_sessions` / `km_audit` | webservice                             | identity                                                                                                                                                                                                                                                                 |
 | `km_positions`                          | loader                                 | raw positions + `is_spike`; the coverage-windowed rolling raw buffer (`loader.coverage_window_days`, default 180; now-all capped by `loader.retention_days` when `retention_enabled`)                                                                                    |
 | `km_loader_state`                       | loader                                 | per-device cursor: `backfill_at` (forward sweep) + `despiked_fixtime`/`despiked_id` + `earliest_fixtime` (`real_low` cache) + `grow_floor` (grow-reset edge trigger); backward edge derived from `MIN(km_positions.fixtime)`                                             |
-| `km_pruned`                             | pruner                                 | pruned visual archive (**precious, never auto-dropped**; only a device's deletion removes it)                                                                                                                                                                            |
+| `km_pruned`                             | pruner                                 | pruned visual archive (**precious, never auto-dropped**; only a device's deletion or taking out an import removes rows)                                                                                                                                                  |
 | `km_pruner_state`                       | pruner                                 | pruner cursor + machine state                                                                                                                                                                                                                                            |
 | `km_tiers`                              | webservice UI                          | LOD pyramid                                                                                                                                                                                                                                                              |
 | `km_jobs`                               | shared                                 | **a log**: discrete runs with `kind`, `params` jsonb (`device_ids`, `from`, `to`), `status`, `progress`, `result`, `worker`, `requested_by`                                                                                                                              |
@@ -236,18 +215,17 @@ in `km_pruner_state`. `loader.py:reap_below` deletes rows older than both the cu
 `LOADER_REAP_CAP` (default 500 000) per call. Without those values nothing is deleted.
 A row loaded after the pass started (a late upload, a supplement) waits for the next
 pass, which archives it first.
-`trim_windows` (always on) reaps below the rolling window start; `retention()`
+`trim_windows` (always on) reaps below the rolling window start less a trailing 7 days
+(`LOADER_TRIM_TRAIL_DAYS`); `retention()`
 (opt-in `loader.retention_enabled`) caps the now-all buffer.
 
-**Coverage shrink reaps raw only, after a warning.** Shortening a window moves the
+**Coverage shrink reaps raw only.** Shortening a window moves the
 coverage start up, and the loader reaps `km_positions` below it, gated by the
 archive check. `km_pruned` and the statistics made from it stay: compact derived
 layers that carry full history cheaply. Nothing trims the archive but the device's
 deletion, **never automatic**. Switching a device off stops its loading, for every
 source, and keeps what is stored: for a phone that sends straight to KalaMaps nobody
-else has the positions. Its statistics go on from the archive. Switched on again, the
-loader goes on at its cursor and fetches what Traccar gained in between. A grace period
-for undo before the window reap is decided, not built.
+else has the positions. Its statistics go on from the archive. Switched on again, the loader goes on at its cursor and fetches what Traccar gained in between.
 
 ## Worker liveness: `km_workers` heartbeat
 
@@ -262,14 +240,10 @@ report is the one it can't. So:
 - **`/health`** (in-process daemon thread, in-memory `last_tick`) is a
   **readiness probe**, not the liveness source.
 
-## Testing
-
-Tests are in `loader/tests/`. The Traccar REST contract (pagination, fixTime
-zone, attribute mutation) is not faked.
-
 ## Open and deferred
 
-- Decided, not built: a scheduled grant re-sync; the shrink grace.
+- Decided, not built: a scheduled grant re-sync; a grace period for undo before the window
+  reap.
 - Deferred: encryption of the connection secrets (stored in plain text), a
   multi-IdP selection UI, RLS for read-plane authorisation, a privacy unit for
   the aggregate endpoints.
@@ -302,28 +276,20 @@ one row whose `startTime`/`endTime` are the device's true earliest/latest fixtim
 (verified exact vs DB). Edges
 are clamped to the requested range, so probe from a date safely before any device
 existed (`2000-01-01`). The probe is cached per device
-(`km_loader_state.earliest_fixtime`) and refreshed with each reconciliation. `daily=true` yields a per-day coverage
-calendar (3528 rows / 1 MB / 3.1 s for a full-history run) that _could_ drive
-mid-history gap-skipping, deliberately unused: the forward sweep pages through
+(`km_loader_state.earliest_fixtime`) and refreshed with each reconciliation. Its per-day variant is not used to skip gaps: the forward sweep pages through
 empty gaps anyway (an empty chunk still advances the cursor), at the cost of a few
 empty fetches at background tick pace.
 
-### Latency floor: two stacked 300 s horizons
+### Latency floor
 
-| Stage          | Defer                                     | Reason                                                                             |
-| -------------- | ----------------------------------------- | ---------------------------------------------------------------------------------- |
-| Loader despike | 300 s from the live edge (latest fixtime) | P2 dwell-excursion bracket needs lookahead; the trailing window stays NULL-pending |
-| Pruner machine | 300 s from the despiked edge              | MOVING→STOPPED exit confirmation needs lookahead, independent of despike           |
+| Stage                     | Wait                                                                         | Reason                                                                              |
+| ------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Catch-up target (Traccar) | up to `DEVICE_POLL_MS` (10 min)                                              | the loader loads up to `km_devices.last_fixtime`, which the device poller refreshes |
+| Loader despike            | push units and fetch jobs: 300 s; catch-up: an open excursion waits one tick | P2 needs lookahead                                                                  |
+| Pruner machine            | 300 s behind the despiked edge                                               | MOVING→STOPPED confirmation needs lookahead                                         |
 
-**`km_pruned` freshness floor** = `loader.tick + 300 s (despike) + pruner.tick +
-300 s (machine)`; **clean `km_positions` floor** = `loader.tick + 300 s`. The
-pruner reading clean `km_positions` is 300 s behind the live edge, not 600 s; its
-`km_pruned` consumers (h3) pay both horizons. No tick knob can beat either
-floor, which is why there is no "realtime" setting.
+No tick knob beats these, which is why there is no "realtime" setting. Live positions come
+over the WebSocket instead.
 
-### Why not a range-coverage table
-
-A `km_loader_coverage(deviceid, date, fetched_at)` table can represent arbitrary
-gaps, but the sweep is sequential per device (no out-of-order requirement), so a
-single cursor is sufficient. Revisit only if gap-tolerant backfill becomes a
-requirement.
+A single forward cursor, not a per-day coverage table: the sweep is sequential per device,
+so no gaps need representing.

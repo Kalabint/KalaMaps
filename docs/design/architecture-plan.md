@@ -23,21 +23,17 @@ The pruner algorithm is in `pruner/pruner_core.py`, its behaviour pinned by
    pruner archive, h3 stats) lives in `kalamaps_db`. The
    database is **never dropped as a whole**, and nothing in it is `DROP`ed:
    `km_pruned` is the archival record once `km_positions` is a rolling window
-   (Traccar still holds full history, but no KM service reads it → `km_pruned`
-   is not regenerable in-place); only individually regenerable tables (h3 stats)
-   get refreshed in place via **`TRUNCATE` + recompute** (keeps the table,
+   (Traccar may still hold the history, phones and imported files have no upstream, so `km_pruned` is not regenerable in place); only individually regenerable tables (the h3 statistics) get refreshed in place via **`TRUNCATE` + recompute** (keeps the table,
    indexes, grants, FKs).
 3. **Regenerable vs precious is a per-table property, not a DB boundary.** It
    decides which tables may be `TRUNCATE`d + recomputed (h3 stats) and which must
    be backed up and never truncated (users, settings, pruned archive, hand-set
-   device meta), but everything sits in one DB. No separate DB for precious data:
-   h3 stats is the only regenerable family, and Postgres can't FK/join across DBs
+   device meta), but everything sits in one DB. No separate DB for precious data: the regenerable tables are few, and Postgres can't FK/join across DBs
    (`km_jobs.requested_by → km_users.id`).
 4. **Don't pretend shared-DB services are independent.** Every worker touches the
    same Postgres instance; keep boundaries pragmatic, not dogmatic (no artificial
    "no shared tables" rule).
-5. **`traccar_db` stays upstream-clean.** KM-specific tables leave it for
-   `kalamaps_db` so traccar_db matches stock Traccar.
+5. **`traccar_db` stays upstream-clean.** It holds no KM tables, readers or triggers, and matches stock Traccar.
 6. **One worker format, so packaging stays fluid.** Every Python worker is
    built the same way: cursor/watermark loop, chunked, sleep-on-empty,
    SIGTERM-graceful; own dir with Dockerfile + requirements.txt; config from the
@@ -60,8 +56,7 @@ The pruner algorithm is in `pruner/pruner_core.py`, its behaviour pinned by
 | `kalamaps_fuposta`       | h3 ingestor + read-only prediction/statistics API (:5000) | heavier deps; fronted by webservice proxies                                                                                                 |
 
 `loader` and `pruner` are both light, continuous and map-critical; packaging them
-in one container stays a small change. Trip analytics (trackintel) is not part of
-this repository; if it returns it shares fuposta's profile.
+in one container stays a small change.
 
 ## Databases
 
@@ -86,9 +81,8 @@ Traccar REST API ─▶ kalamaps_loader ─▶ km_positions (raw copy, coverage-
 
 - **Despike** is the loader's, not a pruner pre-pass: it flags `is_spike` once at
   ingest, so every consumer reads clean data ([contracts](contracts.html)).
-- **Two-state machine**: MOVING → seeded-dither decimation; STOPPED →
-  frozen-ref exit (300 s window), sustained-speed confirm, confident-calm reset,
-  unconditional keepalive bead. Retroactive onset flush → M1 = 0. MOVING has no
+- **Two-state machine**: MOVING → seeded-dither decimation; STOPPED → frozen-ref exit (confirmed within 300 s), sustained-speed confirm, confident-calm reset,
+  unconditional keepalive bead. The start of a movement is kept retroactively. MOVING has no
   keepalive; it returns to STOPPED through the settle test only: `settle_sec`
   (60 s) of history, from the newest fix at or before 60 s back to the current
   one, all within `min_scatter_m` (8 m) of its median. Any fix spacing settles
@@ -103,6 +97,5 @@ Traccar REST API ─▶ kalamaps_loader ─▶ km_positions (raw copy, coverage-
 - **Seeded dither**: pick seeded from the anchor point id → breaks the
   point-render aliasing fixed-distance causes, stays deterministic + path-
   independent.
-- **Persistent cursor + decision horizon**: classify only rows older than
-  now−300 s; tail waits for next run → **O(new) per run** and **batch ≡
-  incremental**.
+- **Persistent cursor + decision horizon**: classify only rows older than now−300 s; the tail waits for the next run. The LOD chains
+  are not yet strictly batch ≡ incremental ([contracts](contracts.html), "Run loop").
