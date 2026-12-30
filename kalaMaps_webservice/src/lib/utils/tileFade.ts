@@ -272,7 +272,9 @@ function fadeCachedSwap(tiles: readonly any[]): void {
 export class FadeMVTLayer extends MVTLayer<any> {
 	static override layerName = 'FadeMVTLayer';
 	static override defaultProps: any = {
-		onTileLoad: { type: 'function', value: fadeOnTileLoad, compare: false }
+		onTileLoad: { type: 'function', value: fadeOnTileLoad, compare: false },
+		// What a tile's sublayers draw, made of its content (trackPoints.ts).
+		styleTile: { type: 'function', value: null, compare: false, optional: true }
 	};
 
 	// A new query: another period or device set. The first one has no picture to keep.
@@ -327,6 +329,7 @@ export class FadeMVTLayer extends MVTLayer<any> {
 		const { tile } = props;
 		return super.renderSubLayers({
 			...props,
+			data: (this.props as any).styleTile?.(props.data) ?? props.data,
 			id: `${props.id}-g${tile.gen}`,
 			tileFade: tile.fade
 		});
