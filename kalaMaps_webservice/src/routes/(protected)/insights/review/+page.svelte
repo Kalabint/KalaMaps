@@ -266,12 +266,12 @@
 			},
 			{ label: 'Drives', value: count(f.drives), diff: change(f.drives, before?.drives, count) },
 			{
-				label: 'At the wheel',
+				label: 'On the move',
 				value: fmtDuration(f.drivingS),
 				diff: change(f.drivingS, before?.drivingS, fmtDuration)
 			},
 			{
-				label: 'Days driven',
+				label: 'Days with drives',
 				value: count(f.daysDriven),
 				diff: change(f.daysDriven, before?.daysDriven, count)
 			},
@@ -467,7 +467,7 @@
 					</div>
 					<p class="sum">
 						{f.drives}
-						{f.drives === 1 ? 'drive' : 'drives'} · {fmtDuration(f.drivingS)} at the wheel ·
+						{f.drives === 1 ? 'drive' : 'drives'} · {fmtDuration(f.drivingS)} on the move ·
 						{f.daysDriven}
 						{f.daysDriven === 1 ? 'day' : 'days'}
 					</p>

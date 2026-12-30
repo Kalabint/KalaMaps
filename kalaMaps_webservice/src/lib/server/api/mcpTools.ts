@@ -358,7 +358,7 @@ const DEFINITIONS: Tool[] = [
 		name: 'review',
 		title: 'A month or a year',
 		description:
-			'The totals of one device in a month ("2026-12") or a year ("2026"): distance, drives, time at the wheel, days driven, longest drive, furthest from the usual place, new ground and busiest day, with the period before where it is recorded whole. A running period is compared over the same number of days. Answers "how much did I drive in December".',
+			'The totals of one device in a month ("2026-12") or a year ("2026"): distance, drives, time on the move, days with drives, longest drive, furthest from the usual place, new ground and busiest day, with the period before where it is recorded whole. A running period is compared over the same number of days. Answers "how far did I go in December".',
 		properties: {
 			device: DEVICE_ARG,
 			period: PERIOD_ARG,

@@ -696,8 +696,8 @@ export function reviewFigures({ figures: f }: ReviewData): Value[] {
 	return [
 		{ value: fmtKm(f.distanceM / 1000), unit: 'km', label: 'Distance' },
 		{ value: String(f.drives), unit: '', label: f.drives === 1 ? 'Drive' : 'Drives' },
-		{ value: fmtDuration(f.drivingS), unit: '', label: 'At the wheel' },
-		{ value: String(f.daysDriven), unit: '', label: 'Days driven' }
+		{ value: fmtDuration(f.drivingS), unit: '', label: 'On the move' },
+		{ value: String(f.daysDriven), unit: '', label: 'Days with drives' }
 	];
 }
 

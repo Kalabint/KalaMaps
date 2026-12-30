@@ -10,7 +10,7 @@ nav_order: 18
 
 ## Figures
 
-- **Drives are Pulse's** (`PULSE_TRIPS_SQL`), so distance, drives, time and days are those of the Drives list. Time at the wheel is the sum of the drives' durations.
+- **Drives are Pulse's** (`PULSE_TRIPS_SQL`), so distance, drives, time and days are those of the Drives list. Time on the move is the sum of the drives' durations.
 - **Hours** are time on the move per local hour (3 km/h and more, silences of a trip gap left out), shown as an average day of the kind, so five weekdays and two weekend days compare.
 - **The period before** is given only where the device's first record lies before it, and only that: a gap inside it is not detected. A running period is set against as many days of the one before, up to the same time of day; where that one is shorter, against nothing.
 - **New ground** is `km_device_hour_cells`, as on Pulse's "Explored" (cells of UTC hours): missing for a device without statistics and where the records begin inside the period.
