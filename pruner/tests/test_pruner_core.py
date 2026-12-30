@@ -30,7 +30,7 @@ from pruner_core import Kept, Point, RobustConfig, assign_levels, prune  # noqa:
 LAT0, LON0 = 47.0, 8.0
 M_PER_DEG_LAT = 111194.93  # 2*pi*R/360, R = 6371008.8 (matches pruner_core._R)
 
-# same 13-tier ladder as km_tiers seed / pruner/_smoketest.py
+# same 13-tier ladder as the km_tiers seed
 # Keyed by log2(distance_m): 15 = 32768 m coarsest .. 3 = 8 m finest.
 TIERS = [
     {"log2_m": 15, "distance_m": 32768, "time_min": 8192},
