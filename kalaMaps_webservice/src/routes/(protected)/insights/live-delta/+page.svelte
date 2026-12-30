@@ -33,10 +33,10 @@
 	import { get } from 'svelte/store';
 	import { page } from '$app/stores';
 	import {
-		STATS_TOOLS,
-		statsMenuOnArrival,
-		rememberStatsTool,
-		statsMenuRequest
+		INSIGHTS_TOOLS,
+		insightsMenuOnArrival,
+		rememberInsightsTool,
+		insightsMenuRequest
 	} from '$lib/components/insights/tools';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
@@ -105,7 +105,7 @@
 	import { fetchBridge } from '$lib/utils/live/liveBackfill';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
-	import StatsPanel from '$lib/components/insights/InsightsPanel.svelte';
+	import InsightsPanel from '$lib/components/insights/InsightsPanel.svelte';
 	import TrackProgress from '$lib/components/insights/TrackProgress.svelte';
 	import LiveDeltaChart, {
 		type Band,
@@ -135,15 +135,15 @@
 		$showDisabledDevices
 	));
 
-	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/live-delta')!;
+	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/statistics/live-delta')!;
 	let menuOpen = false;
 	if (browser) {
-		menuOpen = statsMenuOnArrival(get(page).url, data.authorizedDevices ?? []);
-		rememberStatsTool(TOOL.href);
+		menuOpen = insightsMenuOnArrival(get(page).url, data.authorizedDevices ?? []);
+		rememberInsightsTool(TOOL.href);
 	}
-	$: if (browser && $statsMenuRequest > 0) {
+	$: if (browser && $insightsMenuRequest > 0) {
 		menuOpen = !menuOpen;
-		statsMenuRequest.set(0);
+		insightsMenuRequest.set(0);
 	}
 	let filtersOpen = true;
 
@@ -627,12 +627,12 @@
 	{initialViewState}
 	layerConfigs={deckLayerConfigs}
 	layers={{ tracks: 'off', plannedRoute: false, pointRoute: false, prediction: false }}
-	statsMenuHref={TOOL.href}
-	bind:statsMenuOpen={menuOpen}
-	statsBusy={$followDevice !== null}
+	insightsMenuHref={TOOL.href}
+	bind:insightsMenuOpen={menuOpen}
+	insightsBusy={$followDevice !== null}
 	dock={$followDevice !== null && !($isMobile && filtersOpen) ? dock : undefined}
 	filters={controlPanel}
-	statsPanel={controlPanel}
+	insightsPanel={controlPanel}
 	filterSummary={summary}
 	bind:filtersOpen
 />
@@ -642,7 +642,7 @@
 {/snippet}
 
 {#snippet controlPanel()}
-	<StatsPanel>
+	<InsightsPanel>
 		<div class="cp-head">
 			<span class="fhint"
 				>Click a device to follow it. Its travel is compared with all history on the same road, in
@@ -657,7 +657,7 @@
 			bind:t_start
 			bind:t_end
 		/>
-	</StatsPanel>
+	</InsightsPanel>
 {/snippet}
 
 {#snippet dock()}

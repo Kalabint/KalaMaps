@@ -1,7 +1,7 @@
 <!--
   The fixed place for the selected drive's details: directly above the bottom
   menu, outside any scroll, so it sits at the same spot on every page. The
-  layouts (SidebarLayout, StatsFrame) own where it goes; the page owns what is
+  layouts (SidebarLayout, InsightsFrame) own where it goes; the page owns what is
   in it. Without an element in it, it takes no room.
 -->
 <script lang="ts">

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { createEventDispatcher } from 'svelte';
-	import { visibleStatsTools } from './tools';
+	import { visibleInsightsTools } from './tools';
 	import { statsAccess } from '$lib/stores/statsAccess';
 
 	/** href of the tool page hosting the menu — picking it just closes the menu. */
@@ -22,7 +22,7 @@
 </div>
 <p class="menu-sub">Pick a tool — opens over the current map.</p>
 
-{#each visibleStatsTools($statsAccess) as t (t.href)}
+{#each visibleInsightsTools($statsAccess) as t (t.href)}
 	<a class="tool-row" href={t.href} on:click={(e) => onPick(e, t.href)}>
 		<span class="material-icons icon">{t.icon}</span>
 		<span class="txt">

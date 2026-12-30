@@ -6,10 +6,10 @@
 	import { page } from '$app/stores';
 	import { scaleLinear } from 'd3-scale';
 	import {
-		STATS_TOOLS,
-		statsMenuOnArrival,
-		rememberStatsTool,
-		statsMenuRequest
+		INSIGHTS_TOOLS,
+		insightsMenuOnArrival,
+		rememberInsightsTool,
+		insightsMenuRequest
 	} from '$lib/components/insights/tools';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
@@ -69,7 +69,7 @@
 		driveSeries,
 		hasDriveRows
 	} from '$lib/components/insights/DriveChart.svelte';
-	import StatsPanel from '$lib/components/insights/InsightsPanel.svelte';
+	import InsightsPanel from '$lib/components/insights/InsightsPanel.svelte';
 	import { dayLabel } from '$lib/utils/dayLabel';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import RouteInfoPanel from '$lib/components/map/RouteInfoPanel.svelte';
@@ -131,16 +131,16 @@
 	));
 
 	// ── Tool menu (see stats/tools.ts) ───────────────────────────────────────────
-	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
+	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
 	let menuOpen = false;
 	if (browser) {
-		menuOpen = statsMenuOnArrival(get(page).url, data.authorizedDevices ?? []);
-		rememberStatsTool(TOOL.href);
+		menuOpen = insightsMenuOnArrival(get(page).url, data.authorizedDevices ?? []);
+		rememberInsightsTool(TOOL.href);
 	}
 	// Bottom-nav "Statistics" while already here = TOGGLE the tool sheet.
-	$: if (browser && $statsMenuRequest > 0) {
+	$: if (browser && $insightsMenuRequest > 0) {
 		menuOpen = !menuOpen;
-		statsMenuRequest.set(0);
+		insightsMenuRequest.set(0);
 	}
 
 	// ── State ────────────────────────────────────────────────────────────────────
@@ -1185,13 +1185,13 @@
 	layerConfigs={deckLayerConfigs}
 	layers={{ tracks: 'auto', plannedRoute: src === 'route', pointRoute: src === 'device' }}
 	trackColor="device"
-	statsMenuHref={TOOL.href}
-	bind:statsMenuOpen={menuOpen}
-	statsBusy={source !== null}
+	insightsMenuHref={TOOL.href}
+	bind:insightsMenuOpen={menuOpen}
+	insightsBusy={source !== null}
 	dock={source && !($isMobile && filtersOpen) ? chartDock : undefined}
 	foldDriveCard
 	filters={controlPanel}
-	statsPanel={controlPanel}
+	insightsPanel={controlPanel}
 	filterSummary={src === 'device' ? filterSummary : undefined}
 	bind:filtersOpen
 	bind:viewport
@@ -1206,7 +1206,7 @@
 {/snippet}
 
 {#snippet controlPanel()}
-	<StatsPanel>
+	<InsightsPanel>
 		<div class="cp-head">
 			<div class="btn-group">
 				<button class="btn" class:active={src === 'device'} on:click={() => setSrc('device')}
@@ -1237,7 +1237,7 @@
 				bind:t_end
 			/>
 		{/if}
-	</StatsPanel>
+	</InsightsPanel>
 {/snippet}
 
 {#snippet charts(inDock: boolean)}
@@ -1466,7 +1466,7 @@
 {/snippet}
 
 <style>
-	/* ── Controls (StatsFrame panel; the filter bar on a phone) ── */
+	/* ── Controls (InsightsFrame panel; the filter bar on a phone) ── */
 	.btn-group .btn,
 	.dock-bar .btn {
 		flex: 0 0 auto;

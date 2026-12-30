@@ -114,8 +114,8 @@
 	import DevicePanel from '$lib/components/map/DevicePanel.svelte';
 	import TrackRange from '$lib/components/insights/TrackRange.svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
-	import StatsMenuSheet from '$lib/components/insights/InsightsMenuSheet.svelte';
-	import StatsFrame from '$lib/components/insights/InsightsFrame.svelte';
+	import InsightsMenuSheet from '$lib/components/insights/InsightsMenuSheet.svelte';
+	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { loadDeviceDetails } from '$lib/stores/deviceInfo';
 	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
@@ -232,9 +232,9 @@
 		picking = undefined,
 		panelTitle = null,
 		scrollablePanel = false,
-		statsMenuHref = null,
-		statsMenuOpen = $bindable(false),
-		statsBusy = false,
+		insightsMenuHref = null,
+		insightsMenuOpen = $bindable(false),
+		insightsBusy = false,
 		mapBackground,
 		buildings3d = true,
 		viewport = $bindable(null),
@@ -247,7 +247,7 @@
 		foldDriveCard = false,
 		filters = undefined,
 		filterSummary = undefined,
-		statsPanel = undefined,
+		insightsPanel = undefined,
 		filtersOpen = $bindable(true),
 		trackDevices = undefined,
 		trackColor = 'speed',
@@ -302,10 +302,10 @@
 		panelTitle?: string | null;
 		scrollablePanel?: boolean;
 		/** Renders the statistics tool sheet over the bottom menu when set. */
-		statsMenuHref?: string | null;
-		statsMenuOpen?: boolean;
-		/** StatsFrame's busy. */
-		statsBusy?: boolean;
+		insightsMenuHref?: string | null;
+		insightsMenuOpen?: boolean;
+		/** InsightsFrame's busy. */
+		insightsBusy?: boolean;
 		/** MapShell's background. */
 		mapBackground?: string;
 		/** MapShell's buildings3d. */
@@ -329,13 +329,13 @@
 		foldDriveCard?: boolean;
 		/**
 		 * A filter bar over the map in place of the top bar and sidebar (the
-		 * statistics layout, StatsFrame).
+		 * statistics layout, InsightsFrame).
 		 */
 		filters?: Snippet;
-		/** StatsFrame's summary and filtersOpen. */
+		/** InsightsFrame's summary and filtersOpen. */
 		filterSummary?: Snippet;
-		/** StatsFrame's panel. */
-		statsPanel?: Snippet;
+		/** InsightsFrame's panel. */
+		insightsPanel?: Snippet;
 		filtersOpen?: boolean;
 		/** The devices the track cloud draws, instead of the shared selection. */
 		trackDevices?: DeviceRef[];
@@ -1093,11 +1093,11 @@
 			{#if g.live}<LiveDeviceMarkers map={m} {viewport} />{/if}
 		{/if}
 		<!-- Desktop statistics: the page's panel docks the route card. -->
-		{#if g.plannedRoute && !(framed && statsPanel && !isMobileView)}<RouteInfoPanel />{/if}
+		{#if g.plannedRoute && !(framed && insightsPanel && !isMobileView)}<RouteInfoPanel />{/if}
 		{#each enabledTools as t (t.name)}{@render t.overlay?.()}{/each}
 		<MapLegendStack />
 		<!-- The statistics layout has no top bar to hold it. -->
-		{#if framed && filters && statsMenuHref}<MapLoadingChip />{/if}
+		{#if framed && filters && insightsMenuHref}<MapLoadingChip />{/if}
 		{#if g.live}<DeviceCard
 				{devices}
 				{prefs}
@@ -1108,16 +1108,16 @@
 		{@render overlayExtras?.(m)}
 	{/snippet}
 
-	{#if framed && filters && statsMenuHref}
-		<StatsFrame
-			current={statsMenuHref}
+	{#if framed && filters && insightsMenuHref}
+		<InsightsFrame
+			current={insightsMenuHref}
 			{filters}
 			summary={filterSummary}
-			panel={statsPanel}
+			panel={insightsPanel}
 			dock={tripCard}
 			bind:filtersOpen
-			bind:menuOpen={statsMenuOpen}
-			busy={statsBusy}
+			bind:menuOpen={insightsMenuOpen}
+			busy={insightsBusy}
 			bind:insetTop={frameTop}
 			bind:insetLeft={frameLeft}
 			bind:insetBottom={frameBottom}
@@ -1220,8 +1220,11 @@
 
 			{#snippet bottom()}
 				<BottomMenu anchored />
-				{#if statsMenuHref && statsMenuOpen}
-					<StatsMenuSheet current={statsMenuHref} on:close={() => (statsMenuOpen = false)} />
+				{#if insightsMenuHref && insightsMenuOpen}
+					<InsightsMenuSheet
+						current={insightsMenuHref}
+						on:close={() => (insightsMenuOpen = false)}
+					/>
 				{/if}
 			{/snippet}
 		</SidebarLayout>

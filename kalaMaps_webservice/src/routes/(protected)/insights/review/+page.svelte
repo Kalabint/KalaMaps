@@ -7,11 +7,15 @@
 	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
-	import StatsFrame from '$lib/components/insights/InsightsFrame.svelte';
+	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import DevicePicker from '$lib/components/insights/DevicePicker.svelte';
 	import PlaceTimes from '$lib/components/insights/PlaceTimes.svelte';
 	import ReviewMap from '$lib/components/insights/ReviewMap.svelte';
-	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/insights/tools';
+	import {
+		INSIGHTS_TOOLS,
+		rememberInsightsTool,
+		insightsMenuRequest
+	} from '$lib/components/insights/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { startDevice, type PickerDevice } from '$lib/utils/deviceGroups';
 	import { places } from '$lib/stores/places';
@@ -56,7 +60,7 @@
 	} = $props();
 
 	const HREF = '/statistics/review';
-	const TOOL = STATS_TOOLS.find((t) => t.href === HREF)!;
+	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === HREF)!;
 	const tripUrl = urlSlice('trip');
 	// The `period` key of the range slice, here a month or a year (parseReviewPeriod).
 	const periodUrl = urlSlice('range');
@@ -68,11 +72,11 @@
 	let isMobile = $state(false);
 	let insetLeft = $state(0);
 	let insetBottom = $state(0);
-	if (browser) rememberStatsTool(TOOL.href);
+	if (browser) rememberInsightsTool(TOOL.href);
 	$effect(() => {
-		if (browser && $statsMenuRequest > 0) {
+		if (browser && $insightsMenuRequest > 0) {
 			menuOpen = !menuOpen;
-			statsMenuRequest.set(0);
+			insightsMenuRequest.set(0);
 		}
 	});
 
@@ -385,7 +389,7 @@
 	<title>KalaMaps - Statistics · Review</title>
 </svelte:head>
 
-<StatsFrame current={TOOL.href} bind:menuOpen bind:isMobile bind:insetLeft bind:insetBottom />
+<InsightsFrame current={TOOL.href} bind:menuOpen bind:isMobile bind:insetLeft bind:insetBottom />
 
 <main
 	class="review km-scroll"

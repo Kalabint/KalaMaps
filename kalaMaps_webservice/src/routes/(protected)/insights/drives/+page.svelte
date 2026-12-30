@@ -2,14 +2,18 @@
 	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
-	import StatsFrame from '$lib/components/insights/InsightsFrame.svelte';
+	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import DevicePicker from '$lib/components/insights/DevicePicker.svelte';
 	import DriveList, { type Drive } from '$lib/components/insights/DriveList.svelte';
 	import DriveChart, { driveSeries } from '$lib/components/insights/DriveChart.svelte';
 	import type { DriveSeries } from '$lib/shared/engineAttrs';
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import PlaceEnds from '$lib/components/PlaceEnds.svelte';
-	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/insights/tools';
+	import {
+		INSIGHTS_TOOLS,
+		rememberInsightsTool,
+		insightsMenuRequest
+	} from '$lib/components/insights/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { startDevice, type PickerDevice } from '$lib/utils/deviceGroups';
 	import { statsAccess } from '$lib/stores/statsAccess';
@@ -29,7 +33,7 @@
 		};
 	} = $props();
 
-	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/drives')!;
+	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/statistics/drives')!;
 	const tripUrl = urlSlice('trip');
 	const arrival = $page.url;
 	/**
@@ -42,11 +46,11 @@
 	let menuOpen = $state(false);
 	let insetLeft = $state(0);
 	let insetBottom = $state(0);
-	if (browser) rememberStatsTool(TOOL.href);
+	if (browser) rememberInsightsTool(TOOL.href);
 	$effect(() => {
-		if (browser && $statsMenuRequest > 0) {
+		if (browser && $insightsMenuRequest > 0) {
 			menuOpen = !menuOpen;
-			statsMenuRequest.set(0);
+			insightsMenuRequest.set(0);
 		}
 	});
 
@@ -207,7 +211,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<StatsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom />
+<InsightsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom />
 
 <main class="drives km-scroll" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
 	<div class="wrap">

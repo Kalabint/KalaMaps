@@ -2,7 +2,7 @@
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
-	import StatsFrame from '$lib/components/insights/InsightsFrame.svelte';
+	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import DevicePicker from '$lib/components/insights/DevicePicker.svelte';
 	import '$lib/components/pulse/widgets.css';
 	import { WIDGET_DEFS, widgetComponent } from '$lib/components/pulse/registry';
@@ -36,7 +36,11 @@
 		Routine,
 		Trip
 	} from '$lib/components/pulse/types';
-	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/insights/tools';
+	import {
+		INSIGHTS_TOOLS,
+		rememberInsightsTool,
+		insightsMenuRequest
+	} from '$lib/components/insights/tools';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { LiveData } from '$lib/stores/shared';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
@@ -64,13 +68,13 @@
 	// State: the URL effect below has to run again once it turns true.
 	let deviceChecked = $state(false);
 
-	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics')!;
+	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/statistics')!;
 	let menuOpen = $state(false);
-	if (browser) rememberStatsTool(TOOL.href);
+	if (browser) rememberInsightsTool(TOOL.href);
 	$effect(() => {
-		if (browser && $statsMenuRequest > 0) {
+		if (browser && $insightsMenuRequest > 0) {
 			menuOpen = !menuOpen;
-			statsMenuRequest.set(0);
+			insightsMenuRequest.set(0);
 		}
 	});
 
@@ -763,7 +767,7 @@
 	<title>KalaMaps - Statistics · Pulse</title>
 </svelte:head>
 
-<StatsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom />
+<InsightsFrame current={TOOL.href} bind:menuOpen bind:insetLeft bind:insetBottom />
 
 <main
 	class="pulse km-scroll"

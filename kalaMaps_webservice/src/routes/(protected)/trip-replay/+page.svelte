@@ -61,7 +61,7 @@
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import { RPM_HOLD_MS } from '$lib/utils/rpmDial';
 	import ReplayRouteStrip from '$lib/components/map/ReplayRouteStrip.svelte';
-	import { STATS_TOOLS } from '$lib/components/insights/tools';
+	import { INSIGHTS_TOOLS } from '$lib/components/insights/tools';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { tripHref } from '$lib/utils/urlState';
 	import type { SessionUser } from '$lib/types';
@@ -579,7 +579,7 @@
 				)
 			: basePositions;
 	// Live delta is live only, so Replay leads to Route analysis alone.
-	const routeTool = STATS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
+	const routeTool = INSIGHTS_TOOLS.find((t) => t.href === '/statistics/route-analysis')!;
 	$: stripLinks =
 		loaded && oneDrive && $statsAccess
 			? [{ name: routeTool.name, icon: routeTool.icon, href: tripHref(routeTool.href, loaded) }]

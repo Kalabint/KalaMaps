@@ -36,7 +36,7 @@
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { nameSpot, places } from '$lib/stores/places';
 	import { PLACE_ICONS, placeAt } from '$lib/utils/places';
-	import { STATS_TOOLS } from '$lib/components/insights/tools';
+	import { INSIGHTS_TOOLS } from '$lib/components/insights/tools';
 	import { endShare, loadOwnShares, openShare, ownShares, shareTarget } from '$lib/share/open';
 	import { shareTime } from '$lib/share/labels';
 
@@ -180,7 +180,7 @@
 	// The ref holds a colon, so it goes through URLSearchParams as tripHref does.
 	let device = $derived(ref ? `?${new URLSearchParams({ device: ref })}` : '');
 	// The statistics menu's own entry, so the card names it identically.
-	const pulse = STATS_TOOLS.find((t) => t.href === '/statistics')!;
+	const pulse = INSIGHTS_TOOLS.find((t) => t.href === '/statistics')!;
 	let actions = $derived([
 		...(ref
 			? [

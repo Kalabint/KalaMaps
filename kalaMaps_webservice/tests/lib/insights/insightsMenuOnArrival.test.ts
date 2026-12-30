@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { rememberStatsTool, statsMenuOnArrival } from '$lib/components/insights/tools';
+import { rememberInsightsTool, insightsMenuOnArrival } from '$lib/components/insights/tools';
 
 const DEVICES = [{ serverId: 'a1b2', id: 30 }];
 const WINDOW = 'from=2026-11-14T07:12:03Z&to=2026-11-14T08:27:41Z';
 const menu = (query: string) =>
-	statsMenuOnArrival(new URL(`http://km.test/statistics/route-analysis${query}`), DEVICES);
+	insightsMenuOnArrival(new URL(`http://km.test/statistics/route-analysis${query}`), DEVICES);
 
-describe('statsMenuOnArrival', () => {
+describe('insightsMenuOnArrival', () => {
 	beforeEach(() => localStorage.clear());
 
 	it('opens the menu on a plain arrival with no last tool', () => {
@@ -29,7 +29,7 @@ describe('statsMenuOnArrival', () => {
 	});
 
 	it('stays closed once a tool is remembered', () => {
-		rememberStatsTool('/statistics/live-delta');
+		rememberInsightsTool('/statistics/live-delta');
 		expect(menu('')).toBe(false);
 	});
 });

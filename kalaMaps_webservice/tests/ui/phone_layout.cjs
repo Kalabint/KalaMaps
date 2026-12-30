@@ -256,29 +256,29 @@ function panels(trip, name, live) {
 		{
 			name: '/statistics/route-analysis, Device source, filters open',
 			url: '/statistics/route-analysis',
-			root: '.sf-filters',
-			open: (page) => wait(page, '.sf-filters .device-panel')
+			root: '.ins-filters',
+			open: (page) => wait(page, '.ins-filters .device-panel')
 		},
 		{
 			name: '/statistics/route-analysis, Route source, filters open',
 			url: '/statistics/route-analysis',
-			root: '.sf-filters',
+			root: '.ins-filters',
 			open: async (page) => {
-				await click(page, '.sf-filters .cp-head .btn', '^Route$');
+				await click(page, '.ins-filters .cp-head .btn', '^Route$');
 				await sleep(800);
 			}
 		},
 		// A linked trip: its chart in the band, its card in the frame's dock under the band.
 		...[
 			['band', '.map-dock'],
-			['trip card', '.sf-dock']
+			['trip card', '.ins-dock']
 		].map(([part, root]) => ({
 			name: `/statistics/route-analysis ${part}, a linked trip`,
 			url: `/statistics/route-analysis?${trip}`,
 			root,
 			open: async (page) => {
-				if (await page.$('.sf-collapse')) await click(page, '.sf-collapse');
-				await wait(page, '.sf-dock .pr-panel');
+				if (await page.$('.ins-collapse')) await click(page, '.ins-collapse');
+				await wait(page, '.ins-dock .pr-panel');
 				await wait(page, '.map-dock');
 				await sleep(1500);
 			}
@@ -389,7 +389,7 @@ function panels(trip, name, live) {
 		for (const route of ROUTES) {
 			await page.goto(BASE + route, { waitUntil: 'networkidle2', timeout: 60000 });
 			const shown = await page.evaluate(() =>
-				[...document.querySelectorAll('.sf-rail, .sf-panel, .sf-panel-handle')]
+				[...document.querySelectorAll('.ins-rail, .ins-panel, .ins-panel-handle')]
 					.filter((e) => e.getBoundingClientRect().width > 0)
 					.map((e) => e.className.split(' ')[0])
 			);

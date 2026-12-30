@@ -8,14 +8,14 @@
 	import { onMount, type Snippet } from 'svelte';
 	import BottomMenu from '$lib/components/BottomMenu.svelte';
 	import BottomDock from '$lib/components/BottomDock.svelte';
-	import StatsMenuSheet from './InsightsMenuSheet.svelte';
+	import InsightsMenuSheet from './InsightsMenuSheet.svelte';
 	import NavRail, { RAIL_MINI_W, RAIL_W } from '../NavRail.svelte';
-	import { visibleStatsTools } from './tools';
+	import { visibleInsightsTools } from './tools';
 	import { statsAccess } from '$lib/stores/statsAccess';
 
 	const TOOL_GROUPS = $derived([
 		{
-			items: visibleStatsTools($statsAccess).map((t) => ({
+			items: visibleInsightsTools($statsAccess).map((t) => ({
 				href: t.href,
 				icon: t.icon,
 				label: t.name,
@@ -25,8 +25,8 @@
 	]);
 	/** The map sidebar's desktop width (SidebarLayout). */
 	const PANEL_W = 400;
-	const MINI_KEY = 'km_stats_rail_mini';
-	const PANEL_HIDDEN_KEY = 'km_stats_panel_hidden';
+	const MINI_KEY = 'km_insights_rail_mini';
+	const PANEL_HIDDEN_KEY = 'km_insights_panel_hidden';
 	/** BottomMenu's height on a phone, where it floats over the map. */
 	const MOBILE_MENU_H = 56;
 
@@ -44,7 +44,7 @@
 		insetLeft = $bindable(0),
 		insetBottom = $bindable(0)
 	}: {
-		/** The open tool's href (STATS_TOOLS). */
+		/** The open tool's href (INSIGHTS_TOOLS). */
 		current: string;
 		/** Filter bar over the map. Omitted on a hub page that has no selection yet. */
 		filters?: Snippet;
@@ -115,7 +115,7 @@
 {#if hasPanel}
 	<!-- Hidden, not unmounted: the panel keeps its search, scroll and open parts. -->
 	<div
-		class="sf-panel km-scroll"
+		class="ins-panel km-scroll"
 		style:left="{railW}px"
 		style:width="{PANEL_W}px"
 		style:display={panelHidden ? 'none' : undefined}
@@ -123,7 +123,7 @@
 		{@render panel?.()}
 	</div>
 	<button
-		class="sf-panel-handle"
+		class="ins-panel-handle"
 		style:left="{railW + panelW}px"
 		title={panelHidden ? 'Show the panel' : 'Hide the panel'}
 		aria-label={panelHidden ? 'Show the panel' : 'Hide the panel'}
@@ -132,19 +132,19 @@
 		<span class="material-icons">{panelHidden ? 'chevron_right' : 'chevron_left'}</span>
 	</button>
 {:else if filters}
-	<div class="sf-filters" style:left="{railW}px" bind:clientHeight={filtersH}>
+	<div class="ins-filters" style:left="{railW}px" bind:clientHeight={filtersH}>
 		{#if isMobile && summary && !filtersOpen}
-			<button class="sf-summary" title="Change the selection" onclick={() => (filtersOpen = true)}>
-				<span class="sf-summary-text">{@render summary()}</span>
+			<button class="ins-summary" title="Change the selection" onclick={() => (filtersOpen = true)}>
+				<span class="ins-summary-text">{@render summary()}</span>
 				<span class="material-icons">edit</span>
 			</button>
 		{:else}
-			<div class="sf-bar">
+			<div class="ins-bar">
 				{@render filters()}
 			</div>
 			{#if isMobile && summary}
 				<button
-					class="sf-collapse"
+					class="ins-collapse"
 					title="Hide the selection"
 					aria-label="Hide the selection"
 					onclick={() => (filtersOpen = false)}
@@ -158,21 +158,21 @@
 
 {#if isMobile}
 	{#if dock}
-		<div class="sf-dock" style:bottom="{MOBILE_MENU_H}px" bind:clientHeight={dockH}>
+		<div class="ins-dock" style:bottom="{MOBILE_MENU_H}px" bind:clientHeight={dockH}>
 			<BottomDock>{@render dock()}</BottomDock>
 		</div>
 	{/if}
 	<BottomMenu />
 	{#if menuOpen}
-		<StatsMenuSheet {current} on:close={() => (menuOpen = false)} />
+		<InsightsMenuSheet {current} on:close={() => (menuOpen = false)} />
 	{/if}
 {:else}
 	{#if !sized}
 		<!-- The server cannot know the window: a phone's menu is in its markup too. -->
-		<div class="sf-first-menu"><BottomMenu /></div>
+		<div class="ins-first-menu"><BottomMenu /></div>
 	{/if}
-	<div class="sf-rail" style:width="{railW}px">
-		<div class="sf-rail-body km-scroll">
+	<div class="ins-rail" style:width="{railW}px">
+		<div class="ins-rail-body km-scroll">
 			<NavRail
 				title="Statistics"
 				groups={TOOL_GROUPS}
@@ -189,7 +189,7 @@
 {/if}
 
 <style>
-	.sf-filters {
+	.ins-filters {
 		position: absolute;
 		top: 0;
 		right: 0;
@@ -198,14 +198,14 @@
 		border-bottom: 1px solid var(--km-border-field);
 		color: var(--km-text);
 	}
-	.sf-bar {
+	.ins-bar {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: flex-end;
 		gap: 10px 14px;
 		padding: 10px 14px;
 	}
-	.sf-summary {
+	.ins-summary {
 		display: flex;
 		align-items: center;
 		gap: 10px;
@@ -218,14 +218,14 @@
 		text-align: left;
 		cursor: pointer;
 	}
-	.sf-summary-text {
+	.ins-summary-text {
 		flex: 1 1 auto;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.sf-collapse {
+	.ins-collapse {
 		display: flex;
 		justify-content: center;
 		width: 100%;
@@ -236,11 +236,11 @@
 		color: var(--km-text-5);
 		cursor: pointer;
 	}
-	.sf-summary .material-icons {
+	.ins-summary .material-icons {
 		font-size: 18px;
 		color: var(--km-text-5);
 	}
-	.sf-panel {
+	.ins-panel {
 		position: absolute;
 		top: 0;
 		bottom: 0;
@@ -251,7 +251,7 @@
 		color: var(--km-text);
 	}
 	/* Tab on the panel's outer edge, over the map (Google Maps' side-panel handle). */
-	.sf-panel-handle {
+	.ins-panel-handle {
 		position: absolute;
 		top: 50%;
 		z-index: 1001;
@@ -269,14 +269,14 @@
 		color: var(--km-text-3);
 		cursor: pointer;
 	}
-	.sf-panel-handle:hover {
+	.ins-panel-handle:hover {
 		color: var(--km-text-strong);
 		background: var(--km-surface);
 	}
-	.sf-panel-handle .material-icons {
+	.ins-panel-handle .material-icons {
 		font-size: 20px;
 	}
-	.sf-rail {
+	.ins-rail {
 		position: absolute;
 		top: 0;
 		bottom: 0;
@@ -289,13 +289,13 @@
 		color: var(--km-text);
 	}
 	/* Phone: directly above the floating BottomMenu. */
-	.sf-dock {
+	.ins-dock {
 		position: fixed;
 		left: 0;
 		right: 0;
 		z-index: 1000;
 	}
-	.sf-rail-body {
+	.ins-rail-body {
 		flex: 1 1 auto;
 		min-height: 0;
 		overflow-y: auto;
@@ -304,34 +304,34 @@
 	/* The server's markup is the desktop's: until the script has read the window,
 	   a narrow one hides those parts by itself. */
 	@media (max-width: 1023px) {
-		.sf-rail,
-		.sf-panel,
-		.sf-panel-handle {
+		.ins-rail,
+		.ins-panel,
+		.ins-panel-handle {
 			display: none !important;
 		}
-		.sf-filters {
+		.ins-filters {
 			left: 0 !important;
 		}
 	}
 	@media (min-width: 1024px) {
-		.sf-first-menu {
+		.ins-first-menu {
 			display: none;
 		}
 	}
 
 	/* Filter bar fields, shared by every statistics page. */
-	:is(.sf-bar, .sf-panel) :global(.seg) {
+	:is(.ins-bar, .ins-panel) :global(.seg) {
 		display: flex;
 		gap: 4px;
 	}
-	:is(.sf-bar, .sf-panel) :global(.fld) {
+	:is(.ins-bar, .ins-panel) :global(.fld) {
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
 		font-size: 11px;
 		color: var(--km-text-muted);
 	}
-	:is(.sf-bar, .sf-panel) :global(.fld select) {
+	:is(.ins-bar, .ins-panel) :global(.fld select) {
 		min-width: 190px;
 		padding: 6px 8px;
 		background: var(--km-surface);
@@ -340,12 +340,12 @@
 		border-radius: 4px;
 		font-size: 13px;
 	}
-	:is(.sf-bar, .sf-panel) :global(.fld input[type='range']) {
+	:is(.ins-bar, .ins-panel) :global(.fld input[type='range']) {
 		min-width: 160px;
 		accent-color: var(--km-accent);
 		cursor: pointer;
 	}
-	:is(.sf-bar, .sf-panel) :global(.fhint) {
+	:is(.ins-bar, .ins-panel) :global(.fhint) {
 		font-size: 12px;
 		color: var(--km-text-5);
 		padding-bottom: 7px;

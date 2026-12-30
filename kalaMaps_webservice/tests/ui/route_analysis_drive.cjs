@@ -231,8 +231,8 @@ ui.run(async ({ page, check, base, token }) => {
 					const m = window.__kalaMap;
 					const c = m.getContainer().getBoundingClientRect();
 					const r = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-					const rail = r('.sf-rail');
-					const bar = r('.sf-filters');
+					const rail = r('.ins-rail');
+					const bar = r('.ins-filters');
 					const dock = r('.map-dock');
 					const box = {
 						left: Math.max(c.left, rail ? rail.right : 0),

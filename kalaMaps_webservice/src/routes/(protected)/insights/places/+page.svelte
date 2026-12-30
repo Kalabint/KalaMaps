@@ -8,9 +8,13 @@
 	import { browser } from '$app/environment';
 	import { DATE_FLOOR } from '$lib/components/KmDateInput.svelte';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
-	import StatsFrame from '$lib/components/insights/InsightsFrame.svelte';
+	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import PlacesOverview from '$lib/components/insights/PlacesOverview.svelte';
-	import { STATS_TOOLS, rememberStatsTool, statsMenuRequest } from '$lib/components/insights/tools';
+	import {
+		INSIGHTS_TOOLS,
+		rememberInsightsTool,
+		insightsMenuRequest
+	} from '$lib/components/insights/tools';
 	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import {
 		figuresOf,
@@ -55,7 +59,7 @@
 		};
 	} = $props();
 
-	const TOOL = STATS_TOOLS.find((t) => t.href === '/statistics/places')!;
+	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/statistics/places')!;
 	/** Requests for stays at once; each holds two statements of the pool. */
 	const AT_ONCE = 3;
 	/** The least time between two hand-overs of answers to the page. */
@@ -65,11 +69,11 @@
 	let isMobile = $state(false);
 	let insetLeft = $state(0);
 	let insetBottom = $state(0);
-	if (browser) rememberStatsTool(TOOL.href);
+	if (browser) rememberInsightsTool(TOOL.href);
 	$effect(() => {
-		if (browser && $statsMenuRequest > 0) {
+		if (browser && $insightsMenuRequest > 0) {
 			menuOpen = !menuOpen;
-			statsMenuRequest.set(0);
+			insightsMenuRequest.set(0);
 		}
 	});
 
@@ -393,7 +397,7 @@
 	<title>KalaMaps - Statistics · Places</title>
 </svelte:head>
 
-<StatsFrame current={TOOL.href} bind:menuOpen bind:isMobile bind:insetLeft bind:insetBottom />
+<InsightsFrame current={TOOL.href} bind:menuOpen bind:isMobile bind:insetLeft bind:insetBottom />
 
 <main class="places" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
 	<div class="column km-scroll">

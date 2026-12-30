@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { hasStatsAccess } from '../../../src/lib/shared/statsAccess';
-import { visibleStatsTools, STATS_TOOLS } from '../../../src/lib/components/insights/tools';
+import { visibleInsightsTools, INSIGHTS_TOOLS } from '../../../src/lib/components/insights/tools';
 
 describe('hasStatsAccess', () => {
 	it('admins always, others only with at least one authorised device', () => {
@@ -15,15 +15,15 @@ describe('hasStatsAccess', () => {
 	});
 });
 
-describe('visibleStatsTools', () => {
+describe('visibleInsightsTools', () => {
 	it('keeps the per-device tools and drops the fleet-wide ones without access', () => {
-		const without = visibleStatsTools(false).map((t) => t.href);
+		const without = visibleInsightsTools(false).map((t) => t.href);
 		expect(without).toEqual([
 			'/statistics',
 			'/statistics/drives',
 			'/statistics/review',
 			'/statistics/places'
 		]);
-		expect(visibleStatsTools(true)).toEqual(STATS_TOOLS);
+		expect(visibleInsightsTools(true)).toEqual(INSIGHTS_TOOLS);
 	});
 });

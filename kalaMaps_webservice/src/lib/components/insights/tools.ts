@@ -4,7 +4,7 @@ import { linkedTrip, urlSlice } from '$lib/utils/urlState';
 // Single registry of statistics tools: the panel menu, the tool headers and
 // the /statistics last-tool redirect all read this list.
 
-export interface StatsTool {
+export interface InsightsTool {
 	href: string;
 	icon: string;
 	name: string;
@@ -13,7 +13,7 @@ export interface StatsTool {
 	needsStats?: boolean;
 }
 
-export const STATS_TOOLS: StatsTool[] = [
+export const INSIGHTS_TOOLS: InsightsTool[] = [
 	{
 		href: '/statistics',
 		icon: 'timeline',
@@ -55,17 +55,17 @@ export const STATS_TOOLS: StatsTool[] = [
 ];
 
 /** The tools this account can use (see shared/statsAccess.ts). */
-export function visibleStatsTools(access: boolean): StatsTool[] {
-	return access ? STATS_TOOLS : STATS_TOOLS.filter((t) => !t.needsStats);
+export function visibleInsightsTools(access: boolean): InsightsTool[] {
+	return access ? INSIGHTS_TOOLS : INSIGHTS_TOOLS.filter((t) => !t.needsStats);
 }
 
-const LAST_TOOL_KEY = 'km_stats_last_tool';
+const LAST_TOOL_KEY = 'km_insights_last_tool';
 
 /** Returning users skip the menu: the last opened tool, if still registered. */
-export function lastStatsTool(): string | null {
+export function lastInsightsTool(): string | null {
 	try {
 		const href = localStorage.getItem(LAST_TOOL_KEY);
-		return STATS_TOOLS.some((t) => t.href === href) ? href : null;
+		return INSIGHTS_TOOLS.some((t) => t.href === href) ? href : null;
 	} catch {
 		return null;
 	}
@@ -76,15 +76,15 @@ export function lastStatsTool(): string | null {
  * not when the address asks for something to show (a device or drive the viewer
  * may see, or the route source), which the sheet would cover.
  */
-export function statsMenuOnArrival(
+export function insightsMenuOnArrival(
 	url: URL,
 	devices: readonly { serverId: string; id: number }[]
 ): boolean {
-	if (lastStatsTool() !== null) return false;
+	if (lastInsightsTool() !== null) return false;
 	return !linkedTrip(url, devices) && urlSlice('analysis').read(url).src !== 'route';
 }
 
-export function rememberStatsTool(href: string): void {
+export function rememberInsightsTool(href: string): void {
 	try {
 		localStorage.setItem(LAST_TOOL_KEY, href);
 	} catch {
@@ -98,4 +98,4 @@ export function rememberStatsTool(href: string): void {
  * just redirect back to the same tool — a visual no-op); the mounted tool
  * page opens its inline menu and resets to 0.
  */
-export const statsMenuRequest = writable(0);
+export const insightsMenuRequest = writable(0);
