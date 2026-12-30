@@ -20,7 +20,8 @@ interface BinaryColumn {
 	value: ArrayLike<number>;
 	size: number;
 }
-interface BinaryPoints {
+/** A binary MVT tile's points, column by column. */
+export interface BinaryPoints {
 	positions: BinaryColumn;
 	featureIds: BinaryColumn;
 	numericProps: Record<string, BinaryColumn | undefined>;
