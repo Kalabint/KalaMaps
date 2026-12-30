@@ -1,5 +1,5 @@
 import { kmQueryLong } from './kalamapsDb';
-import { TRIP_GAP_S } from './pulse';
+import { IGN_SQL, MOVING_KMH, RESTART_S, TRIP_CTE, TRIP_GAP_S } from './pulse';
 import type { DeviceRef } from '$lib/deviceRef';
 
 /**
@@ -199,6 +199,8 @@ export interface PassTrack extends DeviceRef {
 	last: number;
 	/** [lng, lat, seconds after `first`] per fix, flat and in time order. */
 	fixes: Float64Array;
+	/** When that drive ended (driveEnd), seconds after `first`; null or absent: not known to. */
+	end?: number | null;
 }
 
 /** The reach for the tracks: past the spacing of their candidate fixes (64 m tier). */
@@ -216,39 +218,81 @@ const HEADING_COS = 0.7;
 // the 64 m tier (the index with device and time in it): a drive keeps one every
 // 64 to 130 m, so one is always within the pad, and there are a sixth as many.
 // The fix after the window tells a car that stood from a track that was cut.
+// The rows read are cut into drives by the drives list's own rule (TRIP_CTE),
+// each pass numbered as if it were a device; the M of a point carries the result.
 const tracksSql = () => `${passesCtes({
 	reachM: TRACK_REACH_M,
 	fixes: '\n\t  AND p.d_log2 >= 6',
 	segments: `
 	  AND cos(ST_Azimuth(s.a_g::geography, s.b_g::geography) - radians($8::float8)) > ${HEADING_COS}`,
 	visits: TRACK_VISITS
-})}
-SELECT n.server_id AS "serverId", n.deviceid::int AS "deviceId",
-       extract(epoch FROM n.t_first)::float8 AS first, extract(epoch FROM n.t_last)::float8 AS last, f.track
-FROM (SELECT * FROM passes ORDER BY t_last DESC LIMIT $9::int) n, LATERAL (
-	SELECT ST_AsBinary(ST_MakeLine(
-	         ST_MakePoint(ST_X(k.geom), ST_Y(k.geom), extract(epoch FROM k.fixtime - n.t_first))
-	         ORDER BY k.fixtime, k.id), 'NDR') AS track
+})},
+newest AS (
+	SELECT *, row_number() OVER (ORDER BY t_last DESC) AS no
+	FROM passes ORDER BY t_last DESC LIMIT $9::int
+),
+seq AS (
+	SELECT r.*, lag(fixtime) OVER w AS prev_ft, lag(geom) OVER w AS prev_geom,
+	       CASE WHEN fixtime - lag(fixtime) OVER w > interval '${TRIP_GAP_S} s' THEN 1 ELSE 0 END AS is_start
 	FROM (
-		(SELECT id, fixtime, geom FROM km_pruned k
-		 WHERE k.server_id = n.server_id AND k.deviceid = n.deviceid
-		   AND k.fixtime >= n.t_first - interval '${TRACK_BACK_S} s'
-		   AND k.fixtime <= n.t_last + $10::float8 * interval '1 s'
-		 ORDER BY k.fixtime LIMIT ${TRACK_FIXES})
-		UNION ALL
-		(SELECT id, fixtime, geom FROM km_pruned k
-		 WHERE k.server_id = n.server_id AND k.deviceid = n.deviceid
-		   AND k.fixtime > n.t_last + $10::float8 * interval '1 s'
-		 ORDER BY k.fixtime LIMIT 1)
-	) k
-) f
-ORDER BY n.t_last DESC`;
+		SELECT n.no AS deviceid, k.id, k.fixtime, k.geom, k.speed, k.t_log2, ${IGN_SQL} AS ign
+		FROM newest n, LATERAL (
+			(SELECT id, fixtime, geom, speed, t_log2, attributes FROM km_pruned k
+			 WHERE k.server_id = n.server_id AND k.deviceid = n.deviceid
+			   AND k.fixtime >= n.t_first - interval '${TRACK_BACK_S} s'
+			   AND k.fixtime <= n.t_last + $10::float8 * interval '1 s'
+			 ORDER BY k.fixtime LIMIT ${TRACK_FIXES})
+			UNION ALL
+			(SELECT id, fixtime, geom, speed, t_log2, attributes FROM km_pruned k
+			 WHERE k.server_id = n.server_id AND k.deviceid = n.deviceid
+			   AND k.fixtime > n.t_last + $10::float8 * interval '1 s'
+			 ORDER BY k.fixtime LIMIT 1)
+		) k
+	) r
+	WINDOW w AS (PARTITION BY deviceid ORDER BY fixtime)
+)${TRIP_CTE}
+SELECT n.server_id AS "serverId", n.deviceid::int AS "deviceId",
+       extract(epoch FROM n.t_first)::float8 AS first, extract(epoch FROM n.t_last)::float8 AS last,
+       ST_AsBinary(ST_MakeLine(
+         ST_MakePoint(ST_X(k.geom), ST_Y(k.geom), extract(epoch FROM k.fixtime - n.t_first),
+                      4 * k.trip_no + 2 * k.aside::int
+                      + (k.ign IS FALSE AND COALESCE(k.speed, 0) * 1.852 < ${MOVING_KMH})::int)
+         ORDER BY k.fixtime, k.id), 'NDR') AS track
+FROM newest n JOIN tripped k ON k.deviceid = n.no
+GROUP BY n.no, n.server_id, n.deviceid, n.t_first, n.t_last
+ORDER BY n.no`;
 
-/** WKB of a LINESTRING Z, little endian: 1 byte order, 4 type, 4 count, then the doubles. */
+/** WKB of a LINESTRING ZM, little endian: 1 byte order, 4 type, 4 count, then the doubles. */
 function wkbLine(b: Buffer): Float64Array {
 	const out = new Float64Array((b.length - 9) / 8);
 	for (let i = 0; i < out.length; i++) out[i] = b.readDoubleLE(9 + 8 * i);
 	return out;
+}
+
+/**
+ * When the drive that came past ended, from its points (lng, lat, t, mark: 4 x
+ * the drive's number + 2 for a row of a stand + 1 for ignition off and not
+ * moving): at its last row that is of no stand, once a further drive follows or
+ * the ignition has stayed off for RESTART_S to the end of what was read. Null
+ * while it goes on as far as is known.
+ */
+export function driveEnd(points: Float64Array): number | null {
+	let at = 0;
+	while (at + 4 < points.length && points[at + 6] <= 0) at += 4;
+	const drive = Math.floor(points[at + 3] / 4);
+	let end: number | null = null;
+	let offFrom: number | null = null;
+	let t = 0;
+	for (let i = 0; i < points.length; i += 4) {
+		const mark = points[i + 3];
+		const no = Math.floor(mark / 4);
+		if (no > drive) return end;
+		if (no < drive) continue;
+		t = points[i + 2];
+		if (!(mark & 2)) end = t;
+		offFrom = mark & 1 ? (offFrom ?? t) : null;
+	}
+	return offFrom !== null && t - offFrom >= RESTART_S ? end : null;
 }
 
 /**
@@ -292,5 +336,10 @@ export async function queryPassTracks(
 		).rows;
 	let rows = await since(until.getTime() - RECENT_MS);
 	if (rows.length < ENOUGH) rows = await since(0);
-	return rows.map(({ track, ...pass }) => ({ ...pass, fixes: wkbLine(track) }));
+	return rows.map(({ track, ...pass }) => {
+		const points = wkbLine(track);
+		const fixes = new Float64Array((points.length / 4) * 3);
+		for (let i = 0; i < fixes.length; i++) fixes[i] = points[i + Math.floor(i / 3)];
+		return { ...pass, fixes, end: driveEnd(points) };
+	});
 }

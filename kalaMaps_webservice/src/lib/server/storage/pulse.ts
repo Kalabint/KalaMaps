@@ -79,7 +79,7 @@ export { TRIP_GAP_S };
  * are a restart, a stall or an ignition line flickering while driving (at 45 s,
  * 13 more drives of 1,205 came out in two).
  */
-const RESTART_S = 60;
+export const RESTART_S = 60;
 
 /**
  * The pruner keeps few rows of a stand, often none with the ignition off. Then a
@@ -141,6 +141,11 @@ export interface PulseTrip {
 	endLon: number;
 }
 
+/** A row's ignition out of its attributes, null when the tracker does not say. */
+export const IGN_SQL = `CASE btrim(split_part(split_part(attributes, '"ignition":', 2), ',', 1), ' }')
+		         WHEN 'true' THEN true WHEN 'false' THEN false
+		       END`;
+
 /**
  * The `base`+`seq` prefix the statements share. `seq` adds the previous row's
  * fixtime and position: a segment belongs to the run and the day of its earlier
@@ -152,9 +157,7 @@ const seqCte = (columns = '', lags = '') => `
 		SELECT server_id, deviceid, fixtime, geom, t_log2, speed,${columns}
 		       -- Ignition as the tracker says it, null when it does not. Cut out of
 		       -- the text: every row of the window passes here, so none is parsed.
-		       CASE btrim(split_part(split_part(attributes, '"ignition":', 2), ',', 1), ' }')
-		         WHEN 'true' THEN true WHEN 'false' THEN false
-		       END AS ign
+		       ${IGN_SQL} AS ign
 		FROM km_pruned
 		WHERE server_id = $2
 		  AND deviceid = ANY($3::bigint[])
@@ -192,7 +195,7 @@ export const SEQ_CTE = seqCte(
  * beads and rows with the ignition off below MOVING_KMH (a tracker can report
  * off while it drives on).
  */
-const TRIP_CTE = `
+export const TRIP_CTE = `
 	, switched AS (
 		-- The last row with the ignition on before this one, and the latest with it
 		-- off that lies RESTART_S back: the second after the first is a stop. One
