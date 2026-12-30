@@ -159,6 +159,8 @@ Only the `none` path has a density fallback: cells with `n < 30` re-aggregate at
 
 **Caching:** `max-age=3600` for `collapse=all`; `max-age=300` otherwise. An untileable viewport (`h3_polygon_to_cells` domain error at extreme zooms) returns `200 []`, not a 500.
 
+**On the map:** no tile is drawn over another: a parent stays alone until everything that replaces it is in. A tile's cells fade in where nothing was drawn, unless they were in memory. Once the view is in, the tiles one step around it are asked for, behind every other tile request and withdrawn when the view moves on; not while the hour player runs.
+
 ---
 
 ## H3 Flow Endpoint

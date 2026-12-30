@@ -79,41 +79,78 @@ interface Job {
 	url: string;
 	/** One per caller; undefined = a caller that never gives up. */
 	signals: (AbortSignal | undefined)[];
+	/** Every caller so far only wants it in stock: sent when nothing else is, and cut off with them. */
+	spare: boolean;
+	cut: AbortController;
 	promise: Promise<unknown[] | null>;
 	settle: (data: unknown[] | null) => void;
 }
 
+/** Spare requests at once: tiles that nothing shows yet. */
+const MAX_SPARE = 2;
+
 /** Queued or running, by URL: a second caller joins the first one's request. */
 const jobs = new Map<string, Job>();
 const queue: Job[] = [];
-let running = 0;
+const spares: Job[] = [];
+const sent = new Set<Job>();
+
+const given = (job: Job) => job.signals.every((s) => s?.aborted);
+
+function forget(job: Job): void {
+	if (jobs.get(job.url) === job) jobs.delete(job.url);
+}
+
+function send(job: Job): void {
+	// Every caller has moved on (view or mode changed): never sent.
+	if (given(job)) {
+		forget(job);
+		job.settle(null);
+		return;
+	}
+	sent.add(job);
+	globalThis
+		.fetch(job.url, { method: 'GET', credentials: 'include', signal: job.cut.signal })
+		.then(async (resp) => {
+			if (!resp.ok) return null;
+			const data = (await resp.json()) as unknown[];
+			tileParseCache.set(job.url, data);
+			return data;
+		})
+		.catch(() => null)
+		.then((data) => {
+			sent.delete(job);
+			forget(job);
+			job.settle(data);
+			pump();
+		});
+}
 
 function pump(): void {
-	while (running < MAX_IN_FLIGHT && queue.length > 0) {
-		const job = queue.shift()!;
-		// Every caller has moved on (view or mode changed): never sent.
-		if (job.signals.every((s) => s?.aborted)) {
-			jobs.delete(job.url);
-			job.settle(null);
-			continue;
-		}
-		running++;
-		globalThis
-			.fetch(job.url, { method: 'GET', credentials: 'include' })
-			.then(async (resp) => {
-				if (!resp.ok) return null;
-				const data = (await resp.json()) as unknown[];
-				tileParseCache.set(job.url, data);
-				return data;
-			})
-			.catch(() => null)
-			.then((data) => {
-				running--;
-				jobs.delete(job.url);
-				job.settle(data);
-				pump();
-			});
-	}
+	while (sent.size < MAX_IN_FLIGHT && queue.length > 0) send(queue.shift()!);
+	// Spare ones only while nothing else waits or is on the wire.
+	while (
+		queue.length === 0 &&
+		spares.length > 0 &&
+		sent.size < MAX_SPARE &&
+		[...sent].every((j) => j.spare)
+	)
+		send(spares.shift()!);
+}
+
+/** A spare request that all its callers have given up: out of the queue, or off the wire. */
+function cutOff(job: Job): void {
+	if (!job.spare || !given(job)) return;
+	const at = spares.indexOf(job);
+	forget(job);
+	if (at < 0) return job.cut.abort();
+	spares.splice(at, 1);
+	job.settle(null);
+}
+
+/** Whether loadTile would answer this URL from memory. */
+export function inMemory(url: string): boolean {
+	return tileParseCache.has(url);
 }
 
 /**
@@ -121,27 +158,40 @@ function pump(): void {
  * keeps what it is given. `signal` withdraws this
  * caller while the request still waits; one already sent runs to its end and
  * warms the cache. `first` puts it ahead of the waiting ones: the tiles on
- * screen go before the hours being warmed.
+ * screen go before the hours being warmed. `spare` puts it behind all of them, and takes it off
+ * the wire too once `signal` aborts, unless another caller has come to want it.
  */
 export function loadTile(
 	url: string,
 	signal?: AbortSignal,
-	first = false
+	first = false,
+	spare = false
 ): Promise<unknown[] | null> {
 	const cached = tileParseCache.get(url);
 	if (cached) return Promise.resolve(cached);
 	let job = jobs.get(url);
 	if (job) {
 		job.signals.push(signal);
+		if (!spare && job.spare) {
+			job.spare = false;
+			const at = spares.indexOf(job);
+			if (at >= 0) spares.splice(at, 1);
+			if (at >= 0) queue.push(job);
+		}
 		const at = first ? queue.indexOf(job) : -1;
 		if (at > 0) queue.unshift(...queue.splice(at, 1));
 	} else {
 		let settle!: (data: unknown[] | null) => void;
 		const promise = new Promise<unknown[] | null>((resolve) => (settle = resolve));
-		job = { url, signals: [signal], promise, settle };
+		job = { url, signals: [signal], spare, cut: new AbortController(), promise, settle };
 		jobs.set(url, job);
-		if (first) queue.unshift(job);
+		if (spare) spares.push(job);
+		else if (first) queue.unshift(job);
 		else queue.push(job);
+	}
+	if (spare) {
+		const own = job;
+		signal?.addEventListener('abort', () => cutOff(own), { once: true });
 	}
 	pump();
 	return job.promise;

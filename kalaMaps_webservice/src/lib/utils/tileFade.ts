@@ -9,6 +9,7 @@
  *    underneath until the newest content is opaque, then for its fade-out:
  *      zoom   -> visible placeholder tiles (ancestors / descendants) get heldUntil
  *      reload -> the previous sublayers join tile.under, each entry with its own end (fade.gone)
+ *  - fadeNewTile: the fade-in alone, for the Traffic map's cell tiles (DeckGLOverlay).
  *  - FadeMVTLayer: draws the held placeholders and the under sublayers (filterSubLayer / renderLayers).
  *    With `wholeView` it starts the fades of a later query together, once its view is in, as the
  *    fog's heatmap does (sourceSwap.ts); the first one comes tile by tile.
@@ -225,6 +226,23 @@ export function fadeOnTileLoad(tile: any): void {
 	if (!empty) return;
 	if (view) view.release.push(() => release(performance.now() - FADE.ms));
 	else release(now - FADE.ms);
+}
+
+/** Whether a loaded tile above or below is drawn where `tile` lies. */
+function covered(tile: any): boolean {
+	for (let t = tile.parent; t; t = t.parent) if (t.isVisible) return true;
+	const below = (t: any): boolean => !!t.children?.some((c: any) => c.isVisible || below(c));
+	return below(tile);
+}
+
+/**
+ * onTileLoad of a layer without the points' hand-over: a tile's first content fades in where
+ * nothing stood in its place. What was in memory shows at once, as does what takes over from a
+ * stand-in, which would leave a hole if it started from nothing, and a reload of another query.
+ */
+export function fadeNewTile(tile: any, inMemory: boolean): void {
+	if (!tile.hadContent && !inMemory && !covered(tile)) tile.fade = newFade();
+	tile.hadContent = true;
 }
 
 /** Whether `t` is an ancestor or a descendant of `tile`. */

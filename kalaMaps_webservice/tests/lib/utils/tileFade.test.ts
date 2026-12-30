@@ -3,6 +3,7 @@ import { MVTLayer } from '@deck.gl/geo-layers';
 import {
 	FadeMVTLayer,
 	TileFadeExtension,
+	fadeNewTile,
 	fadeOnTileLoad,
 	newFade,
 	type Fade,
@@ -568,5 +569,37 @@ describe('a tile of a first view the fog is filling', () => {
 		expect(waits()).toBe(false);
 		fill.end();
 		expect(layer.fogWait({ index: { x: 0, y: 1, z: 3 } })).toBeUndefined();
+	});
+});
+
+describe('fadeNewTile', () => {
+	type T = { parent: T | null; children: T[]; isVisible: boolean; fade?: Fade };
+	const tile = (parent: T | null = null, isVisible = false): T => {
+		const t: T = { parent, children: [], isVisible };
+		parent?.children.push(t);
+		return t;
+	};
+
+	it('fades a tile that arrives where nothing was drawn', () => {
+		const t = tile();
+		fadeNewTile(t, false);
+		expect(draw(t.fade!).alpha).toBe(0);
+	});
+
+	it('shows a tile from memory at once, also when it loads again for another query', () => {
+		const t = tile();
+		fadeNewTile(t, true);
+		fadeNewTile(t, false);
+		expect(t.fade).toBeUndefined();
+	});
+
+	it('shows at once what takes over from a tile above or below it', () => {
+		const under = tile(tile(null, true));
+		fadeNewTile(under, false);
+		expect(under.fade).toBeUndefined();
+		const over = tile();
+		tile(tile(over), true);
+		fadeNewTile(over, false);
+		expect(over.fade).toBeUndefined();
 	});
 });

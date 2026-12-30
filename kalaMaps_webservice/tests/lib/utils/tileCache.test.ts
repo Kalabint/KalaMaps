@@ -99,4 +99,44 @@ describe('loadTile', () => {
 		expect(f.state.asked).toEqual([u, u]);
 		await f.drain();
 	});
+
+	it('sends spare tiles only when nothing else waits, two at a time', async () => {
+		const f = heldFetch();
+		const spare = urls(3);
+		const [screen] = urls(1);
+		const a = loadTile(screen);
+		for (const u of spare) void loadTile(u, undefined, false, true);
+		expect(f.state.asked).toEqual([screen]);
+		f.held.shift()!.answer();
+		await a;
+		expect(f.state.asked).toEqual([screen, spare[0], spare[1]]);
+		await f.drain();
+		expect(f.state.asked).toHaveLength(4);
+	});
+
+	it('takes a withdrawn spare request off the queue and off the wire', async () => {
+		const f = heldFetch();
+		const [one, two, three] = urls(3);
+		const ring = new AbortController();
+		const all = [one, two, three].map((u) => loadTile(u, ring.signal, false, true));
+		const signals = vi.mocked(fetch).mock.calls.map(([, init]) => init!.signal!);
+		ring.abort();
+		expect(signals.map((s) => s.aborted)).toEqual([true, true]);
+		await f.drain();
+		expect(await Promise.all(all)).toEqual([expect.anything(), expect.anything(), null]);
+		expect(f.state.asked).not.toContain(three);
+	});
+
+	it('keeps a spare request that the screen has come to want', async () => {
+		const f = heldFetch();
+		const [one, two, three] = urls(3);
+		const ring = new AbortController();
+		for (const u of [one, two, three]) void loadTile(u, ring.signal, false, true);
+		const flying = loadTile(one, undefined, true);
+		const queued = loadTile(three, undefined, true);
+		ring.abort();
+		await f.drain();
+		expect(await flying).toEqual([{ url: one }]);
+		expect(await queued).toEqual([{ url: three }]);
+	});
 });
