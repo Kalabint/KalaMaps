@@ -956,7 +956,10 @@
 		const hops = $futurePathData;
 		if ($followDevice === null) return;
 		const way = hops.length ? [hops[0].path[0], ...hops.map((h) => h.path[1])] : [];
-		viewportManager?.setWay(way as [number, number][]);
+		viewportManager?.setWay(
+			way as [number, number][],
+			hops.map((h) => h.speed_kmh)
+		);
 	});
 
 	// A device list that grows (a late device's refresh) draws its icon without
