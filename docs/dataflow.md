@@ -541,6 +541,14 @@ Creating calls answer 201; `discard` also drops a file whose positions were remo
 
 Status: `uploading` → `stored` → `checking` → `checked` → `go` → `loading` → `loaded` → `remove` → `removing` → `removed`, `failed` from any working one.
 
+### Demo data
+
+Admin only, session only. Four made-up people from `demo/` as import devices with the identifiers `demo:<key>`, their last 70 days loaded by [Track import](#track-import) ([design](design/track-import.md)).
+
+- `GET /api/demo`: `{devices, ready, loading, failed}`; `ready` = devices with their history archived and speed statistics on.
+- `POST /api/demo`: loads them (201). 409 while any device exists, or while removed demo data is still being purged.
+- `DELETE /api/demo`: deletes the demo devices as any device is deleted (`{removed}`). The loader then drops their markers, jobs and places.
+
 ### Share links
 
 **Paths:** public view `GET /tripshare/{token}`, its data `GET /tripshare/{token}/track`, its live socket `/ws/traccar?token=`; made by every signed-in user from the device card or beside a drive (session, below), managed in Settings → Share links (own links; an admin sees all) and by the machine API `POST /api/share-tokens`, `PUT|DELETE /api/share-tokens/{token}` (the caller's Traccar bearer token, which must see the device). A link of the machine API lasts `ttlSeconds`: 7 days when omitted, 0 = no expiry, at most 366 days.

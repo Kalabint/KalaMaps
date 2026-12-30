@@ -22,4 +22,5 @@ Settings > Devices > Import tracks; the user's side is in [Import tracks](../imp
 - **A Traccar device's newest fix stays Traccar's**: an import does not touch its `last_fixtime`.
 - **Not a live device.** An import device gets status `unknown` in the live frame and is in no phone list; the OsmAnd route refuses it.
 - **Deleting a device drops its files** (foreign key).
+- **Demo data** ([endpoint](../dataflow.md#demo-data)) is an import: rows of kind `demo` without a file, which the loader's worker makes from `demo/people` (the same files as the demo stack, whole, so no second copy) and loads at once. A new device has nothing to check against. Instead of a re-prune it queues `pruner.backfill` with `statistics`: the statistics walk forward only, so the pruner switches them on after the archive is complete. A demo device is one with source `import` and an identifier `demo:<key>`; deleting it leaves no marker.
 - **Map link:** `/map?device=&period=` shows that device alone over the imported span.

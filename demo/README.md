@@ -10,6 +10,8 @@ docker compose -p kalamaps_demodata -f docker-compose.yml -f demo/docker-compose
 Open `http://<your-host>:27195`, log in as `demo` / `kalamaps-demo`. The login is public:
 keep the demo off the internet.
 
+A KalaMaps without any device offers the same four people without this stack: **Try it with demo data** (administrators) imports their last ten weeks, without the live part, and **Remove demo data** takes them out.
+
 ## What you see
 
 | Device | Who | Tracker sends |
@@ -19,7 +21,7 @@ keep the demo off the internet.
 | Apprentice | short ways, school days | ignition, volts, rpm, load, coolant |
 | Retired | shopping, visits, leisure | ignition and volts |
 
-They are simulated: nobody in them exists. `people/` holds 26 weeks of each, in local time.
+They are simulated: nobody in them exists. `people/` holds 26 weeks of each, in local time (`demo_people.py` reads them, here and in the loader).
 The first start lays them on the calendar so that they end with the current week: what
 lies behind now arrives first, the rest goes on live, each fix at its time. After the last
 week the files start over. The Monday they are laid on is part of each device's
