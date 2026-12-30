@@ -532,6 +532,8 @@ Open pages ask `GET /api/devices` again when the tab shows, when the live socket
 
 **Response:** `{ok: true, coverage: <mode>}`; an invalid `mode` → 400. The write is a declarative demand: no job is queued, the loader and pruner reconcile to it on their next tick. Each call writes a `device-coverage-update` row to `km_audit` (target `device:<serverId>:<id>`, detail `{mode}`). An unknown `(serverId, id)` updates no row and still answers `ok` (`setCoverage` does not check the row count).
 
+Settings > Devices asks, and the answer is held, before `window` and `disabled`, for one device as for several; `all` is a plain click. The endpoint does not ask. What cannot be undone: the loader trims a window device's `km_positions` below the window once the pruner has archived it, also for a device that is not from Traccar (an OsmAnd phone, an import), and nothing loads those raw rows again; `km_pruned` stays. A `disabled` phone's fixes are refused at `/api/osmand` with a 4xx.
+
 ### Places
 
 `GET /api/places` (session or key) answers `{places: [{id, name, icon, lat, lon, radiusM}]}`, the caller's own. Session only: `POST /api/places` `{name, icon?, lat, lon, radiusM?}` (201; 409 at 1000 places), `PUT /api/places/[id]` (the whole place), `DELETE` (204); another user's id answers 404. `name` 1 to 40 characters; `icon` one of `home work school shopping sports family place`; `radiusM` 50 to 1000, default 300 ([design](design/places.md)). `/api/drives` and the trips of `/api/pulse` carry `startLat`, `startLon`, `endLat`, `endLon` for matching them.
