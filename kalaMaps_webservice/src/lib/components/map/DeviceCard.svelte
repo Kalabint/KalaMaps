@@ -5,7 +5,8 @@
   marker or a list row; the card is a view of it.
 
   The card opens only on a user selection: a click on a live marker or a list
-  row goes through selectDevice (cardDismissed.ts): it follows and shows the card. A follow set by code
+  row goes through selectDevice (cardDismissed.ts): it follows and shows the card, but with the card
+  closed a click on another device only follows it. A follow set by code
   (/insights/live-delta picking a device to follow) leaves it closed.
   Close hides the card only: the follow goes on until the device is clicked
   again (that click shows the card; clicking with the card open clears the follow). A change of page closes it and keeps the follow (the protected layout);
