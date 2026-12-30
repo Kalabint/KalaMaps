@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	createAddressSearch,
-	DEBOUNCE_MS,
 	MIN_QUERY_CHARS,
 	nominatimUrl,
 	parsePlaces,
@@ -157,46 +156,46 @@ describe('placeBounds', () => {
 });
 
 describe('createAddressSearch', () => {
-	it('waits out the debounce before the request goes out', async () => {
-		vi.useFakeTimers();
-		stubFetch();
-		const { search } = createAddressSearch();
-		const asked = search('westminster');
-		await tick(DEBOUNCE_MS - 1);
-		expect(sent).toHaveLength(0);
-		await tick(1);
-		expect(sent).toHaveLength(1);
-		sent[0].answer({ features: [feature('x')] });
-		expect(await asked).toHaveLength(1);
-	});
-
-	it('sends nothing for a query too short to mean anything', async () => {
-		vi.useFakeTimers();
-		stubFetch();
-		const { search } = createAddressSearch();
-		expect(await search('a'.repeat(MIN_QUERY_CHARS - 1))).toEqual([]);
-		await tick(DEBOUNCE_MS * 4);
-		expect(sent).toHaveLength(0);
-	});
-
-	it('keeps to one request a second however fast the typing is', async () => {
+	it('sends a submitted text at once, and only once while its answer is out', async () => {
 		vi.useFakeTimers();
 		stubFetch();
 		const { search } = createAddressSearch();
 		const first = search('westminster');
-		await tick(DEBOUNCE_MS);
+		const again = search(' Westminster ');
+		await tick(0);
 		expect(sent).toHaveLength(1);
-		sent[0].answer({ features: [feature('a')] });
-		await first;
-		const second = search('eiffel');
-		// The second settles its own debounce, but the first went out less than a
-		// second ago: it waits out the gap instead of adding a second request.
-		await tick(DEBOUNCE_MS);
+		sent[0].answer({ features: [feature('x')] });
+		expect(await first).toHaveLength(1);
+		expect(await again).toHaveLength(1);
+	});
+
+	it('sends nothing for a query empty or too short', async () => {
+		vi.useFakeTimers();
+		stubFetch();
+		const { search } = createAddressSearch();
+		expect(await search('  ')).toEqual([]);
+		expect(await search('a'.repeat(MIN_QUERY_CHARS - 1))).toEqual([]);
+		await tick(5000);
+		expect(sent).toHaveLength(0);
+	});
+
+	it('keeps to one request a second however fast the submits are', async () => {
+		vi.useFakeTimers();
+		stubFetch();
+		const { search } = createAddressSearch();
+		void search('westminster');
+		void search('eiffel');
+		void search('greenwich');
+		await tick(999);
 		expect(sent).toHaveLength(1);
-		await tick(1000 - DEBOUNCE_MS);
+		await tick(1);
 		expect(sent).toHaveLength(2);
-		sent[1].answer({ features: [feature('b')] });
-		expect(await second).toHaveLength(1);
+		await tick(1000);
+		expect(sent.map((s) => new URL(s.url).searchParams.get('q'))).toEqual([
+			'westminster',
+			'eiffel',
+			'greenwich'
+		]);
 	});
 
 	it('answers a repeated query from memory without another request', async () => {
@@ -204,11 +203,11 @@ describe('createAddressSearch', () => {
 		stubFetch();
 		const { search } = createAddressSearch();
 		const first = search('oxford street');
-		await tick(DEBOUNCE_MS);
+		await tick(0);
 		sent[0].answer({ features: [feature('Oxford Street, West End')] });
 		await first;
 		expect(await search('  OXFORD   street ')).toHaveLength(1);
-		await tick(DEBOUNCE_MS * 4);
+		await tick(5000);
 		expect(sent).toHaveLength(1);
 	});
 
@@ -217,38 +216,19 @@ describe('createAddressSearch', () => {
 		stubFetch();
 		const { search } = createAddressSearch();
 		const failed = search('piccadilly');
-		await tick(DEBOUNCE_MS);
+		await tick(0);
 		sent[0].fail();
 		await expect(failed).rejects.toThrow();
 		const retry = search('piccadilly');
-		await tick(DEBOUNCE_MS + 1000);
+		await tick(1000);
 		expect(sent).toHaveLength(2);
 		sent[1].answer({ features: [] });
 		expect(await retry).toEqual([]);
 	});
 
-	it('answers a replaced call with none, and sends only the newest query', async () => {
-		vi.useFakeTimers();
-		stubFetch();
-		const { search } = createAddressSearch();
-		const stale = search('westminster');
-		const fresh = search('westminster abbey');
-		await tick(DEBOUNCE_MS);
-		expect(sent).toHaveLength(1);
-		expect(sent[0].url).toContain('westminster+abbey');
-		expect(await stale).toEqual([]);
-		sent[0].answer({ features: [feature('x')] });
-		expect(await fresh).toHaveLength(1);
-	});
-
 	it('rejects when the answer is not ok, which is not the same as finding nothing', async () => {
-		vi.useFakeTimers();
 		vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('no', { status: 504 }))));
 		const { search } = createAddressSearch();
-		// Watched from before the clock runs: the request fails inside the tick, and
-		// a rejection nobody is listening to yet is a warning Node does not forgive.
-		const refused = expect(search('greenwich')).rejects.toThrow(/504/);
-		await tick(DEBOUNCE_MS);
-		await refused;
+		await expect(search('greenwich')).rejects.toThrow(/504/);
 	});
 });

@@ -10,7 +10,8 @@ import {
 
 /**
  * The map's address search: a button in the map's control group that opens a
- * box, types a place, and hands the picked one to whoever owns the camera.
+ * box, takes a place's name, searches on Enter or the magnifier, and hands the
+ * picked result to whoever owns the camera.
  *
  * The camera is not touched here. `onPick` is the only way out, and the caller
  * decides how the map moves — through ViewportManager, like every other framing
@@ -25,6 +26,9 @@ import {
 /** How a picked place is framed. A street, not a district: the ceiling only
  *  bites on a place too small to fill the canvas at the fit's own zoom. */
 const FIT: { padding: number; maxZoom: number } = { padding: 60, maxZoom: 17 };
+
+/** Under the box until the first search: typing alone does nothing. */
+const HINT = 'Press Enter to search';
 
 /** What a picked place asks the camera for: the box to frame, and how. */
 export interface PlacePick {
@@ -57,7 +61,9 @@ export class AddressSearchControl implements maplibregl.IControl {
 	private input!: HTMLInputElement;
 	private list!: HTMLUListElement;
 	private message!: HTMLParagraphElement;
-	private places: Place[] = [];
+	private searched = false;
+	/** The query the list or the message is for, or null when they are for none. */
+	private shown: string | null = null;
 
 	constructor(private readonly onPick: (pick: PlacePick) => void) {}
 
@@ -81,15 +87,22 @@ export class AddressSearchControl implements maplibregl.IControl {
 		this.input.setAttribute('aria-label', 'Search for a place');
 		// The query goes to a third party, so the browser is not to keep it either.
 		this.input.setAttribute('autocomplete', 'off');
+		// The phone keyboard's Enter key says what it does.
+		this.input.enterKeyHint = 'search';
 		this.input.addEventListener('input', () => this.typed());
 		this.input.addEventListener('keydown', (event) => {
-			// Enter takes the first result when there is one. With none, the search
-			// already on its way is the answer, and re-sending would only spend a
-			// request of the second.
-			if (event.key !== 'Enter' || this.places.length === 0) return;
+			// A highlighted result has the focus itself, so Enter here is the text's.
+			if (event.key !== 'Enter' || event.isComposing) return;
 			event.preventDefault();
-			this.pick(this.places[0]);
+			void this.submit();
 		});
+
+		const go = el('button', 'km-place-go');
+		go.type = 'button';
+		go.title = 'Search';
+		go.setAttribute('aria-label', 'Search');
+		go.append(icon('search'));
+		go.addEventListener('click', () => void this.submit());
 
 		const close = el('button', 'km-place-close');
 		close.type = 'button';
@@ -97,7 +110,7 @@ export class AddressSearchControl implements maplibregl.IControl {
 		close.setAttribute('aria-label', 'Close search');
 		close.append(icon('close'));
 		close.addEventListener('click', () => this.shut());
-		bar.append(this.input, close);
+		bar.append(this.input, go, close);
 
 		this.list = el('ul', 'km-place-list km-scroll');
 		this.list.hidden = true;
@@ -142,6 +155,7 @@ export class AddressSearchControl implements maplibregl.IControl {
 	private open(): void {
 		this.panel.hidden = false;
 		this.toggle.hidden = true;
+		this.clear();
 		this.input.focus();
 	}
 
@@ -149,47 +163,56 @@ export class AddressSearchControl implements maplibregl.IControl {
 		this.panel.hidden = true;
 		this.toggle.hidden = false;
 		this.input.value = '';
-		this.setPlaces([]);
-		this.setMessage('');
+		this.clear();
 		this.toggle.focus();
 	}
 
-	/** One keystroke: what is on screen now is what the box held before. */
+	/** One keystroke sends nothing. Results and messages are for the text that was
+	 *  searched, so they go as soon as the box holds another. */
 	private typed(): void {
-		this.setPlaces([]);
-		const text = this.input.value.trim();
-		// Below the minimum nothing goes out, so the box says why rather than
-		// reporting a search that was never made.
-		if (text.length < MIN_QUERY_CHARS) {
-			this.setMessage(text ? `Type at least ${MIN_QUERY_CHARS} characters.` : '');
-			return;
-		}
-		this.setMessage('');
-		void this.search(text);
+		if (this.shown !== queryKey(this.input.value)) this.clear();
 	}
 
-	private async search(text: string): Promise<void> {
+	private clear(): void {
+		this.shown = null;
+		this.setPlaces([]);
+		this.setMessage(this.searched ? '' : HINT);
+	}
+
+	private async submit(): Promise<void> {
+		const text = queryKey(this.input.value);
+		if (!text) return;
+		if (text.length < MIN_QUERY_CHARS) {
+			this.shown = text;
+			this.setMessage(`Type at least ${MIN_QUERY_CHARS} characters.`);
+			return;
+		}
+		if (!this.searched) {
+			this.searched = true;
+			this.setMessage('');
+		}
 		let found: Place[];
 		try {
 			found = await this.searcher.search(text);
 		} catch {
 			if (!this.current(text)) return;
+			this.shown = text;
 			this.setMessage('Search failed.');
 			return;
 		}
 		if (!this.current(text)) return;
+		this.shown = text;
 		this.setPlaces(found);
-		if (found.length === 0) this.setMessage('No places found.');
+		this.setMessage(found.length === 0 ? 'No places found.' : '');
 	}
 
-	/** Whether `text` is still what the box holds. A newer keystroke has landed
-	 *  while this search was out, and its answer is the one the list is for. */
+	/** Whether `text` is still what the box holds. An answer for another text is
+	 *  not the one to pick from. */
 	private current(text: string): boolean {
-		return queryKey(text) === queryKey(this.input.value);
+		return text === queryKey(this.input.value);
 	}
 
 	private setPlaces(places: Place[]): void {
-		this.places = places;
 		this.list.textContent = '';
 		for (const place of places) {
 			const row = el('button', 'km-place-result');

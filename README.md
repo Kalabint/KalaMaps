@@ -49,7 +49,7 @@ Directions on the map, and Route analysis along them, need your own OSRM server:
 
 ## What leaves your network
 
-The browser loads the base map from `tiles.openfreemap.org`, which sees the area looked at, mostly where your devices are, and sends what is typed into the address search to `nominatim.openstreetmap.org`. Both also see the browser's IP address and the page's origin. Both hosts are fixed: no setting changes or switches off either. Details: [Deployment](docs/deployment.md#what-leaves-your-network).
+The browser loads the base map from `tiles.openfreemap.org`, which sees the area looked at, mostly where your devices are, and sends the text of an address search to `nominatim.openstreetmap.org`. Both also see the browser's IP address and the page's origin. Both hosts are fixed: no setting changes or switches off either. Details: [Deployment](docs/deployment.md#what-leaves-your-network).
 
 ## Documentation
 
