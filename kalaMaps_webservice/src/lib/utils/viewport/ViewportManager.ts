@@ -101,9 +101,11 @@ function isStill(have: ViewState, wanted: Partial<ViewState>, zoom: number): boo
 }
 
 /** The canvas's left edge in window x, its size, and how much of its width (from the
- *  left) and height (from the bottom and from the top) is covered. */
+ *  left) and height (from the bottom and from the top) is covered. `right` is the map
+ *  container's right edge in window x. */
 interface FreeArea {
 	left: number;
+	right: number;
 	width: number;
 	covered: number;
 	height: number;
@@ -191,7 +193,8 @@ export class ViewportManager {
 	// the map container, does not move it. See followX.
 	private holdX = 0; // wanted
 	private xNow = 0; // applied value, eased toward holdX
-	private holdWindowW = 0; // window width holdX was chosen at
+	private holdRight = 0; // map's right edge holdX was chosen at
+	private rightMovedAt: number | null = null; // while that edge has not come to rest
 
 	// ── Follow session ──────────────────────────────────────────────────────
 	private ownEngine = new FollowEngine(); // live buffer for pushFix-fed sessions
@@ -535,18 +538,29 @@ export class ViewportManager {
 	 * the part of the canvas no panel covers; after that it is held in window px. It
 	 * moves to the free middle again, eased, when the held x is under the panel or
 	 * within FOLLOW_MARGIN_PX of it or of a side, when the covered strip has become
-	 * smaller (the space is free to use), or the window's width changed.
+	 * smaller (the space is free to use).
+	 *
+	 * The map's right edge moves with the window's width only; a docked panel moves the
+	 * left one. While it moves, and COVER_SETTLE_MS on, the held x follows at once: the
+	 * canvas is resized frames after its container, a layout's panel later still.
 	 */
 	private followX(area: FreeArea, resuming: boolean, ease: number): number {
-		const { left, width, covered } = area;
+		const { left, right, width, covered } = area;
 		const from = covered < width ? covered : 0;
-		const windowW = browser ? window.innerWidth : 0;
-		if (resuming) this.leftCover.reset(covered);
-		const freed = this.leftCover.shrank(covered, Date.now());
-		const stale = resuming || freed || windowW !== this.holdWindowW;
+		const now = Date.now();
+		if (resuming) {
+			this.leftCover.reset(covered);
+			this.rightMovedAt = null;
+		} else if (Math.abs(right - this.holdRight) > 0.5) this.rightMovedAt = now;
+		this.holdRight = right;
+		const resized = this.rightMovedAt !== null;
+		// The frame that finds the edge rested still renews: frames can be far apart.
+		if (resized && now - this.rightMovedAt! >= COVER_SETTLE_MS) this.rightMovedAt = null;
+		const freed = this.leftCover.shrank(covered, now);
+		const stale = resuming || resized || freed;
 		this.holdX = left + from + holdIn(this.holdX - left - from, width - from, 0.5, stale);
-		this.holdWindowW = windowW;
-		this.xNow = resuming ? this.holdX : this.xNow + (this.holdX - this.xNow) * ease;
+		const atOnce = resuming || resized;
+		this.xNow = atOnce ? this.holdX : this.xNow + (this.holdX - this.xNow) * ease;
 		return this.xNow - left;
 	}
 
@@ -767,6 +781,7 @@ export class ViewportManager {
 		const box = canvas.getBoundingClientRect();
 		return {
 			left: box.left,
+			right: this.map.getContainer().getBoundingClientRect().right,
 			width: canvas.clientWidth,
 			covered: this.coveredLeft(box.left),
 			height: canvas.clientHeight,
