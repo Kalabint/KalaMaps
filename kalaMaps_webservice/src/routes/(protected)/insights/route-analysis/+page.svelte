@@ -89,6 +89,7 @@
 	import { goneDevices, selectedDevices, selectStartDevice } from '$lib/stores/devices';
 	import {
 		bakeStrip,
+		speedStrip,
 		buildCorridor,
 		drawStripWindow,
 		foldColumns,
@@ -713,7 +714,7 @@
 						tripTopKmh
 					)
 				: null;
-	// The smoothing toggle applies to the corridor's grid, at the POC's sigmas.
+	// The smoothing toggle applies to the corridor's grid (speedStrip).
 	// Columns here are DEFAULT_COL_M (20 m) rather than routeKm/600, so sigmaCol=1
 	// is a slightly tighter blur in metres than it was; the shape is unchanged.
 	// Baked once per corridor and setting: every live fix sets the corridor again.
@@ -721,9 +722,7 @@
 	let baked: unknown[] = [];
 	$: if (corridor !== baked[0] || smooth !== baked[1]) {
 		baked = [corridor, smooth];
-		strip = corridor
-			? bakeStrip(smooth ? gaussianSmoothMasked(corridor.grid, 0.5, 1.0) : corridor.grid)
-			: null;
+		strip = corridor ? speedStrip(corridor, smooth) : null;
 	}
 	$: sections =
 		source === 'live'

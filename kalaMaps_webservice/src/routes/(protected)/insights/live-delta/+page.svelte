@@ -825,6 +825,7 @@
 			</div>
 
 			<LiveDeltaChart
+				corridor={$fly.corridor}
 				{speedBand}
 				speed={trail.map((f) => ({ km: f.km, v: f.kmh }))}
 				delta={deltaSeries}

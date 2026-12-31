@@ -5,7 +5,7 @@
 // LiveData, the fly-by engine, route-stats and predict-path all run as live.
 // For a phone and a car: after part of the drive, the five readouts
 // (delta so far, arrival, speed, acceleration, pace) carry numbers, the band
-// chart draws its bands and lines, and the map draws the priced pieces and the
+// chart draws its heat and lines, and the map draws the priced pieces and the
 // predicted path in its speed colours.
 // Then the phone standing: a drive that ends in a long stop with GPS scatter and
 // speed jitter, and a feed of standing only. Standing is no travel: the page shows
@@ -92,7 +92,13 @@ function readState() {
 		accel: num('accel'),
 		pace: num('pace'),
 		chart: {
-			band: [...document.querySelectorAll('.ldc path.band')].map((p) => p.getAttribute('d').length),
+			// Painted pixels of the speed row's heat.
+			heat: (() => {
+				const c = document.querySelector('.ldc .heat canvas');
+				if (!c?.width) return 0;
+				const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+				return px.filter((v, i) => i % 4 === 3 && v > 0).length;
+			})(),
 			own: [...document.querySelectorAll('.ldc path.own')].map((p) => p.getAttribute('d').length),
 			delta: d('path.delta'),
 			proj: !!document.querySelector('.ldc path.proj[data-outlook]')
@@ -152,8 +158,8 @@ ui.run(async ({ page, check, base }) => {
 			`${s.speed?.v} | ${s.speed?.s}`
 		);
 		check(
-			s.chart.band.length === 1 && s.chart.band.every((n) => n > 50) && s.chart.own.every((n) => n > 20),
-			`${tag}: b. the band chart draws the usual speed band and this drive`,
+			s.chart.heat > 1000 && s.chart.own.every((n) => n > 20),
+			`${tag}: b. the chart draws the speeds driven here as heat, and this drive`,
 			JSON.stringify(s.chart)
 		);
 		check(s.mapPieces > 5, `${tag}: b. the map colours the drive so far per piece`, `${s.mapPieces} pieces`);
