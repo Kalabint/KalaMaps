@@ -382,7 +382,7 @@
 		     rather than a 280px URL. The full URL is still one click away (Open) and one
 		     click into the clipboard (Copy) — printing it in the row bought nothing and
 		     pushed the whole table out of its column. -->
-		<div class="tscroll km-scroll">
+		<div class="tscroll km-scroll page-list">
 			<table>
 				<thead>
 					<tr>
