@@ -219,67 +219,45 @@ const MAX_OTHERS = 64;
 
 /** A note's own time: its kept row's, less the whole seconds it stores. */
 const NOTE_T = `p.fixtime - make_interval(secs => (n.value->>1)::float8)`;
+/** The kept rows of one window. */
+const WINDOW = `server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4`;
 /**
- * The value notes (pruner/value_notes.py) of one window, one row per value: those
- * whose raw fix is gone. The first kept row past the window owns its last stretch.
- * Codes ("event=", "alarm=") are no curve.
+ * The value notes (pruner/value_notes.py) of one window that `lateral` lists, one
+ * row each. The first kept row past the window owns its last stretch.
  */
-const NOTES_SQL = `
-	SELECT (extract(epoch FROM ${NOTE_T}) * 1000)::float8 AS t,
-	       rtrim(n.key, '<>') AS key, (n.value->>0)::float8 AS v
+const notesSql = (columns: string, lateral: string, cond = 'true') => `
+	SELECT (extract(epoch FROM ${NOTE_T}) * 1000)::float8 AS t, ${columns}
 	FROM (
-		SELECT fixtime, att_compressed FROM km_pruned
-		WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4
+		SELECT fixtime, att_compressed FROM km_pruned WHERE ${WINDOW}
 		UNION ALL
 		(SELECT fixtime, att_compressed FROM km_pruned
 		 WHERE server_id = $1 AND deviceid = $2 AND fixtime > $4 ORDER BY fixtime LIMIT 1)
 	) p
-	CROSS JOIN LATERAL jsonb_each(p.att_compressed) AS n
-	WHERE right(n.key, 1) <> '=' AND ${NOTE_T} >= $3 AND ${NOTE_T} <= $4
-	  AND NOT EXISTS (SELECT 1 FROM km_positions r
-	      WHERE r.server_id = $1 AND r.deviceid = $2 AND r.is_spike IS NOT TRUE
-	        AND r.fixtime BETWEEN ${NOTE_T} - interval '0.5 s' AND ${NOTE_T} + interval '0.5 s')
+	CROSS JOIN LATERAL ${lateral} AS n
+	WHERE ${cond} AND ${NOTE_T} >= $3 AND ${NOTE_T} <= $4
 	ORDER BY t`;
 
-/** The window's fixes, the raw row where both tables hold it (spikes left out). */
-const storedSql = (columns: string, kept = columns) => {
-	const window = `server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4`;
-	return `(SELECT ${columns} FROM km_positions
-		 WHERE ${window} AND is_spike IS NOT TRUE
-		 UNION ALL
-		 SELECT ${kept} FROM km_pruned p
-		 WHERE ${window} AND NOT EXISTS (SELECT 1 FROM km_positions r
-		   WHERE r.server_id = p.server_id AND r.deviceid = p.deviceid AND r.id = p.id))`;
-};
+/** Codes ("event=", "alarm=") are no curve. */
+const NOTES_SQL = notesSql(
+	`rtrim(n.key, '<>') AS key, (n.value->>0)::float8 AS v`,
+	'jsonb_each(p.att_compressed)',
+	`right(n.key, 1) <> '='`
+);
 
-/** Every fix, as one with an alarm counts only where the fix before has none. */
+/** Every kept row, as one with an alarm counts only where the row before has none. */
 const ALARM_FIXES_SQL = `
 	SELECT (extract(epoch FROM fixtime) * 1000)::float8 AS t,
 	       CASE WHEN attributes LIKE '%"alarm"%' THEN attributes::json->>'alarm' END AS alarm,
 	       round((speed * 1.852)::numeric, 1)::float8 AS kmh,
-	       lat, lon
-	FROM ${storedSql(
-		'id, fixtime, speed, attributes, lat, lon',
-		'id, fixtime, speed, attributes, ST_Y(geom), ST_X(geom)'
-	)} u
+	       ST_Y(geom) AS lat, ST_X(geom) AS lon
+	FROM km_pruned WHERE ${WINDOW}
 	ORDER BY fixtime, id DESC`;
 
-/** The "alarm=" value notes of the window whose raw fix is gone (see NOTES_SQL). */
-const ALARM_NOTES_SQL = `
-	SELECT (extract(epoch FROM ${NOTE_T}) * 1000)::float8 AS t, n.value->>0 AS alarm
-	FROM (
-		SELECT fixtime, att_compressed FROM km_pruned
-		WHERE server_id = $1 AND deviceid = $2 AND fixtime >= $3 AND fixtime <= $4
-		UNION ALL
-		(SELECT fixtime, att_compressed FROM km_pruned
-		 WHERE server_id = $1 AND deviceid = $2 AND fixtime > $4 ORDER BY fixtime LIMIT 1)
-	) p
-	CROSS JOIN LATERAL jsonb_array_elements(p.att_compressed->'alarm=') AS n
-	WHERE ${NOTE_T} >= $3 AND ${NOTE_T} <= $4
-	  AND NOT EXISTS (SELECT 1 FROM km_positions r
-	      WHERE r.server_id = $1 AND r.deviceid = $2 AND r.is_spike IS NOT TRUE
-	        AND r.fixtime BETWEEN ${NOTE_T} - interval '0.5 s' AND ${NOTE_T} + interval '0.5 s')
-	ORDER BY t`;
+/** The "alarm=" value notes of the window. */
+const ALARM_NOTES_SQL = notesSql(
+	'n.value->>0 AS alarm',
+	`jsonb_array_elements(p.att_compressed->'alarm=')`
+);
 
 /** The alarms of one window (shared/driveAlarms.ts), earliest first. */
 export async function queryDriveAlarms(
@@ -329,12 +307,11 @@ const OTHERS = `json_each(attributes::json) AS e
 	 WHERE json_typeof(e.value) = 'number' AND e.key <> ALL($5::text[])`;
 
 /**
- * Every stored position of one window as columns: t (epoch ms), kmh, and each of
- * DRIVE_ROWS the rows carry (null where a row lacks it), one row per fix time.
- * The pruner keeps a point for its place, not for its values, so km_positions is
- * read; a km_pruned row stands in only where its raw row is gone, and its value
- * notes then add the extremes of the fixes it dropped. `others` names the numbers
- * no row draws; with `more` their columns come too. `alarms` as queryDriveAlarms.
+ * One window as columns: t (epoch ms), kmh, and each of DRIVE_ROWS the rows carry
+ * (null where a row lacks it), one row per fix time. The source is the kept rows
+ * (km_pruned), with their value notes for the lowest and highest value between
+ * them. `others` names the numbers no row draws; with `more` their columns come
+ * too. `alarms` as queryDriveAlarms.
  */
 export async function queryDriveSeries(
 	serverId: string,
@@ -350,7 +327,6 @@ export async function queryDriveSeries(
 	}).join(', ');
 	const fields = LISTED.map((a) => `"${a}" text`).join(', ');
 	const at = [serverId, deviceId, from.toISOString(), to.toISOString()];
-	const stored = storedSql('id, fixtime, speed, altitude, attributes');
 	const [r, names, notes, alarms] = await Promise.all([
 		kmQueryLong<Record<string, unknown>>(
 			// json_to_record parses a row's text once; `->>` on a cast in a subquery parses it per read
@@ -358,7 +334,8 @@ export async function queryDriveSeries(
 			        round((COALESCE(speed, 0) * 1.852)::numeric, 1)::float8 AS kmh,
 			        altitude::float8 AS height, ${cols}
 			        ${more ? `, (SELECT json_object_agg(e.key, e.value) FROM ${OTHERS}) AS others` : ''}
-			 FROM (SELECT DISTINCT ON (fixtime) * FROM ${stored} u ORDER BY fixtime, id DESC) w
+			 FROM (SELECT DISTINCT ON (fixtime) * FROM km_pruned WHERE ${WINDOW}
+			       ORDER BY fixtime, id DESC) w
 			 LEFT JOIN LATERAL json_to_record(attributes::json) AS a(${fields}) ON true
 			 ORDER BY t`,
 			more ? [...at, LISTED] : at
@@ -366,7 +343,8 @@ export async function queryDriveSeries(
 		more
 			? null
 			: kmQueryLong<{ key: string }>(
-					`SELECT DISTINCT e.key FROM ${stored} w CROSS JOIN LATERAL ${OTHERS}
+					`SELECT DISTINCT e.key FROM (SELECT attributes FROM km_pruned WHERE ${WINDOW}) w
+					 CROSS JOIN LATERAL ${OTHERS}
 					 ORDER BY 1 LIMIT ${MAX_OTHERS}`,
 					[...at, LISTED]
 				),

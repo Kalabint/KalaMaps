@@ -206,8 +206,9 @@ const PRUNED_POINT = 'NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)';
  * The device's positions, oldest first, a window at a time: every km_positions row that
  * is not marked as a GPS error (all of them with `errors`), and a km_pruned row only where
  * its own raw row is gone, so a buffer that has rolled, wholly or in patches, leaves no
- * hole and nothing twice.
-
+ * hole and nothing twice. The raw ids of a window are read in one go: for a device newer
+ * than the last ANALYZE the planner expects one row, and a look-up per row then reads the
+ * whole device each time.
  */
 export async function* readPositions(
 	serverId: string,
@@ -234,8 +235,7 @@ export async function* readPositions(
 		const both = `SELECT id, is_spike IS TRUE AS error, fixtime, lat, lon, ${columns}
 			FROM km_positions WHERE ${window} AND ${raw}
 			UNION ALL
-			${pruned} AND NOT EXISTS (SELECT 1 FROM km_positions r
-			  WHERE r.server_id = p.server_id AND r.deviceid = p.deviceid AND r.id = p.id)`;
+			${pruned} AND p.id NOT IN (SELECT r.id FROM km_positions r WHERE ${window})`;
 		const r = await kmQuery(
 			`SELECT w.fixtime::text AS fixtime, lat, lon, ${columns}
 			 FROM (${opts.thinned ? pruned : both}) w
@@ -324,16 +324,19 @@ async function thinnedStretches(serverId: string, deviceId: number): Promise<Str
 		`(SELECT fixtime FROM km_positions WHERE ${DEVICE} AND fixtime ${cmp} a.fixtime
 		   ORDER BY fixtime ${dir} LIMIT 1)::text`;
 	const r = await kmQuery<{ after: string | null; before: string | null }>(
-		`SELECT DISTINCT ${beside('<', 'DESC')} AS after, ${beside('>', 'ASC')} AS before
-		 FROM generate_series(0, ${PROBES}) k
-		 CROSS JOIN LATERAL (
-		   SELECT id, fixtime FROM km_pruned
-		   WHERE ${DEVICE} AND ${PRUNED_POINT}
-		     AND fixtime >= least($3::timestamp + ($4::timestamp - $3::timestamp) * (k / ${PROBES}.0),
-		                          $4::timestamp)
-		   ORDER BY fixtime LIMIT 1) a
-		 WHERE NOT EXISTS (SELECT 1 FROM km_positions r
-		   WHERE r.server_id = $1 AND r.deviceid = $2 AND r.id = a.id)
+		`WITH a AS MATERIALIZED (
+		   SELECT p.id, p.fixtime
+		   FROM generate_series(0, ${PROBES}) k
+		   CROSS JOIN LATERAL (
+		     SELECT id, fixtime FROM km_pruned
+		     WHERE ${DEVICE} AND ${PRUNED_POINT}
+		       AND fixtime >= least($3::timestamp + ($4::timestamp - $3::timestamp) * (k / ${PROBES}.0),
+		                            $4::timestamp)
+		     ORDER BY fixtime LIMIT 1) p)
+		 SELECT DISTINCT ${beside('<', 'DESC')} AS after, ${beside('>', 'ASC')} AS before
+		 FROM a
+		 WHERE a.id NOT IN (SELECT r.id FROM km_positions r
+		   WHERE ${DEVICE} AND r.id = ANY(ARRAY(SELECT id FROM a)))
 		 ORDER BY after NULLS FIRST`,
 		[serverId, deviceId, first, last]
 	);

@@ -52,30 +52,18 @@ describe('queryDriveSeries', () => {
 	});
 
 	async function series(notes: object[], rows: object[], more = false) {
-		const asked: string[] = [];
 		vi.mocked(kmQueryLong).mockImplementation((async (sql: string) => {
-			asked.push(sql);
 			if (sql.includes('jsonb_each')) return { rows: notes };
 			return { rows: sql.includes('SELECT DISTINCT e.key') ? [] : rows };
 		}) as never);
 		const got = await queryDriveSeries('s', 1, new Date(0), new Date(10_000), more);
-		return { got, asked };
+		return { got };
 	}
-
-	it('reads the raw positions, and a kept row only where its raw row is gone', async () => {
-		const { asked } = await series([], []);
-		expect(asked[0]).toContain('FROM km_positions');
-		expect(asked[0]).toContain('is_spike IS NOT TRUE');
-		expect(asked[0]).toContain('r.id = p.id');
-		expect(asked[0]).toContain('DISTINCT ON (fixtime)');
-	});
 
 	it('answers the alarms of the fixes and of the notes, and no key without one', async () => {
 		vi.mocked(kmQueryLong).mockImplementation((async (sql: string) => {
 			if (sql.includes('jsonb_array_elements')) return { rows: [{ t: 3000, alarm: 'sos' }] };
 			if (sql.includes('ST_Y(geom)')) {
-				// a raw row has no geom of its own
-				expect(sql).toContain('attributes, lat, lon');
 				return { rows: [{ t: 1000, alarm: 'hardBraking', kmh: 5, lat: 1, lon: 2 }] };
 			}
 			return { rows: [] };
