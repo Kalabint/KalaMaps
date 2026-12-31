@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
@@ -725,7 +726,7 @@
 
 	/** The card that was just dropped: marked briefly, and scrolled into view if the split moved it away. */
 	let movedId = $state<string | null>(null);
-	let movedTimer: ReturnType<typeof setTimeout> | undefined;
+	const unmarkMoved = createBurstDebounce(() => (movedId = null), 1600, Infinity);
 	async function revealMoved(id: string) {
 		if (!settled) {
 			pendingReveal = id;
@@ -735,7 +736,7 @@
 		await pendingMeasure;
 		await tick();
 		// Only the latest reveal clears the mark; nulling first restarts the CSS animation.
-		clearTimeout(movedTimer);
+		unmarkMoved.cancel();
 		movedId = null;
 		await tick();
 		movedId = id;
@@ -744,7 +745,7 @@
 		const r = el?.getBoundingClientRect();
 		const block = el && r && box ? revealScroll(r, box, window.innerHeight) : null;
 		if (block) el!.scrollIntoView({ block, behavior: 'smooth' });
-		movedTimer = setTimeout(() => (movedId = null), 1600);
+		unmarkMoved.schedule();
 	}
 
 	/** Up or down; the layout re-splits, so focus goes back to the same control of the same card. */

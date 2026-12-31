@@ -39,6 +39,7 @@
 	import { followPoint } from '$lib/stores/shared';
 	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { segmentProps } from '$lib/utils/trackLine';
+	import { haversineKm } from '$lib/utils/routeGeometry';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { driveGoesOn } from '$lib/shared/trips';
@@ -238,7 +239,8 @@
 		for (let i = 0; i < basePositions.length; i++) {
 			const p = basePositions[i];
 			sumSpeed += p.speed;
-			if (i > 0) dist += haversineKm(basePositions[i - 1], p);
+			if (i > 0)
+				dist += haversineKm([basePositions[i - 1].lng, basePositions[i - 1].lat], [p.lng, p.lat]);
 		}
 		const durationMs = basePositions[basePositions.length - 1].ts - basePositions[0].ts;
 		const distanceKm = serverDistanceKm ?? dist;
@@ -450,7 +452,11 @@
 		const xs = new Array<number>(n);
 		let cum = 0;
 		for (let i = 0; i < n; i++) {
-			if (i > 0) cum += haversineKm(basePositions[i - 1], basePositions[i]);
+			if (i > 0)
+				cum += haversineKm(
+					[basePositions[i - 1].lng, basePositions[i - 1].lat],
+					[basePositions[i].lng, basePositions[i].lat]
+				);
 			xs[i] = cum;
 		}
 		const totalKm = cum;
@@ -1388,18 +1394,6 @@
 	}
 
 	// ── Formatters ───────────────────────────────────────────────────────────────
-	function haversineKm(a: Pos, b: Pos): number {
-		const R = 6371;
-		const dLat = ((b.lat - a.lat) * Math.PI) / 180;
-		const dLng = ((b.lng - a.lng) * Math.PI) / 180;
-		const s =
-			Math.sin(dLat / 2) ** 2 +
-			Math.cos((a.lat * Math.PI) / 180) *
-				Math.cos((b.lat * Math.PI) / 180) *
-				Math.sin(dLng / 2) ** 2;
-		return R * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
-	}
-
 	function formatDuration(ms: number): string {
 		const s = Math.floor(ms / 1000);
 		const h = Math.floor(s / 3600);

@@ -4,6 +4,7 @@
  * ("all"); its days are the viewer's.
  */
 
+import { monthWord } from '$lib/utils/dateLabels';
 import type { Stay } from './stays';
 
 export interface ReviewPeriod {
@@ -125,12 +126,8 @@ export function periodBounds(p: ReviewPeriod, record?: DaySpan): { first: string
 	return { first: `${p.year}-${pad(p.month)}-01`, next: `${next.year}-${pad(next.month)}-01` };
 }
 
-const monthName = (day: string, month: 'long' | 'short', year?: 'numeric') =>
-	new Date(`${day.slice(0, 7)}-15T00:00:00Z`).toLocaleDateString('en-GB', {
-		month,
-		year,
-		timeZone: 'UTC'
-	});
+const monthName = (day: string, long: boolean, year: boolean) =>
+	monthWord(`${day.slice(0, 7)}-15`, { long, year });
 
 /**
  * "December 2026" or "2026". The whole record is named by its span: "2017 to
@@ -138,12 +135,12 @@ const monthName = (day: string, month: 'long' | 'short', year?: 'numeric') =>
  */
 export function periodTitle(p: ReviewPeriod, span?: DaySpan): string {
 	if (p.kind === 'year') return String(p.year);
-	if (p.kind === 'month') return monthName(`${p.year}-${pad(p.month)}`, 'long', 'numeric');
+	if (p.kind === 'month') return monthName(`${p.year}-${pad(p.month)}`, true, true);
 	if (!span) return 'All';
 	const { first, last } = span;
 	if (first.slice(0, 4) !== last.slice(0, 4)) return `${first.slice(0, 4)} to ${last.slice(0, 4)}`;
-	if (first.slice(0, 7) === last.slice(0, 7)) return monthName(first, 'long', 'numeric');
-	return `${monthName(first, 'short')} to ${monthName(last, 'short', 'numeric')}`;
+	if (first.slice(0, 7) === last.slice(0, 7)) return monthName(first, true, true);
+	return `${monthName(first, false, false)} to ${monthName(last, false, true)}`;
 }
 
 export const dayAfter = (day: string) =>

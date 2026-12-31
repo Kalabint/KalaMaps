@@ -10,6 +10,7 @@
 		weekdayDate,
 		zoneClock
 	} from '$lib/utils/dateLabels';
+	import { isoDate } from '$lib/utils/pulseWindow';
 	import { placeSheet, places } from '$lib/stores/places';
 	import { PLACE_ICONS } from '$lib/utils/places';
 	import {
@@ -69,8 +70,7 @@
 	const time = (ms: number, timeZone = period.tz) => zoneClock(ms, timeZone);
 	const clock = (minutes: number | null) =>
 		minutes === null ? '–' : time(minutes * 60_000, 'UTC');
-	const calendarDay = (ms: number) =>
-		new Date(ms).toLocaleDateString('en-CA', { timeZone: period.tz });
+	const calendarDay = (ms: number) => isoDate(period.tz, new Date(ms));
 	/** Of a running stay whose device was not heard from today: up to when it was. */
 	function silentSince(s: Stay): string | null {
 		const last = s.until ?? s.arrived!;

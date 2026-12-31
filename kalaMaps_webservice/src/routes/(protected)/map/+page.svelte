@@ -1,5 +1,6 @@
 <!-- Main Map Interface component -->
 <script lang="ts">
+	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/stores';
 
@@ -258,13 +259,8 @@
 			adjustForMobile();
 			setTimeout(() => map?.resize(), 150);
 		};
-		let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
-		const onDelayedResize = () => {
-			if (resizeTimeout) clearTimeout(resizeTimeout);
-			resizeTimeout = setTimeout(() => {
-				if (map) map.resize();
-			}, 300);
-		};
+		const delayedResize = createBurstDebounce(() => map?.resize(), 300, Infinity);
+		const onDelayedResize = () => delayedResize.schedule();
 
 		// A long press or right click on the ground names that spot; a mode that
 		// takes the map's clicks keeps them.
@@ -288,7 +284,7 @@
 
 		return () => {
 			offPress();
-			if (resizeTimeout) clearTimeout(resizeTimeout);
+			delayedResize.cancel();
 			destroyPointRoute();
 			map = null;
 			window.removeEventListener('resize', onViewportChange);

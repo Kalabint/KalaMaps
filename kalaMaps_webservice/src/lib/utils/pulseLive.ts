@@ -6,6 +6,7 @@
  */
 import { BUCKET_H } from '$lib/utils/pulseCurves';
 import { TRIP_GAP_S } from '$lib/shared/trips';
+import { haversineM } from '$lib/utils/routeGeometry';
 
 export interface LiveFix {
 	t: number;
@@ -18,14 +19,6 @@ export interface LiveFix {
 export const LIVE_MOVING_KMH = 3;
 const BUCKET_MS = BUCKET_H * 3_600_000;
 
-function chordM(a: LiveFix, b: LiveFix): number {
-	const p = Math.PI / 180;
-	const s =
-		Math.sin(((b.lat - a.lat) * p) / 2) ** 2 +
-		Math.cos(a.lat * p) * Math.cos(b.lat * p) * Math.sin(((b.lon - a.lon) * p) / 2) ** 2;
-	return 2 * 6_371_000 * Math.asin(Math.sqrt(s));
-}
-
 /**
  * Metres of the segment from a to b, under the epoch-aligned 5-minute bucket of
  * its earlier fix, as PULSE_SERIES_SQL keys them; null when it does not count.
@@ -35,7 +28,7 @@ function chordM(a: LiveFix, b: LiveFix): number {
  */
 function segment(a: LiveFix, b: LiveFix): [number, number] | null {
 	if (Math.max(a.kmh, b.kmh) < LIVE_MOVING_KMH || b.t - a.t > TRIP_GAP_S * 1000) return null;
-	return [Math.floor(a.t / BUCKET_MS) * BUCKET_MS, chordM(a, b)];
+	return [Math.floor(a.t / BUCKET_MS) * BUCKET_MS, haversineM(a.lon, a.lat, b.lon, b.lat)];
 }
 
 /**

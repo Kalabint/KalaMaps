@@ -22,7 +22,7 @@ import {
 	type Corridor,
 	type Section
 } from '$lib/components/insights/flyby';
-import { routeHasExtent } from '$lib/utils/routeGeometry';
+import { haversineM, routeHasExtent } from '$lib/utils/routeGeometry';
 import type { SpeedPositionRow } from '$lib/components/insights/routeChart';
 
 const EARTH_R = 6_371_000;
@@ -169,13 +169,7 @@ export function emptyState(): FlyByState {
 	};
 }
 
-export function haversineM(lon1: number, lat1: number, lon2: number, lat2: number): number {
-	const p = Math.PI / 180;
-	const a =
-		Math.sin(((lat2 - lat1) * p) / 2) ** 2 +
-		Math.cos(lat1 * p) * Math.cos(lat2 * p) * Math.sin(((lon2 - lon1) * p) / 2) ** 2;
-	return 2 * EARTH_R * Math.asin(Math.sqrt(a));
-}
+export { haversineM };
 
 /** Cumulative metres along a coords list, same length as the list. */
 export function cumulativeM(coords: [number, number][]): number[] {
