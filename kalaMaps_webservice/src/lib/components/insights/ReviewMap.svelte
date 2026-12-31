@@ -15,7 +15,9 @@
 	import { FULL_CREDIT, quietMapStyle } from '$lib/picture/basemap';
 	import { DATA_CREDIT } from '$lib/publicConfig';
 	import { WEB_TOKENS } from '$lib/picture/draw';
-	import { LEVELS, cellAtZoom, countWays, type Bounds, type Way } from '$lib/picture/reviewTrack';
+	import { LEVELS, countWays, type Bounds, type Way } from '$lib/picture/reviewTrack';
+	import { bracketMetres, type Rect, type ZoomBracketRange } from '$lib/utils/follow/trackLod';
+	import { createBurstDebounce, type BurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import type { CountRequest, CountResult } from '$lib/picture/countWays.worker';
 	import { cssColour, mapDark } from '$lib/theme';
 
@@ -24,7 +26,9 @@
 		bounds,
 		padding,
 		of,
-		dim
+		dim,
+		layers,
+		onview
 	}: {
 		ways: readonly Way[];
 		bounds: Bounds | null;
@@ -34,6 +38,9 @@
 		of: string | null;
 		/** The ways are those of the period before the one asked for. */
 		dim: boolean;
+		layers: ZoomBracketRange[];
+		/** Null while there is no track to refine; anew with each. */
+		onview: ((view: Rect, zoom: number) => void) | null;
 	} = $props();
 
 	const WIDTHS = [2.2, 2.6, 3.2, 4];
@@ -44,12 +51,22 @@
 	/** Counts up when a style has its line layers: the data is set again. */
 	let drawn = $state(0);
 	let failed = $state(false);
-	/** The grid of the zoom the map has settled at. */
+	/** The grid of the zoom the map has settled at: the distance of its tier. */
 	let cell = $state<number | null>(null);
 	/** The lines on the map: the former ones stay until the new count is there. */
 	let levels = $state.raw<Way[][]>([]);
 
-	const settle = (m: maplibregl.Map) => (cell = cellAtZoom(m.getZoom(), m.getCenter().lat));
+	/** A map's view, told as a move settles: the finer points come back as `ways`. */
+	const report = (m: maplibregl.Map) => {
+		cell = bracketMetres(layers, m.getZoom());
+		const b = m.getBounds();
+		onview?.(
+			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
+			m.getZoom()
+		);
+	};
+
+	let settled: BurstDebounce | undefined;
 
 	const ground = () => (get(mapDark) ? 'night' : 'day');
 
@@ -99,7 +116,8 @@
 				const m = made;
 				m.once('load', () => {
 					addLines(m);
-					m.on('moveend', () => settle(m));
+					settled = createBurstDebounce(() => report(m));
+					m.on('moveend', () => settled!.schedule());
 					map = m;
 					let first = true;
 					unsubscribe = mapDark.subscribe(() => {
@@ -133,7 +151,10 @@
 		counter.onmessage = ({ data }: MessageEvent<CountResult>) => {
 			if (data.id === asked) levels = data.levels;
 		};
-	onDestroy(() => counter?.terminate());
+	onDestroy(() => {
+		counter?.terminate();
+		settled?.cancel();
+	});
 
 	$effect(() => {
 		const [of_, grid] = [ways, cell];
@@ -146,6 +167,12 @@
 			held = of_;
 			counter.postMessage(request);
 		}
+	});
+
+	// A new track asks for its finer points though the camera stays.
+	$effect(() => {
+		const m = map;
+		if (m && onview) untrack(() => settled!.schedule());
 	});
 
 	$effect(() => {
@@ -189,8 +216,6 @@
 			const still = fittedFor !== of || matchMedia('(prefers-reduced-motion: reduce)').matches;
 			fittedFor = of;
 			fit(m, b, still ? 0 : GLIDE_MS);
-			// A glide counts when it ends.
-			if (still) settle(m);
 		});
 	});
 	$effect(() => {

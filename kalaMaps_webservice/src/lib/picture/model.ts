@@ -11,7 +11,7 @@ import { dayAfter, daysBetween, periodTitle, parseReviewPeriod, weekday } from '
 import type { ReviewData } from '$lib/shared/review';
 import { pictureEnds, splitRuns, thin, type PicturePoint, type WayPoint } from './track';
 import { MONTH_KNEE_M, dayShare, longestDayM, monthsOf } from './calendar';
-import { cellFor, countWays, type Bounds, type Way } from './reviewTrack';
+import { countWays, type Bounds, type Way } from './reviewTrack';
 
 export type PictureFormat = 'story' | 'square' | 'sticker';
 export type PictureGround = 'night' | 'day';
@@ -687,6 +687,8 @@ export interface ReviewPicture {
 	ways: readonly Way[];
 	/** What the line art is fitted to. */
 	bounds: Bounds | null;
+	/** The grid the ways are counted on, metres: that of their points at this frame. */
+	cell: number;
 }
 
 /** Widths of the web's lines, once to most, px. */
@@ -746,7 +748,7 @@ function calendarOf(data: ReviewData, box: Box): NonNullable<PictureModel['calen
 
 /** A month or a year as a picture, through the same layouts and drawing as a drive. */
 export function buildReview(
-	{ data, ways, bounds }: ReviewPicture,
+	{ data, ways, bounds, cell }: ReviewPicture,
 	choices: Pick<PictureChoices, 'format' | 'ground' | 'map' | 'deviceName' | 'placeNames'>,
 	names: { device?: string | null; places?: string | null } = {}
 ): PictureModel {
@@ -768,7 +770,7 @@ export function buildReview(
 	const fitted = corners ? fitInside(plane, layout.track) : null;
 	const web =
 		bounds && fitted
-			? countWays(ways, cellFor(bounds)).map((level) =>
+			? countWays(ways, cell).map((level) =>
 					level.map((way) =>
 						way.map(([lng, lat]) => fitted.at(mercator(lat, lng)) as { x: number; y: number })
 					)

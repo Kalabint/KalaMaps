@@ -2,28 +2,66 @@
  * The geometry of a review's ways, for the map on the page and for the picture:
  * how often each place was driven and where the device was on most days. Pure functions.
  */
-import type { ReviewTrack } from '$lib/shared/review';
+import type { TrackPoint } from '$lib/utils/follow/trackLod';
+import { droveOn } from '$lib/shared/trips';
 import { isoLocal } from '$lib/utils/dateLabels';
 
 /** [lon, lat] */
 export type Way = [number, number][];
 
-export function decodeTrack(track: ReviewTrack): Way[] {
-	return track.runs.map((r) => {
-		let x = 0;
-		let y = 0;
-		const way: Way = [];
-		for (let i = 0; i + 1 < r.length; i += 2) {
-			x += r[i];
-			y += r[i + 1];
-			way.push([x / 1e5, y / 1e5]);
-		}
-		return way;
-	});
-}
-
 const M_LAT = 110_540;
 const mLon = (lat: number) => 111_320 * Math.cos((lat * Math.PI) / 180);
+
+/** The ways of a track, one per unbroken run, and the epoch second each begins. */
+export interface Ways {
+	ways: Way[];
+	starts: number[];
+}
+
+/** Between these a silent step was driven, m/s: less is a stand, more a flight. */
+const DRIVEN_MPS = [5, 70];
+const DRIVEN_MAX_M = 100_000;
+
+/**
+ * Broken between drives. Points `metres` apart on a coarse tier can be further
+ * apart in time than a drive's silence, so a silent step of a driven pace holds.
+ */
+export function waysOf(points: readonly TrackPoint[], metres: number): Ways {
+	const ways: Way[] = [];
+	const starts: number[] = [];
+	let way: Way = [];
+	let start = 0;
+	const end = () => {
+		// A single point draws no line.
+		if (way.length < 2) return;
+		ways.push(way);
+		starts.push(start);
+	};
+	let prev: TrackPoint | null = null;
+	for (const p of points) {
+		const at: Way[number] = [p.lng, p.lat];
+		let broken = !prev;
+		if (prev && !droveOn((p.ts - prev.ts) / 1000)) {
+			const far = apart([prev.lng, prev.lat], at);
+			const pace = far / ((p.ts - prev.ts) / 1000);
+			broken = !(
+				far > metres &&
+				far < DRIVEN_MAX_M &&
+				pace > DRIVEN_MPS[0] &&
+				pace < DRIVEN_MPS[1]
+			);
+		}
+		if (broken) {
+			end();
+			way = [];
+			start = Math.round(p.ts / 1000);
+		}
+		way.push(at);
+		prev = p;
+	}
+	end();
+	return { ways, starts };
+}
 
 export type Bounds = [[number, number], [number, number]];
 
@@ -248,22 +286,12 @@ export function countWaysBy(groups: readonly (readonly Way[])[], cellM: number):
 	});
 }
 
-/** The grid for a frame that shows `bounds`: about a line width of the picture. */
-export function cellFor(bounds: Bounds): number {
+/** The map zoom at which `bounds` fill a picture, 1080 px wide. */
+export function frameZoom(bounds: Bounds): number {
 	const [[w, s], [e, n]] = bounds;
-	return Math.max(20, Math.max((e - w) * mLon(s), (n - s) * M_LAT) / 300);
-}
-
-/** A line on the map is about this wide, px. */
-const MAP_LINE_PX = 3;
-
-/**
- * The grid for a map at `zoom`: about a line width on screen. In steps of half a
- * zoom level, so that a small move does not count anew.
- */
-export function cellAtZoom(zoom: number, lat: number): number {
-	const metresPerPx = (40_075_017 * Math.cos((lat * Math.PI) / 180)) / (512 * 2 ** zoom);
-	return 2 ** (Math.round(2 * Math.log2(MAP_LINE_PX * metresPerPx)) / 2);
+	const lat = (s + n) / 2;
+	const span = Math.max((e - w) * mLon(lat), (n - s) * M_LAT, 1000);
+	return Math.log2((mLon(lat) * 360 * 1080) / (512 * span));
 }
 
 const apart = (a: [number, number], b: [number, number]) =>

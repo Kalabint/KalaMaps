@@ -29,7 +29,8 @@
 		buildReview,
 		type PictureChoices,
 		type PictureKind,
-		type PictureStats
+		type PictureStats,
+		type ReviewPicture
 	} from '$lib/picture/model';
 	import { renderBasemap, type BasemapRequest } from '$lib/picture/basemap';
 	import type { PictureDrive, PictureReview } from '$lib/share/open';
@@ -250,12 +251,24 @@
 	/** The frame as the page showed it on opening; it stays over a change of period. */
 	let everything = $state(untrack(() => 'review' in subject && subject.all));
 	/** A review's ways as they are drawn, and what the line art is fitted to. */
-	const review = $derived.by(() => {
+	const bounds = $derived(frames && ((!everything && frames.main) || frames.all));
+	const frameKey = $derived(JSON.stringify(bounds));
+	/** The ways read for a frame; the former ones are drawn until these are there. */
+	let framed = $state.raw<(ReviewPicture & { starts: number[]; of: string }) | null>(null);
+	const frameOf = $derived(paged ? `${paged.review.period}|${frameKey}` : '');
+	const framing = $derived(!!paged && framed?.of !== frameOf);
+	$effect(() => {
 		const r = paged;
-		if (!r) return null;
-		const bounds = frames && ((!everything && frames.main) || frames.all);
-		return { data: r.review, ways: r.ways, starts: r.starts, bounds };
+		const of = frameOf;
+		if (!r) return;
+		const box = JSON.parse(untrack(() => frameKey)) as ReviewPicture['bounds'];
+		let over = false;
+		void r.frame(box).then((read) => {
+			if (!over) framed = { data: r.review, bounds: box, ...read, of };
+		});
+		return () => (over = true);
 	});
+	const review = $derived(paged ? framed : null);
 	const ends = $derived(
 		!loaded
 			? null
@@ -376,7 +389,7 @@
 		const c = drawing;
 		const places = c.placeNames ? (answered?.names ?? null) : null;
 		const map = drawnMap?.image ?? null;
-		const wait = looking || mapping || stale;
+		const wait = looking || mapping || stale || framing;
 		const period = review?.data.period;
 		const shown = visible;
 		if (!l || !m || !canvas) return;

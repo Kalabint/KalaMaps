@@ -43,7 +43,12 @@ const openDrive = () => {
 	const { serverId, deviceId, from, to } = DRIVE;
 	openShare({ serverId, deviceId, drive: { from, to } });
 };
-const openReview = (r: PictureReview) => openShare({ ...r, period: r });
+/** A review whose frames are read from its own ways. */
+const framed = (r: Omit<PictureReview, 'frame'>): PictureReview => ({
+	...r,
+	frame: async () => ({ ways: r.ways, starts: r.starts, cell: 120 })
+});
+const openReview = (r: Omit<PictureReview, 'frame'>) => openShare({ ...r, period: framed(r) });
 /** What is stored: the Picture tab without map and device name, then `patch`. */
 const keep = (patch: object = {}) =>
 	localStorage.setItem(
@@ -256,7 +261,7 @@ describe('SharePicture', () => {
 				[8, 47.1]
 			]
 		];
-		const r = { serverId: 'a1b2', deviceId: 30, review, ways, starts: [1], all: true };
+		const r = framed({ serverId: 'a1b2', deviceId: 30, review, ways, starts: [1], all: true });
 		openShare({ ...r, period: r, as: 'video' });
 		const save = await view.findByRole('button', { name: /Save/ });
 		await waitFor(() => expect(save).not.toBeDisabled());
@@ -268,7 +273,7 @@ describe('SharePicture', () => {
 	it('keeps picture, choices and video in step with a period picked in the sheet', async () => {
 		vi.mocked(recordableType).mockReturnValue('video/mp4;codecs=avc1');
 		vi.mocked(recordVideo).mockResolvedValue(new Blob(['video'], { type: 'video/mp4' }));
-		const of = (period: string): PictureReview => ({
+		const of = (period: string): PictureReview => framed({
 			serverId: 'a1b2',
 			deviceId: 30,
 			review: {

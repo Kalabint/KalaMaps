@@ -58,7 +58,7 @@ afterEach(() => {
 describe('figures beside the device list', () => {
 	it('review: the newest device of the page load', async () => {
 		const urls = asked();
-		render(Review, { props: { data: { authorizedDevices: devices } } });
+		render(Review, { props: { data: { authorizedDevices: devices, layerConfig: [] } } });
 		await settle();
 		expect(urls()).toContain('/api/devices');
 		expect(urls().some((u) => u.startsWith('/api/review?device=s:2&'))).toBe(true);

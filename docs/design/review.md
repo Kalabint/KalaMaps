@@ -6,7 +6,7 @@ nav_order: 18
 
 # Review
 
-`/insights/review?device=&period=YYYY-MM|YYYY|all`: a month, a year or the whole record of one device. Code: `server/storage/review.ts` (reads and figures), `shared/review.ts` (periods, answers), `shared/stays.ts` with `PlaceTimes.svelte` (time at places), `picture/reviewTrack.ts` (geometry of the ways), the page with `ReviewMap.svelte`.
+`/insights/review?device=&period=YYYY-MM|YYYY|all`: a month, a year or the whole record of one device. Code: `server/storage/review.ts` (reads and figures), `shared/review.ts` (periods, answers), `shared/stays.ts` with `PlaceTimes.svelte` (time at places), `picture/reviewLoad.ts` and `picture/reviewTrack.ts` (the ways), the page with `ReviewMap.svelte`.
 
 ## Figures
 
@@ -19,7 +19,7 @@ nav_order: 18
 ## The whole record
 
 - One more kind of period, from the first fix to today, through the same reads and figures. No period before, and no new ground: every cell would be new.
-- Drives, distance, time and hours are still Pulse's kept days, whose check of the stamps reads every fix time of the device from the index; days never computed are read once, in pieces, and kept. The track starts at the 1 km tier.
+- Drives, distance, time and hours are still Pulse's kept days, whose check of the stamps reads every fix time of the device from the index; days never computed are read once, in pieces, and kept. 
 - Days become a row per year with a cell per month, on a Turbo scale with a knee of 100 km; a cell opens its month, the year its year. The picture carries the same rows, the video goes by months.
 
 ## Time at places
@@ -35,14 +35,14 @@ nav_order: 18
 
 - **Drives and driving time are Pulse's,** from the stored days ([Drives](drives.html), "Kept"): one window over the period before, the period and the month after. For a stay across an edge, further back or on in windows that double until one holds a drive.
 - **Hours are Pulse's quarter hours:** the time up to a fix counts in the hour of the fix before it.
-- **Nothing is held in memory.** The farthest point and the track are index-only reads of `km_pruned_d7_i` for one device. The track names its tiers (`d_log2 = ANY`): asked as `d_log2 >= N`, the planner takes a tile's GiST index, which reads every device of the period. The farthest point keeps `>=`: it gets the btree as it is, and named tiers make it read the table.
-- **The track** comes from the 128 m tier for a month and 256 m for a year, one tier coarser for as long as it has more than 60,000 points.
+- **Nothing is held in memory.** The farthest point is an index-only read of `km_pruned_d7_i` for one device, asked as `d_log2 >= N`: it gets the btree as it is, and named tiers make it read the table.
 - **The map stops short of the fold** on a phone: the first tiles' label and the top of their value show above the bottom menu, so the page is seen to go on without an arrow or a hint text.
 
 ## The ways
 
 - **Counted per place, not stacked translucent:** both were drawn over the same data. Translucent lines saturate after a few passes, so a commute and a daily errand look alike; a count per grid cell on a log scale keeps four steps apart, on both grounds, and draws a stretch driven fifty times once.
-- **The grid is a line's width:** of the zoom the map has settled at (in steps of half a level, counted in a worker, the former lines staying until then), of the frame in a picture and a video. Places are counted on 120 m at the finest.
+- **The track is Replay's** (`picture/reviewLoad.ts` on `LodTrackLoader`): a skeleton of the period (128 m up to two months, 256 m up to two years, 1 km beyond, a tier or two coarser over 60,000 points) and patches for what the map or a picture frame shows. The skeleton is asked as a box round the world, since a window without one is cut to 10,000 points: ten years at 32 km, most short drives gone. Frames and the main area come from the skeleton, so a patch never moves the camera.
+- **The grid is the tier's distance** at the zoom shown (`bracketMetres`), so points and cells are of one grid: of the zoom the map has settled at, counted in a worker with the former lines staying until then, of the frame in a picture and a video. Places are counted on 120 m at the finest.
 - **A way stays a line at any grid:** it goes through one spot per cell, the same for all ways, and only a stretch between two spots that is drawn already is left out. Leaving out by cell pair alone broke a way into dashes where the cell was wider than the steps between its points.
 - Brighter (on a bright ground deeper) and wider is more often. Speed colours are not used: this is not a speed.
 - **Main area:** the page's map, the picture and the video fit where the device was on most of its days (`framesOf`): each side reaches as far as all but a tenth of the driven days stayed within, and the usual place is inside. Days count, not length, so one trip of 900 km does not turn a year into half a continent, two regions lived in both show, and with fewer than 10 driven days nothing is left out. "Everything" (a button on the page, a switch in the sheet) is there only where the whole track is noticeably larger; the figures count the far trips either way.

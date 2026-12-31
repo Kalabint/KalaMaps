@@ -69,15 +69,6 @@ export interface ReviewData {
 	stays: Stay[];
 }
 
-/** The track of a period: per unbroken run lon/lat in 1e-5 degrees, each pair after the first as a step. */
-export interface ReviewTrack {
-	runs: number[][];
-	/** Per run the epoch second of its first fix. */
-	starts: number[];
-	/** The pruner tier the points were taken from. */
-	tier: number;
-}
-
 const pad = (n: number) => String(n).padStart(2, '0');
 
 export function parseReviewPeriod(raw: string | null | undefined): ReviewPeriod | null {

@@ -461,9 +461,9 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 
 `GET /api/review?device=serverId:deviceId&period=YYYY-MM|YYYY|all[&tz=]`: the figures of a month, a year or `all` (first fix to today), the period before (`before`, null for `all` and unless the records cover it whole; a running period is compared to the same day and time), every day with data, moving seconds per local hour for weekdays and weekends, the usual place (`usualPlace`), and `stays`: where the device stood between drives (`arrived`, `left`, the arriving `drive`, `until`, `lengthS`, `insideS` for the part inside the period; null where an end is not on record; a `running` stay ends at the newest position, not now).
 
-`GET /api/review/track?…` (same parameters): `{runs, starts, tier}`, the period's ways from a coarse tier, per run `lon, lat` in 1e-5 degrees, each pair after the first as a step; `starts` holds per run the epoch second of its first fix, which says the day it grows on in the video.
+The page reads the ways as Replay does, from `/api/trip-replay/<id>` through `LodTrackLoader`: the skeleton of the period as a box round the world, then patches for what the map or a picture shows.
 
-Both are open to access keys; the MCP tools `review` and `time_at_places` read the first. Decisions: [Review](design/review.html).
+It is open to access keys; the MCP tools `review` and `time_at_places` read it. Decisions: [Review](design/review.html).
 
 ### Pulse routine
 

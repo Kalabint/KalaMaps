@@ -812,3 +812,18 @@ describe('refineView', () => {
 		expect(calls[1].bbox).toBeDefined();
 	});
 });
+
+describe('requestVisible', () => {
+	const view = { west: 0, south: 60, east: 3, north: 64 };
+
+	it('resolves once its patch is in, and at once where nothing is read', async () => {
+		const { loader, calls } = makeLoader(() => [P(1), P(2)]);
+		await loader.requestVisible(view, 15);
+		expect(calls).toHaveLength(0);
+		await loader.loadOverview(new Date(0), new Date(1000));
+		await loader.requestVisible(view, 15);
+		expect(calls).toHaveLength(2);
+		await loader.requestVisible(view, 15);
+		expect(calls).toHaveLength(2);
+	});
+});

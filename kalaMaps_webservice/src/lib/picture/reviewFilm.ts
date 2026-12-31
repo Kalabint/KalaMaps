@@ -21,7 +21,7 @@ import {
 import { layer, type Paint } from './film';
 import { onView, type Dot, type PictureModel, type ReviewPicture } from './model';
 import { MONTH_KNEE_M, longestDayM, monthsOf } from './calendar';
-import { cellFor, countWaysBy, waysByDay } from './reviewTrack';
+import { countWaysBy, waysByDay } from './reviewTrack';
 import { countUp, dayAt, dayTimeline, GROW_S } from './timeline';
 import { dayAfter, daysBetween, parseReviewPeriod, type ReviewPeriod } from '$lib/shared/review';
 
@@ -46,7 +46,7 @@ function dateOf(day: string, kind: ReviewPeriod['kind'], named: boolean): string
 
 export function reviewFilm(
 	m: PictureModel,
-	{ data, ways, starts, bounds }: ReviewPicture & { starts: readonly number[] },
+	{ data, ways, starts, bounds, cell }: ReviewPicture & { starts: readonly number[] },
 	/** The device's name is the headline. */
 	named: boolean,
 	ink: Ink,
@@ -77,7 +77,7 @@ export function reviewFilm(
 	const lines = own.map((day) => (at ? day.map((way) => way.map(at)) : []));
 	const grown =
 		at && bounds
-			? countWaysBy(own, cellFor(bounds)).map((levels) =>
+			? countWaysBy(own, cell).map((levels) =>
 					levels.map((level) => level.map((way) => way.map(at)))
 				)
 			: [];

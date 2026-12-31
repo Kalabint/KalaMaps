@@ -2,13 +2,12 @@
  * A month, a year or the whole record of one device (/api/review). Drives and driving time are
  * Pulse's (keptTrips.ts), so the figures are those of the Drives list and of
  * Pulse. New ground comes from km_device_hour_cells, as on Pulse's "Explored";
- * the track comes from a coarse tier. Stays are the time between the drives
+ * the page reads the track as Replay does. Stays are the time between the drives
  * (shared/stays.ts). None of it is held in memory.
  */
 import { kmQueryLong } from './kalamapsDb';
 import { TRIP_GAP_S, isoDate, zonedMidnight } from './pulse';
 import { dayIn, queryDrivesAndQuarters, queryTripRows, type TripRow } from './keptTrips';
-import { droveOn } from '$lib/shared/trips';
 import {
 	daysBetween,
 	periodBounds,
@@ -19,8 +18,7 @@ import {
 	type ReviewData,
 	type ReviewDrive,
 	type ReviewFigures,
-	type ReviewPeriod,
-	type ReviewTrack
+	type ReviewPeriod
 } from '$lib/shared/review';
 import { spotsOf, staysOf } from '$lib/shared/stays';
 
@@ -124,15 +122,6 @@ export function summarise(all: readonly Trip[], cut: number) {
 // ── Other reads ──────────────────────────────────────────────────────────────
 
 const NOT_NULL_ISLAND = 'NOT (ST_X(geom) = 0 AND ST_Y(geom) = 0)';
-
-/**
- * Tier `tier` and coarser, named one by one. Asked as `d_log2 >= N`, a read in time order
- * takes a tile's GiST index, which looks cheap and reads every device of the period.
- * Named, the btree (server_id, deviceid, d_log2, fixtime) seeks the period in each tier.
- * Inlined: a partial index matches literals only.
- */
-const tiersFrom = (tier: number): string =>
-	`d_log2 = ANY('{${Array.from({ length: 31 - tier }, (_, i) => tier + i)}}')`;
 
 export async function firstFix(serverId: string, deviceId: number): Promise<Date | null> {
 	const r = await kmQueryLong<{ t: number }>(
@@ -395,72 +384,4 @@ export async function queryReview(
 		usualPlace: usual,
 		stays
 	};
-}
-
-// ── Track ────────────────────────────────────────────────────────────────────
-
-/** Points a track may have before the next coarser tier is taken. */
-export const TRACK_MAX = 60_000;
-/** The finest tier asked for: 128 m for a month, 256 m for a year, 1 km for all. */
-const TRACK_TIER = { month: 7, year: 8, all: 10 } as const;
-const COARSEST_TIER = 12;
-/** Fixes (epoch s, lon, lat) as delta-coded runs, broken between drives. */
-export function encodeTrack(
-	rows: readonly { t: number; lon: number; lat: number }[]
-): Pick<ReviewTrack, 'runs' | 'starts'> {
-	const runs: number[][] = [];
-	const starts: number[] = [];
-	let run: number[] = [];
-	let start = 0;
-	// Too short a run draws nothing and is left out with its start.
-	const end = () => {
-		if (run.length <= 2) return;
-		runs.push(run);
-		starts.push(start);
-	};
-	let prev: { t: number; lon: number; lat: number } | null = null;
-	let px = 0;
-	let py = 0;
-	for (const r of rows) {
-		const broken = !prev || !droveOn(r.t - prev.t);
-		const x = Math.round(r.lon * 1e5);
-		const y = Math.round(r.lat * 1e5);
-		if (broken) {
-			end();
-			run = [x, y];
-			start = Math.round(r.t);
-		} else if (x !== px || y !== py) run.push(x - px, y - py);
-		px = x;
-		py = y;
-		prev = r;
-	}
-	end();
-	return { runs, starts };
-}
-
-export async function queryReviewTrack(
-	tz: string,
-	serverId: string,
-	deviceId: number,
-	period: ReviewPeriod,
-	now: Date = new Date()
-): Promise<ReviewTrack> {
-	// Of the whole record the track starts wherever the fixes do.
-	const { first, next } = periodBounds(period, { first: '2000-01-01', last: isoDate(tz, now) });
-	const from = zonedMidnight(tz, first)!;
-	const to = zonedMidnight(tz, next)!;
-	for (let tier: number = TRACK_TIER[period.kind]; ; tier++) {
-		// One row over the cap says the tier is too fine.
-		const r = await kmQueryLong<{ t: number; lon: number; lat: number }>(
-			`SELECT extract(epoch FROM fixtime)::float8 AS t, ST_X(geom) AS lon, ST_Y(geom) AS lat
-			 FROM km_pruned
-			 WHERE server_id = $1 AND deviceid = $2 AND ${tiersFrom(tier)}
-			   AND fixtime >= $3 AND fixtime < $4 AND ${NOT_NULL_ISLAND}
-			 ORDER BY fixtime
-			 LIMIT ${TRACK_MAX + 1}`,
-			[serverId, deviceId, from.toISOString(), to.toISOString()]
-		);
-		if (r.rows.length <= TRACK_MAX || tier === COARSEST_TIER)
-			return { ...encodeTrack(r.rows.slice(0, TRACK_MAX)), tier };
-	}
 }

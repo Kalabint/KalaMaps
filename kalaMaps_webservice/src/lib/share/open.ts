@@ -7,6 +7,7 @@ import { writable, type Readable } from 'svelte/store';
 import type { OwnShare } from '$lib/shared/shareRequest';
 import type { ReviewData, ReviewPeriod } from '$lib/shared/review';
 import type { Way } from '$lib/picture/reviewTrack';
+import type { ReviewTrackSource } from '$lib/picture/reviewLoad';
 
 export interface PictureDrive {
 	serverId: string;
@@ -19,10 +20,12 @@ export interface PictureReview {
 	review: ReviewData;
 	serverId: string;
 	deviceId: number;
-	/** The whole track of the period. */
+	/** The whole track of the period, coarse: what the frames are taken from. */
 	ways: Way[];
 	/** Per way the epoch second of its first fix. */
 	starts: number[];
+	/** The ways as fine as a picture showing `bounds` takes them (reviewLoad.ts). */
+	frame: ReviewTrackSource['frame'];
 	/** The page shows the far trips too. */
 	all: boolean;
 }

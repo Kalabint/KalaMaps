@@ -1,14 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
 	boundsOf,
+	frameZoom,
+	waysOf,
 	framesOf,
 	countWays,
 	countWaysBy,
-	cellAtZoom,
 	waysByDay,
-	cellFor,
 	LEVELS,
-	decodeTrack,
 	namedSpots,
 	type Way
 } from '$lib/picture/reviewTrack';
@@ -123,12 +122,28 @@ describe('the whole record as a period', () => {
 });
 
 describe('the ways of a review', () => {
-	it('decodes the steps', () => {
-		const [way] = decodeTrack({ tier: 7, runs: [[800_000, 4_700_000, 100, -50]], starts: [0] });
-		expect(way).toEqual([
-			[8, 47],
-			[8.001, 46.9995]
-		]);
+	it('breaks a track between drives, not where a coarse tier spaces its points', () => {
+		const at = (ts: number, e: number) => {
+			const [lng, lat] = p(e, 0);
+			return { ts: ts * 1000, lat, lng, speed: 0, course: 0, alt: 0 };
+		};
+		const { ways, starts } = waysOf(
+			[
+				at(0, 0),
+				at(100, 1000),
+				// A stand, then the next drive from the same spot.
+				at(5000, 1000),
+				at(5100, 2000),
+				// Twenty silent minutes on the road: 20 km at 2 km between points is driven.
+				at(6300, 22_000),
+				// A flight of 900 km is no way.
+				at(16_300, 922_000),
+				at(16_400, 923_000)
+			],
+			2048
+		);
+		expect(ways.map((w) => w.length)).toEqual([2, 3, 2]);
+		expect(starts).toEqual([0, 5000, 16_300]);
 	});
 
 	it('names spots of the drawn ways only', () => {
@@ -191,7 +206,7 @@ describe('the ways of a review', () => {
 	it('projects onto a picture as the picture was laid out', () => {
 		const m = buildReview(picture, off);
 		const at = onView(m.view!, m.width, m.height);
-		const drawn = countWays(ways, cellFor(picture.bounds!)).flat(2);
+		const drawn = countWays(ways, picture.cell).flat(2);
 		m.web!.flat(2).forEach((q, i) => {
 			expect(at(drawn[i]).x).toBeCloseTo(q.x, 3);
 			expect(at(drawn[i]).y).toBeCloseTo(q.y, 3);
@@ -317,15 +332,11 @@ describe('the ways at any grid', () => {
 		expect(drawn.slice(0, LEVELS - 1).flat()).toEqual([]);
 	});
 
-	it('takes the grid of a map from its zoom, a line’s width on screen', () => {
-		expect(cellAtZoom(3, 47)).toBeGreaterThan(20_000);
-		expect(cellAtZoom(14, 47)).toBeLessThan(20);
-		expect(cellAtZoom(10, 47)).toBe(cellAtZoom(9.95, 47));
-	});
-
-	it('keeps the frame of a picture from the frame, not from the track', () => {
-		const frame = boundsOf(ways)!;
-		expect(covered(ways, countWays(ways, cellFor(frame)), 2 * cellFor(frame))).toBeGreaterThan(0.99);
+	it('takes a frame’s zoom from its size', () => {
+		const town = boundsOf([[p(0, 0), p(5000, 5000)]])!;
+		const land = boundsOf([[p(0, 0), p(500_000, 100_000)]])!;
+		expect(frameZoom(town)).toBeGreaterThan(frameZoom(land) + 6);
+		expect(frameZoom(land)).toBeCloseTo(6.85, 1);
 	});
 
 	it('marks a way that never leaves one cell', () => {
@@ -362,7 +373,7 @@ const data: ReviewData = {
 	stays: []
 };
 const ways = [line(0, 3000)];
-const picture = { data, ways, bounds: boundsOf(ways) };
+const picture = { data, ways, bounds: boundsOf(ways), cell: 120 };
 const off = {
 	format: 'story',
 	ground: 'night',
