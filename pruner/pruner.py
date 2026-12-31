@@ -567,7 +567,7 @@ def load_state(km, server_id, device):
 # the algorithm AND build km_pruned.geom at the kept-row insert; speed feeds the
 # algorithm only.
 _FETCH_COLS = (
-    "id, EXTRACT(EPOCH FROM fixtime) AS epoch, lon AS longitude, lat AS latitude, "
+    "id, EXTRACT(EPOCH FROM fixtime)::float8 AS epoch, lon AS longitude, lat AS latitude, "
     "fixtime, speed, course, altitude, accuracy, attributes"
 )
 
