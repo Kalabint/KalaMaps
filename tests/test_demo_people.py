@@ -410,3 +410,96 @@ def test_the_loop_in_the_repository_has_no_jump():
     # the seam included
     ring = rows + [(t + demo_people.LOOP_MS, *rest) for t, *rest in rows[:20]]
     assert not [i for i in range(1, len(ring)) if make_loop.jump(ring, i)]
+
+
+class Users:
+    """Settings > Users as the feeder sees it: the page's data and its form actions."""
+
+    def __init__(self, users):
+        self.users, self.posted = users, []
+
+    def call(self, method, path, body=None, ok=()):
+        assert (method, path) == ("GET", "/settings/users/__data.json")
+        values = []
+
+        def flat(value):
+            at = len(values)
+            values.append(None)
+            if isinstance(value, dict):
+                values[at] = {k: flat(v) for k, v in value.items()}
+            elif isinstance(value, list):
+                values[at] = [flat(v) for v in value]
+            else:
+                values[at] = value
+            return at
+
+        flat({"users": self.users})
+        return {"type": "data", "nodes": [None, {"type": "data", "data": values}]}
+
+    def request(self, method, path, body=None, form=None):
+        action = path.split("?/")[1]
+        self.posted.append((action, form))
+        if action == "create":
+            self.users.append(
+                account(id=7, username=form["username"], readonly=False, deviceKeys=[])
+            )
+        return 200, {}, b""
+
+
+def account(**fields):
+    return {
+        "id": 4,
+        "username": "demo",
+        "isAdmin": False,
+        "disabled": False,
+        "expiresAt": None,
+        "readonly": True,
+        "deviceKeys": ["osmand:1", "osmand:2"],
+        **fields,
+    }
+
+
+OWN = {"early": {"serverId": "osmand", "id": 2}, "office": {"serverId": "osmand", "id": 1}}
+
+
+def test_a_missing_visitor_is_made_without_rights_and_with_the_demo_devices():
+    km = Users([account(id=1, username="boss", isAdmin=True)])
+    assert cars.keep_visitor(km, "demo", "kalamaps-demo", OWN, reset=False)
+    assert [a for a, _ in km.posted] == ["create", "update", "setDevices"]
+    create, update, grants = (f for _, f in km.posted)
+    assert "isAdmin" not in create and "isAdmin" not in update
+    assert "passwordChange" not in update and update["active"] == "on"
+    assert grants == {"id": 7, "deviceIds": ["osmand:1", "osmand:2"]}
+
+
+def test_a_visitor_as_wanted_is_left_alone():
+    km = Users([account()])
+    assert not cars.keep_visitor(km, "demo", "kalamaps-demo", OWN, reset=False)
+    assert km.posted == []
+
+
+@pytest.mark.parametrize(
+    "fields, actions",
+    [
+        ({"isAdmin": True}, ["update"]),
+        ({"disabled": True}, ["update"]),
+        ({"readonly": False}, ["update"]),
+        ({"deviceKeys": ["osmand:1", "osmand:2", "osmand:9"]}, ["setDevices"]),
+    ],
+)
+def test_rights_the_visitor_should_not_have_are_taken_back(fields, actions):
+    km = Users([account(**fields)])
+    cars.keep_visitor(km, "demo", "kalamaps-demo", OWN, reset=False)
+    assert [a for a, _ in km.posted] == actions
+
+
+def test_the_visitor_never_shares_the_administrators_name():
+    env = {"DEMO_VISITOR": "demo", "DEMO_VISITOR_PASSWORD": "kalamaps-demo", "DEMO_USER": "demo"}
+    km = Users([])
+    with pytest.raises(RuntimeError):
+        cars.open_to_public(km, OWN, env)
+    assert km.posted == []
+
+
+def test_the_plain_demo_makes_no_account():
+    cars.open_to_public(None, OWN, {"DEMO_USER": "demo"})

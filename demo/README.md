@@ -7,8 +7,9 @@ repository root:
 docker compose -p kalamaps_demodata -f docker-compose.yml -f demo/docker-compose.demo.yml up -d --build
 ```
 
-Open `http://<your-host>:27195`, log in as `demo` / `kalamaps-demo`. The login is public:
-keep the demo off the internet.
+Open `http://<your-host>:27195`, log in as `demo` / `kalamaps-demo`. That login is public and
+an administrator's: keep this plain form off the internet, and use [the public demo](#public-demo)
+there.
 
 A KalaMaps without any device offers the same without this stack: **Try it with demo data** (administrators) loads the last ten weeks of the four, ready thinned and without their live part, and 3 days of two taxis, which then go on live; **Remove demo data** takes them out.
 
@@ -64,6 +65,48 @@ Set in the shell, or in a `.env` at the repository root:
 
 The two subnets in `docker-compose.demo.yml` are fixed; change them there if they are taken.
 Nothing else is read from a real installation's `.env`, and the database is a volume of its own.
+
+## Public demo
+
+`docker-compose.public.yml`, laid over the two, fits the demo for a public address. It goes
+behind a reverse proxy that ends TLS, on a fresh demo volume (`down -v` first):
+
+```bash
+docker compose -p kalamaps_public -f docker-compose.yml -f demo/docker-compose.demo.yml -f demo/docker-compose.public.yml up -d --build
+```
+
+The reverse proxy reaches `kalamaps_demo_door:8080` on its network. It has to drop the
+`X-Forwarded-For` a client sends, or append to it: the login limiter counts by the right-most
+entry.
+
+| Variable | Default | |
+|----------|---------|---|
+| `KM_PUBLIC_PROXY_NETWORK` | none | the reverse proxy's network |
+| `KM_PUBLIC_DB_SUPERUSER_PASSWORD` | none | the database's `postgres` |
+| `KM_PUBLIC_ADMIN`, `KM_PUBLIC_ADMIN_PASSWORD` | none | the administrator |
+| `KM_PUBLIC_VISITOR`, `KM_PUBLIC_VISITOR_PASSWORD` | `demo`, `kalamaps-demo` | the account for everybody |
+| `KM_PUBLIC_HOST` | none | the one name the door answers |
+| `KM_PUBLIC_EDGE` | `10.77.246` | first three numbers of the /29 of web service and door |
+| `KM_PUBLIC_SUBNET`, `KM_PUBLIC_BACKEND_SUBNET` | `10.77.244.0/24`, `10.77.245.0/24` | the two inner networks |
+| `KM_PUBLIC_DOOR_IMAGE` | `nginxinc/nginx-unprivileged:1.28-alpine` | the door's image |
+| `KM_PUBLIC_{DB,WEB,FUPOSTA,PRUNER,LOADER,CARS,DOOR}_CPUS` | `0`, no limit | processors per container |
+
+- **Door** (`door/nginx.conf`, the one list of what passes): reading pages and data, the live
+  socket, the login, sign-out and the route statistics' POSTs. Everything else is refused,
+  `/api/osmand`, `/api/share-tokens`, `/api/mcp` and `/api/settings` entirely, and access keys
+  do not pass. `sh demo/door/test.sh` checks the list.
+- **Visitor:** sees the demo's devices and changes nothing; the feeder makes the account again
+  if it is gone. Its login is public, so anybody can hold it in the login limiter's back-off
+  (up to 15 minutes) with wrong passwords.
+- **Database:** the services' role is not superuser and owns `kalamaps_db` alone; `postgres`
+  signs in from inside its container only. The role can still delete the demo's data and
+  change its own password, and what it leaves in the database can act with the rights of a
+  superuser who works there later. A volume of the plain demo keeps its superuser role.
+- **Containers:** no capabilities (Postgres: those of its start), read-only, no way out of
+  their networks. The door is also on the reverse proxy's network: make that one `internal`
+  if the door is to have no way out either.
+- **After a rebuild of the Postgres image** the services cannot update the extensions:
+  start again on a fresh volume.
 
 ## The ready archive
 

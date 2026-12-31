@@ -386,15 +386,28 @@ function quoteIdent(name: string): string {
 	return '"' + name.replace(/"/g, '""') + '"';
 }
 
-async function ensureDatabaseExists(): Promise<void> {
-	// Connect to the always-present `postgres` maintenance DB to create kalamaps_db.
-	const admin = new pg.Client({
+/**
+ * Makes kalamaps_db where it is missing. The service's own database is asked first: a role
+ * that owns it may be refused at `postgres`, and needs nothing there while it exists.
+ */
+export async function ensureDatabaseExists(): Promise<void> {
+	const login = {
 		host: dbConfig.host,
 		port: dbConfig.port,
 		user: dbConfig.user,
-		password: dbConfig.password,
-		database: 'postgres'
-	});
+		password: dbConfig.password
+	};
+	const own = new pg.Client({ ...login, database: APP_DB_NAME });
+	try {
+		await own.connect();
+		await own.end();
+		return;
+	} catch (err) {
+		// 3D000 invalid_catalog_name: the database does not exist
+		if ((err as { code?: string }).code !== '3D000') throw err;
+	}
+	// Connect to the always-present `postgres` maintenance DB to create kalamaps_db.
+	const admin = new pg.Client({ ...login, database: 'postgres' });
 	await admin.connect();
 	try {
 		const r = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [APP_DB_NAME]);

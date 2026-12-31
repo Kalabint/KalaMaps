@@ -1,0 +1,148 @@
+# The demo stack on a public address, laid over the two other files (demo/README.md).
+#
+# No container has a way out, only the door is reachable from outside, the services sign in
+# to the database with a role that is not superuser, and every container is locked down.
+# Start it on a fresh demo volume: only there is that role made.
+
+x-box: &box
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  # No name outside the stack resolves.
+  dns: ["192.0.2.1"]
+  dns_search: ["."]
+
+x-worker: &worker
+  <<: *box
+  user: "65534:65534"
+  tmpfs: ["/tmp:size=64m"]
+  pids_limit: 128
+
+# An internal network without an address of the host on it: no way to the internet, the
+# host or its other networks.
+x-closed: &closed
+  driver: bridge
+  internal: true
+  driver_opts:
+    com.docker.network.bridge.inhibit_ipv4: "true"
+
+services:
+  kalamaps_postgis:
+    <<: *box
+    # What the image's start needs: it sets up its directories as root, then drops to postgres.
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${KM_PUBLIC_DB_SUPERUSER_PASSWORD:?set a password for the database superuser}
+      # The services' role, under the name the demo file gives them
+      # (docker-entrypoint-initdb.d/20-app-role.sh).
+      KM_APP_USER: kalamaps_demo
+      KM_APP_PASSWORD: kalamaps-demo-database
+    tmpfs: ["/tmp:size=64m", "/var/run/postgresql:size=8m"]
+    mem_limit: 2g
+    cpus: ${KM_PUBLIC_DB_CPUS:-0}
+    pids_limit: 512
+
+  kalamaps_webservice:
+    <<: *box
+    ports: !reset []
+    environment:
+      ORIGIN: https://${KM_PUBLIC_HOST:?set the public name of the demo}
+      KM_TRUSTED_PROXIES: ${KM_PUBLIC_EDGE:-10.77.246}.2
+      KALAMAPS_VERSION: ${KALAMAPS_VERSION:-}
+      PUBLIC_KALAMAPS_VERSION: ${PUBLIC_KALAMAPS_VERSION:-}
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 768m
+    cpus: ${KM_PUBLIC_WEB_CPUS:-0}
+    pids_limit: 256
+    networks:
+      demo_edge:
+        ipv4_address: ${KM_PUBLIC_EDGE:-10.77.246}.3
+
+  kalamaps_fuposta:
+    <<: *worker
+    mem_limit: 1g
+    cpus: ${KM_PUBLIC_FUPOSTA_CPUS:-0}
+
+  kalamaps_pruner:
+    <<: *worker
+    environment:
+      # One worker per processor, the default, outgrows the limit while the taxis' first days
+      # are thinned; a worker killed for it is only replaced after half an hour.
+      KM_PRUNER_WORKERS: "2"
+    mem_limit: 3g
+    cpus: ${KM_PUBLIC_PRUNER_CPUS:-0}
+
+  kalamaps_loader:
+    <<: *worker
+    mem_limit: 768m
+    cpus: ${KM_PUBLIC_LOADER_CPUS:-0}
+
+  kalamaps_demo_cars:
+    <<: *worker
+    environment:
+      DEMO_USER: ${KM_PUBLIC_ADMIN:?set the name of the administrator}
+      DEMO_PASSWORD: ${KM_PUBLIC_ADMIN_PASSWORD:?set the password of the administrator, 8 characters or more}
+      # The account for everybody: it sees the demo's devices and changes nothing.
+      DEMO_VISITOR: ${KM_PUBLIC_VISITOR:-demo}
+      DEMO_VISITOR_PASSWORD: ${KM_PUBLIC_VISITOR_PASSWORD:-kalamaps-demo}
+    tmpfs: ["/tmp:size=16m"]
+    mem_limit: 512m
+    cpus: ${KM_PUBLIC_CARS_CPUS:-0}
+    pids_limit: 64
+
+  kalamaps_demo_door:
+    <<: *box
+    image: ${KM_PUBLIC_DOOR_IMAGE:-nginxinc/nginx-unprivileged:1.28-alpine}
+    user: "101:101"
+    entrypoint: ["/bin/sh", "/etc/km-door/start.sh", "-g", "daemon off;"]
+    environment:
+      KM_DOOR_HOST: ${KM_PUBLIC_HOST:?set the public name of the demo}
+      KM_DOOR_TARGET: ${KM_PUBLIC_EDGE:-10.77.246}.3:3000
+    volumes:
+      - ./demo/door:/etc/km-door:ro
+    tmpfs: ["/tmp:size=16m"]
+    mem_limit: 64m
+    cpus: ${KM_PUBLIC_DOOR_CPUS:-0}
+    pids_limit: 64
+    networks:
+      demo_edge:
+        ipv4_address: ${KM_PUBLIC_EDGE:-10.77.246}.2
+      demo_proxy:
+        aliases: [kalamaps_demo_door]
+    healthcheck:
+      test: ["CMD-SHELL", 'wget -q -O /dev/null --header "Host: $$KM_DOOR_HOST" http://127.0.0.1:8080/api/health']
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    depends_on:
+      - kalamaps_webservice
+
+networks:
+  kalamaps_network: !override
+    <<: *closed
+    ipam:
+      config:
+        - subnet: ${KM_PUBLIC_SUBNET:-10.77.244.0/24}
+  kalamaps_backend: !override
+    <<: *closed
+    ipam:
+      config:
+        - subnet: ${KM_PUBLIC_BACKEND_SUBNET:-10.77.245.0/24}
+  # The web service and the door alone.
+  demo_edge:
+    <<: *closed
+    ipam:
+      config:
+        - subnet: ${KM_PUBLIC_EDGE:-10.77.246}.0/29
+  # The reverse proxy's network, which the door alone is on.
+  demo_proxy:
+    external: true
+    name: ${KM_PUBLIC_PROXY_NETWORK:?set the network of the reverse proxy}
