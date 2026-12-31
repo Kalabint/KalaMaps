@@ -49,6 +49,7 @@ class MockMap {
 	getBearing = vi.fn(() => 0);
 	jumpTo = vi.fn();
 	redraw = vi.fn();
+	getContainer = vi.fn(() => ({ getBoundingClientRect: () => ({ right: 400 }) }));
 	scrollZoom = { isActive: vi.fn(() => false) };
 	getCanvas = vi.fn(() => ({
 		clientWidth: 400,
@@ -485,6 +486,8 @@ describe('ViewportManager Priority System', () => {
 class ScreenMap {
 	left = 0;
 	width = 1000;
+	right = 1000; // the container's, which the window moves ahead of the canvas
+	getContainer = () => ({ getBoundingClientRect: () => ({ right: this.right }) });
 	center = { lng: 0, lat: 0 };
 	flyTo = vi.fn();
 	stop = vi.fn();
@@ -617,7 +620,6 @@ describe('ViewportManager and a panel over the map', () => {
 		vi.useFakeTimers();
 		vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
 		vi.stubGlobal('cancelAnimationFrame', vi.fn());
-		vi.stubGlobal('innerWidth', 1000);
 		store.value = { longitude: 0, latitude: 0, zoom: 10, pitch: 0, bearing: 0 };
 		map = new ScreenMap();
 		panelRight = 440;
@@ -744,13 +746,68 @@ describe('ViewportManager and a panel over the map', () => {
 		expect(targetX()).toBeCloseTo(720.5, 2);
 	});
 
-	it('a window width change re-aims', () => {
+	/** The window, and with it the container, is `width` px wide; the canvas is not yet. */
+	const windowTo = (width: number) => (map.right = width);
+
+	it('a window width change: in the free middle once the canvas has followed', () => {
 		follow();
-		panelRight = 0;
-		vi.stubGlobal('innerWidth', 900);
+		windowTo(1600);
+		frames(1);
+		expect(targetX()).toBeCloseTo(720, 6);
+		map.width = 1600;
+		frames(1);
+		expect(targetX()).toBeCloseTo(1020, 6);
+		windowTo(900);
+		frames(1);
 		map.width = 900;
-		frames(60);
-		expect(targetX()).toBeCloseTo(450, 2);
+		frames(1);
+		expect(targetX()).toBeCloseTo(670, 6);
+	});
+
+	it('an edge being dragged: each step is answered at once', () => {
+		follow();
+		for (const width of [1100, 1200, 1300, 1400]) {
+			windowTo(width);
+			map.width = width - 50; // the canvas lags
+			frames(1);
+			expect(targetX()).toBeCloseTo((440 + width - 50) / 2, 6);
+		}
+		map.width = 1400;
+		frames(1);
+		expect(targetX()).toBeCloseTo(920, 6);
+	});
+
+	it("a layout's panel arriving after the canvas is answered at once", () => {
+		panelRight = 0;
+		follow();
+		windowTo(1600);
+		map.width = 1600;
+		frames(1);
+		expect(targetX()).toBeCloseTo(800, 6);
+		panelRight = 440;
+		frames(1);
+		expect(targetX()).toBeCloseTo(1020, 6);
+	});
+
+	it('once the width has rested, a panel opening leaves the target', () => {
+		panelRight = 0;
+		follow();
+		windowTo(1600);
+		map.width = 1600;
+		frames(5);
+		panelRight = 440;
+		frames(10);
+		expect(targetX()).toBeCloseTo(800, 6);
+	});
+
+	it('a docked panel moves the left edge: no re-aim while the canvas lags', () => {
+		panelRight = 0;
+		follow();
+		map.left = 60; // the canvas keeps its width for a frame
+		frames(1);
+		map.width = 940;
+		frames(10);
+		expect(targetX()).toBeCloseTo(500, 6);
 	});
 
 	it('a resume after a gesture re-aims at the free middle', () => {
