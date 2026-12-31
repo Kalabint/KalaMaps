@@ -5,6 +5,7 @@ import svelte from 'eslint-plugin-svelte';
 import globals from 'globals';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript-eslint';
+import sharedParts from './eslint-shared-parts.js';
 import svelteConfig from './svelte.config.js';
 
 const gitignorePath = fileURLToPath(new URL('./.gitignore', import.meta.url));
@@ -58,6 +59,7 @@ export default ts.config(
 			]
 		}
 	},
+	...sharedParts,
 	{
 		// ViewportManager is the sole authority permitted to drive the raw map camera.
 		files: ['src/lib/utils/viewport/ViewportManager.ts'],
