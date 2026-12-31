@@ -79,11 +79,14 @@ ends. The loop knows no calendar: its length is a constant and a taxi is at the 
 the epoch modulo it, the second one later by a shift searched for the least time in which
 both stand. The file holds the loop once, the middle one of three rounds pruned in a row,
 so that a round is joined to the next as the pruner joins them; the loader lays it round
-after round over the last 3 days. From then on the web service sends what has
+after round over one ring, six rounds. From then on the web service sends what has
 become due through the phones' ingest, every few seconds and a day back at most, so that
 the fixes are stored, despiked, pruned and shown like any phone's. The id of a fix is its
 millisecond, in the history as in what is sent: a restart or a second web service stores
-nothing twice. The identifiers are public, so whoever reaches `/api/osmand` can add fixes
+nothing twice. Nothing is added either: a simulated device's rows go round in a ring (six
+rounds for a taxi, 26 weeks for a person of the demo stack), the row one ring old moving in
+time to be the fix that is due, in `km_positions` and `km_pruned` (`lib/server/demoRing.ts`,
+whose `demoRing` alone says whose rows may move). The identifiers are public, so whoever reaches `/api/osmand` can add fixes
 to the taxis.
 
 A demo device has an identifier `demo:<key>`, the people with source `import`, the taxis

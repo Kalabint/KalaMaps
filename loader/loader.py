@@ -484,14 +484,19 @@ def _push_units_query(km):
 
 
 def has_pending(km, server_id, device):
-    """True when the device has unresolved rows (is_spike IS NULL); index-only probe on
-    km_positions_pending_idx."""
+    """True when the device has rows to take up: unresolved ones (is_spike IS NULL), or
+    resolved ones past the published frontier, moved there in time and judged already (a
+    simulated device's, webservice demoRing.ts). Index probes."""
     try:
         with km.cursor() as cur:
             cur.execute(
                 "SELECT EXISTS (SELECT 1 FROM km_positions "
-                "WHERE server_id=%s AND deviceid=%s AND is_spike IS NULL)",
-                (server_id, device),
+                "WHERE server_id=%s AND deviceid=%s AND is_spike IS NULL) "
+                "OR EXISTS (SELECT 1 FROM km_loader_state s JOIN km_positions p "
+                "ON p.server_id=s.server_id AND p.deviceid=s.deviceid "
+                "AND p.fixtime > s.despiked_fixtime AND p.is_spike IS NOT NULL "
+                "WHERE s.server_id=%s AND s.deviceid=%s)",
+                (server_id, device, server_id, device),
             )
             found = cur.fetchone()[0]
         km.commit()

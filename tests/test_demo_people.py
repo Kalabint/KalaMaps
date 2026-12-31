@@ -348,12 +348,21 @@ def test_waits_are_cut_and_ways_are_kept():
     assert length == 310_000
 
 
-def test_a_taxi_has_three_days_of_history_and_the_people_their_days():
+def test_a_taxi_has_one_ring_of_history_and_the_people_their_days():
     monday, today = date(2026, 7, 6), date(2026, 12, 30)
     early, taxi = cars.PEOPLE[0], cars.TAXIS[1]
-    assert cars.history_from(early, monday, today, 182) == monday
-    assert cars.history_from(taxi, monday, today, 182) == date(2026, 12, 27)
-    assert cars.history_from(taxi, monday, today, 1) == date(2026, 12, 29)
+    now = ms_of(2026, 12, 30, 12)
+    assert cars.history_from(early, monday, now, 182) == ms_of(2026, 7, 6) - 1
+    assert cars.history_from(taxi, monday, now, 182) == now - demo_people.TAXI_RING_MS
+    assert cars.history_from(taxi, monday, now, 1) == ms_of(today.year, 12, 29) - 1
+
+
+def test_the_webservice_turns_the_same_rings():
+    ts = (ROOT / "kalaMaps_webservice/src/lib/server/demoRing.ts").read_text()
+    rounds = int(re.search(r"TAXI_RING: Ring = \{ ms: (\d+) \* DEMO_LOOP_MS", ts)[1])
+    assert rounds * demo_people.LOOP_MS == demo_people.TAXI_RING_MS
+    days = int(re.search(r"PEOPLE_RING: Ring = \{ ms: (\d+) \* 86_400_000", ts)[1])
+    assert days == demo_people.DAYS
 
 
 def fix(s, north, speed, course=0):
