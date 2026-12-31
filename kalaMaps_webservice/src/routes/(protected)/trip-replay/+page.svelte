@@ -36,6 +36,7 @@
 	import { chevronConfig } from '$lib/utils/chevronLayer';
 	import { segmentProps } from '$lib/utils/trackLine';
 	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
+	import { haversineKm } from '$lib/utils/routeGeometry';
 	import { linkedTrip, urlSlice } from '$lib/utils/urlState';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import { viewStateStore } from '$lib/stores/viewState';
@@ -215,7 +216,16 @@
 	 */
 	let loaded: (DeviceRef & { from: number; to: number; range: boolean }) | null = null;
 
-	let scrubDebounce: ReturnType<typeof setTimeout> | null = null;
+	const scrubSettle = createBurstDebounce(
+		() => {
+			snapToTimestamp(playheadTs);
+			if (loader.isOutsideInner(playheadTs)) {
+				loader.requestInner(playheadTs, mapZoom());
+			}
+		},
+		200,
+		Infinity
+	);
 	let map: maplibregl.Map | null = null;
 
 	/**
@@ -736,17 +746,9 @@
 		if (basePositions.length < 2) return 0;
 		let d = 0;
 		for (let i = 1; i < basePositions.length; i++) {
-			const R = 6371,
-				a = basePositions[i],
-				b = basePositions[i - 1];
-			const dLat = ((a.lat - b.lat) * Math.PI) / 180;
-			const dLng = ((a.lng - b.lng) * Math.PI) / 180;
-			const s =
-				Math.sin(dLat / 2) ** 2 +
-				Math.cos((b.lat * Math.PI) / 180) *
-					Math.cos((a.lat * Math.PI) / 180) *
-					Math.sin(dLng / 2) ** 2;
-			d += R * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
+			const a = basePositions[i - 1],
+				b = basePositions[i];
+			d += haversineKm([a.lng, a.lat], [b.lng, b.lat]);
 		}
 		return d;
 	})();
@@ -960,7 +962,7 @@
 	onDestroy(() => {
 		stopPlay();
 		loader.destroy();
-		if (scrubDebounce) clearTimeout(scrubDebounce);
+		scrubSettle.cancel();
 	});
 
 	function onPathClick(e: CustomEvent) {
@@ -1019,13 +1021,7 @@
 					const t0 = barStartTs;
 					const t1 = barEndTs;
 					playheadTs = t0 + +e.currentTarget.value * (t1 - t0);
-					if (scrubDebounce) clearTimeout(scrubDebounce);
-					scrubDebounce = setTimeout(() => {
-						snapToTimestamp(playheadTs);
-						if (loader.isOutsideInner(playheadTs)) {
-							loader.requestInner(playheadTs, mapZoom());
-						}
-					}, 200);
+					scrubSettle.schedule();
 				}}
 			/>
 

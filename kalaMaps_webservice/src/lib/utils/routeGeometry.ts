@@ -1,13 +1,17 @@
 // Pure route-geometry helpers for chart <-> map linking (no DOM; unit-tested).
-const R_KM = 6371;
+const EARTH_R = 6_371_000;
+
+/** Great-circle metres. */
+export function haversineM(lon1: number, lat1: number, lon2: number, lat2: number): number {
+	const p = Math.PI / 180;
+	const a =
+		Math.sin(((lat2 - lat1) * p) / 2) ** 2 +
+		Math.cos(lat1 * p) * Math.cos(lat2 * p) * Math.sin(((lon2 - lon1) * p) / 2) ** 2;
+	return 2 * EARTH_R * Math.asin(Math.sqrt(a));
+}
 
 export function haversineKm(a: [number, number], b: [number, number]): number {
-	const dLat = ((b[1] - a[1]) * Math.PI) / 180;
-	const dLon = ((b[0] - a[0]) * Math.PI) / 180;
-	const la1 = (a[1] * Math.PI) / 180;
-	const la2 = (b[1] * Math.PI) / 180;
-	const h = Math.sin(dLat / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLon / 2) ** 2;
-	return 2 * R_KM * Math.asin(Math.sqrt(h));
+	return haversineM(a[0], a[1], b[0], b[1]) / 1000;
 }
 
 /**

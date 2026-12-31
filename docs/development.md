@@ -82,11 +82,29 @@ Under `kalaMaps_webservice/src/`:
 | Path                                           | Holds                                                                                                                                    |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `routes/`                                      | the public pages: login, `auth/` (OIDC), `tripshare/`, `api/` (health, OsmAnd receiver, share tokens)                                    |
-| `routes/(protected)/`                          | what needs a session: `map/`, `insights/`, `trip-replay/`, `settings/` and `api/`                                                      |
+| `routes/(protected)/`                          | what needs a session: `map/`, `insights/`, `trip-replay/`, `settings/` and `api/`                                                        |
 | `lib/server/`                                  | server only: `security/`, `storage/` (the shared pool, queries), `config/` (settings keys), `api/` (access keys and MCP), domain modules |
 | `lib/shared/`                                  | used by both client and server                                                                                                           |
 | `lib/components/`, `lib/stores/`, `lib/utils/` | interface; the camera's state machine is `utils/viewport/ViewportManager.ts`, follow is `utils/follow/`                                  |
 | `server.ts`                                    | the Node server, with the live WebSocket relay                                                                                           |
+
+## Shared parts
+
+A page takes these and builds none of its own. ESLint holds it: the `shared/*` rules in [`eslint-shared-parts.js`](https://github.com/Kalabint/KalaMaps/blob/main/kalaMaps_webservice/eslint-shared-parts.js), which also lists who owns each part. Paths are under `src/lib/`.
+
+| Part                            | For                                            | File                                                                 |
+| ------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------- |
+| `DevicePanel`                   | picking devices on a page (`onpick`, `picked`) | `components/map/DevicePanel.svelte`                                  |
+| `DeviceMultiSelect`             | picking devices in a settings form             | `components/DeviceMultiSelect.svelte`                                |
+| `TrackRange`                    | a track's date range and its presets           | `components/insights/TrackRange.svelte`, `utils/trackRangePreset.ts` |
+| `KmDateInput`                   | one date in a form                             | `components/KmDateInput.svelte`                                      |
+| `LodTrackLoader`, `zoomBracket` | level of detail and refetch by zoom            | `utils/follow/trackLod.ts`                                           |
+| `createBurstDebounce`           | a debounce (`maxWaitMs` Infinity: a plain one) | `utils/follow/refineScheduler.ts`                                    |
+| `haversineM`, `haversineKm`     | distance on the globe                          | `utils/routeGeometry.ts`                                             |
+| date forms                      | every date and clock time shown                | `utils/dateLabels.ts`                                                |
+| `Sheet`, `askConfirm`           | a sheet, a question before an action           | `components/Sheet.svelte`, `confirm/store.ts`                        |
+
+The zoom rule sees a handler written inline in `.on(...)`, not one passed by name.
 
 ## Key Conventions
 
