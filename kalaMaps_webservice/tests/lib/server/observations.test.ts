@@ -10,6 +10,7 @@ import {
 	cursorText,
 	holdStream,
 	naiveUtcOf,
+	observationChunks,
 	parseCursor,
 	pulledStream
 } from '$lib/server/observations';
@@ -54,6 +55,43 @@ describe('times and cursors', () => {
 		expect(parseCursor(cursorText(c))).toEqual(c);
 		expect(parseCursor('2026-03-01T00:00:00Z~1~0')).toBeNull();
 		expect(parseCursor('2026-03-01T00:00:00.000007Z~1~2')).toBeNull();
+	});
+});
+
+describe('the statement of a window', () => {
+	const statement = async (table: 'raw' | 'pruned' | null) => {
+		// No end of a window found, then no row in it.
+		vi.mocked(kmQuery).mockResolvedValue({ rows: [] } as never);
+		const chunks = observationChunks({
+			serverId: 'a',
+			deviceId: 1,
+			from: '2026-03-01 00:00:00.000000',
+			to: '2026-03-02 00:00:00.000000',
+			after: { at: '2026-03-01 12:00:00.000000', id: '5', src: 0 },
+			limit: null,
+			table,
+			reconstructed: false,
+			every: 1
+		});
+		for await (const chunk of chunks) expect(chunk).toContain('"record":"end"');
+		return vi.mocked(kmQuery).mock.calls.at(-1)![0];
+	};
+
+	it.each([
+		['raw', 'raw' as const, ['km_pruned p']],
+		['pruned', 'pruned' as const, ['km_positions r']],
+		['both', null, ['km_pruned p', 'km_positions r']]
+	])('bounds the joined table by the window, for table %s', async (_, table, joined) => {
+		const sql = await statement(table);
+		const joins = [...sql.matchAll(/LEFT JOIN \(SELECT \* FROM (\w+) WHERE (.*?)\) (\w) ON/g)];
+		expect(joins.map((j) => `${j[1]} ${j[3]}`)).toEqual(joined);
+		// The window alone: a cursor there would lose the other copy of the row it names.
+		for (const [, , where] of joins) {
+			expect(where).toBe(
+				'server_id = $1 AND deviceid = $2 AND fixtime >= $3::timestamp AND fixtime <= $4'
+			);
+		}
+		expect(sql).not.toMatch(/JOIN km_/);
 	});
 });
 
