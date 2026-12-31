@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
 	deleteUser: vi.fn(),
 	listDevices: vi.fn(async () => []),
 	setUserDevices: vi.fn(),
+	serverNames: vi.fn(async () => ({})),
 	listConnections: vi.fn(async () => [
 		{ serverId: 'a', apiUrl: 'http://a.invalid/api', oidcIssuer: null as string | null },
 		{ serverId: 'b', apiUrl: 'http://b.invalid/api', oidcIssuer: 'https://idp.invalid' }
@@ -14,6 +15,13 @@ const m = vi.hoisted(() => ({
 	resolveOidcConfig: vi.fn(async () => ({ enabled: true, issuer: 'http://a.invalid/api/oidc' }))
 }));
 vi.mock('$lib/server/users', () => m);
+vi.mock('$lib/server/settings', () => ({ getEffectiveSetting: async () => undefined }));
+vi.mock('$lib/server/storage/kalamapsDb', () => ({
+	kmQuery: async () => ({ rows: [{ n: 0 }] })
+}));
+vi.mock('../../../src/routes/(protected)/layout-helpers', () => ({
+	fetchAuthorizedDevices: async () => []
+}));
 vi.mock('$lib/server/devices', () => m);
 vi.mock('$lib/server/connections', async (original) => ({
 	...(await original<object>()),
@@ -25,6 +33,8 @@ vi.mock('$lib/server/security/password', () => ({
 	hashPassword: async (p: string) => `hash:${p}`
 }));
 
+import { load as appData } from '../../../src/routes/(protected)/+layout.server';
+import { load as settingsData } from '../../../src/routes/(protected)/settings/+layout.server';
 import { actions, load } from '../../../src/routes/(protected)/settings/users/[id]/+page.server';
 
 const admin = { id: 1, isAdmin: true };
@@ -187,9 +197,20 @@ describe('the page', () => {
 	const open = (id: string) => load({ params: { id }, locals: { user: admin } } as never);
 
 	it('loads a user, an empty one for `new`, and 404 for an unknown id', async () => {
-		expect(await open('1')).toMatchObject({ own: true, user: { username: 'boss' } });
-		expect(await open('new')).toMatchObject({ own: false, user: null });
+		expect(await open('1')).toMatchObject({ own: true, account: { username: 'boss' } });
+		expect(await open('new')).toMatchObject({ own: false, account: null });
 		await expect(open('2x')).rejects.toMatchObject({ status: 404 });
+	});
+
+	it('returns no key of a layout, whose data it would hide on this page', async () => {
+		const event = {
+			locals: { user: { ...admin, prefs: {} } },
+			url: new URL('http://km.test/settings/users/2'),
+			depends: () => {}
+		} as never;
+		const layouts = Object.keys({ ...(await appData(event)), ...(await settingsData(event)) });
+		expect(layouts).toContain('user');
+		expect(Object.keys((await open('2')) as object).filter((k) => layouts.includes(k))).toEqual([]);
 	});
 
 	it('does not delete the own account', async () => {

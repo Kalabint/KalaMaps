@@ -20,7 +20,7 @@ const device = (serverId: string, id: number, name: string) => ({
 async function picker(deviceKeys: string[], over: Record<string, unknown> = {}) {
 	const { container } = render(UserPage, {
 		data: {
-			user: { id: 2, username: 'a', name: 'A', email: '', isAdmin: false, deviceKeys, ...over },
+			account: { id: 2, username: 'a', name: 'A', email: '', isAdmin: false, deviceKeys, ...over },
 			source: '',
 			own: false,
 			devices: [

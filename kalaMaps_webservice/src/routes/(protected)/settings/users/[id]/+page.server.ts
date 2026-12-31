@@ -25,7 +25,8 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 	const user = await userOf(params.id);
 	const oidc = await resolveOidcConfig();
 	return {
-		user,
+		// Not `user`: page data hides the layouts', where that is who is signed in.
+		account: user,
 		// The sign-in in use is this account's only where the issuers are one.
 		signIn: !!user?.oidcSub && oidc.enabled && user.oidcIssuer === oidc.issuer,
 		source: user ? (await accountSources())(user) : ('' as const),
