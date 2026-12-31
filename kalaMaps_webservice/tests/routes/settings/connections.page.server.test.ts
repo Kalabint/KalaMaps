@@ -109,6 +109,7 @@ describe('/settings/connections sync', () => {
 			users: 1,
 			created: 1,
 			skippedUsername: 0,
+			takenUsernames: [],
 			grants: 0,
 			grantErrors: 0
 		});

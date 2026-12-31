@@ -150,6 +150,7 @@ describe('syncServerUsers (roster provisioning)', () => {
 
 		expect(r.users).toBe(2);
 		expect(r.skippedUsername).toBe(1);
+		expect(r.takenUsernames).toEqual(['traccar-1']);
 		expect(r.created).toBe(1);
 		// the skipped user gets no grant import; the second user still does
 		expect(importMock).toHaveBeenCalledTimes(1);
@@ -219,7 +220,8 @@ function stubDb(state: { existing?: string[]; localEmails?: string[]; deleted?: 
 			return {
 				rows: [
 					...(state.existing ?? []).map((sub) => ({ oidc_sub: sub, email: '' })),
-					...(state.localEmails ?? []).map((email) => ({ oidc_sub: null, email }))
+					...(state.localEmails ?? []).map((email) => ({ oidc_sub: null, email })),
+					...(state.deleted ?? []).map((sub) => ({ oidc_sub: sub, email: '', deleted: true }))
 				]
 			};
 		}
@@ -307,11 +309,46 @@ describe('the automatic round', () => {
 		);
 	});
 
+	it('adds a person only once Traccar has told their devices', async () => {
+		stubDb({});
+		stubTraccar({
+			users: res([{ id: 1 }, { id: 2 }]),
+			devices: { '1': res(null, { status: 500 }) }
+		});
+		const r = await sync(true);
+		expect(inserts().map((p) => p[6])).toEqual(['2']);
+		expect(r).toMatchObject({ created: 1, grantErrors: 1 });
+	});
+
+	it('gives the others their turn when the writes of one fail', async () => {
+		stubDb({});
+		stubTraccar({ users: res([{ id: 1 }, { id: 2 }]) });
+		importMock.mockRejectedValueOnce(new Error('db'));
+		prefsMock.mockRejectedValueOnce(new Error('db'));
+		const r = await sync(true);
+		expect(r).toMatchObject({ created: 2, grantErrors: 1 });
+		expect(prefsMock).toHaveBeenCalledTimes(2);
+		expect(importMock).toHaveBeenCalledTimes(2);
+	});
+
+	it('adds nobody when Traccar does not say whose token it is; the Sync goes on', async () => {
+		stubDb({});
+		const stub = () => stubTraccar({ session: res({}), users: res([{ id: 1 }]) });
+		stub();
+		await expect(sync(true)).rejects.toThrow('Traccar did not say whose token this is.');
+		expect(inserts()).toEqual([]);
+		stub();
+		expect((await sync(false)).created).toBe(1);
+	});
+
 	it('does not add a deleted account, and lifts no marker', async () => {
 		stubDb({ deleted: ['3'] });
-		roster();
+		const fetchMock = roster();
 		const r = await sync(true);
 		expect(r.created).toBe(2);
+		expect(fetchMock.mock.calls.map((c) => String(c[0]))).not.toContain(
+			'http://t/api/devices?userId=3'
+		);
 		expect(importMock).not.toHaveBeenCalledWith('srv1', 13, expect.anything());
 		expect(lifted()).toEqual([]);
 	});

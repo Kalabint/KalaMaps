@@ -194,7 +194,11 @@
 	{#if data.userSync}
 		{#if data.userSync.failures.length}
 			{#each data.userSync.failures as f (f.serverId)}
-				<p class="ch-sub failed">Traccar users of “{f.name}” not added: {f.reason}</p>
+				<p class="ch-sub failed">
+					{f.users === null
+						? 'Traccar users'
+						: `${f.users} Traccar user${f.users === 1 ? '' : 's'}`} of “{f.name}” not added: {f.reason}
+				</p>
 			{/each}
 		{:else}
 			<p class="ch-sub">

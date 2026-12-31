@@ -21,8 +21,8 @@ async function userSync() {
 		minutes: Math.round(DEVICE_POLL_S / 60),
 		autoEnable: (await getEffectiveSetting('webservice.oidc_auto_enable')) === true,
 		failures: polled.flatMap((c) => {
-			const reason = userSyncFailure(c.serverId);
-			return reason ? [{ serverId: c.serverId, name: c.name || c.serverId, reason }] : [];
+			const failure = userSyncFailure(c.serverId);
+			return failure ? [{ serverId: c.serverId, name: c.name || c.serverId, ...failure }] : [];
 		})
 	};
 }

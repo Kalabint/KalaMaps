@@ -20,7 +20,14 @@ const connection = (id: string) => ({
 	service_token: 'tok',
 	oidc_issuer: null
 });
-const added = { users: 0, created: 0, skippedUsername: 0, grants: 0, grantErrors: 0 };
+const added = {
+	users: 0,
+	created: 0,
+	skippedUsername: 0,
+	takenUsernames: [] as string[],
+	grants: 0,
+	grantErrors: 0
+};
 
 beforeEach(() => {
 	vi.mocked(kmQuery)
@@ -56,12 +63,30 @@ describe('pollOnce', () => {
 		await pollOnce();
 		expect(syncServerUsers).toHaveBeenCalledTimes(2);
 		expect(syncServerDevices).toHaveBeenCalledTimes(2);
-		expect(userSyncFailure('a')).toBe('may not list users');
+		expect(userSyncFailure('a')).toEqual({ users: null, reason: 'may not list users' });
 		expect(userSyncFailure('b')).toBeNull();
 
 		// the next good round takes the reason away
 		await pollOnce();
 		expect(userSyncFailure('a')).toBeNull();
+	});
+
+	it('says whose user name was taken, naming three at most', async () => {
+		const takenUsernames = [1, 2, 3, 4, 5].map((n) => `traccar-${n}`);
+		vi.mocked(syncServerUsers).mockResolvedValueOnce({ ...added, takenUsernames });
+		vi.mocked(syncServerUsers).mockResolvedValueOnce({
+			...added,
+			takenUsernames: ['traccar-7']
+		});
+		await pollOnce();
+		expect(userSyncFailure('a')).toEqual({
+			users: 5,
+			reason: 'the user names traccar-1, traccar-2, traccar-3 and 2 more are taken.'
+		});
+		expect(userSyncFailure('b')).toEqual({
+			users: 1,
+			reason: 'the user name traccar-7 is taken.'
+		});
 	});
 
 	it('adds nobody while there is no account at all', async () => {

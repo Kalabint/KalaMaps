@@ -7,6 +7,7 @@ import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 import { endSharesWithoutRight } from '$lib/server/security/shareToken';
 import { publishShareChange } from '$lib/shared/shareBus';
 import { publishListChange } from '$lib/shared/pushBus';
+import { logger } from '$lib/logger';
 import { audit } from '$lib/server/security/audit';
 
 // The admin user list is identity + access only; UI prefs are the user's own
@@ -336,9 +337,11 @@ export interface UserSyncResult {
 	created: number;
 	/** Rows skipped on a username collision (different issuer, same traccar-<id> username). */
 	skippedUsername: number;
+	/** Those usernames. */
+	takenUsernames: string[];
 	/** Allow grants written across all users (count of devices returned per user). */
 	grants: number;
-	/** Users whose device-grant fetch failed (non-fatal). */
+	/** Users whose devices could not be fetched or granted (non-fatal). */
 	grantErrors: number;
 }
 
@@ -364,7 +367,9 @@ function isUsernameCollision(err: unknown): boolean {
  *
  * `addOnly` (the automatic round) gives devices and settings to the accounts it
  * creates and to no other, so that it undoes nothing set here; it adds no account
- * deleted here and no person a local account names as its Traccar login.
+ * deleted here and no person a local account names as its Traccar login. It adds a
+ * person only once Traccar has told their devices, as no later round gives them,
+ * and throws when Traccar does not say whose token it holds.
  */
 export async function syncServerUsers(
 	serverId: string,
@@ -378,7 +383,8 @@ export async function syncServerUsers(
 	const headers = { Authorization: `Bearer ${serviceToken}`, Accept: 'application/json' };
 
 	// The service token's OWN Traccar account must not be provisioned as a
-	// person. Identification is best-effort: proceed without the exclusion.
+	// person. The Sync goes on without the exclusion where /session does not name
+	// it; the automatic round, which runs unattended, does not.
 	let serviceAccountId: number | null = null;
 	try {
 		const session = await fetch(`${base}/session`, { headers });
@@ -387,7 +393,10 @@ export async function syncServerUsers(
 			if (typeof me?.id === 'number') serviceAccountId = me.id;
 		}
 	} catch {
-		// unreachable /session — sync anyway
+		// unreachable /session
+	}
+	if (addOnly && serviceAccountId === null) {
+		throw new Error('Traccar did not say whose token this is.');
 	}
 
 	const resp = await fetch(`${base}/users`, { headers });
@@ -420,29 +429,54 @@ export async function syncServerUsers(
 		users: roster.length,
 		created: 0,
 		skippedUsername: 0,
+		takenUsernames: [],
 		grants: 0,
 		grantErrors: 0
 	};
 
-	// The people who are here as local accounts, and the accounts this issuer has.
+	// The accounts this issuer has, the ones deleted here, and the people who are
+	// here as local accounts.
 	const known = new Set<string>();
+	const deleted = new Set<string>();
 	const local = new Set<string>();
 	if (addOnly) {
-		const r = await kmQuery<{ oidc_sub: string | null; email: string }>(
-			`SELECT oidc_sub, email FROM km_users
-			  WHERE NOT service AND (oidc_issuer = $1 OR oidc_sub IS NULL)`,
+		const r = await kmQuery<{ oidc_sub: string | null; email: string; deleted: boolean }>(
+			`SELECT oidc_sub, email, false AS deleted FROM km_users
+			  WHERE NOT service AND (oidc_issuer = $1 OR oidc_sub IS NULL)
+			 UNION ALL
+			 SELECT oidc_sub, '', true FROM km_deleted_users WHERE oidc_issuer = $1`,
 			[issuer]
 		);
 		for (const row of r.rows) {
-			if (row.oidc_sub !== null) known.add(row.oidc_sub);
-			else if (row.email) local.add(row.email.toLowerCase());
+			if (row.oidc_sub === null) {
+				if (row.email) local.add(row.email.toLowerCase());
+			} else (row.deleted ? deleted : known).add(row.oidc_sub);
 		}
 	}
+
+	const devicesOf = async (traccarId: number): Promise<TraccarDevice[]> => {
+		const resp = await fetch(`${base}/devices?userId=${traccarId}`, { headers });
+		if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
+		const body = (await resp.json()) as TraccarDevice[];
+		return (Array.isArray(body) ? body : []).filter((d) => d && typeof d.id === 'number');
+	};
 
 	for (const u of roster) {
 		const traccarId = u.id as number;
 		const sub = String(traccarId);
-		if (addOnly && !known.has(sub) && u.email && local.has(u.email.toLowerCase())) continue;
+		let devices: TraccarDevice[] | undefined;
+		if (addOnly) {
+			if (deleted.has(sub)) continue;
+			if (!known.has(sub)) {
+				if (u.email && local.has(u.email.toLowerCase())) continue;
+				try {
+					devices = await devicesOf(traccarId);
+				} catch {
+					result.grantErrors++;
+					continue; // the next round asks again
+				}
+			}
+		}
 		const blocked =
 			u.disabled === true || (!!u.expirationTime && Date.parse(u.expirationTime) <= Date.now());
 		let kmUserId: number;
@@ -476,6 +510,7 @@ export async function syncServerUsers(
 		} catch (err) {
 			if (isUsernameCollision(err)) {
 				result.skippedUsername++;
+				result.takenUsernames.push(`traccar-${traccarId}`);
 				continue;
 			}
 			throw err;
@@ -494,20 +529,22 @@ export async function syncServerUsers(
 			continue;
 		}
 
-		// Same prefs the OIDC login copies; the roster already carries them.
-		await setUserPrefs(kmUserId, prefsFromTraccarUser(u));
-
+		// One person's failed write leaves the others their turn.
 		try {
-			const dResp = await fetch(`${base}/devices?userId=${traccarId}`, { headers });
-			if (!dResp.ok) throw new Error(`${dResp.status} ${dResp.statusText}`);
-			const dBody = (await dResp.json()) as TraccarDevice[];
-			const devices = (Array.isArray(dBody) ? dBody : []).filter(
-				(d) => d && typeof d.id === 'number'
-			);
+			devices ??= await devicesOf(traccarId);
 			await importDevicesForUser(serverId, kmUserId, devices);
 			result.grants += devices.length;
 		} catch {
 			result.grantErrors++;
+		}
+		try {
+			// Same prefs the OIDC login copies; the roster already carries them.
+			await setUserPrefs(kmUserId, prefsFromTraccarUser(u));
+		} catch (err) {
+			logger.warn('user sync: settings not written', {
+				userId: kmUserId,
+				message: err instanceof Error ? err.message : String(err)
+			});
 		}
 	}
 

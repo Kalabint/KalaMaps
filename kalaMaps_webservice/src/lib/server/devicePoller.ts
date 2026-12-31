@@ -21,10 +21,23 @@ export const DEVICE_POLL_S = POLL_MS / 1000;
 
 let started = false;
 
-/** Why the last round of a connection added no users; no entry while it worked. */
-const userFailures = new Map<string, string>();
+/** Why the last round of a connection left users out; `users` null = all of them. */
+export interface UserSyncFailure {
+	users: number | null;
+	reason: string;
+}
 
-export function userSyncFailure(serverId: string): string | null {
+/** No entry while the last round worked. */
+const userFailures = new Map<string, UserSyncFailure>();
+
+function takenReason(names: string[]): string {
+	const more = names.length > 3 ? ` and ${names.length - 3} more` : '';
+	const subject = names.length === 1 ? 'the user name' : 'the user names';
+	const verb = names.length === 1 ? 'is' : 'are';
+	return `${subject} ${names.slice(0, 3).join(', ')}${more} ${verb} taken.`;
+}
+
+export function userSyncFailure(serverId: string): UserSyncFailure | null {
 	return userFailures.get(serverId) ?? null;
 }
 
@@ -48,7 +61,10 @@ async function pollUsers(c: PolledConnection): Promise<void> {
 		const r = await syncServerUsers(c.server_id, c.api_url, c.service_token, issuer, autoEnable, {
 			addOnly: true
 		});
-		userFailures.delete(c.server_id);
+		const taken = r.takenUsernames;
+		if (taken.length) {
+			userFailures.set(c.server_id, { users: taken.length, reason: takenReason(taken) });
+		} else userFailures.delete(c.server_id);
 		if (r.created || r.grantErrors) {
 			logger.info('user-poll: accounts added', {
 				server: c.server_id,
@@ -58,7 +74,7 @@ async function pollUsers(c: PolledConnection): Promise<void> {
 		}
 	} catch (e) {
 		const message = e instanceof Error ? e.message : String(e);
-		userFailures.set(c.server_id, message);
+		userFailures.set(c.server_id, { users: null, reason: message });
 		logger.warn('user-poll failed', { server: c.server_id, message });
 	}
 }

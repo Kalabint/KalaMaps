@@ -125,8 +125,14 @@ person who uses both has two accounts.
 
 - A new account gets its grants and prefs once, at creation; a known one only its
   name and email. A full sync every round would give back a device an administrator
-  has taken away and overwrite a start view just set. A failed grant fetch is not
-  retried; Sync repairs it.
+  has taken away and overwrite a start view just set. As no later round gives them,
+  an account is added only once Traccar has told its devices; grants go to the
+  devices that exist here.
+- The round needs `/session` to name the service token's account, else it adds
+  nobody: unattended, it must not make a person of that account.
+- A username `traccar-<id>` already taken leaves that person out, and Settings >
+  Users says so. No second name is made up: after a changed issuer that would double
+  every account.
 - Not added: a person whose email is the "Traccar login" of a local account, and
   anything while there is no account, so that the first person still makes the
   administrator.
