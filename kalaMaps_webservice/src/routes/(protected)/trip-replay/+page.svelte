@@ -52,7 +52,6 @@
 	import { deviceCss } from '$lib/utils/deviceColor';
 	import { goneDevices, selectedDevices, selectStartDevice } from '$lib/stores/devices';
 	import { clockAt, dateText, isoLocal, stamp, whenLabel } from '$lib/utils/dateLabels';
-	import { showDisabledDevices } from '$lib/stores/ui';
 	import { frameTracks } from '$lib/stores/pointRoute';
 	import { applySweep, type DriveMarks } from '$lib/utils/driveMarks';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
@@ -120,11 +119,7 @@
 	// link may name a device with no trip window (what the insights hub writes):
 	// that device is still the one the page opens on.
 	$: prefs = data.user?.prefs ?? USER_PREFS_DEFAULTS;
-	$: ({ devices: visibleDevices, disabledCount } = listDevices(
-		data.devices,
-		prefs,
-		$showDisabledDevices
-	));
+	$: ({ devices: visibleDevices, disabledCount } = listDevices(data.devices, prefs));
 	/** The one device Load Trip loads; null with none or several selected. */
 	$: single = $selectedDevices.length === 1 ? $selectedDevices[0] : null;
 	const nameOf = (ref: DeviceRef) =>
@@ -623,6 +618,35 @@
 
 	function mapZoom(): number {
 		return map?.getZoom() ?? 14;
+	}
+
+	/** Hidden disabled devices: their marks go, and their trip as before a Load. */
+	function dropHidden(off: Set<string>): void {
+		const kept = marks.filter((m) => !off.has(deviceRefKey(m.ref)));
+		if (kept.length < marks.length) {
+			marks = kept;
+			extras = extras.filter((e) => kept.some((m) => m.key === e.key));
+		}
+		if (!loaded || !off.has(deviceRefKey(loaded))) return;
+		loadCtl?.abort();
+		refitCtl?.abort();
+		loadCtl = null;
+		loading = false;
+		stopPlay();
+		disableFollow();
+		loaded = null;
+		loadedSig = null;
+		marks = [];
+		extras = [];
+		playWindows = [];
+		engine = null;
+		serverDistanceKm = null;
+		loader.seedOverview([], '', tStart, tEnd);
+		engaged = false;
+		currentIndex = 0;
+		interpPos = null;
+		drivesOpen = true;
+		tripUrl.write({ from: null, to: null });
 	}
 
 	// ── Playback state ────────────────────────────────────────────────────────
@@ -1145,6 +1169,7 @@
 						bind:t_start={tStart}
 						bind:t_end={tEnd}
 						onpick={pickDevice}
+						onhide={dropHidden}
 						bind:open={devicesOpen}
 					/>
 					{#if $selectedDevices.length || loaded}

@@ -47,7 +47,7 @@ the star of the [device list](device-selection.html) on Pulse, Review and Drives
   Stored data (`BulkBar`), and nothing of the data stands in it.
 - **Hiding is a flag of its own** (`deviceLooks.hidden`), apart from the tracks' tick and from
   "disabled": the device leaves the user's map, device lists, Replay, the Insights device lists, Pulse's
-  choice and "All devices" tab and the panel's "Show all devices". Its data goes on being loaded,
+  choice and "All devices" tab and the count of the panel's "Hide disabled devices (N)". Its data goes on being loaded,
   and statistics over every device, shares, access keys, MCP and other users are as before.
 - **One place decides it** (`shownDevices`, `deviceLooks.ts`): the layout gives the pages
   `authorizedDevices` without the hidden ones and `everyDevice` with them; the pages that read the

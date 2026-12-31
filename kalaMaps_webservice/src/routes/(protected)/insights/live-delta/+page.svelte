@@ -42,7 +42,7 @@
 	} from '$lib/components/insights/tools';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
-	import { isMobile, showDisabledDevices } from '$lib/stores/ui';
+	import { isMobile } from '$lib/stores/ui';
 	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import {
@@ -133,8 +133,7 @@
 	$: prefs = data.user?.prefs ?? USER_PREFS_DEFAULTS;
 	$: ({ devices: visibleDevices, disabledCount } = listDevices(
 		data.authorizedDevices ?? [],
-		prefs,
-		$showDisabledDevices
+		prefs
 	));
 
 	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/insights/live-delta')!;

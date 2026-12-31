@@ -26,7 +26,7 @@
 	import { afterSpotClick, watchPassesEntry } from '$lib/components/passes/passesFold';
 	import VehicleGauges from '$lib/components/map/VehicleGauges.svelte';
 	import MapRouteStrip from '$lib/components/map/MapRouteStrip.svelte';
-	import { fupostaVisible, passesMode, showDisabledDevices } from '$lib/stores/ui';
+	import { fupostaVisible, passesMode } from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { nameSpot, places } from '$lib/stores/places';
 	import { mountPlaceLabels, type PlaceLabels } from '$lib/utils/placeLabels';
@@ -110,23 +110,10 @@
 	// live layer seeding). Filtering HERE is what makes the pref total: a device
 	// absent from this list exists nowhere on the page.
 	$: prefs = data.user?.prefs ?? USER_PREFS_DEFAULTS;
-	$: hideDisabledPref = prefs.hideDisabledDevices;
 	$: ({ devices: visibleDevices, disabledCount } = listDevices(
 		data.authorizedDevices ?? [],
-		prefs,
-		$showDisabledDevices
+		prefs
 	));
-
-	// deviceData follows visibleDevices inside MapWorkspace; a re-hide also has to
-	// drop the selection the peek picked up.
-	let prevShowDisabled = false;
-	$: if (browser && $showDisabledDevices !== prevShowDisabled) {
-		prevShowDisabled = $showDisabledDevices;
-		if (!$showDisabledDevices && hideDisabledPref) {
-			for (const d of (data.authorizedDevices ?? []).filter((d) => d.disabled))
-				selectedDevices.toggle({ serverId: d.serverId, deviceId: d.id }, false);
-		}
-	}
 
 	// "Try it with demo data" takes the camera to where the four live, unless the user
 	// has moved the map since the press.

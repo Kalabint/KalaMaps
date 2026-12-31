@@ -65,7 +65,6 @@
 	import { goneDevices } from '$lib/stores/devices';
 	import { shownDevices } from '$lib/utils/deviceLooks';
 	import { stillListed } from '$lib/utils/live/deviceList';
-	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 	import { formatPeriod, parsePeriod, tripHref, urlSlice } from '$lib/utils/urlState';
 
@@ -107,13 +106,24 @@
 	/** The page's device is deleted or withdrawn: its review stays, nothing more is asked. */
 	const gone = $derived(!!selected && $goneDevices.has(selected));
 	const prefs = $derived(data.user?.prefs ?? USER_PREFS_DEFAULTS);
-	const listing = $derived(listDevices(data.authorizedDevices ?? [], prefs, $showDisabledDevices));
+	const listing = $derived(listDevices(data.authorizedDevices ?? [], prefs));
 	let devicesOpen = $state(false);
 	function pickDevice(ref: DeviceRef): void {
 		selected = deviceRefKey(ref);
+		noDevices = false;
 		devicesOpen = false;
 	}
 	let noDevices = $state(false);
+	/** The device shown was disabled and is hidden: another, else none. */
+	function dropHidden(off: Set<string>, next: DeviceRef | null): void {
+		if (!selected || !off.has(selected)) return;
+		selected = next ? deviceRefKey(next) : null;
+		if (selected) return;
+		noDevices = true;
+		figuresAnswer = null;
+		trackAnswer = null;
+		tripUrl.write({ device: null });
+	}
 	const linkedRange = parsePeriod(periodUrl.read($page.url).period);
 	/** The range as the date selection holds it; the review is of its local days. */
 	let t_start = $state.raw(linkedRange?.[0] ?? startOfMonth(now));
@@ -561,6 +571,7 @@
 							bind:t_end
 							picked={selected}
 							onpick={pickDevice}
+							onhide={dropHidden}
 							bind:open={devicesOpen}
 						/>
 					</div>

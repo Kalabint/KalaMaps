@@ -14,6 +14,7 @@ import {
 	LiveData,
 	websocket_connection_lost
 } from '$lib/stores/shared';
+import { clearPointRoute, pointRouteStats } from '$lib/stores/pointRoute';
 import { dropTrail } from './dataProcessing';
 import { resyncTRCWebSocket } from './traccar_ws';
 
@@ -102,6 +103,20 @@ export function takeList(list: readonly Listed[], hidden: readonly Listed[] = []
 		Object.fromEntries(Object.entries(rec).filter(([k]) => !gone.has(k)));
 	dropTrail(gone);
 	LiveData.update((d) => ({ ...d, devices: without(d.devices), positions: without(d.positions) }));
+}
+
+/**
+ * The user has hidden disabled devices: those of `list` leave the selection, the follow
+ * and the open drive, so that no page keeps one it does not list.
+ */
+export function dropDisabled(list: readonly Listed[]): void {
+	const off = new Set(list.filter((d) => d.disabled).map(keyOf));
+	for (const r of get(selectedDevices))
+		if (off.has(deviceRefKey(r))) selectedDevices.toggle(r, false);
+	const follow = get(followDevice);
+	if (follow !== null && off.has(follow)) followDevice.set(null);
+	const drive = get(pointRouteStats);
+	if (drive && off.has(deviceRefKey(drive))) clearPointRoute();
 }
 
 /** At most one run per `gapMs`; what is asked meanwhile, or while `busy`, runs once after. */
