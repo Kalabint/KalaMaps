@@ -92,11 +92,13 @@ entry.
 | `KM_PUBLIC_{DB,WEB,FUPOSTA,PRUNER,LOADER,CARS,DOOR}_CPUS` | `0`, no limit | processors per container |
 
 - **Door** (`door/nginx.conf`, the one list of what passes): reading pages and data, the live
-  socket, the login, sign-out and the route statistics' POSTs. Everything else is refused,
+  socket, the login, sign-out, the route statistics' POSTs and `PUT /api/user/prefs`. Everything else is
+  refused, saying that the demo does not save it,
   `/api/osmand`, `/api/share-tokens`, `/api/mcp` and `/api/settings` entirely, and access keys
   do not pass. `sh demo/door/test.sh` checks the list.
-- **Visitor:** sees the demo's devices and changes nothing; the feeder makes the account again
-  if it is gone. Its login is public, so anybody can hold it in the login limiter's back-off
+- **Visitor:** sees the demo's devices and changes nothing on the server; the view settings
+  (Dark / Auto / Bright and the other personal ones) are kept in the visitor's own browser until
+  sign-in or sign-out. The feeder makes the account again if it is gone. Its login is public, so anybody can hold it in the login limiter's back-off
   (up to 15 minutes) with wrong passwords.
 - **Database:** the services' role is not superuser and owns `kalamaps_db` alone; `postgres`
   signs in from inside its container only. The role can still delete the demo's data and

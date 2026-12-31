@@ -2,12 +2,14 @@ import { json, error, type RequestEvent } from '@sveltejs/kit';
 import { publishListChange } from '$lib/shared/pushBus';
 import { hiddenKeys } from '$lib/utils/deviceLooks';
 import { setUserPrefs } from '$lib/server/userPrefs';
+import { isSharedAccount, setBrowserPrefs } from '$lib/server/sharedPrefs';
 import { USER_PREFS_GUARDS, USER_PREFS_KEYS, type UserPrefs } from '$lib/userPrefs';
 
 /**
  * The session user's OWN UI preferences. Self-service by design — every logged-in
  * user may write this, and only for themselves: the id comes from the session,
- * never from the request, so there is no cross-user write to authorize.
+ * never from the request, so there is no cross-user write to authorize. An account
+ * shared by many keeps them per browser (sharedPrefs.ts).
  */
 export async function PUT(event: RequestEvent) {
 	const user = event.locals.user!;
@@ -23,6 +25,9 @@ export async function PUT(event: RequestEvent) {
 		Object.assign(patch, { [k]: body[k] });
 	}
 	if (Object.keys(patch).length === 0) throw error(400, 'No known preference in body');
+
+	// Nothing is written that another browser of the account would see.
+	if (isSharedAccount(user)) return json(setBrowserPrefs(event, user, patch));
 
 	const stored = await setUserPrefs(user.id, patch);
 	// A device hidden or shown is a changed list for the user's other open pages.

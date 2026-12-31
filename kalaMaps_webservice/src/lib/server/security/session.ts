@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { Cookies } from '@sveltejs/kit';
 import { logger } from '$lib/logger';
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { clearBrowserPrefs } from '$lib/server/sharedPrefs';
 import type { SessionUser } from '$lib/types';
 import { normalizeUserPrefs } from '$lib/userPrefs';
 import { sessionCandidates, sessionCookieName } from '$lib/shared/cookies';
@@ -47,6 +48,7 @@ export async function setSessionCookie(event: SessionEvent, token: string): Prom
 	const name = ownSessionCookie(event);
 	const replaced = event.cookies.get(name);
 	event.cookies.set(name, token, sessionCookieOptions(event));
+	clearBrowserPrefs(event);
 	if (!replaced) return;
 	try {
 		await destroySession(replaced);

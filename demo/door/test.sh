@@ -112,11 +112,16 @@ POST /api/cell-stats
 POST /api/groove
 POST /api/groove?device=osmand%3A1
 POST /api/route-eta
+PUT /api/user/prefs
 LIST
 
 table 403 <<'LIST'
-PUT /api/user/prefs
+POST /api/user/prefs
+DELETE /api/user/prefs
+PATCH /api/user/prefs
 PUT /api/user/prefs/
+PUT /api/user/prefs/x
+PUT /api/user/Prefs
 PUT /api/user/password
 POST /api/user/keys
 DELETE /api/user/keys/1
@@ -242,6 +247,13 @@ seen() { # label, wanted part of the dummy's line, then curl options and the URL
 	esac
 }
 url=http://127.0.0.1:8080
+
+# A refusal in words, in the shape its reader takes.
+said='"message":"The demo does not save this."'
+seen "a refused call" "{$said}|403 application/json" -X POST -w '|%{http_code} %{content_type}' $url/api/places
+seen "a refused read" "{$said}|403 application/json" -w '|%{http_code} %{content_type}' $url/api/settings/x.gif
+seen "a refused form of the app" "{\"type\":\"error\",\"error\":{$said}}|403 application/json" -X POST -H 'x-sveltekit-action: true' -w '|%{http_code} %{content_type}' "$url/settings/shares?/create"
+seen "a refused plain form" "|403 text/plain" -X POST -w '|%{http_code} %{content_type}' "$url/settings/shares?/create"
 seen "forwarded address unchanged" "xff=192.0.2.7, 198.51.100.9" -H 'X-Forwarded-For: 192.0.2.7, 198.51.100.9' $url/map
 seen "no address made up" "xff=" $url/map
 seen "https" "proto=https" -H 'X-Forwarded-Proto: http' $url/map

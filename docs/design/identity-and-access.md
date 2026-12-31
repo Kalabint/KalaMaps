@@ -60,6 +60,10 @@ Logout ends every session those cookies hold here and leaves the other cookies. 
 live socket of an ended session closes at its next re-check (`KM_WS_RECHECK_S`, 60 s);
 a page that already says "session expired" closes it at once.
 
+**Shared account** (`KM_SHARED_ACCOUNT`). One account, many people, as on the public
+demo: what one sets must not change what the others see, so its preferences are kept per
+browser (`sharedPrefs.ts`) and the account's are not written.
+
 **Throttling.** `security/rateLimiter.ts`, in memory (single process;
 a restart forgets, which only forgives). Failed password checks (login form and the
 own-password change) count per client address, 20 per 15 minutes, IPv6 keyed by its

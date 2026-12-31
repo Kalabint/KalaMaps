@@ -49,6 +49,8 @@ services:
     environment:
       ORIGIN: https://${KM_PUBLIC_HOST:?set the public name of the demo}
       KM_TRUSTED_PROXIES: ${KM_PUBLIC_EDGE:-10.77.246}.2
+      # The visitor's account is everybody's: its view settings stay in each browser.
+      KM_SHARED_ACCOUNT: ${KM_PUBLIC_VISITOR:-demo}
       KALAMAPS_VERSION: ${KALAMAPS_VERSION:-}
       PUBLIC_KALAMAPS_VERSION: ${PUBLIC_KALAMAPS_VERSION:-}
     tmpfs: ["/tmp:size=64m"]
