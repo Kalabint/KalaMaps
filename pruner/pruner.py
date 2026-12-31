@@ -585,9 +585,12 @@ def _fetch_rows(km, server_id, device, start_epoch, end_epoch):
         + " AND ".join(where)
         + " ORDER BY fixtime, id"
     )
-    with km.cursor() as cur:
+    # a server-side cursor: a client-side one holds the whole result in libpq beside the
+    # tuples built from it
+    with km.cursor(name="band") as cur:
+        cur.itersize = 10000
         cur.execute(sql, params)
-        return cur.fetchall()
+        return list(cur)
 
 
 def _context_start(km, server_id, device, commit_start, commit_end, after=None):
