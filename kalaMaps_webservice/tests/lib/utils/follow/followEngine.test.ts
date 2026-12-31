@@ -201,7 +201,8 @@ describe('a followed vehicle stands where it is now', () => {
 			[8, corner],
 			[east, corner]
 		]);
-		expect(on.latitude).toBeCloseTo(corner, 6);
+		// The corner itself is read rounded.
+		expect(on.latitude).toBeCloseTo(corner, 5);
 		expect(on.longitude).toBeGreaterThan(8.00005);
 		expect(on.course).toBeCloseTo(90, 0);
 		expect(run([]).longitude).toBe(8);
@@ -296,6 +297,35 @@ describe('across the road', () => {
 		// The fix past the corner is taken at 10 s and arrives 0.3 s later.
 		expect(worst(frames.filter((f) => f.s < 10.3))).toBeGreaterThan(4);
 		expect(worst(frames, 11.5)).toBeLessThan(4);
+	});
+
+	it('swings no further than the fixes scatter, on a straight with a noisy course', () => {
+		const engine = new FollowEngine();
+		// Even between -1 and 1, the same in every run.
+		const noise = (i: number, k: number) => ((Math.sin(i * 12.9898 + k) * 43758.5453) % 1) || 0;
+		const v = 60 / 3.6;
+		const xs: number[] = [];
+		let sent = 0;
+		for (let ms = 0; ms <= 90_000; ms += FRAME) {
+			while (sent * 1000 + 5000 <= ms) {
+				const [lng, lat] = lngLat([3 * noise(sent, 1), v * sent + 3 * noise(sent, 2)]);
+				const course = (360 + 2 * noise(sent, 3)) % 360 || 360;
+				engine.push({ ts: T0 + sent * 1000, lat, lng, speed: 60, course }, T0 + ms);
+				sent++;
+			}
+			const sample = engine.step(T0 + ms)?.sample;
+			if (sample && ms > 20_000) xs.push((sample.longitude - 8) * M * K);
+		}
+		// The largest sideways way between two turns.
+		let from = xs[0];
+		let far = xs[0];
+		let swing = 0;
+		for (const x of xs) {
+			if (Math.abs(x - from) >= Math.abs(far - from)) far = x;
+			else if (Math.abs(x - far) > 0.1) [from, far] = [far, x];
+			swing = Math.max(swing, Math.abs(far - from));
+		}
+		expect(swing).toBeLessThan(6);
 	});
 
 	it('does not swing between two exits that take turns', () => {

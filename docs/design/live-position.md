@@ -34,17 +34,20 @@ along it from the newest fix at its speed.
 | a long way is run in about 2 s, along the line | no jump, no cut across the fields |
 
 **Across the line is its own quantity.** A critically damped spring pulls the
-icon onto the line, nine tenths in 0.8 s at any speed; it shares no budget with
-the pace. A fifth of the speed, which is right along the road, left the icon
-metres beside a long bend for as long as the bend lasted, and over the houses
-after a missed corner. On screen 0.6 of the speed sideways adds only a fifth to
-the pace.
+icon onto the line; it shares no budget with the pace. A fifth of the speed,
+which is right along the road, left the icon metres beside a long bend for as
+long as the bend lasted, and over the houses after a missed corner. The spring
+is as stiff as the offset is clear: against what the line is unsure of (the
+scatter of a fix, and a twentieth of the way run past the newest one) a large
+error is gone within a second, a small one is followed slowly, or each noisy
+course 100 m ahead would swing the icon. The line under the icon is read rounded
+over 8 m to each side, so that a vertex out of place is no swing either.
 
 **The line under the icon does not swing.** A forecast that leaves the held way
 behind the icon, or an answer without a way, is not taken while the newest fix
 still fits the held one: two exits taking turns leave the icon where it is until
 a fix decides. Without a way the run-on turns as the last fixes turn and
-straightens out within a few seconds.
+straightens out within some seconds; a turn as sharp as a corner is not carried on.
 
 **After a hidden page or a lost socket** the newest fix is there first and the
 ones between come from `/api/live-bridge`, which the map's trail asks anyway.
@@ -55,12 +58,13 @@ rushes past unreadably), it glides straight as before. A hole with nothing
 asked for (a tunnel) is crossed without waiting. The way not yet run is kept up
 to 5 minutes.
 
-Measured against one shared budget, over recorded drives and feeds with a
-forecast beside, scattered, alternating or lost: the median distance across the
-line falls to about a third without a forecast and to nothing with one, and the
-time more than 4 m off falls from minutes to seconds where a forecast is there.
-The price: without a forecast, or with a scattered one, the icon follows the
-line closely enough to show its wiggles, up to twice the sideways reversals.
+Measured against one shared budget, over recorded drives and feeds: the median
+distance across the line falls on most feeds, a car's to a third or less, and
+the time more than 4 m off from minutes to seconds where a forecast is there.
+Sideways reversals of 1 m are fewer than with the shared budget on most feeds,
+more on some with a scattered forecast or none, where the line itself is
+uncertain; calming those further (softer spring, averaged course) cost distance
+across.
 
 **A second record already at the next place** (some trackers write one 10 ms
 after the regular one) holds one record interval later, not one update later:

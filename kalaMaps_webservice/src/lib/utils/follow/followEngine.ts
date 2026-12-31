@@ -19,8 +19,9 @@
 //   - Along the line, what the next fix says otherwise is worked off by at most
 //     a fifth of the speed on top or below, over longer if it needs to. The icon
 //     never goes back: too far ahead it slows or stands.
-//   - Across the line it is pulled in by a damped spring, within a second at any
-//     speed: a place beside the road is wrong, however small the pace is.
+//   - Across the line it is pulled in by a damped spring, at any speed: within a
+//     second where it is clearly off, slowly while the offset is within what the
+//     line itself is unsure of, so that noise does not swing it.
 //   - No jumps: a long way is run in a moment, along the line. After a hidden
 //     page or a lost socket the fixes in between can come after the newest one
 //     (fill): the icon waits a moment for them. Over a hole in the line, or a way
@@ -113,15 +114,24 @@ const ELSEWHERE_M = 1000;
 const PAUSE_MS = 1000;
 /** Fix time and arrival time moving apart by more than this: the device's clock was set. */
 const CLOCK_SET_MS = 60_000;
-/** The stiffness of the spring across the line, 1/s: nine tenths are gone in 0.8 s. */
+/** The stiffness of the spring across the line, 1/s: nine tenths of a clear error are gone
+ *  in 0.8 s; an offset the line is unsure of is followed at the slow end. */
 const ACROSS = 5;
+const ACROSS_SLOW = 0.6;
+/** How unsure the line is, m: the scatter of a fix, and this share of the way past the newest. */
+const SCATTER_M = 3;
+const GUESS = 0.05;
+/** The line under the icon is read through its points this far to each side. */
+const ROUND_M = 8;
 /** Fixes closer than this to each other are no stretch of the line: scatter has no direction. */
 const LINE_STEP_M = 3;
 /** Two ways this close under the icon are one road there. */
 const SAME_ROAD_M = 5;
+/** Turning faster than this, rad/s, is read as less and less of a steady turn. */
+const TURN_SHARP = 0.3;
 /** A turn is read over at least this long, and the run-on straightens out in this time. */
-const TURN_READ_S = 1.5;
-const TURN_OUT_S = 2;
+const TURN_READ_S = 3;
+const TURN_OUT_S = 8;
 const TURN_STEP_S = 0.5;
 const TURN_STEPS = 16;
 /** A forecast's way further than this from the fix, or at more than this angle, is not its road. */
@@ -143,6 +153,12 @@ function pointAt(line: Point[], s: number): { point: Point; dir: Point } {
 	const a = line[i - 1];
 	const dir: Point = [(line[i][0] - a[0]) / (d || 1), (line[i][1] - a[1]) / (d || 1)];
 	return { point: [a[0] + dir[0] * s, a[1] + dir[1] * s], dir };
+}
+
+/** The place on `line` at `s`, rounded off: a vertex out of place is no swing. */
+function through(line: Point[], s: number): Point {
+	const [a, b, c] = [-ROUND_M, 0, ROUND_M].map((d) => pointAt(line, s + d).point);
+	return [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3];
 }
 
 /** How far along `line` the place nearest to `p` is, among the stretches that lead `way`. */
@@ -513,7 +529,7 @@ export class FollowEngine {
 			line.push(...turned.ahead);
 			head = turned.head;
 		}
-		return { line, at: at + on, head };
+		return { line, at: at + on, newest: at, head };
 	}
 
 	/**
@@ -531,6 +547,8 @@ export class FollowEngine {
 				rate = (((((n.course - p.course + 540) % 360) - 180) / dt) * Math.PI) / 180;
 			break;
 		}
+		// A sharp turn is a corner and not a bend: it is not carried on.
+		rate /= 1 + (rate / TURN_SHARP) ** 2;
 		if (!rate) return { ahead: [[from[0] + head[0], from[1] + head[1]] as Point], head };
 		const start = Math.atan2(head[0], head[1]);
 		const ahead: Point[] = [];
@@ -625,12 +643,12 @@ export class FollowEngine {
 		const age = (now - least + made - n.at) / 1000;
 		const since = (now - this.arrivedAt) / 1000;
 		const { t, metres } = run(age, since);
-		const { line, at, head } = this.lineTo(from, metres);
+		const { line, at, newest: newestAt, head } = this.lineTo(from, metres);
 		const target = line.length > 1 ? pointAt(line, at).point : from;
 		if (head) this.head = head;
 		const s = frame / 1000;
 		if (this.drawn)
-			this.approach(line, at, target, metres - run(age - s, since - s).metres, v, frame);
+			this.approach(line, at, newestAt, target, metres - run(age - s, since - s).metres, v, frame);
 		else this.drawn = target;
 		const drawn = this.drawn!;
 
@@ -684,6 +702,7 @@ export class FollowEngine {
 	private approach(
 		line: Point[],
 		at: number,
+		newestAt: number,
 		target: Point,
 		own: number,
 		v: number,
@@ -705,7 +724,9 @@ export class FollowEngine {
 		const forward = at - here;
 		const long = this.longM(v);
 		this.expectMs -= frame;
-		const behind = this.catching < 0 || forward > long || off > ELSEWHERE_M;
+		// Far beside the line is a long way too: the spring would fly it.
+		const behind =
+			this.catching < 0 || forward > long || off > ELSEWHERE_M || gap(drawn, base) > long;
 		if (this.catching <= 0 && behind) {
 			// The fixes in between may be on their way: rather wait than cut across.
 			if (this.expectMs > 0 && this.waitedMs < WAIT_MS && this.holed()) {
@@ -745,21 +766,28 @@ export class FollowEngine {
 			const most = Math.max(CORRECT_SPEED * v, floor) * (frame / 1000);
 			go = Math.max(0, own + Math.max(-most, Math.min(most, (forward - own) * k)));
 		}
-		// Across the line: a critically damped spring, so it starts without a step.
-		const across: Point = [drawn[0] - base[0], drawn[1] - base[1]];
+		// Across the line: a critically damped spring, so it starts without a step. It is
+		// the stiffer, the clearer the offset is against what the line is unsure of.
+		const under = through(line, here);
+		const lag = (drawn[0] - under[0]) * dir[0] + (drawn[1] - under[1]) * dir[1];
+		const across: Point = [drawn[0] - under[0] - lag * dir[0], drawn[1] - under[1] - lag * dir[1]];
+		const error = across[0] ** 2 + across[1] ** 2;
+		const unsure = (SCATTER_M + GUESS * Math.max(0, here - newestAt)) ** 2;
+		const stiff = ACROSS_SLOW + ((ACROSS - ACROSS_SLOW) * error) / (error + unsure);
 		const lengthwise = this.drift[0] * dir[0] + this.drift[1] * dir[1];
 		const dt = frame / 1000;
-		const fade = Math.exp(-ACROSS * dt);
-		const next = pointAt(line, here + go);
+		const fade = Math.exp(-stiff * dt);
+		const next = through(line, here + go);
 		const beside: Point = [0, 0];
 		for (const i of [0, 1] as const) {
 			const drift = this.drift[i] - lengthwise * dir[i];
-			const pull = (drift + ACROSS * across[i]) * dt;
+			const pull = (drift + stiff * across[i]) * dt;
 			beside[i] = (across[i] + pull) * fade;
-			this.drift[i] = (drift - ACROSS * pull) * fade;
+			this.drift[i] = (drift - stiff * pull) * fade;
 		}
-		this.drawn = [next.point[0] + beside[0], next.point[1] + beside[1]];
-		this.dir = next.dir;
+		// The offset along the line is left alone: the spring takes nothing back.
+		this.drawn = [next[0] + lag * dir[0] + beside[0], next[1] + lag * dir[1] + beside[1]];
+		this.dir = pointAt(line, here + go).dir;
 	}
 
 	/** Further off than this is a long way, run in a moment and not by the correction. */
