@@ -46,34 +46,53 @@
 		rpmShouldDisplay = window.innerWidth > 800;
 	}
 
-	// --- Clear of a phone's device card ------------------------------------------
+	// --- Clear of the device card -------------------------------------------------
 	/** A phone's card is as wide as the map, so the gauges stand on it. A desktop's is at the
-	 *  side and the gauges have one place. */
+	 *  side and the gauges have one place; what stands there without them keeps clear too. */
 
-	/** What the gauges must not cover on their way up: the top bar and the map's buttons. */
+	/** What the group must not cover on its way up: the top bar and the map's buttons. */
 	const BLOCKERS =
 		'.sidebar-header, .strip, .maplibregl-ctrl-top-left > *, .maplibregl-ctrl-top-right > *';
+	/** Where the group and its box (the slot) do not fit: the box says less, then the dials go. */
+	const TIGHT = ['', 'short', 'box'];
 	let row: HTMLDivElement;
 	/** px above the resting place; null: no room, not drawn. */
 	let lift: number | null = 0;
+	/** No live gauges: the group holds the box alone. */
+	$: alone = speed === null && !$followedLive;
 
 	function place() {
-		const card = $isMobile ? $cardNode : null;
-		const map = row?.offsetParent;
-		if (!card || !map || !row.offsetHeight) {
-			lift = 0;
-			return;
-		}
-		// offsetTop and offsetLeft leave the lift itself out.
+		if (!row) return;
+		delete row.dataset.tight;
+		const box = row.querySelector<HTMLElement>(':scope > :not(.gauge)');
+		if (box) box.style.translate = box.style.visibility = '';
+		lift = 0;
+		const card = $cardNode;
+		const map = row.offsetParent;
+		// A desktop's dials stay put: only the box, or the group without dials, moves.
+		const still = !$isMobile && !alone;
+		if (!card || !map || !row.offsetHeight || (still && !box)) return;
 		const area = map.getBoundingClientRect();
-		const home = {
-			left: area.left + row.offsetLeft,
-			top: area.top + row.offsetTop,
-			right: area.left + row.offsetLeft + row.offsetWidth,
-			bottom: area.top + row.offsetTop + row.offsetHeight
-		};
 		const blockers = [...document.querySelectorAll(BLOCKERS)].map((e) => e.getBoundingClientRect());
-		lift = gaugeLift(home, card.getBoundingClientRect(), blockers, area.top);
+		let up: number | null = 0;
+		// The last one takes the dials away, which a desktop's never leave.
+		for (const tight of TIGHT.slice(0, !box ? 1 : still ? 2 : 3)) {
+			if (tight) row.dataset.tight = tight;
+			// offsetTop and offsetLeft leave the group's own lift out.
+			const home = still
+				? box!.getBoundingClientRect()
+				: {
+						left: area.left + row.offsetLeft,
+						top: area.top + row.offsetTop,
+						right: area.left + row.offsetLeft + row.offsetWidth,
+						bottom: area.top + row.offsetTop + row.offsetHeight
+					};
+			up = gaugeLift(home, card.getBoundingClientRect(), blockers, area.top);
+			if (up !== null) break;
+		}
+		if (!still) lift = up;
+		else if (up === null) box!.style.visibility = 'hidden';
+		else if (up) box!.style.translate = `0 ${-up}px`;
 	}
 
 	/** Follows the card: its size, its place in the wrapper and a drag (its style). */
@@ -84,7 +103,10 @@
 		for (const el of [card, card.parentElement, row, row.offsetParent]) if (el) sizes.observe(el);
 		const moves = new MutationObserver(place);
 		moves.observe(card, { attributes: true, attributeFilter: ['style'] });
+		// A card gliding to another place changes neither its size nor its style.
+		card.addEventListener('transitionend', place);
 		unwatch = () => {
+			card.removeEventListener('transitionend', place);
 			sizes.disconnect();
 			moves.disconnect();
 			unwatch = () => {};
@@ -93,9 +115,10 @@
 	}
 	let unwatch = () => {};
 
-	$: if (mounted) watchCard($isMobile ? $cardNode : null);
-	// The map's buttons and the route strip arrive on their own time: looked at with each fix.
-	$: if (mounted && liveDataValue) tick().then(place);
+	$: if (mounted) watchCard($cardNode);
+	// The map's buttons and the route strip arrive on their own time: looked at with each fix,
+	// and when the dials come or go, which decides what moves.
+	$: if (mounted && liveDataValue && alone !== undefined) tick().then(place);
 
 	onMount(() => {
 		mounted = true;
@@ -181,6 +204,8 @@
 	bind:this={row}
 	use:noticeClear
 >
+	<!-- A box that belongs to the gauges: left of them in a row, on top where stacked. -->
+	<slot />
 	<div id="speed-gauge" class="gauge">
 		{#if speedShown !== null}
 			<Dial
@@ -206,6 +231,7 @@
 		bottom: 30px;
 		right: 20px;
 		display: flex;
+		align-items: flex-end;
 		gap: 1rem;
 		z-index: 500;
 		pointer-events: none;
@@ -262,13 +288,25 @@
 		}
 	}
 
+	/* Two dials in a row leave no width for the box beside the card: it stands on them. */
+	@media (min-width: 1366px) and (max-width: 1479px) {
+		:global(.page-container:has(> .sidebar))
+			.gauges:has(> #rpm-gauge:not(.away))
+			> :global(:not(.gauge)) {
+			position: absolute;
+			right: 0;
+			bottom: calc(100% + 0.5rem);
+		}
+	}
+
 	/* Out of sight but measured, so it comes back when there is room. */
 	.no-room {
 		visibility: hidden;
 	}
 
-	/* For single gauge view */
-	.hidden {
+	/* No followed vehicle with gauges: the box alone keeps the corner. */
+	.hidden > .gauge,
+	.gauges:global([data-tight='box']) > .gauge {
 		display: none;
 	}
 	/* Out of the row but still rendered, so a returning dial moves on from its last value */

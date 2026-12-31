@@ -564,11 +564,10 @@
 		{#if !m && !(data.everyDevice ?? data.authorizedDevices)?.length}
 			<p class="no-devices-message">No authorized devices found for this user.</p>
 		{/if}
-		<VehicleGauges />
+		<VehicleGauges><RouteEtaOverlay /></VehicleGauges>
 		{#if $statsAccess && $fupostaVisible}
 			<MapRouteStrip on:hide={() => fupostaVisible.set(false)} />
 		{/if}
-		<RouteEtaOverlay />
 	{/snippet}
 </MapWorkspace>
 
