@@ -115,7 +115,7 @@ Other clients that take a remote server with headers:
 | `last_position`    | newest fix of a device, its age, the named place it is in  |
 | `activity`         | distance, moving time, drives per day                      |
 | `drives`           | drives in a range: start, end, distance, top speed, places |
-| `review`           | a month or a year: totals and the period before            |
+| `review`           | a range of days: totals and the range before               |
 | `time_at_places`   | time, stays, days and usual times per place                |
 | `positions`        | stored observations, a page a call                         |
 | `drive_track`      | those of one drive                                         |
