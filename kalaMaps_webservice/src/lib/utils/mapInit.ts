@@ -38,7 +38,11 @@ function addScaleControl(map: maplibregl.Map): void {
  * and a throw in a mount takes the rest of the page's mount work with it, the
  * phone media queries of the layouts among it.
  */
-export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.Map | null {
+export function createKalaMap(
+	container: HTMLElement,
+	vs: ViewInit,
+	failed?: (error: unknown) => void
+): maplibregl.Map | null {
 	let map: maplibregl.Map;
 	try {
 		map = new maplibregl.Map({
@@ -57,6 +61,7 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 		} as maplibregl.MapOptions);
 	} catch (e) {
 		console.error('[map] not made', e);
+		failed?.(e);
 		return null;
 	}
 	mountMapPalette(map, MAP_STYLE_URL);

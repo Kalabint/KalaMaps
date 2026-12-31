@@ -6,6 +6,7 @@
 	import { beforeNavigate } from '$app/navigation';
 	import * as maplibregl from 'maplibre-gl';
 	import { createKalaMap } from '$lib/utils/mapInit';
+	import { noWebgl, watchDrawing, type Undrawable } from '$lib/utils/mapUndrawable';
 	import { FADE, fadeTo } from '$lib/utils/fade';
 	import { viewStateStore, registerCamera, commitViewState } from '$lib/stores/viewState';
 	import { cancelPendingUrlUpdate, flushViewStateToUrl } from '$lib/utils/viewStateUrl';
@@ -57,12 +58,26 @@
 	/** The corners with the scale and the credit line, which the notice pill keeps clear of. */
 	let corners: ReturnType<typeof noticeClear>[] = [];
 	let releaseCamera = () => {};
+	let undrawable = $state.raw<Undrawable | null>(null);
 
 	onMount(() => build(initialViewState));
 
+	function cannotDraw(why: Undrawable): void {
+		undrawable = why;
+		// The one trace left in the console once the map is gone.
+		console.error(`[map] not drawn: ${why.report}`);
+	}
+
 	function build(view: ViewInit): void {
-		const m = createKalaMap(mapContainer, view);
+		undrawable = null;
+		const m = createKalaMap(mapContainer, view, (e) => cannotDraw(noWebgl(e)));
 		if (!m) return;
+		watchDrawing(m, (why) => {
+			cannotDraw(why);
+			// Not from inside the frame that failed. No new map: after a graphics
+			// crash it would only crash the graphics again.
+			queueMicrotask(() => void drop(m));
+		});
 		m.on('load', () => m.resize());
 		// MapLibre skips the first size its ResizeObserver reports. The insets
 		// reach the container after the map is made, so that first report is the
@@ -116,6 +131,13 @@
 			pitch: old.getPitch(),
 			bearing: old.getBearing()
 		};
+		await drop(old);
+		build(view);
+	}
+
+	/** Takes the map away, with what the page and the overlays put on it. */
+	async function drop(old: maplibregl.Map): Promise<void> {
+		if (map !== old) return;
 		// The overlays (deck.gl) leave while the old map still holds their controls.
 		map = null;
 		await tick();
@@ -127,7 +149,6 @@
 		old.remove();
 		styleLoaded = false;
 		lastInset = null;
-		build(view);
 	}
 
 	// The extruded buildings follow the prop: on the style as it loads (a revived
@@ -246,6 +267,25 @@
 	{#if children}
 		{@render children()}
 	{/if}
+	{#if undrawable}
+		<div class="undrawable" style:top="{insetTop}px" style:left="{insetLeft}px">
+			<div class="undrawable-card" role="alert">
+				<h2>This browser can't draw the map</h2>
+				{#if undrawable.cause === 'webgl'}
+					<p>
+						The map needs WebGL 2, and this browser has it switched off or doesn't support it. Turn
+						on hardware acceleration in its settings, or open KalaMaps in another browser.
+					</p>
+				{:else}
+					<p>
+						The browser's graphics stopped working while the map was being drawn. Reload the page.
+						If it happens again, update the graphics driver or open KalaMaps in another browser.
+					</p>
+				{/if}
+				<code>{undrawable.report}</code>
+			</div>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -264,6 +304,58 @@
 	}
 	.page-container.docked {
 		background: var(--km-surface-deep);
+	}
+
+	/* The middle of the free map: right of the column, between the bars. */
+	.undrawable {
+		position: absolute;
+		right: 0;
+		bottom: 0;
+		display: flex;
+		padding: 16px;
+		overflow-y: auto;
+		pointer-events: none;
+		/* Over what the page lays on the map, under its column and sheets. */
+		z-index: 500;
+	}
+	@media (width < 1024px) {
+		.undrawable {
+			padding-block: 72px;
+		}
+	}
+	@media (min-width: 1024px) {
+		.undrawable {
+			padding-left: calc(var(--km-column, 0px) - 2 * var(--km-panel-gone, 0px) + 16px);
+		}
+	}
+	.undrawable-card {
+		margin: auto;
+		max-width: 360px;
+		padding: 18px 20px;
+		background: var(--km-card);
+		border: 1px solid var(--km-card-border);
+		border-radius: 8px;
+		box-shadow: 0 2px 10px var(--km-shadow-45);
+		color: var(--km-text);
+		font-size: 14px;
+		line-height: 1.5;
+		pointer-events: auto;
+	}
+	.undrawable-card h2 {
+		margin: 0 0 8px;
+		font-size: 16px;
+		font-weight: 600;
+		color: var(--km-text-strong);
+	}
+	.undrawable-card p {
+		margin: 0 0 12px;
+	}
+	.undrawable-card code {
+		display: block;
+		font-size: 11px;
+		color: var(--km-text-muted);
+		overflow-wrap: anywhere;
+		user-select: all;
 	}
 
 	/* Below 1024px the TopBar/BottomMenu span the full width (56px each) — shift the
