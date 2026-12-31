@@ -90,38 +90,36 @@
 {/if}
 
 <style>
+	/* An item of the gauges' group (VehicleGauges' slot), which places it. */
 	.eta-overlay {
-		position: absolute;
-		bottom: 30px;
-		right: 230px; /* left of speed gauge (200px) + 20px margin + 10px gap */
-		z-index: 1100;
+		flex: none;
+		white-space: nowrap;
 		background: var(--km-glass-black);
 		border-radius: 12px;
 		box-shadow: 0 0 15px var(--km-shadow-80);
-		padding: 10px 14px;
+		padding: 10px 12px;
 		pointer-events: none;
 		user-select: none;
 	}
 
-	@media (width < 1024px) {
-		/* Mobile gauge is 150px wide */
-		.eta-overlay {
-			bottom: 72px;
-			right: 175px;
-		}
-	}
-
+	/* Label over value in two columns: the labels share a line, the values a baseline. */
 	.eta-top {
-		display: flex;
-		align-items: flex-end;
+		display: grid;
+		grid-auto-flow: column;
+		grid-template-rows: auto auto;
+		align-items: baseline;
 		justify-content: space-between;
-		gap: 14px;
+		gap: 1px 12px;
 	}
 
-	.eta-left {
-		display: flex;
-		flex-direction: column;
-		gap: 1px;
+	.eta-left,
+	.eta-right {
+		display: contents;
+	}
+
+	.remain-label,
+	.remain-value {
+		justify-self: end;
 	}
 
 	.eta-sublabel {
@@ -138,14 +136,6 @@
 		color: var(--km-text-strong);
 		line-height: 1;
 		text-shadow: 0 0 4px var(--km-shadow-80);
-	}
-
-	.eta-right {
-		display: flex;
-		flex-direction: column;
-		align-items: flex-end;
-		gap: 1px;
-		padding-bottom: 2px;
 	}
 
 	.remain-label {
@@ -170,5 +160,13 @@
 
 	.speed-hint.slow {
 		color: var(--km-danger); /* red = slower */
+	}
+
+	/* No room for all of it (VehicleGauges): time and distance on one line. */
+	:global(.gauges[data-tight]) .eta-top {
+		grid-template-rows: auto;
+	}
+	:global(.gauges[data-tight]) :is(.eta-sublabel, .remain-label, .speed-hint) {
+		display: none;
 	}
 </style>
