@@ -426,6 +426,7 @@ describe('DeviceCard', () => {
 		await tick();
 		const card = getByTestId('device-card');
 		card.style.marginLeft = '120px';
+		card.style.marginBottom = '32px';
 		const head = card.querySelector<HTMLElement>('.dc-head')!;
 		head.setPointerCapture = () => {};
 		const at = (type: string, clientX: number) =>
@@ -436,6 +437,7 @@ describe('DeviceCard', () => {
 		await at('pointerup', 40);
 		expect(card.classList.contains('pinned')).toBe(true);
 		expect(card.style.marginLeft).toBe('120px');
+		expect(card.style.marginBottom).toBe('32px');
 
 		pick('osm:7');
 		await tick();

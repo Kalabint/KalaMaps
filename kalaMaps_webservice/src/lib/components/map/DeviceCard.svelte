@@ -16,8 +16,8 @@
 
   Placement: bottom centre of the map on a phone. On a desktop its foot is level
   with the panel's: centred in the free map, or beside the sidebar column
-  (--km-column) while a live vehicle's gauges take the corner; it glides between
-  the two, unless it has been dragged. `bottomInset` is how far the layout's bottom slot reaches up over
+  (--km-column) and above the map's scale while a live vehicle's gauges take the
+  right corner; it glides between the two, unless it has been dragged. `bottomInset` is how far the layout's bottom slot reaches up over
   the map (phone: the menu and the drive card); the wrapper stops above it, and
   only the card itself takes pointer events, so the markers stay clickable.
   A double click anywhere on the card closes it, like the × (and never reaches
@@ -67,7 +67,7 @@
 
 	let off = $state({ x: 0, y: 0 });
 	/** The home's margin-left a dragged card keeps, so that it stays where it was put. */
-	let pin = $state<number | null>(null);
+	let pin = $state<{ left: number; bottom: number } | null>(null);
 	let now = $state(Date.now());
 	let wrapEl = $state<HTMLDivElement>();
 
@@ -289,12 +289,13 @@
 		oy: number;
 		home: DOMRect;
 		bounds: DOMRect;
-		margin: number;
+		margin: { left: number; bottom: number };
 	} | null = null;
 
 	function grab(e: PointerEvent) {
 		if (e.button !== 0 || !cardEl || !wrapEl || (e.target as HTMLElement).closest('button')) return;
 		const rect = cardEl.getBoundingClientRect();
+		const style = getComputedStyle(cardEl);
 		drag = {
 			px: e.clientX,
 			py: e.clientY,
@@ -304,7 +305,10 @@
 			home: new DOMRect(rect.left - off.x, rect.top - off.y, rect.width, rect.height),
 			bounds: wrapEl.getBoundingClientRect(),
 			// Read mid-glide, this is where the card is.
-			margin: parseFloat(getComputedStyle(cardEl).marginLeft) || 0
+			margin: {
+				left: parseFloat(style.marginLeft) || 0,
+				bottom: parseFloat(style.marginBottom) || 0
+			}
 		};
 		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 	}
@@ -354,7 +358,8 @@
 			bind:this={cardEl}
 			use:noticeClear
 			style:transform="translate({off.x}px, {off.y}px)"
-			style:margin-left={pin === null ? null : `${pin}px`}
+			style:margin-left={pin && `${pin.left}px`}
+			style:margin-bottom={pin && `${pin.bottom}px`}
 			class:pinned={pin !== null}
 			style:max-height="calc(100% - {FOLLOW_BAND_PX}px)"
 		>
@@ -502,7 +507,8 @@
 		pointer-events: none;
 	}
 	/* The foot stays at the panel's 30px; only a credit line taller than that lifts it. The card
-	   is placed by its margin: centred (360px wide), or, with the gauges up, at the column. */
+	   is placed by its margins: centred (360px wide), or, with the gauges up, at the column and
+	   above the scale (MapShell: foot at 30px, 22px high, then a 10px gap). */
 	@media (min-width: 1024px) {
 		.dc-wrap {
 			left: var(--km-column, 0px);
@@ -511,10 +517,13 @@
 		}
 		.dc {
 			margin-left: max(var(--km-scale-room, 0px), calc(50% - 180px - var(--km-panel-gone, 0px)));
-			transition: margin-left var(--map-glide) ease;
+			transition:
+				margin-left var(--map-glide) ease,
+				margin-bottom var(--map-glide) ease;
 		}
 		:global(.map-container:has(> .gauges.live)) .dc {
 			margin-left: 0;
+			margin-bottom: calc(max(62px - var(--dc-floor), 4px) - max(30px - var(--dc-floor), 4px));
 		}
 		.dc.pinned {
 			transition: none;
