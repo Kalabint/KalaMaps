@@ -321,6 +321,7 @@ function panels(trip, name, live) {
 		'/settings/access-keys',
 		'/settings/system',
 		'/settings/users',
+		'/settings/users/new',
 		'/settings/shares',
 		'/settings/connections',
 		'/settings/services/loader',

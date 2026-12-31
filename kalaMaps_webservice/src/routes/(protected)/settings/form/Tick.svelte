@@ -1,4 +1,4 @@
-<!-- The tick of the device's form: the one of the map's device list. -->
+<!-- The tick of a settings form: the one of the map's device list. -->
 <script lang="ts">
 	import type { HTMLInputAttributes } from 'svelte/elements';
 

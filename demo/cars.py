@@ -238,10 +238,11 @@ def find_user(km, name):
     raise RuntimeError("the users page holds no list of users")
 
 
-def users_form(km, action, form):
-    status = km.request("POST", f"/settings/users?/{action}", form=form)[0]
+def save_user(km, user_id, form):
+    """Save on a user's page; `new` makes the account."""
+    status = km.request("POST", f"/settings/users/{user_id}?/save", form=form)[0]
     if status != 200:
-        raise RuntimeError(f"users, {action}: {status}")
+        raise RuntimeError(f"saving user {user_id}: {status}")
 
 
 def keep_visitor(km, name, password, devices, reset):
@@ -249,18 +250,22 @@ def keep_visitor(km, name, password, devices, reset):
     and no other. Made where it is missing; `reset` writes the password too. Returns
     whether it was made or reset."""
     user = find_user(km, name)
-    if user is None:
-        users_form(km, "create", {"username": name, "password": password})
-        user, reset = find_user(km, name), True
-    # `active` ticked keeps it enabled; isAdmin and passwordChange stay unticked.
-    wrong = user["isAdmin"] or user["disabled"] or user["expiresAt"] or not user["readonly"]
-    if reset or wrong:
-        form = {"id": user["id"], "name": name, "active": "on", "password": password}
-        users_form(km, "update", form)
     wanted = sorted(f"{d['serverId']}:{d['id']}" for d in devices.values())
-    if sorted(user["deviceKeys"]) != wanted:
-        users_form(km, "setDevices", {"id": user["id"], "deviceIds": wanted})
-    return reset
+    form = {}
+    # `active` ticked keeps it enabled; isAdmin and passwordChange stay unticked.
+    wrong = user is not None and (
+        user["isAdmin"] or user["disabled"] or user["expiresAt"] or not user["readonly"]
+    )
+    if user is None or reset or wrong:
+        form = {"name": name, "active": "on", "password": password}
+    # without `devices` the page's Save leaves them as they are
+    if user is None or sorted(user["deviceKeys"]) != wanted:
+        form |= {"devices": "on", "deviceIds": wanted}
+    if user is None:
+        form["username"] = name
+    if form:
+        save_user(km, "new" if user is None else user["id"], form)
+    return reset or user is None
 
 
 def visitor_places(base, name, password):

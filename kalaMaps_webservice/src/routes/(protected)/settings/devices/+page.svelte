@@ -400,54 +400,12 @@
 	.loose {
 		margin-bottom: 16px;
 	}
-	.dtable td {
-		padding-inline: 12px;
-	}
-	.dev-line td {
-		position: relative;
-	}
-	.line {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		min-height: 40px;
-	}
 	/* where the search row's tick stands, with the same target */
 	.tick {
 		display: flex;
 		margin: -5px;
 		padding: 5px;
 		cursor: pointer;
-	}
-	.lead {
-		display: flex;
-		flex: 1;
-		align-items: center;
-		gap: 12px;
-		min-width: 0;
-		color: inherit;
-		text-decoration: none;
-	}
-	/* the whole line is the link; the tick and the buttons lie over it */
-	.lead::after {
-		content: '';
-		position: absolute;
-		inset: 0;
-	}
-	.lead :global(.dev-who) {
-		min-width: 0;
-	}
-	.line :is(button, label) {
-		position: relative;
-		z-index: 1;
-		flex: none;
-	}
-	.icon {
-		flex: none;
-	}
-	/* muted, the line still leads to the device's page */
-	.put-away .lead {
-		opacity: 0.55;
 	}
 	.off {
 		margin-right: 3px;
@@ -462,12 +420,6 @@
 	}
 	.online {
 		color: var(--km-ok-mid);
-	}
-	.chevron {
-		flex: none;
-		width: 20px;
-		font-size: 20px;
-		color: var(--km-text-faint);
 	}
 	.act {
 		display: inline-flex;
@@ -505,9 +457,6 @@
 	button:disabled {
 		opacity: 0.5;
 		cursor: default;
-	}
-	.none {
-		color: var(--km-text-muted);
 	}
 	@media (width < 1024px) {
 		.tick {

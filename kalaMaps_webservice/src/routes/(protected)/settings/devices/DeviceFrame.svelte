@@ -1,8 +1,9 @@
 <!--
-  The frame of a settings device list: the demo line and the map's search row over
-  whatever lists the devices.
+  The frame of a settings list (devices, users): the demo line and the map's search row
+  over whatever lists them.
 -->
 <script lang="ts">
+	import type { ComponentProps } from 'svelte';
 	import DemoData from '$lib/components/DemoData.svelte';
 	import DeviceSearchRow from '$lib/components/DeviceSearchRow.svelte';
 
@@ -14,14 +15,20 @@
 	export let checked = false;
 	export let indeterminate = false;
 	export let disabled = false;
+	/** What the search row says, for a list of something else than devices. */
+	export let words: ComponentProps<typeof DeviceSearchRow>['words'] = undefined;
+	/** The line about the demo data, which is of devices. */
+	export let demo = true;
 	/** The demo data was added or removed, or more of it is in. */
 	export let onchange: () => void = () => {};
 </script>
 
 <div class="dev-frame page-list">
-	<DemoData kind="line" {onchange} />
+	{#if demo}
+		<DemoData kind="line" {onchange} />
+	{/if}
 	{#if search}
-		<DeviceSearchRow bind:query {checked} {indeterminate} {disabled} {ontoggle} />
+		<DeviceSearchRow bind:query {checked} {indeterminate} {disabled} {ontoggle} {words} />
 	{/if}
 	<slot />
 </div>

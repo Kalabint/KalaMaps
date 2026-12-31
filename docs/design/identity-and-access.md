@@ -219,6 +219,11 @@ A program sends `Authorization: Bearer kmk_...`; the hooks then use the key and 
 - **The MCP tools call the endpoints** with the caller's header, so scope and rules are in one place.
 - **Reads of stored observations count apart**, 20 a minute and one open answer per key, and nothing caps rows or time: the data is the owner's to take whole, and the server has others to serve.
 
+**One user, one page** (Settings > Users > a user), as for a device: account,
+access and devices behind one Save, where Traccar writes permissions as they
+are ticked. The devices are sent only when changed, under a `devices` marker:
+a save without it never touches the grants.
+
 ## Traccar patterns: adopted and rejected
 
 Adopted (verified against Traccar source, not docs): account expiration
@@ -236,8 +241,8 @@ uses Node scrypt), password-reset-by-email, the manager tier
 A person with a local password changes it under Preferences → Account
 (`PUT /api/user/password`, current password required, minimum 8 characters).
 On success every other session of the account ends; the one used stays, and
-`password-change` is audited. The administrator's switch is the Users row
-editor's "Password change" (unticked = `km_users.readonly`; new accounts are
+`password-change` is audited. The administrator's switch is "May change the
+password" on the user's page (unticked = `km_users.readonly`; new accounts are
 allowed). As in Traccar, `readonly` never binds an administrator. The rule is
 read from the account's row on each request and repeated in the `UPDATE`, so
 an administrator's change applies at once. An account without a local
