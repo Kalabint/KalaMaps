@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render } from '@testing-library/svelte';
+import { render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
 // As MapLibre does where the browser gives no WebGL context.
@@ -25,6 +25,9 @@ describe('MapShell without WebGL', () => {
 		await tick();
 		expect(onmapready).not.toHaveBeenCalled();
 		expect(error).toHaveBeenCalledWith('[map] not made', expect.any(Error));
+		expect(error).toHaveBeenCalledWith('[map] not drawn: Failed to initialize WebGL');
+		expect(screen.getByRole('alert').textContent).toContain('needs WebGL 2');
+		expect(screen.getByRole('alert').textContent).toContain('Failed to initialize WebGL');
 		error.mockRestore();
 	});
 });
