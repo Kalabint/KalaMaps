@@ -324,8 +324,11 @@
 					<label class="tick">
 						<Tick bind:checked={draft.main} />Main device
 					</label>
-					<label class="tick">
-						<Tick bind:checked={draft.atStart} />Show tracks when the map opens
+					<label
+						class="tick"
+						title="Its tracks are drawn as soon as Map opens, and Places starts with it ticked."
+					>
+						<Tick bind:checked={draft.atStart} />Tracks on Map
 					</label>
 					<label
 						class="tick"

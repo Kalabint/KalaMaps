@@ -119,47 +119,50 @@ describe('Devices page: the list', () => {
 	});
 });
 
-describe('Devices page: show tracks when the map opens', () => {
+describe('Devices page: several devices at once', () => {
 	type Drawn = ReturnType<typeof draw>;
 	const box = (r: Drawn, name: string) =>
-		r.getByRole('checkbox', {
-			name: `Show tracks of ${name} when the map opens`
-		}) as HTMLInputElement;
+		r.getByRole('checkbox', { name: `Select ${name}` }) as HTMLInputElement;
 	const head = (r: Drawn) =>
 		r.getByRole('checkbox', { name: 'Tick or untick all devices shown' }) as HTMLInputElement;
+	const button = (r: Drawn, name: string) => r.queryByRole('button', { name });
+	const bar = (r: Drawn) => r.container.querySelector('.bulk-what')!.textContent;
 	const TWO = [dev(), dev({ id: 2, name: 'Second' })];
+	const LOOKS = { 'osmand:2': { color: 1 } };
 
-	it('saves as the device card does, a second tap on top of the first', async () => {
-		const r = draw(TWO, { looks: { 'osmand:2': { icon: 'pets' } } });
-		expect(box(r, 'Kala phone').checked).toBe(true);
+	it('a tick selects and stores nothing; the bar counts and clears, also by Escape', async () => {
+		const r = draw(TWO, { looks: { 'osmand:1': { atStart: false } } });
+		expect(box(r, 'Kala phone').checked).toBe(false);
+		expect(button(r, 'On')).toBeNull();
 		await fireEvent.click(box(r, 'Kala phone'));
-		await fireEvent.click(box(r, 'Second'));
-		await waitFor(() => expect(sent()).toHaveLength(2));
-		expect(sent()[1]).toEqual([
-			'PUT',
-			'/api/user/prefs',
-			{
-				deviceLooks: {
-					'osmand:1': { atStart: false },
-					'osmand:2': { icon: 'pets', atStart: false }
-				}
-			}
-		]);
-	});
-
-	it('the head ticks all shown in one write, with a half state between', async () => {
-		const r = draw(TWO, { looks: { 'osmand:2': { atStart: false } } });
+		expect(bar(r)).toBe('1 selected');
 		expect(head(r)).toMatchObject({ checked: false, indeterminate: true });
+		await fireEvent.click(button(r, 'Clear the selection')!);
+		expect(box(r, 'Kala phone').checked).toBe(false);
 		await fireEvent.click(head(r));
-		await waitFor(() => expect(sent()).toHaveLength(1));
-		expect(sent()[0][2]).toEqual({ deviceLooks: {} });
+		expect(bar(r)).toBe('2 selected');
+		await fireEvent.keyDown(box(r, 'Second'), { key: 'Escape' });
+		expect(button(r, 'On')).toBeNull();
+		expect(box(r, 'Second').checked).toBe(false);
+		expect(sent()).toEqual([]);
 	});
 
-	it('the head leaves what the search hides, and a pending phone', async () => {
+	it('leaves Escape to a search with text', async () => {
+		const r = draw(TWO);
+		await fireEvent.click(head(r));
+		const search = r.getByRole('searchbox');
+		await fireEvent.input(search, { target: { value: 'sec' } });
+		await fireEvent.keyDown(search, { key: 'Escape' });
+		expect(bar(r)).toBe('1 selected');
+	});
+
+	it('the head takes what the search shows, never a pending phone', async () => {
 		const r = draw([...TWO, dev({ id: 3, name: 'Second new', dismissable: true })]);
 		expect(box(r, 'Second new')).toMatchObject({ disabled: true, checked: false });
 		await fireEvent.input(r.getByRole('searchbox'), { target: { value: 'second' } });
 		await fireEvent.click(head(r));
+		expect(bar(r)).toBe('1 selected');
+		await fireEvent.click(button(r, 'Off')!);
 		await waitFor(() =>
 			expect(sent().map((c) => c[2])).toEqual([
 				{ deviceLooks: { 'osmand:2': { atStart: false } } }
@@ -167,14 +170,80 @@ describe('Devices page: show tracks when the map opens', () => {
 		);
 	});
 
-	it('goes back to what is stored when the server refuses', async () => {
-		const r = draw([dev()]);
-		vi.mocked(fetch).mockImplementation(
-			async () => new Response('{"message":"The database is busy"}', { status: 503 })
-		);
+	it.each([
+		['Off', { 'osmand:1': { atStart: false }, 'osmand:2': { color: 1, atStart: false } }],
+		['Hide', { 'osmand:1': { hidden: true }, 'osmand:2': { color: 1, hidden: true } }]
+	])('%s is one write for all selected, and the selection is gone', async (name, stored) => {
+		const r = draw(TWO, { looks: LOOKS });
+		await fireEvent.click(head(r));
+		await fireEvent.click(button(r, name)!);
+		await waitFor(() => expect(button(r, 'Clear the selection')).toBeNull());
+		expect(sent()).toEqual([['PUT', '/api/user/prefs', { deviceLooks: stored }]]);
+		expect(box(r, 'Kala phone').checked).toBe(false);
+	});
+
+	it('On and Show take the defaults out of the stored looks', async () => {
+		const looks = { 'osmand:1': { atStart: false }, 'osmand:2': { color: 1, hidden: true } };
+		const r = draw(TWO, { looks });
+		await fireEvent.click(head(r));
+		await fireEvent.click(button(r, 'On')!);
+		await waitFor(() => expect(sent()).toHaveLength(1));
+		await waitFor(() => expect(box(r, 'Kala phone').disabled).toBe(false));
+		await fireEvent.click(head(r));
+		await fireEvent.click(button(r, 'Show')!);
+		await waitFor(() => expect(sent()).toHaveLength(2));
+		expect(sent().map((c) => c[2].deviceLooks)).toEqual([
+			{ 'osmand:2': { color: 1, hidden: true } },
+			{ 'osmand:1': { atStart: false }, 'osmand:2': { color: 1 } }
+		]);
+	});
+
+	it('offers Hide where one is shown, Show where one is hidden', async () => {
+		const r = draw(TWO, { looks: { 'osmand:2': { hidden: true } } });
+		const offered = () => ['Hide', 'Show'].filter((n) => button(r, n));
 		await fireEvent.click(box(r, 'Kala phone'));
+		expect(offered()).toEqual(['Hide']);
+		await fireEvent.click(box(r, 'Second'));
+		expect(offered()).toEqual(['Hide', 'Show']);
+		await fireEvent.click(box(r, 'Kala phone'));
+		expect(offered()).toEqual(['Show']);
+	});
+
+	it('says in a line only what is not as usual', () => {
+		const r = draw([...TWO, dev({ id: 3, name: 'Third' })], {
+			looks: { 'osmand:2': { atStart: false }, 'osmand:3': { atStart: false, hidden: true } }
+		});
+		expect(lines(r.container).map((l) => l.querySelector('.dev-meta')!.textContent)).toEqual([
+			expect.not.stringContaining('not on Map'),
+			expect.stringMatching(/No fix yet\s*not on Map/),
+			expect.stringMatching(/Hidden\s*not on Map/)
+		]);
+	});
+
+	it('is busy during the write and takes it back when the server refuses', async () => {
+		const r = draw([dev()]);
+		let answer!: (res: Response) => void;
+		vi.mocked(fetch).mockImplementation(() => new Promise((res) => (answer = res)));
+		await fireEvent.click(box(r, 'Kala phone'));
+		await fireEvent.click(button(r, 'Off')!);
+		expect(r.container).toHaveTextContent('not on Map');
+		expect(button(r, 'On')).toBeDisabled();
+		expect(box(r, 'Kala phone')).toBeDisabled();
+		answer(new Response('{"message":"The database is busy"}', { status: 503 }));
 		await waitFor(() => expect(r.container).toHaveTextContent('The database is busy'));
-		await waitFor(() => expect(box(r, 'Kala phone').checked).toBe(true));
+		await waitFor(() => expect(r.container).not.toHaveTextContent('not on Map'));
+		expect(box(r, 'Kala phone').checked).toBe(true);
+		expect(button(r, 'On')).toBeEnabled();
+	});
+
+	it('takes it back when the server cannot be reached', async () => {
+		const r = draw([dev()]);
+		vi.mocked(fetch).mockRejectedValue(new TypeError('offline'));
+		await fireEvent.click(box(r, 'Kala phone'));
+		await fireEvent.click(button(r, 'Hide')!);
+		await waitFor(() => expect(r.container).toHaveTextContent('Could not reach the server.'));
+		expect(r.container).not.toHaveTextContent('Hidden');
+		expect(button(r, 'Hide')).toBeEnabled();
 	});
 });
 
@@ -217,7 +286,7 @@ describe('Devices page: phones', () => {
 	it('a pending phone is accepted with the default history, or dismissed after a question', async () => {
 		const r = draw([PENDING]);
 		expect(r.container).toHaveTextContent('Waiting to be accepted');
-		expect(r.getByRole('checkbox', { name: /^Show tracks of/ })).toBeDisabled();
+		expect(r.getByRole('checkbox', { name: 'Select Kala phone' })).toBeDisabled();
 		await fireEvent.click(r.getByRole('button', { name: 'Accept' }));
 		await waitFor(() =>
 			expect(sent()).toEqual([
