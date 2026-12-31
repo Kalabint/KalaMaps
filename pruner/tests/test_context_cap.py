@@ -96,6 +96,12 @@ class Db:
                 for i, v in sorted(self.arch.items())
                 if p[2] <= v[0] <= p[3]
             ]
+        elif "OFFSET %s LIMIT 1" in sql:
+            # the band's row bound (_band_end, _band_start)
+            _, _, start, end, offset = p
+            a, b = bisect.bisect_left(self.ft, start), bisect.bisect_left(self.ft, end)
+            i = b - 1 - offset if "DESC" in sql else a + offset
+            self.result = [(self.ft[i],)] if a <= i < b else []
         elif "OFFSET" in sql:
             _, _, floor, start, offset = p
             a, b = bisect.bisect_left(self.ft, floor), bisect.bisect_left(self.ft, start)
@@ -118,6 +124,9 @@ class Db:
 
     def fetchall(self):
         return self.result
+
+    def fetchone(self):
+        return self.result[0] if self.result else None
 
 
 def _replay(monkeypatch, db, tick=60.0):
