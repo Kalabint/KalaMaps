@@ -6,11 +6,12 @@ import { clockAt, dateText, fullDate, shortDate, weekdayDate } from '$lib/utils/
 import { knownHeights } from '$lib/shared/height';
 import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
 import { fmtKm } from '$lib/utils/pulseCurves';
-import { dayAfter, daysBetween, periodTitle, parseReviewPeriod, weekday } from '$lib/shared/review';
+import { topSpeed } from '$lib/utils/driveSummary';
+import { dayAfter, daysBetween, periodTitle, weekday } from '$lib/shared/review';
 import type { ReviewData } from '$lib/shared/review';
 import { pictureEnds, splitRuns, thin, type PicturePoint, type WayPoint } from './track';
-import { dayShare, longestDayM } from './calendar';
-import { cellFor, countWays, type Bounds, type Way } from './reviewTrack';
+import { DAYS_MAX, MONTH_KNEE_M, dayShare, longestDayM, monthsOf } from './calendar';
+import { countWays, type Bounds, type Way } from './reviewTrack';
 
 export type PictureFormat = 'story' | 'square' | 'sticker';
 export type PictureGround = 'night' | 'day';
@@ -137,8 +138,8 @@ export interface PictureModel {
 	/** A review's ways by how often they were driven, once to most (countWays). */
 	web?: Dot[][][];
 	/**
-	 * A review's days; `t` is the day's share of the longest, null on record
-	 * without a drive, absent without data.
+	 * A review's days, or the months of the whole record; `t` is the share of the
+	 * longest, null on record without a drive, absent without data.
 	 */
 	calendar?: (Box & { t?: number | null })[];
 	/** Where the web may be drawn: it reaches past the area it is fitted to. */
@@ -159,8 +160,9 @@ export function figuresOf(stats: PictureStats | null): Value[] {
 		out.push({ value: fmtDuration(stats.movingS), unit: '', label: 'Moving time' });
 	if (stats.movingS >= 30 && stats.avgMovingKmh > 0)
 		out.push({ value: String(Math.round(stats.avgMovingKmh)), unit: 'km/h', label: 'Average' });
-	if (stats.maxKmh > 0)
-		out.push({ value: String(Math.round(stats.maxKmh)), unit: 'km/h', label: 'Top speed' });
+	const top = topSpeed(stats.maxKmh, stats.avgMovingKmh);
+	if (top !== null && top > 0)
+		out.push({ value: String(Math.round(top)), unit: 'km/h', label: 'Top speed' });
 	return out;
 }
 
@@ -685,6 +687,8 @@ export interface ReviewPicture {
 	ways: readonly Way[];
 	/** What the line art is fitted to. */
 	bounds: Bounds | null;
+	/** The grid the ways are counted on, metres: that of their points at this frame. */
+	cell: number;
 }
 
 /** Widths of the web's lines, once to most, px. */
@@ -696,15 +700,33 @@ export function reviewFigures({ figures: f }: ReviewData): Value[] {
 	return [
 		{ value: fmtKm(f.distanceM / 1000), unit: 'km', label: 'Distance' },
 		{ value: String(f.drives), unit: '', label: f.drives === 1 ? 'Drive' : 'Drives' },
-		{ value: fmtDuration(f.drivingS), unit: '', label: 'At the wheel' },
-		{ value: String(f.daysDriven), unit: '', label: 'Days driven' }
+		{ value: fmtDuration(f.drivingS), unit: '', label: 'On the move' },
+		{ value: String(f.daysDriven), unit: '', label: 'Days with drives' }
 	];
 }
 
-/** The period's days inside `box`: a strip for a month, weeks in columns for a year. */
+/** A row per year, a cell per month, filling `box`. */
+function monthsIn(data: ReviewData, box: Box): NonNullable<PictureModel['calendar']> {
+	const months = monthsOf(data.days, data.from, data.to);
+	const max = Math.max(1000, ...months.map((o) => o.m));
+	const w = box.w / 12;
+	const h = Math.min(box.h / (months.length / 12), w);
+	const y0 = box.y + (box.h - (months.length / 12) * h) / 2;
+	return months.map((o, i) => {
+		const at = {
+			x: box.x + (i % 12) * w,
+			y: y0 + Math.floor(i / 12) * h,
+			w: w * 0.9,
+			h: h * 0.82
+		};
+		return o.rec ? { ...at, t: o.drove ? dayShare(o.m, max, MONTH_KNEE_M) : null } : at;
+	});
+}
+
+/** The period's days inside `box`: a strip up to two months, else weeks in columns. */
 function calendarOf(data: ReviewData, box: Box): NonNullable<PictureModel['calendar']> {
-	const year = parseReviewPeriod(data.period)?.kind === 'year';
 	const all = daysBetween(data.from, dayAfter(data.to));
+	const year = all.length > 62;
 	const driven = new Map(data.days.map(([day, m, first]) => [day, first ? m : null]));
 	const max = longestDayM(data.days);
 	const lead = year ? weekday(all[0]) : 0;
@@ -726,12 +748,13 @@ function calendarOf(data: ReviewData, box: Box): NonNullable<PictureModel['calen
 
 /** A month or a year as a picture, through the same layouts and drawing as a drive. */
 export function buildReview(
-	{ data, ways, bounds }: ReviewPicture,
+	{ data, ways, bounds, cell }: ReviewPicture,
 	choices: Pick<PictureChoices, 'format' | 'ground' | 'map' | 'deviceName' | 'placeNames'>,
 	names: { device?: string | null; places?: string | null } = {}
 ): PictureModel {
-	const period = parseReviewPeriod(data.period)!;
-	const title = periodTitle(period);
+	const [first, last] = data.period.split('/');
+	const title = periodTitle({ first, last }, data);
+	const long = daysBetween(data.from, dayAfter(data.to)).length > DAYS_MAX;
 	const sub = data.running ? `so far, to ${fullDate(data.today)}` : 'in review';
 	const values = reviewFigures(data);
 	const device = choices.deviceName && names.device;
@@ -748,7 +771,7 @@ export function buildReview(
 	const fitted = corners ? fitInside(plane, layout.track) : null;
 	const web =
 		bounds && fitted
-			? countWays(ways, cellFor(bounds)).map((level) =>
+			? countWays(ways, cell).map((level) =>
 					level.map((way) =>
 						way.map(([lng, lat]) => fitted.at(mercator(lat, lng)) as { x: number; y: number })
 					)
@@ -763,7 +786,7 @@ export function buildReview(
 		stops: [],
 		ribbon: null,
 		web,
-		calendar: layout.ribbon ? calendarOf(data, layout.ribbon) : undefined,
+		calendar: layout.ribbon ? (long ? monthsIn : calendarOf)(data, layout.ribbon) : undefined,
 		// The column of figures beside a tall track is not to be drawn over.
 		clip: {
 			x: 0,

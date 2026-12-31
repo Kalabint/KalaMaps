@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { summarizeDrives, type SummaryDrive } from '$lib/utils/driveSummary';
+import { summarizeDrives, topSpeed, type SummaryDrive } from '$lib/utils/driveSummary';
 
 const drive = (o: Partial<SummaryDrive> = {}): SummaryDrive => ({
 	startedAt: 0,
@@ -98,5 +98,20 @@ describe('summarizeDrives: values a drive does not carry', () => {
 		expect(s!.m).toBe(1000);
 		expect(s!.s).toBe(600);
 		expect(s!.topKmh).toBe(50);
+	});
+});
+describe('topSpeed', () => {
+	it('is none below the average, and itself from the average up', () => {
+		expect(topSpeed(1, 33)).toBeNull();
+		expect(topSpeed(33, 33)).toBe(33);
+		expect(topSpeed(32.6, 33)).toBe(32.6);
+		expect(topSpeed(40, null)).toBe(40);
+		expect(topSpeed(null, 33)).toBeNull();
+	});
+
+	it('leaves a selection whose fixes report less than it averaged without a maximum', () => {
+		const slow = drive({ durationS: 60, distanceM: 660, maxKmh: 1 });
+		expect(summarizeDrives([slow])!.topKmh).toBeNull();
+		expect(summarizeDrives([slow, drive({ durationS: 60, distanceM: 660, maxKmh: 90 })])!.topKmh).toBe(90);
 	});
 });

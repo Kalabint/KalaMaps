@@ -1,6 +1,7 @@
 <!--
-  One device's drives: its timeline strip picks a day range, or the page hands
-  one in (range), and the range's drives list newest first in day groups, the
+  One device's drives: its timeline strip picks a day range (t_start, t_end,
+  whose date controls are the page's), or the page hands one in (range), and the
+  range's drives list newest first in day groups, the
   next windows loading as the list scrolls. What a row does is the page's
   (onselect, or `marks` when the page marks drives by tap and slide), and so is
   what shows under the open row (detail): Drives opens the drive's detail,
@@ -61,7 +62,6 @@
 	import { browser } from '$app/environment';
 	import DriveRows from '$lib/components/insights/DriveRows.svelte';
 	import DriveTimeline from '$lib/components/insights/DriveTimeline.svelte';
-	import TrackRange from '$lib/components/insights/TrackRange.svelte';
 	import { endOfDay } from 'date-fns';
 	import { rowAt } from '$lib/utils/urlState';
 	import LoadSentinel from '$lib/components/insights/LoadSentinel.svelte';
@@ -80,7 +80,9 @@
 		onopen,
 		onstate,
 		detail,
-		marks
+		marks,
+		t_start = $bindable(new Date()),
+		t_end = $bindable(new Date())
 	}: {
 		/** deviceRefKey of the device listed. */
 		device: string | null;
@@ -119,6 +121,9 @@
 		detail?: Snippet<[Drive]>;
 		/** Rows marked by tap and slide (DriveRows), instead of onselect. */
 		marks?: DriveMarks<Drive>;
+		/** The strip's range, for the page's date controls; unused with `range`. */
+		t_start?: Date;
+		t_end?: Date;
 	} = $props();
 
 	/** One request's window, days. */
@@ -135,11 +140,9 @@
 	let pending: { key: string; at: number } | null | undefined = undefined;
 
 	let timeline = $state<{ today: string; days: [string, number][] } | null>(null);
-	// The strip's range and TrackRange's are one: the Dates are the truth (a preset's
-	// exact instants must survive for it to stay marked), the strip's local-day labels
-	// are read from them and write whole days back.
-	let t_start = $state(new Date());
-	let t_end = $state(new Date());
+	// The strip's range and the page's date controls are one: the Dates are the truth
+	// (a preset's exact instants must survive for it to stay marked), the strip's
+	// local-day labels are read from them and write whole days back.
 	const from = $derived(isoLocal(t_start));
 	const to = $derived(isoLocal(t_end));
 	const setFrom = (day: string) => (t_start = new Date(localMidnight(day)));
@@ -278,7 +281,6 @@
 <div class="drive-list" bind:this={root}>
 	{#if !range}
 		<section class="card range">
-			<TrackRange bind:t_start bind:t_end />
 			{#if timeline}
 				<DriveTimeline
 					days={timeline.days}

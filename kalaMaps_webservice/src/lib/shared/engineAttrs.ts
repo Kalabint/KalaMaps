@@ -1,3 +1,5 @@
+import type { DriveAlarm } from './driveAlarms';
+
 /**
  * The position attributes each engine channel is read from, first one present
  * wins: the Teltonika IO number, then Traccar's own name (Position.java), then
@@ -103,4 +105,6 @@ export type DriveSeries = Partial<Record<'t' | (typeof DRIVE_ROWS)[number]['key'
 	others?: string[];
 	/** Their columns, when asked for. */
 	more?: Record<string, Col>;
+	/** The drive's alarms, earliest first; absent where it has none. */
+	alarms?: DriveAlarm[];
 };

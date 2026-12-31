@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { onMount } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
-	import DevicePicker from '$lib/components/insights/DevicePicker.svelte';
+	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import DriveList, { type Drive } from '$lib/components/insights/DriveList.svelte';
 	import DriveChart, { driveSeries } from '$lib/components/insights/DriveChart.svelte';
 	import type { DriveSeries } from '$lib/shared/engineAttrs';
@@ -14,7 +14,7 @@
 		rememberInsightsTool,
 		insightsMenuRequest
 	} from '$lib/components/insights/tools';
-	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { startDevice, type PickerDevice } from '$lib/utils/deviceGroups';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { linkedTrip, tripHref, urlSlice } from '$lib/utils/urlState';
@@ -26,6 +26,8 @@
 	import { goneDevices } from '$lib/stores/devices';
 	import { shownDevices } from '$lib/utils/deviceLooks';
 	import { stillListed } from '$lib/utils/live/deviceList';
+	import { showDisabledDevices } from '$lib/stores/ui';
+	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 
 	let {
 		data
@@ -33,7 +35,7 @@
 		data: {
 			serverNames?: Record<string, string>;
 			authorizedDevices?: FrontendDevice[];
-			user?: { prefs?: { mainDevice?: string | null } };
+			user?: { prefs?: UserPrefs };
 			speedMarks?: number[];
 		};
 	} = $props();
@@ -47,6 +49,8 @@
 	 * holding it opens once that range's first load is in.
 	 */
 	let focus = $state<number | null>(null);
+	/** The instant a link named (an alarm's mark on the map), for the open drive's chart. */
+	const moment = Number(urlSlice('moment').read(arrival).at) || null;
 
 	let menuOpen = $state(false);
 	let insetLeft = $state(0);
@@ -62,7 +66,12 @@
 	let known = $state<PickerDevice[]>([]);
 	let selected = $state<string | null>(null);
 	const devices = $derived(stillListed(known, data.authorizedDevices, $goneDevices));
-	let mainDevice = $state(untrack(() => data.user?.prefs?.mainDevice ?? null));
+	const prefs = $derived(data.user?.prefs ?? USER_PREFS_DEFAULTS);
+	const listing = $derived(listDevices(data.authorizedDevices ?? [], prefs, $showDisabledDevices));
+	let devicesOpen = $state(false);
+	/** The range the list shows: the DevicePanel's dates and the timeline's. */
+	let t_start = $state.raw(new Date());
+	let t_end = $state.raw(new Date());
 	let err = $state<string | null>(null);
 
 	/**
@@ -130,7 +139,8 @@
 		const linked = link ? deviceRefKey(link.device) : null;
 		if (linked && link?.window) focus = link.window.at;
 		else tripUrl.write({ from: null, to: null });
-		selected = startDevice(devices, linked, mainDevice);
+		selected = startDevice(devices, linked, prefs.mainDevice);
+		if (moment) urlSlice('moment').write({ at: null });
 	});
 
 	// The device changed: the URL names it, and the selection was the old device's.
@@ -154,7 +164,20 @@
 	const summary = $derived(marks.length > 1 ? summarizeDrives(marks.map((m) => m.d)) : null);
 	const todayLabel = isoLocal(new Date());
 	/** The listed device's name: the marks can only span this device's drives. */
-	const deviceName = $derived(known.find((d) => d.key === selected)?.name ?? null);
+	const deviceName = $derived(
+		data.authorizedDevices?.find(
+			(d) => deviceRefKey({ serverId: d.serverId, deviceId: d.id }) === selected
+		)?.name ?? null
+	);
+
+	function pickDevice(ref: DeviceRef): void {
+		devicesOpen = false;
+		const key = deviceRefKey(ref);
+		if (key === selected) return;
+		selected = key;
+		// A linked window that matched no drive is the old device's.
+		tripUrl.write({ from: null, to: null });
+	}
 
 	/** The marks shrink to the open row alone (none without one). */
 	function resetMarks(): void {
@@ -227,19 +250,20 @@
 
 <main class="drives km-scroll" style:left="{insetLeft}px" style:bottom="{insetBottom}px">
 	<div class="wrap">
-		<header class="top">
-			<DevicePicker
-				{devices}
-				{selected}
-				onpick={(key) => {
-					selected = key;
-					// A linked window that matched no drive is the old device's.
-					tripUrl.write({ from: null, to: null });
-				}}
-				bind:mainDevice
+		<div class="device-box">
+			<DevicePanel
+				devices={listing.devices}
+				serverNames={data.serverNames ?? {}}
+				{prefs}
+				disabledCount={listing.disabledCount}
+				bind:t_start
+				bind:t_end
+				picked={selected}
+				onpick={pickDevice}
+				bind:open={devicesOpen}
 			/>
-			{#if err}<span class="status err">{err}</span>{/if}
-		</header>
+		</div>
+		{#if err}<span class="err">{err}</span>{/if}
 
 		{#if summary}
 			<section class="sel">
@@ -260,6 +284,8 @@
 
 		<DriveList
 			device={selected}
+			bind:t_start
+			bind:t_end
 			{open}
 			{focus}
 			onselect={(d) => {
@@ -286,6 +312,7 @@
 							<DriveChart
 								series={series.get(d.startedAt)!}
 								trip={t}
+								{moment}
 								speedMarks={data.speedMarks}
 								bind:openRow={driveRow}
 								offerNav={(nav) => (valueLarge = !!nav)}
@@ -341,19 +368,9 @@
 		margin: 0 auto;
 		padding: 14px 18px 28px;
 	}
-	.top {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-	}
-	.status {
-		margin-left: auto;
-		display: flex;
-		align-items: center;
-		font-size: 12px;
-	}
 	.err {
 		color: var(--km-danger);
+		font-size: 12px;
 	}
 	.sel {
 		padding: 10px 14px;
@@ -424,10 +441,6 @@
 		.wrap {
 			--drive-bleed: 10px;
 			padding: 10px 10px 24px;
-		}
-		.top :global(.device-picker) {
-			flex: 1;
-			min-width: 0;
 		}
 	}
 </style>

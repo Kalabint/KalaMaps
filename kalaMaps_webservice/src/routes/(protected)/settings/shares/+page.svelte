@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { shareHref } from '$lib/share/labels';
+	import { openShare } from '$lib/share/open';
 	import { minuteStamp } from '$lib/utils/dateLabels';
 	import type { ActionData, PageData } from './$types';
 	import { onMount } from 'svelte';
@@ -43,11 +44,9 @@
 		editWindow = s.tokenHash;
 	}
 	let editValidity: string | null = null;
-	let editSecret: string | null = null;
 	// Close the relevant editor once its submit succeeds (data reloads with the new value).
 	$: if (form && 'windowSet' in form && form.windowSet) editWindow = null;
 	$: if (form && 'validitySet' in form && form.validitySet) editValidity = null;
-	$: if (form && ('secretSet' in form || 'secretCleared' in form)) editSecret = null;
 
 	// The just-created link (null unless the last create action succeeded).
 	$: created = form && 'created' in form && form.created ? form : null;
@@ -126,6 +125,21 @@
 			devOpen = false;
 		}
 	}
+
+	// What the link shows and its password, in the sheet they were set in.
+	const editLink = (s: Share) =>
+		openShare({
+			serverId: s.serverId ?? '',
+			deviceId: s.deviceId,
+			name: s.deviceName ?? undefined,
+			share: {
+				id: s.tokenHash,
+				url: s.url,
+				live: !s.viewTo || new Date(s.viewTo).getTime() > Date.now(),
+				expiresAt: s.expiresAt ? new Date(s.expiresAt).getTime() : null
+			},
+			edit: true
+		});
 
 	// "Active only": a client-side view of the list, off by default.
 	let activeOnly = false;
@@ -335,18 +349,6 @@
 	{#if form && 'validitySet' in form && form.validitySet}
 		<p class="form-ok">Validity updated.</p>
 	{/if}
-	{#if form && 'secretError' in form && form.secretError}
-		<p class="form-error">{form.secretError}</p>
-	{/if}
-	{#if form && 'secretSet' in form && form.secretSet}
-		<p class="form-ok">Password set. Viewers of that link have to enter it again.</p>
-	{/if}
-	{#if form && 'placesError' in form && form.placesError}
-		<p class="form-error">{form.placesError}</p>
-	{/if}
-	{#if form && 'secretCleared' in form && form.secretCleared}
-		<p class="form-ok">Password removed.</p>
-	{/if}
 	{#if form && 'deleteError' in form && form.deleteError}
 		<p class="form-error">{form.deleteError}</p>
 	{/if}
@@ -380,7 +382,7 @@
 		     rather than a 280px URL. The full URL is still one click away (Open) and one
 		     click into the clipboard (Copy) — printing it in the row bought nothing and
 		     pushed the whole table out of its column. -->
-		<div class="tscroll km-scroll">
+		<div class="tscroll km-scroll page-list">
 			<table>
 				<thead>
 					<tr>
@@ -505,23 +507,6 @@
 								<!-- Flex lives on this wrapper, not the <td>: display:flex on a table cell
 								     drops its table-cell box and the row borders stop lining up. -->
 								<div class="actions">
-									<form method="POST" action="?/setPlaces" use:enhance={keepPage}>
-										<input type="hidden" name="tokenHash" value={s.tokenHash} />
-										<label
-											class="places-switch"
-											title={s.places === 'other'
-												? "Another account's place names are shown"
-												: 'Show your place names on this link'}
-										>
-											<input
-												type="checkbox"
-												name="places"
-												checked={s.places !== null}
-												on:change={(e) => e.currentTarget.form?.requestSubmit()}
-											/>
-											Show place names
-										</label>
-									</form>
 									{#if s.url}
 										<a href={s.url} target="_blank" rel="noopener noreferrer" class="abtn">Open</a>
 										<button
@@ -536,37 +521,8 @@
 											>no link</span
 										>
 									{/if}
-									{#if editSecret === s.tokenHash}
-										<form
-											method="POST"
-											action="?/setSecret"
-											use:enhance={keepPage}
-											class="validity-edit"
-										>
-											<input type="hidden" name="tokenHash" value={s.tokenHash} />
-											<input
-												type="text"
-												name="secret"
-												autocomplete="off"
-												placeholder="New password"
-												aria-label="New password"
-												required
-											/>
-											<button type="submit" class="setvalidity">Set</button>
-											<button type="button" class="setvalidity" on:click={() => (editSecret = null)}
-												>Cancel</button
-											>
-										</form>
-										{#if s.protected}
-											<form method="POST" action="?/clearSecret" use:enhance={keepPage}>
-												<input type="hidden" name="tokenHash" value={s.tokenHash} />
-												<button type="submit" class="setvalidity">Remove password</button>
-											</form>
-										{/if}
-									{:else}
-										<button type="button" class="abtn" on:click={() => (editSecret = s.tokenHash)}>
-											Password
-										</button>
+									{#if statusOf(s) === 'active'}
+										<button type="button" class="abtn" on:click={() => editLink(s)}>Edit</button>
 									{/if}
 									{#if s.revoked}
 										<form method="POST" action="?/reactivate" use:enhance={keepPage}>
@@ -1093,6 +1049,8 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.35rem;
+		/* Room for two buttons beside each other on a phone. */
+		min-width: 7rem;
 	}
 
 	.abtn {
@@ -1156,13 +1114,5 @@
 		width: 20px;
 		height: 20px;
 		accent-color: var(--km-accent);
-	}
-	.places-switch {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		font-size: 12px;
-		white-space: nowrap;
-		cursor: pointer;
 	}
 </style>

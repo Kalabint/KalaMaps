@@ -3,10 +3,11 @@
  * Review page ask, the one ShareSheet in the protected layout shows it, so a card
  * that unmounts or a panel that swipes does not take the sheet with it.
  */
-import { writable } from 'svelte/store';
+import { writable, type Readable } from 'svelte/store';
 import type { OwnShare } from '$lib/shared/shareRequest';
 import type { ReviewData } from '$lib/shared/review';
-import type { Way } from '$lib/picture/reviewTrack';
+import type { Bounds, Way } from '$lib/picture/reviewTrack';
+import type { ReviewTrackSource } from '$lib/picture/reviewLoad';
 
 export interface PictureDrive {
 	serverId: string;
@@ -19,12 +20,34 @@ export interface PictureReview {
 	review: ReviewData;
 	serverId: string;
 	deviceId: number;
-	/** The whole track of the period. */
+	/** The whole track of the period, coarse: what the frames are taken from. */
 	ways: Way[];
 	/** Per way the epoch second of its first fix. */
 	starts: number[];
+	/** The ways as fine as a picture showing `bounds` takes them (reviewLoad.ts). */
+	frame: ReviewTrackSource['frame'];
 	/** The page shows the far trips too. */
 	all: boolean;
+	/** The view its map was moved to by hand. */
+	view: Bounds | null;
+}
+
+/**
+ * The range of a review's sheet. The page holds it, so that a pick in the sheet
+ * changes the page behind it too.
+ */
+export interface ReviewPages {
+	state: Readable<{
+		/** The last review whose figures and ways are both there. */
+		subject: PictureReview;
+		/** The range asked for, which `subject` is of once `current`. */
+		start: Date;
+		end: Date;
+		current: boolean;
+		failed: boolean;
+	} | null>;
+	setStart: (at: Date) => void;
+	setEnd: (at: Date) => void;
 }
 
 /** A drive, or a review (picture and video); with neither, the live position (link only). */
@@ -34,9 +57,16 @@ export interface ShareTarget {
 	name?: string;
 	/** A drive's window. */
 	drive?: { from: number; to: number };
-	/** A link that exists: the sheet opens on it, to hand it to someone else. */
-	share?: OwnShare;
+	/** A link that exists: the sheet opens on it, to hand it on or to change it. */
+	share?: Pick<OwnShare, 'id' | 'live' | 'expiresAt'> & {
+		/** null = not kept in plain text: nothing to hand on. */
+		url: string | null;
+	};
+	/** Opened to change the link: what it shows comes first. */
+	edit?: boolean;
 	period?: PictureReview;
+	/** With it, the sheet of a review offers its period. */
+	pages?: ReviewPages;
 	/** What of a review was asked for; a drive opens on the tab it was left on. */
 	as?: 'picture' | 'video';
 }

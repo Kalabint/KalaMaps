@@ -166,15 +166,19 @@ export interface DayStep {
 	m: number;
 }
 
-/** The days of a review's video, GROW_S together. `longestM` is longestDayM of the period. */
+/**
+ * The days of a review's video, GROW_S together. `longestM` is longestDayM of the
+ * period. Over the whole record the steps are months, with their knee.
+ */
 export function dayTimeline(
 	days: readonly string[],
 	metres: ReadonlyMap<string, number>,
-	longestM: number
+	longestM: number,
+	knee?: number
 ): DayStep[] {
 	const driven = days.map((day) => metres.get(day) ?? 0);
 	const weights = driven.map((m) =>
-		m > 0 ? DRIVEN_DAY + LONG_DAY * dayShare(m, longestM) : IDLE_DAY
+		m > 0 ? DRIVEN_DAY + LONG_DAY * dayShare(m, longestM, knee) : IDLE_DAY
 	);
 	const total = weights.reduce((a, b) => a + b, 0);
 	let at = 0;

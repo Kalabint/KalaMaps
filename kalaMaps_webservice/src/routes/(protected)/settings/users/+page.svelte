@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createBurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import { fullDate } from '$lib/utils/dateLabels';
 	import type { ActionData, PageData } from './$types';
 	import { enhance } from '$app/forms';
@@ -106,19 +107,28 @@
 	// Set from the enhance callback, not a `$:` on `form`, because the dismiss timer
 	// writes the very state such a block would depend on — a real reactive loop.
 	let savedRow: number | null = null;
-	let savedTimer: ReturnType<typeof setTimeout> | null = null;
+	const unmarkSaved = createBurstDebounce(() => (savedRow = null), 3000, Infinity);
 
 	function showSaved(id: number) {
 		savedRow = id;
-		if (savedTimer) clearTimeout(savedTimer);
-		savedTimer = setTimeout(() => (savedRow = null), 3000);
+		unmarkSaved.schedule();
 	}
 
 	// --- Device access: written as it is toggled, no Save button (Traccar's LinkField).
 	// Debounced, so ticking several devices — or pressing All over the whole roster — is
 	// one request rather than one per click.
 	let devForm: HTMLFormElement | null = null;
-	let devTimer: ReturnType<typeof setTimeout> | null = null;
+	const devSubmit = createBurstDebounce(
+		() => {
+			if (devBusy) {
+				devAgain = true; // never overlap; the tail submit carries the final state
+				return;
+			}
+			devForm?.requestSubmit();
+		},
+		400,
+		Infinity
+	);
 	let devClear: ReturnType<typeof setTimeout> | null = null;
 	let devBusy = false;
 	let devAgain = false; // a change arrived mid-flight; re-submit once we land
@@ -126,7 +136,7 @@
 	let devError = '';
 
 	function resetDeviceState() {
-		if (devTimer) clearTimeout(devTimer);
+		devSubmit.cancel();
 		if (devClear) clearTimeout(devClear);
 		devState = 'idle';
 		devError = '';
@@ -134,14 +144,7 @@
 	}
 
 	function onDevicesChange() {
-		if (devTimer) clearTimeout(devTimer);
-		devTimer = setTimeout(() => {
-			if (devBusy) {
-				devAgain = true; // never overlap; the tail submit carries the final state
-				return;
-			}
-			devForm?.requestSubmit();
-		}, 400);
+		devSubmit.schedule();
 	}
 
 	function saveDevices() {
@@ -250,7 +253,7 @@
 			</form>
 		{/if}
 
-		<div class="tscroll km-scroll">
+		<div class="tscroll km-scroll page-list">
 			<table>
 				<thead>
 					<tr>

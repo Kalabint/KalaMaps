@@ -11,12 +11,16 @@
   they are at their lowest.
   A click on a row's name opens that row alone over the whole room, with a value
   axis; DriveNav steps to its neighbours and back.
+  The drive's alarms are marks over the speed curve, in a strip of their own, and
+  a line above the rows that counts them and steps through them.
 -->
 <script module lang="ts">
 	import { droveOn, TRIP_GAP_S } from '$lib/shared/trips';
 	import { DRIVE_ROWS, type DriveSeries } from '$lib/shared/engineAttrs';
 	import { tripHref } from '$lib/utils/urlState';
 	import type { PointRouteStats } from '$lib/stores/pointRoute';
+	import { alarmCounts, nextAlarm, type DriveAlarm } from '$lib/shared/driveAlarms';
+	import { alarmLabel, alarmsText } from '$lib/utils/alarmText';
 
 	type Col = (number | null)[];
 
@@ -73,6 +77,27 @@
 	const BIG_PHONE_H = 260;
 	/** Its margin for the value axis: the same for every value, so that the time axis holds still. */
 	const BIG_ML = 46;
+	/** The strip over the speed curve that holds the alarm marks, and the line above the rows. */
+	const ALARM_STRIP_H = 16;
+	const ALARM_LINE_H = 28;
+	/** Marks nearer than this, px, are one with a count. */
+	const ALARM_APART_PX = 12;
+
+	/** The alarms by their place on the time axis, those too near to tell apart together. */
+	export function alarmGroups(
+		alarms: DriveAlarm[],
+		x: (ms: number) => number
+	): { x: number; list: DriveAlarm[] }[] {
+		const out: { x: number; list: DriveAlarm[] }[] = [];
+		for (const a of alarms) {
+			const px = x(a.t);
+			const last = out[out.length - 1];
+			if (last && px - last.x < ALARM_APART_PX) last.list.push(a);
+			else out.push({ x: px, list: [a] });
+		}
+		return out;
+	}
+
 	/** A swipe up or down: at least this long, px, and this quick, ms. */
 	const SWIPE_PX = 48;
 	const SWIPE_MS = 600;
@@ -173,6 +198,7 @@
 		openRow = $bindable(null),
 		offerNav,
 		onview,
+		moment = null,
 		onhover,
 		onpick
 	}: {
@@ -205,6 +231,8 @@
 		offerNav?: (nav: RowNav | null) => void;
 		/** The window each time a gesture here moves it. */
 		onview?: (view: Win | null) => void;
+		/** An instant a link named (epoch ms): the alarm there is picked. */
+		moment?: number | null;
 		/** The fix time under the pointer, each time it moves onto another fix; null as it leaves. */
 		onhover?: (ms: number | null) => void;
 		/** Press and drag: the fix time under the pointer, `start` on the press. */
@@ -328,10 +356,35 @@
 		return (median / (to - from)) * plotW >= DOT_APART_PX;
 	});
 
-	/** The fix read out and marked: the pointer's, else the cursor's. Not read by `rows`. */
+	// ── Alarms ───────────────────────────────────────────────────────────────
+	const alarms = $derived(shown.alarms ?? []);
+	/** The alarm pressed or stepped to, and the one under a resting pointer. */
+	let chosen = $state.raw<DriveAlarm | null>(null);
+	let over = $state.raw<DriveAlarm[] | null>(null);
+	const picked = $derived(
+		alarms.find((a) => a.t === chosen?.t && a.alarm === chosen?.alarm) ?? null
+	);
+
+	function pick(a: DriveAlarm): void {
+		chosen = a;
+		hover = null;
+		const width = to - from;
+		if (zoomed && (a.t < from || a.t > to))
+			setView(clampWindow(a.t - width / 2, a.t + width / 2, t0, t0 + span));
+		onpick?.(a.t, true);
+	}
+
+	$effect(() => {
+		if (moment === null) return;
+		const a = alarms.find((x) => Math.abs(x.t - moment) < 1000);
+		if (a) untrack(() => (chosen = a));
+	});
+
+	/** The fix read out and marked: the pointer's, else the picked alarm's or the cursor's. */
 	const at = $derived.by(() => {
 		if (hover !== null) return hover;
-		const i = cursor === null ? -1 : nearestIndex(t, cursor);
+		const instant = picked?.t ?? cursor;
+		const i = instant === null ? -1 : nearestIndex(t, instant);
 		return i < 0 || !within(i) ? null : i;
 	});
 	const atShown = $derived(at !== null && within(at));
@@ -364,7 +417,10 @@
 	const share = $derived(
 		fit
 			? rowShare(
-					fit - axisH - (more && !offerMore ? MORE_H : 0),
+					fit -
+						axisH -
+						(more && !offerMore ? MORE_H : 0) -
+						(alarms.length ? ALARM_LINE_H + ALARM_STRIP_H : 0),
 					listed.length,
 					listed.some((r) => marked(r.key))
 				)
@@ -387,14 +443,16 @@
 			const tall = marked(r.key);
 			let h = tall ? MARKED_ROW_H : ROW_H;
 			if (share !== null) h = tall ? Math.floor((share * 4) / 3) : share;
+			const strip = r.key === 'kmh' && alarms.length ? ALARM_STRIP_H : 0;
+			h += strip;
 			let values: number[] = [];
-			let y = yScale(lo, hi, 4, h - 18);
+			let y = yScale(lo, hi, 4 + strip, h - 18);
 			if (big) {
 				h = bigH;
 				values = valueTicks(lo, hi, bigWhole);
 				[lo, hi] = [values[0], values[values.length - 1]];
 				// Under the name, with room for the highest and lowest value's text.
-				y = yScale(lo, hi, 38, h - 16);
+				y = yScale(lo, hi, 38 + strip, h - 16);
 			}
 			const marks = tall ? speedMarkLines(speedMarks, lo, hi, y) : [];
 			const extremes = big && seen ? extremesOf(r.col, seen) : [];
@@ -409,6 +467,8 @@
 				marks,
 				values,
 				extremes,
+				/** The height the alarm marks lie at; null in a row without them. */
+				alarmY: strip ? (big ? 33 : 9) : null,
 				y,
 				d,
 				dot: dotPath(r.col, y)
@@ -710,6 +770,7 @@
 		e.preventDefault();
 		pointerY = e.clientY;
 		light();
+		chosen = null;
 		if (zoom.down(e) === 'pinch') {
 			swipe = null;
 			scrubbing = dragging = false;
@@ -763,6 +824,30 @@
 					<DriveNav {...nav} />
 				{/if}
 				<WholeButton label="Whole drive" zoomed={!!zoomed} ctrl={scrolls} onclick={zoom.reset} />
+			</div>
+		{/if}
+		{#if alarms.length}
+			<div class="alarm-line">
+				{#each alarmCounts(alarms) as [alarm, count] (alarm)}
+					<button
+						type="button"
+						aria-pressed={picked?.alarm === alarm}
+						onclick={() => {
+							const a = nextAlarm(alarms, alarm, picked?.alarm === alarm ? picked.t : null);
+							if (a) pick(a);
+						}}>{count} × {alarmLabel(alarm)}</button
+					>
+				{/each}
+				<!-- A page that hears the pick shows the place itself. The link keeps its place
+				     while none is picked, so that the chart does not move at the first tap. -->
+				{#if trip && !onpick}
+					<a
+						class:none={!picked}
+						href={picked ? `${tripHref('/map', trip)}&at=${Math.round(picked.t)}` : undefined}
+					>
+						<span class="material-icons" aria-hidden="true">map</span>Map</a
+					>
+				{/if}
 			</div>
 		{/if}
 		<svg
@@ -876,6 +961,43 @@
 					{#if (big || r.key === lit) && atShown && r.col[at!] !== null}
 						<circle class="now-dot" cx={x(t[at!])} cy={r.y(r.col[at!]!)} r="4" fill={r.color} />
 					{/if}
+					{#if r.alarmY !== null}
+						{@const one = picked && (!over || over.includes(picked)) ? [picked] : null}
+						{@const open = one ?? over}
+						{#each alarmGroups( alarms.filter((a) => a.t >= from && a.t <= to), x ) as g (g.list[0])}
+							<g
+								class="alarm"
+								class:on={!!open && g.list.includes(open[0])}
+								role="button"
+								tabindex="0"
+								aria-label="{clockSecAt(g.list[0].t)} {alarmsText(g.list)}"
+								onpointerdown={(e) => e.stopPropagation()}
+								ondblclick={(e) => e.stopPropagation()}
+								onpointerenter={() => (over = g.list)}
+								onpointerleave={() => (over = null)}
+								onclick={() =>
+									pick(g.list[(picked ? g.list.indexOf(picked) + 1 : 0) % g.list.length])}
+								onkeydown={(e) => {
+									if (e.key !== 'Enter' && e.key !== ' ') return;
+									e.preventDefault();
+									pick(g.list[0]);
+								}}
+							>
+								<rect x={g.x - 11} y={r.alarmY - 11} width="22" height="22" />
+								<circle cx={g.x} cy={r.alarmY} r={g.list.length > 1 ? 6.5 : 4.5} />
+								{#if g.list.length > 1}
+									<text class="count" x={g.x} y={r.alarmY}>{g.list.length}</text>
+								{/if}
+							</g>
+						{/each}
+						{#if open && open[0].t >= from && open[0].t <= to}
+							{@const ax = x(open[0].t)}
+							{@const right = ax > W / 2}
+							<text class="alarm-text" class:right x={right ? ax - 10 : ax + 10} y={r.alarmY}
+								>{alarmsText(open)}</text
+							>
+						{/if}
+					{/if}
 					{#if !big}
 						<text class="rng" x={W - MR} y={r.h - 5}
 							>{r.seen ? `${fmt(r.seen[0], r.unit)} – ${fmt(r.seen[1], r.unit)}` : '–'}</text
@@ -948,6 +1070,80 @@
 	}
 	.bar > :global(.drive-nav) {
 		margin-right: auto;
+	}
+	.alarm-line {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0 12px;
+		min-height: 28px;
+		font-size: 12px;
+	}
+	.alarm-line button,
+	.alarm-line a {
+		min-height: 28px;
+		padding: 0;
+		background: none;
+		border: none;
+		color: var(--km-series-purple);
+		font: inherit;
+		cursor: pointer;
+	}
+	.alarm-line button[aria-pressed='true'] {
+		font-weight: 700;
+	}
+	.alarm-line a {
+		display: flex;
+		align-items: center;
+		gap: 3px;
+		margin-left: auto;
+		color: var(--km-accent);
+		text-decoration: none;
+	}
+	.alarm-line a.none {
+		visibility: hidden;
+	}
+	.alarm-line .material-icons {
+		font-size: 15px;
+	}
+	.alarm {
+		cursor: pointer;
+	}
+	.alarm rect {
+		fill: transparent;
+	}
+	.alarm circle {
+		fill: var(--km-series-purple);
+		stroke: var(--km-surface-deep);
+	}
+	.alarm.on circle,
+	.alarm:focus-visible circle {
+		stroke: var(--km-text-strong);
+		stroke-width: 1.5;
+	}
+	.alarm:focus:not(:focus-visible) {
+		outline: none;
+	}
+	.count {
+		fill: var(--km-surface-deep);
+		font-size: 9px;
+		font-weight: 700;
+		text-anchor: middle;
+		dominant-baseline: central;
+		pointer-events: none;
+	}
+	.alarm-text {
+		fill: var(--km-text-strong);
+		font-size: 11px;
+		font-weight: 600;
+		dominant-baseline: central;
+		paint-order: stroke;
+		stroke: var(--km-surface-deep);
+		stroke-width: 3px;
+		pointer-events: none;
+	}
+	.alarm-text.right {
+		text-anchor: end;
 	}
 	.name {
 		cursor: pointer;

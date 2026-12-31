@@ -1,7 +1,8 @@
 /**
  * A review's picture moving: the ways grow day by day, the distance counts up and
  * the calendar fills; the last frame is drawPicture's. A day that is done goes
- * into a layer of its own once, in the picture's four classes.
+ * into a layer of its own once, in the picture's four classes. Over the whole
+ * record a month stands for a day throughout.
  */
 import { longDay, monthWord } from '$lib/utils/dateLabels';
 import {
@@ -19,10 +20,10 @@ import {
 } from './draw';
 import { layer, type Paint } from './film';
 import { onView, type Dot, type PictureModel, type ReviewPicture } from './model';
-import { longestDayM } from './calendar';
-import { cellFor, countWaysBy, waysByDay } from './reviewTrack';
+import { DAYS_MAX, MONTH_KNEE_M, longestDayM, monthsOf } from './calendar';
+import { countWaysBy, waysByDay } from './reviewTrack';
 import { countUp, dayAt, dayTimeline, GROW_S } from './timeline';
-import { dayAfter, daysBetween, parseReviewPeriod } from '$lib/shared/review';
+import { dayAfter, daysBetween } from '$lib/shared/review';
 
 /** A day that is done leaves the text colour over this long, seconds of video. */
 const FADE_S = 0.3;
@@ -33,15 +34,16 @@ const CASING = 14;
 const HEAD = 9;
 const HEAD_GROUND = 13;
 
-/** The running date, in place of "in review"; a month where the year is the period. */
-function dateOf(day: string, year: boolean, named: boolean): string {
-	if (!year) return longDay(day);
-	return monthWord(day, { long: true, year: named });
+/** The running date, in place of "in review": the day up to two months, else its month. */
+function dateOf(step: string, short: boolean, year: boolean): string {
+	if (short) return longDay(step);
+	// A step of months is "YYYY-MM".
+	return monthWord(step.length === 7 ? `${step}-01` : step, { long: true, year });
 }
 
 export function reviewFilm(
 	m: PictureModel,
-	{ data, ways, starts, bounds }: ReviewPicture & { starts: readonly number[] },
+	{ data, ways, starts, bounds, cell }: ReviewPicture & { starts: readonly number[] },
 	/** The device's name is the headline. */
 	named: boolean,
 	ink: Ink,
@@ -49,11 +51,21 @@ export function reviewFilm(
 	logo: CanvasImageSource | null,
 	map: CanvasImageSource | null
 ): Paint {
-	const year = parseReviewPeriod(data.period)!.kind === 'year';
+	const span = daysBetween(data.from, dayAfter(data.to)).length;
 	const last = data.running && data.today < data.to ? data.today : data.to;
-	const days = daysBetween(data.from, dayAfter(last));
-	const metres = new Map(data.days.map(([day, driven]) => [day, driven]));
-	const steps = dayTimeline(days, metres, longestDayM(data.days));
+	const months = span > DAYS_MAX ? monthsOf(data.days, data.from, last) : null;
+	// The calendar has whole years, the steps begin with the record.
+	const lead = months ? Number(data.from.slice(5, 7)) - 1 : 0;
+	const run = months?.filter(
+		(o) => o.month >= data.from.slice(0, 7) && o.month <= last.slice(0, 7)
+	);
+	const days = run ? run.map((o) => o.month) : daysBetween(data.from, dayAfter(last));
+	const metres = new Map(
+		run ? run.map((o) => [o.month, o.m]) : data.days.map(([day, driven]) => [day, driven])
+	);
+	const steps = run
+		? dayTimeline(days, metres, Math.max(1000, ...run.map((o) => o.m)), MONTH_KNEE_M)
+		: dayTimeline(days, metres, longestDayM(data.days));
 	const driven = steps.reduce((sum, s) => sum + s.m, 0);
 	const hero = m.figures[0];
 
@@ -62,7 +74,7 @@ export function reviewFilm(
 	const lines = own.map((day) => (at ? day.map((way) => way.map(at)) : []));
 	const grown =
 		at && bounds
-			? countWaysBy(own, cellFor(bounds)).map((levels) =>
+			? countWaysBy(own, cell).map((levels) =>
 					levels.map((level) => level.map((way) => way.map(at)))
 				)
 			: [];
@@ -130,8 +142,8 @@ export function reviewFilm(
 
 	function calendar(ctx: CanvasRenderingContext2D, today: number): void {
 		m.calendar?.forEach((d, i) => {
-			calendarCell(ctx, i > today ? { ...d, t: undefined } : d, ink);
-			if (i !== today) return;
+			calendarCell(ctx, i > today + lead ? { ...d, t: undefined } : d, ink);
+			if (i !== today + lead) return;
 			ctx.strokeStyle = ink.text;
 			ctx.lineWidth = 3;
 			ctx.stroke();
@@ -160,7 +172,18 @@ export function reviewFilm(
 		put(ctx, web);
 		ctx.textBaseline = 'alphabetic';
 		const step = steps[today];
-		writeCaption(ctx, m, { ...sub, parts: [dateOf(step.day, year, named)] }, ink, family);
+		writeCaption(
+			ctx,
+			m,
+			{
+				...sub,
+				parts: [
+					dateOf(step.day, span <= 62, named || data.from.slice(0, 4) !== data.to.slice(0, 4))
+				]
+			},
+			ink,
+			family
+		);
 		// Days just done still glow: one in a month, a dozen in a year.
 		for (let k = today - 1; k >= 0; k--) {
 			const gone = seconds - steps[k].at - steps[k].dur;

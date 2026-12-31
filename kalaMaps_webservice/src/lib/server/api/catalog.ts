@@ -227,7 +227,13 @@ export const ENDPOINTS: readonly Endpoint[] = [
 		route: '/(protected)/api/drives/series',
 		summary:
 			'Columns of one drive for its chart, at most 24 h, one row per instant (rows at one time are combined): speed, height, body and engine values',
-		query: [DEVICE, FROM, TO, p('more', 'integer', '1: also the columns of `others`')],
+		query: [
+			DEVICE,
+			FROM,
+			TO,
+			p('more', 'integer', '1: also the columns of `others`'),
+			p('only', 'string', 'alarms: answer {alarms} alone')
+		],
 		answer: {
 			t: 'Epoch ms per row',
 			kmh: 'km/h per row',
@@ -236,7 +242,9 @@ export const ENDPOINTS: readonly Endpoint[] = [
 			rpm: 'Where the tracker sends it',
 			note: '1 on a point from a value note: only the noted values are set',
 			others: 'Names of the other numbers the positions carry',
-			more: 'With more=1: a column per name in others'
+			more: 'With more=1: a column per name in others',
+			alarms:
+				'Where the drive has any: {t, alarm, kmh, lat, lon, noted}, one per alarm, earliest first'
 		}
 	},
 	{
@@ -279,8 +287,8 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	{
 		method: 'GET',
 		route: '/(protected)/api/review',
-		summary: 'A month or a year of one device: totals, the period before, days and hours',
-		query: [DEVICE, req('period', 'string', 'YYYY-MM or YYYY'), TZ],
+		summary: 'A range of days of one device: totals, the range before, days and hours',
+		query: [DEVICE, req('period', 'string', 'start/end as ISO times or days (YYYY-MM-DD)'), TZ],
 		answer: {
 			from: 'First local day',
 			to: 'Last local day',
@@ -297,7 +305,7 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				busiest: { day: 'Local day', distanceM: 'Metres', drives: 'Count' }
 			},
 			before:
-				'The period before as figures, to the same day and time while running; null unless recorded whole',
+				'The range before as figures, to the same day and time while running; null for the whole record and unless recorded whole',
 			days: '[day, metres, first drive or null] per day with data',
 			hours: 'weekday and weekend: days, and seconds moving per local hour',
 			usualPlace: '[lon, lat] where drives start and end most often; null without drives',
@@ -311,17 +319,6 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				lengthS: 'Seconds from arrived to until; null unless both are known',
 				insideS: 'The part of those inside the period'
 			}
-		}
-	},
-	{
-		method: 'GET',
-		route: '/(protected)/api/review/track',
-		summary: 'The ways of a month or a year, from a coarse tier',
-		query: [DEVICE, req('period', 'string', 'YYYY-MM or YYYY'), TZ],
-		answer: {
-			runs: 'Per unbroken run lon, lat in 1e-5 degrees, each pair after the first as a step',
-			starts: 'Per run the epoch second of its first fix',
-			tier: 'Detail tier, log2 of metres'
 		}
 	},
 	{
@@ -491,6 +488,11 @@ export const ENDPOINTS: readonly Endpoint[] = [
 			p('course', 'number', 'Degrees; the trail gives the direction first'),
 			p('speed', 'number', 'Present speed, km/h'),
 			p('horizon', 'number', 'Seconds, default 120, at most 300'),
+			p(
+				'reach',
+				'number',
+				'Metres, at most 5000: earlier drives are followed at least this far, past the horizon'
+			),
 			p('trail', 'string', 'Way so far, "lon,lat" joined by ";", newest first, at most 40 points'),
 			p('device', 'string', 'serverId:deviceId of the car, whose own drives count more')
 		],

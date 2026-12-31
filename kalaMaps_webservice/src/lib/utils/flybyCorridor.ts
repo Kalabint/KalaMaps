@@ -22,7 +22,7 @@ import {
 	type Corridor,
 	type Section
 } from '$lib/components/insights/flyby';
-import { routeHasExtent } from '$lib/utils/routeGeometry';
+import { haversineM, routeHasExtent } from '$lib/utils/routeGeometry';
 import type { SpeedPositionRow } from '$lib/components/insights/routeChart';
 
 const EARTH_R = 6_371_000;
@@ -38,6 +38,11 @@ export const REFRESH_M = 250;
  * straight chord across a fix gap.
  */
 export const OFF_CORRIDOR_M = 60;
+/**
+ * A corridor with less than this ahead is priced again as soon as the prediction
+ * reaches REFRESH_M further, m: the strip shows 1 km ahead.
+ */
+export const SHORT_AHEAD_M = 1500;
 /** Least time between two rebuilds forced by leaving the corridor, so a device that is
  * genuinely nowhere near any corridor (or is reversing) cannot rebuild on every fix. */
 export const OFF_CORRIDOR_COOLDOWN_MS = 10_000;
@@ -164,13 +169,7 @@ export function emptyState(): FlyByState {
 	};
 }
 
-export function haversineM(lon1: number, lat1: number, lon2: number, lat2: number): number {
-	const p = Math.PI / 180;
-	const a =
-		Math.sin(((lat2 - lat1) * p) / 2) ** 2 +
-		Math.cos(lat1 * p) * Math.cos(lat2 * p) * Math.sin(((lon2 - lon1) * p) / 2) ** 2;
-	return 2 * EARTH_R * Math.asin(Math.sqrt(a));
-}
+export { haversineM };
 
 /** Cumulative metres along a coords list, same length as the list. */
 export function cumulativeM(coords: [number, number][]): number[] {
@@ -322,14 +321,18 @@ export function anchorPrediction<T extends { path: number[][] }>(
 }
 
 /**
- * A forecast that starts at the newest fix, led in from the followed vehicle drawn
- * behind it: over the fixes it has yet to reach, then as forecast.
+ * A forecast that starts at the newest fix, joined to the followed vehicle: from
+ * behind over the fixes it has yet to reach, run on past the newest from where it is.
  */
 export function leadIn<T extends { path: number[][]; speed: number }>(
 	segments: T[],
 	at: { lng: number; lat: number; ahead: { lng: number; lat: number; speed?: number }[] } | null
 ): T[] {
 	if (!at || !segments.length) return segments;
+	if (!at.ahead.length) {
+		const on = anchorPrediction(segments, [at.lng, at.lat]);
+		return on.length ? on : segments;
+	}
 	const way: T[] = [];
 	let from = [at.lng, at.lat];
 	for (const fix of at.ahead) {

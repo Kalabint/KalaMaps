@@ -5,7 +5,7 @@ import { shareTarget, type PictureReview } from '$lib/share/open';
 import type { OwnShare } from '$lib/shared/shareRequest';
 import { loadPlaces } from '$lib/stores/places';
 
-vi.mock('$app/navigation', () => ({ pushState: vi.fn() }));
+vi.mock('$app/navigation', () => ({ pushState: vi.fn(), invalidateAll: vi.fn() }));
 vi.mock('$lib/picture/record', () => ({ recordableType: () => 'video/mp4' }));
 /** Loaded only when a picture's tab shows. */
 const pictureLoaded = vi.hoisted(() => vi.fn());
@@ -165,6 +165,44 @@ describe('ShareSheet', () => {
 		await loadPlaces();
 		await waitFor(() => expect(view.getByRole('combobox').children).toHaveLength(2));
 		expect((view.getByRole('combobox') as HTMLSelectElement).value).toBe('1');
+		vi.unstubAllGlobals();
+	});
+
+	it('changes a link that exists, each switch saved as it is set', async () => {
+		const state = { live: true, maker: 'me', name: true, speed: true, places: false, to: 1 };
+		const saved: unknown[] = [];
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init?: RequestInit) => {
+				if (url === '/api/places')
+					return Response.json({
+						places: [
+							{ id: 1, name: 'Bay' },
+							{ id: 2, name: 'Alp' }
+						]
+					});
+				if (init?.method === 'PATCH') {
+					const change = JSON.parse(init.body as string);
+					saved.push(change);
+					if (change.name === false) return new Response('{}', { status: 404 });
+					Object.assign(state, change);
+				}
+				return Response.json({ ...state, last: false, lastFix: null, protected: false });
+			})
+		);
+		const share = { id: 'h', url: '/tripshare/abc', expiresAt: null, live: true };
+		const view = await open({ ...REF, share, edit: true });
+		const list = (await view.findByRole('combobox')) as HTMLSelectElement;
+		await waitFor(() => expect(list.value).toBe('1'));
+		expect(view.queryByRole('button', { name: /Create link/ })).toBeNull();
+		await fireEvent.change(list, { target: { value: '2' } });
+		await waitFor(() => expect(saved).toEqual([{ to: 2 }]));
+		// A refused save leaves the switch on what the link still is.
+		await fireEvent.click(view.getByRole('switch', { name: 'Device name' }));
+		await view.findByRole('alert');
+		expect(view.getByRole('switch', { name: 'Device name' })).toBeChecked();
+		// The next link's switches stay as they were.
+		expect(localStorage.getItem('km-share-3')).toBeNull();
 		vi.unstubAllGlobals();
 	});
 });

@@ -5,7 +5,7 @@
  * These functions handle only the live countdown and display formatting.
  */
 
-const EARTH_R = 6_371_000;
+import { haversineM } from '$lib/utils/routeGeometry';
 
 /**
  * Remaining route distance in metres from a given device position.
@@ -22,7 +22,7 @@ export function remainingDistance(coords, deviceLonLat) {
 	let closestDist = Infinity;
 
 	for (let i = 0; i < coords.length; i++) {
-		const d = _haversine(deviceLonLat[0], deviceLonLat[1], coords[i][0], coords[i][1]);
+		const d = haversineM(deviceLonLat[0], deviceLonLat[1], coords[i][0], coords[i][1]);
 		if (d < closestDist) {
 			closestDist = d;
 			closestIdx = i;
@@ -31,7 +31,7 @@ export function remainingDistance(coords, deviceLonLat) {
 
 	let remaining = 0;
 	for (let i = closestIdx; i < coords.length - 1; i++) {
-		remaining += _haversine(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1]);
+		remaining += haversineM(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1]);
 	}
 	return remaining;
 }
@@ -116,21 +116,4 @@ export function fmtBounds(eta_s, eta_min_s, eta_max_s) {
 	const minus = Math.round((eta_s - eta_min_s) / 60);
 	if (plus === 0 && minus === 0) return null;
 	return `+${plus} / -${minus} min`;
-}
-
-// ── Internal ──────────────────────────────────────────────────────────────────
-
-/**
- * @param {number} lon1
- * @param {number} lat1
- * @param {number} lon2
- * @param {number} lat2
- */
-function _haversine(lon1, lat1, lon2, lat2) {
-	const phi1 = (lat1 * Math.PI) / 180;
-	const phi2 = (lat2 * Math.PI) / 180;
-	const a =
-		Math.sin(((lat2 - lat1) * Math.PI) / 180 / 2) ** 2 +
-		Math.cos(phi1) * Math.cos(phi2) * Math.sin(((lon2 - lon1) * Math.PI) / 180 / 2) ** 2;
-	return EARTH_R * 2 * Math.asin(Math.sqrt(a));
 }

@@ -108,7 +108,7 @@ describe('the settings page of a device', () => {
 		await fireEvent.click(p.getByRole('button', { name: /Category/ }));
 		await fireEvent.click(p.getByRole('option', { name: /Truck/ }));
 		await fireEvent.click(p.getByLabelText('Main device'));
-		await fireEvent.click(p.getByLabelText('Show tracks when the map opens'));
+		await fireEvent.click(p.getByLabelText('Tracks on Map'));
 		await fireEvent.click(p.container.querySelector('[data-colour]:not([data-colour=auto])')!);
 		await fireEvent.click(tick_('io36'));
 		expect(p.sent).toEqual([]);

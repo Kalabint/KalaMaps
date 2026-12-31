@@ -128,7 +128,7 @@
 		setMapMode
 	} from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
-	import { layerSet, urlSlice, type ToolUrl } from '$lib/utils/urlState';
+	import { layerSet, tripHref, urlSlice, type ToolUrl } from '$lib/utils/urlState';
 	import { startSelection } from '$lib/utils/deviceLooks';
 	import { switchLayer, tidyLayers } from '$lib/utils/layerRules';
 	import {
@@ -167,6 +167,7 @@
 		trackLineLayers
 	} from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
+	import { alarmLayer, alarmsAt, createAlarmPopup, placed } from '$lib/utils/alarmMarks';
 	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
 	import { pointRoutePath, type TrackPoint } from '$lib/stores/pointRoute';
 	import { chevronConfig } from '$lib/utils/chevronLayer';
@@ -203,9 +204,9 @@
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
 	import { processData } from '$lib/utils/live/dataProcessing';
 	import { startLiveBackfill } from '$lib/utils/live/liveBackfill';
-	import { updateFuturePath, clearFuturePath } from '$lib/utils/future_path.js';
+	import { updateFuturePath, clearFuturePath, mapLine } from '$lib/utils/future_path.js';
 	import { anchorPrediction, leadIn } from '$lib/utils/flybyCorridor';
-	import { KNOTS_TO_KMH } from '$lib/shared/units';
+	import { followFixes } from '$lib/utils/follow/liveMotion';
 	import '$lib/utils/live/deviceFollower'; // wake-lock on follow (side-effect)
 	import { escStopsFollow } from '$lib/utils/follow/escStopsFollow';
 	import { handleMapClick } from '$lib/utils/osrm_router.js';
@@ -554,7 +555,12 @@
 			.flatMap((t) => t.layerConfigs ?? [])
 			.map((c) => ($mapClickHeld ? { ...c, pickable: false } : c))
 	);
-	let pick = $derived(picking ?? ($pointRouteMode || toolLayers.some((c) => c.pickable !== false)));
+	/** The alarms of the drive whose track is drawn, those with a place. */
+	let driveAlarmMarks = $state.raw<ReturnType<typeof placed>>([]);
+	let pick = $derived(
+		(driveAlarmMarks.length > 0 && !$mapClickHeld) ||
+			(picking ?? ($pointRouteMode || toolLayers.some((c) => c.pickable !== false)))
+	);
 
 	// The enabled tools' colour scales on the map (mapLegend.ts), in the panel's order.
 	const legendHandles = new Map<string, LegendHandle>();
@@ -713,11 +719,13 @@
 	// change as a fix is passed, not with every frame.
 	let trailEnd = $derived(followedAt ? trailSeconds(followedAt.passedTs) : TRAIL_WHOLE);
 
+	// What is held reaches further than the line is drawn.
+	let drawnWay = $derived(mapLine($futurePathData, $futurePathForecast?.branches ?? []));
 	// The prediction is held while the car stays on it (future_path.js); it is
 	// joined at the followed car's newest fix, not behind it, and led in from where
 	// the car is drawn.
 	let anchoredPrediction = $derived.by(() => {
-		const segments = forecastSegments($futurePathData);
+		const segments = forecastSegments(drawnWay.hops);
 		const p = $followDevice === null ? undefined : $LiveData.positions?.[$followDevice];
 		if (!p || !Number.isFinite(p.longitude) || !Number.isFinite(p.latitude)) return segments;
 		return anchorPrediction(segments, [p.longitude, p.latitude]);
@@ -730,7 +738,7 @@
 		g.prediction
 			? predictionLayers('future-path', drawnPrediction, {
 					guess: $futurePathForecast?.source === 'statistics',
-					branches: $futurePathForecast?.branches.map(forecastSegments)
+					branches: drawnWay.branches.map(forecastSegments)
 				})
 			: []
 	);
@@ -772,6 +780,14 @@
 						// A page's refined copy (pointRouteLine) keeps the loaded trip's chevrons.
 						base: $pointRoutePath
 					})
+				]
+			: []),
+		...(g.pointRoute && drawnPointRoute.length > 1 && driveAlarmMarks.length
+			? [
+					{
+						...alarmLayer(driveAlarmMarks, { tap: tapAlarm, hover: hoverAlarm }),
+						pickable: !$mapClickHeld
+					}
 				]
 			: []),
 		...layerConfigs,
@@ -932,25 +948,19 @@
 	let deviceCard = $state<HTMLDivElement | null>(null);
 
 	function pushFix(p: TraccarPosition | undefined): void {
-		if (!p) return;
-		viewportManager?.pushFix(
-			// typeof NaN === 'number', so isFinite has to be explicit: a bad fix would
-			// interpolate to a NaN centre and crash MapLibre ("failed to invert matrix").
-			(p.fixes ?? [p]).flatMap((f) => {
-				const ts = Date.parse(f.fixTime ?? '');
-				if (!Number.isFinite(ts)) return [];
-				return {
-					ts,
-					lat: f.latitude,
-					lng: f.longitude,
-					course: typeof f.course === 'number' && Number.isFinite(f.course) ? f.course : undefined,
-					// Traccar reports knots; the VM buffer is km/h.
-					speed:
-						typeof f.speed === 'number' && Number.isFinite(f.speed) ? f.speed * KNOTS_TO_KMH : 0
-				};
-			})
-		);
+		if (p) viewportManager?.pushFix(followFixes(p.fixes ?? [p]));
 	}
+
+	// The followed vehicle runs on along the forecast, where there is one.
+	$effect(() => {
+		const hops = $futurePathData;
+		if ($followDevice === null) return;
+		const way = hops.length ? [hops[0].path[0], ...hops.map((h) => h.path[1])] : [];
+		viewportManager?.setWay(
+			way as [number, number][],
+			hops.map((h) => h.speed_kmh)
+		);
+	});
 
 	// A device list that grows (a late device's refresh) draws its icon without
 	// waiting for the next frame: processData reads deviceData non-reactively.
@@ -1055,6 +1065,52 @@
 			viewport = null;
 		};
 	}
+
+	// ── The drive's alarms (alarmMarks.ts) ───────────────────────────────────
+	const alarmPopup = createAlarmPopup();
+
+	function tapAlarm(a: (typeof driveAlarmMarks)[number]): void {
+		const trip = $pointRouteStats;
+		if (mapUp && trip)
+			alarmPopup.open(mapUp.m, alarmsAt(mapUp.m, driveAlarmMarks, a), trip, true, a);
+	}
+
+	function hoverAlarm(a: (typeof driveAlarmMarks)[number] | null): void {
+		const trip = $pointRouteStats;
+		if (!a) alarmPopup.leave();
+		else if (mapUp && trip)
+			alarmPopup.open(mapUp.m, alarmsAt(mapUp.m, driveAlarmMarks, a), trip, false, a);
+	}
+
+	// Derived, so that a layer switched elsewhere asks nothing again.
+	let alarmTrip = $derived(g.pointRoute ? $pointRouteStats : null);
+	$effect(() => {
+		const trip = alarmTrip;
+		// The series answers a window of at most 24 h.
+		if (!trip || trip.to - trip.from > 24 * 3_600_000) return;
+		const ctl = new AbortController();
+		fetch(`${tripHref('/api/drives/series', trip)}&only=alarms`, { signal: ctl.signal })
+			.then(async (res) => {
+				if (!res.ok) return;
+				const marks = placed((await res.json()).alarms ?? []);
+				if (ctl.signal.aborted) return;
+				driveAlarmMarks = marks;
+				// A link that names a moment opens its mark, once.
+				const at = Number(urlSlice('moment').read(new URL(location.href)).at);
+				const hit = at ? marks.find((a) => Math.abs(a.t - at) < 1000) : undefined;
+				if (hit && mapUp) {
+					urlSlice('moment').write({ at: null });
+					tapAlarm(hit);
+				}
+			})
+			// Without the marks the drive is still the drive.
+			.catch(() => {});
+		return () => {
+			ctl.abort();
+			driveAlarmMarks = [];
+			alarmPopup.close();
+		};
+	});
 
 	/**
 	 * A track point picks the trip it belongs to; anything else is the page's.
@@ -1527,5 +1583,39 @@
 		letter-spacing: 0.05em;
 		color: var(--km-text-faint);
 		margin-bottom: 10px;
+	}
+	:global(.km-alarm-pop .maplibregl-popup-content) {
+		padding: 8px 12px;
+		background: var(--km-surface-raised);
+		color: var(--km-text);
+		border-radius: 8px;
+		font-size: 13px;
+	}
+	/* The tip takes the content's ground, on whichever side it points from. */
+	:global(.km-alarm-pop .maplibregl-popup-tip) {
+		display: none;
+	}
+	:global(.km-alarm-pop .list) {
+		max-height: 30vh;
+		max-height: 30dvh;
+		overflow-y: auto;
+	}
+	:global(.km-alarm-pop p) {
+		display: flex;
+		flex-direction: column;
+		margin: 0 18px 6px 0;
+	}
+	:global(.km-alarm-pop p span) {
+		color: var(--km-text-muted);
+		font-size: 11px;
+	}
+	:global(.km-alarm-pop a) {
+		color: var(--km-accent);
+	}
+	:global(.km-alarm-pop .maplibregl-popup-close-button) {
+		width: 28px;
+		height: 28px;
+		color: var(--km-text-muted);
+		font-size: 18px;
 	}
 </style>

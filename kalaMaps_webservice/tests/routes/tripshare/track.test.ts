@@ -9,6 +9,7 @@ const m = vi.hoisted(() => ({
 	tail: vi.fn(),
 	stats: vi.fn(),
 	prefill: vi.fn(),
+	project: vi.fn(),
 	lastFix: vi.fn(),
 	passes: vi.fn()
 }));
@@ -27,7 +28,7 @@ vi.mock('$lib/server/storage/kalamapsDb', () => ({
 	kmQuery: m.query,
 	queryLodTrack: m.lod,
 	queryLiveTail: m.tail,
-	projectTraccarTail: () => [],
+	projectTraccarTail: m.project,
 	prefillDevice: m.prefill,
 	reachesLiveEdge: () => false
 }));
@@ -66,6 +67,7 @@ beforeEach(() => {
 	m.lod.mockResolvedValue({ positions: [], level: 12, detail: '4096m' });
 	m.tail.mockResolvedValue([]);
 	m.stats.mockResolvedValue({ distanceKm: 12.5, maxKmh: 124 });
+	m.project.mockReturnValue([]);
 });
 
 const zoomPassed = () => m.lod.mock.calls[0][4] as number;
@@ -351,6 +353,15 @@ describe('a live link with a way ahead', () => {
 		const way = (await ask('zoom=12&ahead=1')).ahead;
 		expect(Object.keys(way).sort()).toEqual(['arrivesAt', 'line']);
 		expect(way.line.length).toBeGreaterThan(1);
+	});
+
+	it('counts from a fix the connection has ahead of the database', async () => {
+		carAt(4, Date.now() - 120_000);
+		const newest = { ts: Date.now() - 2000, ...north(6), speed: 40, course: 0, alt: 0 };
+		m.project.mockReturnValue([newest]);
+		const way = (await ask('zoom=12&ahead=1')).ahead;
+		expect(way.line[0]).toEqual([newest.lng, newest.lat]);
+		expect(way.arrivesAt).toBeGreaterThan(Date.now());
 	});
 
 	it('gets none computed for a position from before its window', async () => {

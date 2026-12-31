@@ -191,7 +191,7 @@ describe('reviewFilm', () => {
 	function film(to: string, days: number, ways: Way[], driven = [4000]) {
 		const distanceM = driven.reduce((a, b) => a + b, 0);
 		const data = {
-			period: '2026-11',
+			period: '2026-11-01/2026-11-30',
 			from: '2026-11-01',
 			to,
 			today: '2026-11-01',
@@ -203,7 +203,8 @@ describe('reviewFilm', () => {
 			data,
 			ways,
 			starts: ways.map(() => Date.parse('2026-11-01T12:00:00') / 1000),
-			bounds: boundsOf(ways)
+			bounds: boundsOf(ways),
+			cell: 120
 		};
 		const m = buildReview(review, {
 			format: 'story',

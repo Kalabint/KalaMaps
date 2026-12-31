@@ -1,6 +1,7 @@
 <!--
   Settings > Devices: the devices to look after, each line leading to the device's
-  page. What is stored of them is on Settings > Stored data.
+  page; the ticked ones are changed together. What is stored of them is on
+  Settings > Stored data.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
@@ -10,15 +11,21 @@
 	import { serverSections, severalServers } from '$lib/utils/deviceSections';
 	import { deviceRefKey } from '$lib/deviceRef';
 	import { deviceCss, setDeviceOrder, setOwnColors } from '$lib/utils/deviceColor';
-	import { categoryIcon, withLook, type DeviceLooks } from '$lib/utils/deviceLooks';
+	import {
+		categoryIcon,
+		withLook,
+		type DeviceLook,
+		type DeviceLooks
+	} from '$lib/utils/deviceLooks';
 	import { deviceState } from '$lib/utils/deviceStatus';
 	import { deviceInfo, loadDeviceDetails } from '$lib/stores/deviceInfo';
-	import { askConfirm } from '$lib/confirm/store';
+	import { askConfirm, openQuestion } from '$lib/confirm/store';
 	import PhoneCard, { type CardState } from '../PhoneCard.svelte';
 	import CardRow from '../CardRow.svelte';
 	import DeviceFrame from './DeviceFrame.svelte';
 	import DeviceName from './DeviceName.svelte';
 	import ServerRow from './ServerRow.svelte';
+	import BulkBar from './BulkBar.svelte';
 	import NoDevices from './NoDevices.svelte';
 
 	export let data;
@@ -41,10 +48,11 @@
 		const r = await apiFetch(method, path, body);
 		busy = false;
 		errorMsg = r.message;
+		return r.ok;
 	}
 
 	// ── The user's own look of the devices ──
-	/** Switched and not yet read back, so that a second tap builds on the first. */
+	/** Written and not yet read back. */
 	let draft: DeviceLooks | null = null;
 	$: looks = draft ?? data.looks;
 	$: colours = (() => {
@@ -53,32 +61,42 @@
 		return Object.fromEntries(data.devices.map((d) => [keyOf(d), deviceCss(refOf(d))]));
 	})();
 
-	let unsaved = 0;
-	let saving = Promise.resolve();
-	/** One write however many are ticked at once, and one at a time in the order tapped. */
-	function setAtStart(list: Dev[], on: boolean) {
-		const next = list.reduce(
-			(all, d) => withLook(all, keyOf(d), { atStart: on ? undefined : false }),
-			looks
-		);
+	// ── The ticked devices, changed together. Nothing of the ticks is stored. ──
+	let selected = new Set<string>();
+	function select(list: Dev[], on: boolean) {
+		const next = new Set(selected);
+		for (const d of list) {
+			if (on) next.add(keyOf(d));
+			else next.delete(keyOf(d));
+		}
+		selected = next;
+	}
+	const clearSelection = () => (selected = new Set());
+
+	// What the search leaves in sight: the tick in its row takes these, and an action too.
+	$: tickable = shown.filter((d) => !pending(d));
+	$: acted = tickable.filter((d) => selected.has(keyOf(d)));
+	$: allTicked = tickable.length > 0 && acted.length === tickable.length;
+
+	/** One write for all of them; the selection stays where it could not be stored. */
+	async function changeSelected(change: Partial<DeviceLook>) {
+		const next = acted.reduce((all, d) => withLook(all, keyOf(d), change), looks);
 		draft = next;
-		unsaved++;
-		saving = saving.then(async () => {
-			try {
-				await api('PUT', '/api/user/prefs', { deviceLooks: next });
-			} catch {
-				// Not stored: the ticks go back to what is.
-				errorMsg = 'Could not reach the server.';
-				busy = false;
-			}
-			if (--unsaved === 0) draft = null;
-		});
+		try {
+			if (await api('PUT', '/api/user/prefs', { deviceLooks: next })) clearSelection();
+		} catch {
+			errorMsg = 'Could not reach the server.';
+			busy = false;
+		}
+		draft = null;
 	}
 
-	// The tick in the search row: every device shown that has one to set.
-	$: tickable = shown.filter((d) => !pending(d));
-	$: ticked = tickable.filter((d) => looks[keyOf(d)]?.atStart !== false).length;
-	$: allTicked = tickable.length > 0 && ticked === tickable.length;
+	// Escape in a field with text is the field's, and in a question the question's.
+	function onKeydown(e: KeyboardEvent) {
+		const field = e.target instanceof HTMLInputElement && e.target.type !== 'checkbox';
+		if (e.key !== 'Escape' || e.defaultPrevented || $openQuestion) return;
+		if (!(field && (e.target as HTMLInputElement).value)) clearSelection();
+	}
 
 	// ── Online, or since when silent ──
 	let now = Date.now();
@@ -140,6 +158,8 @@
 	}
 </script>
 
+<svelte:window on:keydown={onKeydown} />
+
 <svelte:head>
 	<title>KalaMaps - Devices</title>
 </svelte:head>
@@ -179,19 +199,58 @@
 		bind:query
 		search={data.devices.length > 0}
 		checked={allTicked}
-		indeterminate={ticked > 0 && !allTicked}
-		disabled={tickable.length === 0}
-		ontoggle={() => setAtStart(tickable, !allTicked)}
+		indeterminate={acted.length > 0 && !allTicked}
+		disabled={busy || tickable.length === 0}
+		ontoggle={() => select(tickable, !allTicked)}
 	>
 		{#if data.devices.length === 0}
 			<NoDevices isAdmin={data.isAdmin} />
 		{:else}
+			<BulkBar steady>
+				{#if acted.length}
+					<span class="bulk-what">{acted.length} selected</span>
+					<span
+						class="bulk-group"
+						role="group"
+						aria-label="Tracks on Map"
+						title="On: the tracks are drawn as soon as Map opens"
+					>
+						<span class="bulk-name">Tracks on Map</span>
+						<button
+							type="button"
+							disabled={busy}
+							on:click={() => changeSelected({ atStart: undefined })}>On</button
+						>
+						<button
+							type="button"
+							disabled={busy}
+							on:click={() => changeSelected({ atStart: false })}>Off</button
+						>
+					</span>
+					{#if acted.some((d) => !data.looks[keyOf(d)]?.hidden)}
+						<button type="button" disabled={busy} on:click={() => changeSelected({ hidden: true })}
+							>Hide</button
+						>
+					{/if}
+					{#if acted.some((d) => data.looks[keyOf(d)]?.hidden)}
+						<button
+							type="button"
+							disabled={busy}
+							on:click={() => changeSelected({ hidden: undefined })}>Show</button
+						>
+					{/if}
+					<button
+						type="button"
+						class="clear"
+						title="Clear the selection (Escape)"
+						aria-label="Clear the selection"
+						on:click={clearSelection}><span class="material-icons">close</span></button
+					>
+				{:else}
+					<span class="bulk-what">Tick devices to change several at once</span>
+				{/if}
+			</BulkBar>
 			<table class="dtable">
-				<thead>
-					<tr>
-						<th>Show tracks when the map opens</th>
-					</tr>
-				</thead>
 				<tbody>
 					{#each serverSections(shown) as [serverId, devices] (serverId)}
 						{#if showSections}
@@ -210,11 +269,10 @@
 											<input
 												type="checkbox"
 												class="form-checkbox h-5 w-5 shrink-0 rounded border-[color:var(--km-text-2)]"
-												aria-label={`Show tracks of ${d.name} when the map opens`}
-												title="Show tracks when the map opens"
-												disabled={pending(d)}
-												checked={!pending(d) && looks[key]?.atStart !== false}
-												on:change={(e) => setAtStart([d], e.currentTarget.checked)}
+												aria-label={`Select ${d.name}`}
+												disabled={busy || pending(d)}
+												checked={!pending(d) && selected.has(key)}
+												on:change={(e) => select([d], e.currentTarget.checked)}
 											/>
 										</label>
 										<a class="lead" href={`/settings/devices/${key}`}>
@@ -241,6 +299,9 @@
 													<span>Waiting to be accepted</span>
 												{:else}
 													<span class={state.kind}>{state.text}</span>
+												{/if}
+												{#if !pending(d) && looks[key]?.atStart === false}
+													<span>not on Map</span>
 												{/if}
 											</DeviceName>
 										</a>
@@ -316,10 +377,30 @@
 	.add {
 		margin-left: auto;
 	}
+	.clear {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		margin-left: auto;
+	}
+	:global(.bulk) .clear {
+		border-color: transparent;
+	}
+	.clear .material-icons {
+		font-size: 18px;
+	}
+	/* on two lines it stands beside the count */
+	@media (max-width: 599px) {
+		.clear {
+			position: absolute;
+			top: 0;
+			right: 4px;
+		}
+	}
 	.loose {
 		margin-bottom: 16px;
 	}
-	.dtable :is(th, td) {
+	.dtable td {
 		padding-inline: 12px;
 	}
 	.dev-line td {

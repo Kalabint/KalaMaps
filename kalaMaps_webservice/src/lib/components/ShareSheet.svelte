@@ -1,17 +1,21 @@
 <!--
   Handing over what is shared: a drive as a link, picture, video or GPX file, the
   live position (device card) as a link, a review (Review page) as a picture or video.
+  A link that exists opens here too, to hand it on and to change it.
   Mounted once in the protected layout.
   Three taps share the live position: Share, Create link, Send.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { writable } from 'svelte/store';
+	import { readable, writable } from 'svelte/store';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { renderSVG } from 'uqr';
 	import Sheet from './Sheet.svelte';
+	import TrackRange from './insights/TrackRange.svelte';
+	import ShareShows from './ShareShows.svelte';
+	import ShareEdit from './ShareEdit.svelte';
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
-	import { ageText, dottedTime, laterToday, shareTime, shareHref } from '$lib/share/labels';
+	import { dottedTime, laterToday, shareTime, shareHref } from '$lib/share/labels';
 	import {
 		TABS,
 		loadChoices,
@@ -22,7 +26,7 @@
 	import { recordableType } from '$lib/picture/record';
 	import { lazySheet } from '$lib/utils/lazySheet';
 	import { places } from '$lib/stores/places';
-	import type { ShareRequest } from '$lib/shared/shareRequest';
+	import type { ShareChange, ShareRequest } from '$lib/shared/shareRequest';
 
 	const HOUR_MS = 3_600_000;
 	let field: HTMLInputElement | undefined = $state();
@@ -36,13 +40,23 @@
 	let driveStart = $state<number | null>(null);
 	/** When the device's last known position is from. */
 	let lastFix = $state<number | null>(null);
-	let made = $state<{ url: string; expiresAt: number | null } | null>(null);
+	let made = $state<{ url: string | null; expiresAt: number | null } | null>(null);
 	let copied = $state(false);
 	let busy = $state(false);
 	let err = $state('');
 
 	const target = $derived($shareTarget);
 	const live = $derived(!!target && !target.drive && !target.period);
+	/** The link that exists, when the sheet is open on one. */
+	const held = $derived(target?.share);
+	const unpaged = readable(null);
+	/** A review's range, as the page behind the sheet holds it. */
+	const paged = $derived(target?.pages?.state ?? unpaged);
+	const shownReview = $derived($paged?.subject ?? target?.period);
+	/** A video goes by days: one day is a picture. */
+	const oneDay = $derived(
+		!!shownReview?.review?.from && shownReview.review.from === shownReview.review.to
+	);
 	/** The ways to hand it over. */
 	const ways = $derived(
 		!target
@@ -50,7 +64,7 @@
 			: live
 				? TABS.filter(([t]) => t === 'link')
 				: TABS.filter(([t]) =>
-						t === 'video' ? recordableType() : t === 'picture' || !!target.drive
+						t === 'video' ? recordableType() && !oneDay : t === 'picture' || !!target.drive
 					)
 	);
 	/** The tab tapped since the sheet opened. */
@@ -69,7 +83,8 @@
 	const subject = $derived(
 		!target
 			? null
-			: (target.period ??
+			: ($paged?.subject ??
+					target.period ??
 					(target.drive
 						? { serverId: target.serverId, deviceId: target.deviceId, ...target.drive }
 						: null))
@@ -94,7 +109,9 @@
 			start = 'now';
 			keep = 'week';
 			password = '';
-			made = t.share ? { url: shareHref(t.share.url), expiresAt: t.share.expiresAt } : null;
+			made = t.share
+				? { url: t.share.url && shareHref(t.share.url), expiresAt: t.share.expiresAt }
+				: null;
 			copied = false;
 			err = '';
 			driveStart = null;
@@ -128,11 +145,14 @@
 		live && choices.way ? ($places.find((p) => p.id === choices.placeId)?.id ?? null) : null
 	);
 
-	/** Switching on keeps the place the list then shows, as if it had been picked. */
-	function setWay(on: boolean): void {
-		if (!on) return choose({ way: false });
-		const place = $places.find((p) => p.id === choices.placeId) ?? $places[0];
-		choose({ way: true, placeId: place?.id ?? null });
+	/** The switches of a link being made, kept as the next one's. */
+	function switched(c: ShareChange): void {
+		if (c.name !== undefined) choose({ deviceName: c.name });
+		if (c.places !== undefined) choose({ placeNames: c.places });
+		if (c.speed !== undefined) choose({ linkSpeed: c.speed });
+		if (c.last !== undefined) choose({ lastPosition: c.last });
+		if (c.to === null) choose({ way: false });
+		else if (c.to !== undefined) choose({ way: true, placeId: c.to });
 	}
 
 	async function create(e: SubmitEvent): Promise<void> {
@@ -187,7 +207,7 @@
 	}
 
 	async function send(): Promise<void> {
-		if (!made) return;
+		if (!made?.url) return;
 		try {
 			await navigator.share({ url: made.url });
 		} catch (e) {
@@ -198,7 +218,7 @@
 
 	/** navigator.clipboard is missing on plain http: a selected field does the same. */
 	async function copy(): Promise<void> {
-		if (!made) return;
+		if (!made?.url) return;
 		try {
 			await navigator.clipboard.writeText(made.url);
 			copied = true;
@@ -208,20 +228,32 @@
 		}
 	}
 
-	const qr = $derived(made ? renderSVG(made.url, { border: 4, ecc: 'M' }) : '');
+	const qr = $derived(made?.url ? renderSVG(made.url, { border: 4, ecc: 'M' }) : '');
 </script>
 
-{#snippet toggle(label: string, on: boolean, set: (v: boolean) => void, disabled = false)}
-	<label class="switch">
-		<span>{label}</span>
-		<input
-			type="checkbox"
-			role="switch"
-			checked={on}
-			{disabled}
-			onchange={(e) => set(e.currentTarget.checked)}
-		/>
-	</label>
+{#snippet handover(url: string)}
+	<!-- eslint-disable-next-line svelte/no-at-html-tags -- uqr's own SVG of our link -->
+	<div class="qr" role="img" aria-label="QR code of the link">{@html qr}</div>
+	<input
+		bind:this={field}
+		class="link"
+		type="text"
+		readonly
+		value={url}
+		aria-label="Link"
+		onfocus={(e) => e.currentTarget.select()}
+	/>
+	<div class="actions">
+		<button type="button" onclick={() => void copy()}>
+			<span class="material-icons">{copied ? 'check' : 'content_copy'}</span>
+			{copied ? 'Copied' : 'Copy'}
+		</button>
+		{#if canSend}
+			<button type="button" class="go" onclick={() => void send()}>
+				<span class="material-icons">send</span>Send
+			</button>
+		{/if}
+	</div>
 {/snippet}
 
 <Sheet
@@ -232,11 +264,28 @@
 >
 	{#if target}
 		{@const many = ways.length > 1}
+		{#snippet pager()}
+			{#if $paged && target?.pages}
+				{@const pages = target.pages}
+				<div class="range">
+					<TrackRange
+						bind:t_start={() => $paged.start, pages.setStart}
+						bind:t_end={() => $paged.end, pages.setEnd}
+					/>
+				</div>
+			{/if}
+		{/snippet}
 		<div class="frame" class:drawn={drawable}>
 			<header>
 				<div class="title" class:unseen={many}>
 					<h4 id="km-share-title">
-						{live ? 'Share position' : target.period ? 'Share this review' : 'Share this drive'}
+						{target.edit
+							? 'Edit link'
+							: (held?.live ?? live)
+								? 'Share position'
+								: target.period
+									? 'Share this review'
+									: 'Share this drive'}
 					</h4>
 					{#if target.name}<p>{target.name}</p>{/if}
 				</div>
@@ -266,33 +315,16 @@
 					{#if made}
 						<p class="done" role="status">
 							{made.expiresAt === null
-								? live
+								? (held?.live ?? live)
 									? 'Shared until you stop it'
 									: 'The link stays until you end it'
-								: `${live ? 'Shared' : 'The link works'} until ${shareTime(made.expiresAt)}`}
+								: `${(held?.live ?? live) ? 'Shared' : 'The link works'} until ${shareTime(made.expiresAt)}`}
 						</p>
-						<!-- eslint-disable-next-line svelte/no-at-html-tags -- uqr's own SVG of our link -->
-						<div class="qr" role="img" aria-label="QR code of the link">{@html qr}</div>
-						<input
-							bind:this={field}
-							class="link"
-							type="text"
-							readonly
-							value={made.url}
-							aria-label="Link"
-							onfocus={(e) => e.currentTarget.select()}
-						/>
-						<div class="actions">
-							<button type="button" onclick={() => void copy()}>
-								<span class="material-icons">{copied ? 'check' : 'content_copy'}</span>
-								{copied ? 'Copied' : 'Copy'}
-							</button>
-							{#if canSend}
-								<button type="button" class="go" onclick={() => void send()}>
-									<span class="material-icons">send</span>Send
-								</button>
-							{/if}
-						</div>
+						{#if made.url && !target.edit}{@render handover(made.url)}{/if}
+						{#if held}
+							{#key held.id}<ShareEdit id={held.id} placeId={choices.placeId} />{/key}
+						{/if}
+						{#if made.url && target.edit}{@render handover(made.url)}{/if}
 					{:else}
 						{#if live}
 							<div class="row">
@@ -351,42 +383,17 @@
 							</div>
 						{/if}
 
-						<fieldset>
-							<legend>The page shows</legend>
-							{@render toggle('Device name', choices.deviceName, (v) => choose({ deviceName: v }))}
-							{@render toggle('Names of my places', choices.placeNames, (v) =>
-								choose({ placeNames: v })
-							)}
-							{@render toggle('Speed', choices.linkSpeed, (v) => choose({ linkSpeed: v }))}
-							{#if live && start === 'now'}
-								{@render toggle(
-									`Last known position${lastFix === null ? '' : `, ${ageText(Date.now() - lastFix)}`}`,
-									choices.lastPosition,
-									(v) => choose({ lastPosition: v })
-								)}
-							{/if}
-							{#if live}
-								{@render toggle(
-									'Way ahead and arrival',
-									destination !== null,
-									setWay,
-									!$places.length
-								)}
-								{#if destination !== null}
-									<label class="switch">
-										<span>Arrival at</span>
-										<select
-											value={destination}
-											onchange={(e) => choose({ placeId: Number(e.currentTarget.value) })}
-										>
-											{#each $places as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-										</select>
-									</label>
-								{:else if !$places.length}
-									<p class="hint">Name a place first to show the way there.</p>
-								{/if}
-							{/if}
-						</fieldset>
+						<ShareShows
+							name={choices.deviceName}
+							placeNames={choices.placeNames}
+							speed={choices.linkSpeed}
+							last={live && start === 'now' ? choices.lastPosition : null}
+							{lastFix}
+							to={destination}
+							way={live ? 'choose' : null}
+							placeId={choices.placeId}
+							change={switched}
+						/>
 						<input
 							class="pw"
 							type="text"
@@ -413,6 +420,9 @@
 						only={tab === 'link'}
 						{choices}
 						{choose}
+						pager={target.pages ? pager : undefined}
+						stale={!!$paged && !$paged.current}
+						failed={!!$paged?.failed}
 					/>
 				</div>
 			{/if}
@@ -435,6 +445,18 @@
 		display: flex;
 		flex-direction: column;
 		height: 100%;
+	}
+	/* The range as a box, as a page of cards has it. */
+	.range {
+		margin: 0 16px;
+		background: var(--km-surface-sunk);
+		border: 1px solid var(--km-border-field);
+		border-radius: 10px;
+		overflow: hidden;
+		flex: none;
+	}
+	.range :global(.fold-line) {
+		border-top: none;
 	}
 	.body {
 		flex: 1;
@@ -511,62 +533,6 @@
 		opacity: 0.45;
 		cursor: default;
 	}
-	fieldset {
-		margin: 0;
-		padding: 0;
-		border: 0;
-		border-top: 1px solid var(--km-divider);
-	}
-	legend {
-		padding: 0 8px 0 0;
-		font-size: 12px;
-		color: var(--km-text-muted);
-	}
-	.switch {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		min-height: 44px;
-		font-size: 14px;
-		cursor: pointer;
-	}
-	.switch input {
-		appearance: none;
-		position: relative;
-		flex: none;
-		width: 40px;
-		height: 22px;
-		margin: 0;
-		border-radius: 11px;
-		border: 1px solid var(--km-border-strong);
-		background: var(--km-surface-raised);
-		cursor: pointer;
-	}
-	.switch input::after {
-		content: '';
-		position: absolute;
-		top: 2px;
-		left: 2px;
-		width: 16px;
-		height: 16px;
-		border-radius: 50%;
-		background: var(--km-text-muted);
-		transition: left 0.12s;
-	}
-	.switch input:checked {
-		background: var(--km-accent);
-		border-color: var(--km-accent);
-	}
-	.switch input:checked::after {
-		left: 20px;
-		background: var(--km-on-accent);
-	}
-	.switch input:disabled {
-		opacity: 0.4;
-		cursor: default;
-	}
-	select,
 	.time,
 	.pw,
 	.link {
@@ -580,10 +546,6 @@
 		font: inherit;
 		font-size: 16px;
 	}
-	select {
-		max-width: 60%;
-		font-size: 14px;
-	}
 	.pw,
 	.link,
 	.time {
@@ -592,7 +554,6 @@
 	.link {
 		font-size: 13px;
 	}
-	.hint,
 	.err {
 		margin: -4px 0 0;
 		font-size: 12px;

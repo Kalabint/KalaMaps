@@ -14,6 +14,7 @@
 	} from '$lib/stores/pointRoute';
 	import { qualityWarnings } from '$lib/utils/tripQuality';
 	import TripLinks from '$lib/components/TripLinks.svelte';
+	import { topSpeed } from '$lib/utils/driveSummary';
 	import PlaceEnds from '$lib/components/PlaceEnds.svelte';
 
 	/** The surface's device list. Matched on serverId AND id: ids repeat across servers. */
@@ -71,6 +72,8 @@
 	// A selection under way shows the shell, also over the previous drive's values.
 	$: shell = $pointRouteLoading;
 	$: view = shell ? PLACEHOLDER : stats;
+	// The higher of the two averages shown is the one a maximum has to reach.
+	$: top = view ? topSpeed(view.maxKmh, view.avgMovingKmh) : null;
 	// The card's height once loaded: the loading and error states keep it, so the dock does not jump.
 	let h = 0;
 	let held = 0;
@@ -157,8 +160,8 @@
 			{/if}
 			{#if short}
 				<div class="pr-line" class:sk={shell}>
-					{minuteStamp(view.from)} · {view.distanceKm.toFixed(1)} km · {hms(view.durationS)} · max
-					{view.maxKmh.toFixed(0)} km/h
+					{minuteStamp(view.from)} · {view.distanceKm.toFixed(1)} km · {hms(view.durationS)}
+					{#if top !== null}· max {top.toFixed(0)} km/h{/if}
 					{#if folds && !shell}
 						· <button class="pr-more" on:click={() => (detail = true)}>Details</button>
 					{/if}
@@ -180,7 +183,9 @@
 							>{view.avgMovingKmh.toFixed(0)} km/h</strong
 						>
 					</div>
-					<div><span>Max</span><strong class:sk={shell}>{view.maxKmh.toFixed(0)} km/h</strong></div>
+					{#if top !== null}
+						<div><span>Max</span><strong class:sk={shell}>{top.toFixed(0)} km/h</strong></div>
+					{/if}
 					<!-- The TRIP's fix count, server-measured at full detail — NOT the drawn
 				     count, which is a property of the current zoom once the track is LOD'd. -->
 					<div><span>Points</span><strong class:sk={shell}>{view.points}</strong></div>

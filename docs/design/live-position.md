@@ -1,0 +1,58 @@
+---
+title: Live position
+parent: Design
+---
+
+# The live icon shows now
+
+**Decision.** The icon of a live device stands where the device is at this
+moment. A received position does not lie ahead of it, bar the frames a
+correction takes. Camera, marker, trail end, forecast start and route strip
+take the one sample.
+
+**Do not bring back** a clock that trails the feed far enough to interpolate
+between two known fixes, for the sake of smoothness. It glides, and leaves the
+received positions ahead of the icon by what the feed needs: whoever follows a
+device to meet it believes it is not there yet. The same was decided before
+for the marker alone (the marker stands on the newest fix).
+
+**Condition.** At a steady speed the speed on screen stays within a quarter of
+the driven one, at every speed and every feed spacing up to 5 s. It is not
+traded for a shorter overrun at stops: an icon that stands before each update
+and is then thrown forward reads as lag, however close it is on average.
+
+**Rule** (`followEngine.ts`): run on from the newest fix at its speed, along
+the forecast's way or the heading.
+
+| what shortens or slows the run-on | why |
+| --- | --- |
+| the braking the last fixes show | a device that stops is not run far past |
+| forecast stretches driven much slower than here, by a fifth at most | earlier drives brake there, this one may not |
+| an even slowing to rest once the next update is overdue by a little (usual spacing at most 5 s) | past it the guess has nothing to stand on |
+| a correction of at most a fifth of the speed, never backwards | no surge, no hop, no way back |
+| a long way is run in about 2 s | no jump |
+
+**A second record already at the next place** (some trackers write one 10 ms
+after the regular one) holds one record interval later, not one update later:
+until then the run-on is short of it by the time left.
+
+**Overdue counts from the last arrival, not from the fix.** A fix's age holds
+its delivery delay too; measured against it, a feed delivering a second late
+slowed down in every interval and fell further behind than a correction could
+make up.
+
+On the first fix the spacing is not known yet: a fresh one runs on for 5 s, so
+that the icon starts where it should be; an old one (a stored place) stands.
+
+The costs: an abrupt stop with updates every 5 s is overrun by several seconds
+of driving, and after a change of speed the icon takes seconds to close the
+last metres, with the newest fix ahead of it until then.
+
+A limit on the run-on by the way in which the device could still stop was
+tried: under 40 km/h at 2 s it cut the run short of one spacing, and the icon
+pulsed with every update.
+
+**Measured** against a glide to the newest fix without running on and against
+the delayed clock, over recorded feeds of a phone in a train, a car and the
+demo taxis: running on puts the icon several times closer to the device's true
+place than either.

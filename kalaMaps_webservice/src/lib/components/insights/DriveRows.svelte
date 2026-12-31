@@ -12,6 +12,7 @@
 <script lang="ts" generics="T extends Drive & { device?: string }">
 	import type { Snippet } from 'svelte';
 	import { dayGroups, avgKmh, type Drive } from '$lib/components/insights/DriveList.svelte';
+	import { driveTopKmh } from '$lib/utils/driveSummary';
 	import { clockAt, longDay } from '$lib/utils/dateLabels';
 	import { fmtDuration, fmtDistance } from '$lib/utils/route_eta.js';
 	import { slideMark } from '$lib/utils/slideMark';
@@ -67,6 +68,7 @@
 		</div>
 		{#each g.drives as d (keyOf(d))}
 			{@const route = routeLabel($places, d)}
+			{@const top = driveTopKmh(d)}
 			<button
 				class="row"
 				data-start={d.startedAt}
@@ -84,7 +86,7 @@
 				<span class="km">{fmtDistance(d.distanceM)}</span>
 				<span class="muted meta">
 					{#if route}<span class="route" title={route}>{route}</span>{/if}
-					<span class="speeds">Ø {avgKmh(d) ?? '–'} · max {d.maxKmh} km/h</span>
+					<span class="speeds">Ø {avgKmh(d) ?? '–'}{top === null ? '' : ` · max ${top}`} km/h</span>
 				</span>
 				{#if tag}<span class="tag">{@render tag(d)}</span>{/if}
 			</button>

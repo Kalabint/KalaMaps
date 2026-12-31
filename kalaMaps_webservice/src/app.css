@@ -140,6 +140,18 @@
 	background: var(--km-accent);
 	color: var(--km-on-accent);
 }
+/* The box a page of cards puts around the DevicePanel's steps; its first line
+   draws no second edge. */
+.device-box {
+	background: var(--km-surface-sunk);
+	border: 1px solid var(--km-border-field);
+	border-radius: 10px;
+}
+.device-box .tr-dates .fold-line,
+.device-box .device-panel:first-child .line > * {
+	border-top: none;
+}
+
 /* A boxed arrow: one button that steps a choice back or on. */
 .seg.step button {
 	display: flex;

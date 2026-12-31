@@ -1119,8 +1119,21 @@
 
 	/* Content density */
 	.settings-content {
+		--settings-width: none;
 		margin-top: 16px;
 		padding: 0 12px 32px;
+	}
+
+	/* The list that is a page's content runs from edge to edge, not as a window in the
+	   window. Its lines pad their text by the page's 12 px, so it stands under the title. */
+	.settings-main .settings-content .page-list {
+		margin-inline: -12px;
+		border: 0;
+		border-radius: 0;
+	}
+	.settings-main .settings-content .page-list table {
+		border: 0;
+		border-radius: 0;
 	}
 	.ch,
 	.blk-head {

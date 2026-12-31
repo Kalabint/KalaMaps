@@ -1,10 +1,11 @@
 <!--
   The ways of a period over a quiet map: brighter and wider the more often they
-  were driven (countWays). One finger scrolls the page, two move the map; new
-  bounds and a new size refit the camera, a theme change redraws.
+  were driven (countWays), counted anew in a worker for the zoom the map is at.
+  One finger scrolls the page, two move the map; new bounds and a new size refit
+  the camera, a view moved by hand is told to the page, a theme change redraws.
 -->
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { get } from 'svelte/store';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	// Static on purpose: preloaded beside the page's code. An import() on mount lands
@@ -14,7 +15,10 @@
 	import { FULL_CREDIT, quietMapStyle } from '$lib/picture/basemap';
 	import { DATA_CREDIT } from '$lib/publicConfig';
 	import { WEB_TOKENS } from '$lib/picture/draw';
-	import { LEVELS, cellFor, countWays, type Bounds, type Way } from '$lib/picture/reviewTrack';
+	import { LEVELS, countWays, type Bounds, type Way } from '$lib/picture/reviewTrack';
+	import { bracketMetres, type Rect, type ZoomBracketRange } from '$lib/utils/follow/trackLod';
+	import { createBurstDebounce, type BurstDebounce } from '$lib/utils/follow/refineScheduler';
+	import type { CountRequest, CountResult } from '$lib/picture/countWays.worker';
 	import { cssColour, mapDark } from '$lib/theme';
 
 	let {
@@ -22,7 +26,10 @@
 		bounds,
 		padding,
 		of,
-		dim
+		dim,
+		layers,
+		onview,
+		onhand
 	}: {
 		ways: readonly Way[];
 		bounds: Bounds | null;
@@ -32,6 +39,11 @@
 		of: string | null;
 		/** The ways are those of the period before the one asked for. */
 		dim: boolean;
+		layers: ZoomBracketRange[];
+		/** Null while there is no track to refine; anew with each. */
+		onview: ((view: Rect, zoom: number) => void) | null;
+		/** What the map shows once a gesture has moved it. */
+		onhand: (view: Bounds) => void;
 	} = $props();
 
 	const WIDTHS = [2.2, 2.6, 3.2, 4];
@@ -42,6 +54,22 @@
 	/** Counts up when a style has its line layers: the data is set again. */
 	let drawn = $state(0);
 	let failed = $state(false);
+	/** The grid of the zoom the map has settled at: the distance of its tier. */
+	let cell = $state<number | null>(null);
+	/** The lines on the map: the former ones stay until the new count is there. */
+	let levels = $state.raw<Way[][]>([]);
+
+	/** A map's view, told as a move settles: the finer points come back as `ways`. */
+	const report = (m: maplibregl.Map) => {
+		cell = bracketMetres(layers, m.getZoom());
+		const b = m.getBounds();
+		onview?.(
+			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
+			m.getZoom()
+		);
+	};
+
+	let settled: BurstDebounce | undefined;
 
 	const ground = () => (get(mapDark) ? 'night' : 'day');
 
@@ -91,6 +119,16 @@
 				const m = made;
 				m.once('load', () => {
 					addLines(m);
+					settled = createBurstDebounce(() => report(m));
+					m.on('moveend', (e) => {
+						settled!.schedule();
+						if (!e.originalEvent) return;
+						const b = m.getBounds();
+						onhand([
+							[b.getWest(), b.getSouth()],
+							[b.getEast(), b.getNorth()]
+						]);
+					});
 					map = m;
 					let first = true;
 					unsubscribe = mapDark.subscribe(() => {
@@ -110,7 +148,43 @@
 		};
 	});
 
-	const levels = $derived(bounds ? countWays(ways, cellFor(bounds)) : []);
+	/** Without workers (tests) the count runs here. */
+	const counter =
+		typeof Worker === 'undefined'
+			? null
+			: new Worker(new URL('../../picture/countWays.worker.ts', import.meta.url), {
+					type: 'module'
+				});
+	/** The ways the counter holds, and the number of the count asked last. */
+	let held: readonly Way[] | null = null;
+	let asked = 0;
+	if (counter)
+		counter.onmessage = ({ data }: MessageEvent<CountResult>) => {
+			if (data.id === asked) levels = data.levels;
+		};
+	onDestroy(() => {
+		counter?.terminate();
+		settled?.cancel();
+	});
+
+	$effect(() => {
+		const [of_, grid] = [ways, cell];
+		const id = ++asked;
+		if (!of_.length) levels = [];
+		else if (grid === null) return;
+		else if (!counter) levels = countWays(of_, grid);
+		else {
+			const request: CountRequest = { id, cell: grid, ways: held === of_ ? undefined : of_ };
+			held = of_;
+			counter.postMessage(request);
+		}
+	});
+
+	// A new track asks for its finer points though the camera stays.
+	$effect(() => {
+		const m = map;
+		if (m && onview) untrack(() => settled!.schedule());
+	});
 
 	$effect(() => {
 		void drawn;

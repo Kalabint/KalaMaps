@@ -97,12 +97,14 @@ export async function shareTokenDevice(token: string): Promise<{
 	/** scrypt hash of the link's secret; null = the link is not protected. */
 	secretHash: string | null;
 	shows: ShareShows;
+	placesUserId: number | null;
 	/** When the link itself runs out, by its own end or its maker's account; null = no date. */
 	endsAt: Date | null;
 } | null> {
 	const tokenHash = createHash('sha256').update(token).digest('hex');
 	const r = await pool().query(
 		`SELECT t.device_id, t.server_id, t.view_from, t.view_to, t.secret_hash, t.shows,
+		        t.places_user_id,
 		        LEAST(t.expires_at,
 		              (SELECT u.expires_at FROM km_users u WHERE u.id = t.created_by)) AS ends_at
 		   FROM km_share_tokens t
@@ -117,6 +119,7 @@ export async function shareTokenDevice(token: string): Promise<{
 		viewTo: r.rows[0].view_to ?? null,
 		secretHash: r.rows[0].secret_hash ?? null,
 		shows: parseShows(r.rows[0].shows),
+		placesUserId: r.rows[0].places_user_id == null ? null : Number(r.rows[0].places_user_id),
 		endsAt: r.rows[0].ends_at ?? null
 	};
 }

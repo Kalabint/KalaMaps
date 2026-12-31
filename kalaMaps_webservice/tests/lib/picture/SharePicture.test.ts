@@ -27,6 +27,7 @@ import { reviewFilm } from '$lib/picture/reviewFilm';
 import { recordableType, recordVideo } from '$lib/picture/record';
 import { lookupPlaces } from '$lib/picture/places';
 import { renderBasemap } from '$lib/picture/basemap';
+import { writable } from 'svelte/store';
 import { openShare, shareTarget, type PictureReview } from '$lib/share/open';
 import type { ReviewData } from '$lib/shared/review';
 import { pictureFileName } from '$lib/picture/share';
@@ -41,7 +42,13 @@ const openDrive = () => {
 	const { serverId, deviceId, from, to } = DRIVE;
 	openShare({ serverId, deviceId, drive: { from, to } });
 };
-const openReview = (r: PictureReview) => openShare({ ...r, period: r });
+/** A review whose frames are read from its own ways. */
+const framed = (r: Omit<PictureReview, 'frame' | 'view'>): PictureReview => ({
+	view: null,
+	...r,
+	frame: async () => ({ ways: r.ways, starts: r.starts, cell: 120 })
+});
+const openReview = (r: Omit<PictureReview, 'frame' | 'view'>) => openShare({ ...r, period: framed(r) });
 /** What is stored: the Picture tab without map and device name, then `patch`. */
 const keep = (patch: object = {}) =>
 	localStorage.setItem(
@@ -207,7 +214,7 @@ describe('SharePicture', () => {
 			serverId: 'a1b2',
 			deviceId: 30,
 			review: {
-				period: '2026-11',
+				period: '2026-11-01/2026-11-30',
 				from: '2026-11-01',
 				to: '2026-11-30',
 				today: '2026-12-01',
@@ -239,7 +246,7 @@ describe('SharePicture', () => {
 		const view = render(ShareSheet);
 		const figures = { distanceM: 9000, drives: 1, drivingS: 0, daysDriven: 1 };
 		const review = {
-			period: '2026-11',
+			period: '2026-11-01/2026-11-30',
 			from: '2026-11-01',
 			to: '2026-11-30',
 			today: '2026-12-01',
@@ -254,13 +261,124 @@ describe('SharePicture', () => {
 				[8, 47.1]
 			]
 		];
-		const r = { serverId: 'a1b2', deviceId: 30, review, ways, starts: [1], all: true };
+		const r = framed({ serverId: 'a1b2', deviceId: 30, review, ways, starts: [1], all: true });
 		openShare({ ...r, period: r, as: 'video' });
 		const save = await view.findByRole('button', { name: /Save/ });
 		await waitFor(() => expect(save).not.toBeDisabled());
 		expect(vi.mocked(reviewFilm).mock.lastCall![1]).toMatchObject({ ways, starts: [1] });
 		await fireEvent.click(save);
 		expect(saved.at(-1)).toMatch(/^kalamaps-review-2026-11-.*story\.mp4$/);
+	});
+
+	it('keeps picture, choices and video in step with a period picked in the sheet', async () => {
+		vi.mocked(recordableType).mockReturnValue('video/mp4;codecs=avc1');
+		vi.mocked(recordVideo).mockResolvedValue(new Blob(['video'], { type: 'video/mp4' }));
+		const of = (month: string): PictureReview => framed({
+			serverId: 'a1b2',
+			deviceId: 30,
+			review: {
+				period: `${month}-01/${month}-28`,
+				from: `${month}-01`,
+				to: `${month}-28`,
+				today: '2026-12-30',
+				running: false,
+				figures: { distanceM: 9000, drives: 1, drivingS: 0, daysDriven: 1 },
+				days: [],
+				usualPlace: null
+			} as unknown as ReviewData,
+			ways: [
+				[
+					[8, 47],
+					[8, 47.1]
+				]
+			],
+			starts: [Date.parse(`${month}-02T12:00:00`) / 1000],
+			all: false
+		});
+		const first = {
+			subject: of('2026-11'),
+			start: new Date(2026, 10, 1),
+			end: new Date(2026, 10, 30),
+			current: true,
+			failed: false
+		};
+		const state = writable(first);
+		const [setStart, setEnd] = [vi.fn(), vi.fn()];
+		const view = render(ShareSheet);
+		openShare({
+			...first.subject,
+			as: 'video',
+			period: first.subject,
+			pages: { state, setStart, setEnd }
+		});
+		const save = await view.findByRole('button', { name: /Save/ });
+		await waitFor(() => expect(save).not.toBeDisabled());
+		// The app's own range selection, presets and all.
+		await fireEvent.click(view.getByRole('button', { name: 'Year' }));
+		expect(setStart).toHaveBeenCalled();
+		expect(setEnd).toHaveBeenCalled();
+
+		state.set({ ...first, start: new Date(2026, 9, 1), current: false });
+		await waitFor(() => expect(save).toBeDisabled());
+		expect(view.getByRole('status').textContent).toBe('Loading…');
+		const recorded = vi.mocked(recordVideo).mock.calls.length;
+
+		state.set({ ...first, subject: of('2026-10'), start: new Date(2026, 9, 1) });
+		await waitFor(() => expect(save).not.toBeDisabled());
+		expect(vi.mocked(recordVideo).mock.calls.length).toBe(recorded + 1);
+		await fireEvent.click(save);
+		expect(saved.at(-1)).toMatch(/^kalamaps-review-2026-10-.*story\.mp4$/);
+	});
+
+	it('offers the view set by hand, preset, and frames the picture by it', async () => {
+		const review = {
+			period: '2026-11-01/2026-11-30',
+			from: '2026-11-01',
+			to: '2026-11-30',
+			today: '2026-12-01',
+			running: false,
+			figures: { distanceM: 9000, drives: 1, drivingS: 0, daysDriven: 1 },
+			days: [],
+			usualPlace: null
+		} as unknown as ReviewData;
+		const view: PictureReview['view'] = [
+			[7, 46],
+			[9, 48]
+		];
+		const frame = vi.fn(async () => ({
+			ways: [] as PictureReview['ways'],
+			starts: [] as number[],
+			cell: 120
+		}));
+		const r = {
+			...framed({
+				serverId: 'a1b2',
+				deviceId: 30,
+				review,
+				ways: [
+					[
+						[8, 47],
+						[8, 47.1]
+					]
+				],
+				starts: [0],
+				all: false
+			}),
+			view,
+			frame
+		};
+		const sheet = render(ShareSheet);
+		openShare({ ...r, period: r });
+		const area = await sheet.findByRole('button', { name: 'This view' });
+		expect(area.getAttribute('aria-pressed')).toBe('true');
+		await waitFor(() => expect(frame).toHaveBeenLastCalledWith(view));
+		await fireEvent.click(sheet.getByRole('button', { name: 'Everything' }));
+		await waitFor(() =>
+			expect(frame).toHaveBeenLastCalledWith([
+				[8, 47],
+				[8, 47.1]
+			])
+		);
 	});
 
 	it('says so and still saves when no place is known', async () => {

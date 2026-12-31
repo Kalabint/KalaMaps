@@ -13,6 +13,8 @@
  * time-of-day blocks look at local time.
  */
 
+import { haversineM as metresBetween } from '$lib/utils/routeGeometry';
+
 export const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 export const W_DAYS = 7;
@@ -296,11 +298,7 @@ export function usualPlaces(B: Share, W: Share): UsualPlaces | null {
 }
 
 export function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): number {
-	const r = Math.PI / 180;
-	const a =
-		Math.sin(((lat2 - lat1) * r) / 2) ** 2 +
-		Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(((lon2 - lon1) * r) / 2) ** 2;
-	return 12_742_000 * Math.asin(Math.sqrt(a));
+	return metresBetween(lon1, lat1, lon2, lat2);
 }
 
 const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);

@@ -23,6 +23,7 @@
 		addMonths,
 		addYears,
 		isValid,
+		isLastDayOfMonth,
 		startOfToday,
 		endOfToday,
 		startOfYesterday,
@@ -129,8 +130,11 @@
 		if (!isValid(startVal) || !isValid(endVal)) return;
 		const fn = unitFn(amount, unit);
 		const absAmount = Math.abs(amount);
+		// Months and years step by the calendar: an end at a month's last day stays one,
+		// or the step from a 30 day month would lose the 31st.
+		const atMonthEnd = (unit === 'month' || unit === 'year') && isLastDayOfMonth(endVal);
 		startVal = fn(startVal, absAmount);
-		endVal = fn(endVal, absAmount);
+		endVal = atMonthEnd ? endOfMonthAt(fn(endVal, absAmount), endVal) : fn(endVal, absAmount);
 	}
 
 	// --- Adjust Start/End Independently ---
@@ -146,6 +150,13 @@
 		let newEnd = unitFn(amount, unit)(endVal, Math.abs(amount));
 		if (newEnd < startVal) newEnd = startVal;
 		endVal = newEnd;
+	}
+
+	/** The last day of `month`, at the time of day of `clock`. */
+	function endOfMonthAt(month: Date, clock: Date): Date {
+		const out = new Date(clock);
+		out.setFullYear(month.getFullYear(), month.getMonth() + 1, 0);
+		return out;
 	}
 
 	// ---- New shift UI state ----
@@ -207,6 +218,12 @@
 				class:active={activePreset === '30days'}
 				onclick={() => setPreset('days', 30)}
 				title="Set range to last month from now">Last month</button
+			>
+			<button
+				class="btn-panel"
+				class:active={activePreset === '365days'}
+				onclick={() => setPreset('days', 365)}
+				title="Set range to last year from now">Last year</button
 			>
 			<button
 				class="btn-panel"

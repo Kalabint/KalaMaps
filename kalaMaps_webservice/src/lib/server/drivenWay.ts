@@ -364,6 +364,8 @@ export function drivenWay(
 		lat: number;
 		kmh: number | null;
 		horizonS: number;
+		/** The way goes this far, metres, however long that takes: a stand on it uses up no road. */
+		reachM?: number;
 		/** Epoch s. */
 		at: number;
 		device: DeviceRef | null;
@@ -417,7 +419,9 @@ export function drivenWay(
 			({ on }) => ((on.x.length - 1) * STEP_M) / Math.max(20, on.t[on.t.length - 1] - on.t[0])
 		)
 	);
-	const maxN = Math.ceil((car.horizonS * 1.5 * mps) / STEP_M);
+	const timeN = Math.ceil((car.horizonS * 1.5 * mps) / STEP_M);
+	const reachN = Math.ceil((car.reachM ?? 0) / STEP_M) + 1;
+	const maxN = Math.max(timeN, reachN);
 	// Longest first: a drive that kept to a judged way to its own end is that way.
 	const reach = (d: Drive) => Math.min(maxN, d.on.x.length);
 	const ways: Candidate[] = [];
@@ -428,12 +432,13 @@ export function drivenWay(
 	}
 	const longest = (from: Candidate[], worth: (c: Candidate) => number) =>
 		from.reduce((best, c) => (worth(c) > worth(best) ? c : best));
-	const main = longest(ways, (c) => sum(c.share));
+	// Chosen over the horizon alone: asking for more road must not turn the way near the car.
+	const main = longest(ways, (c) => sum(c.share.slice(0, timeN)));
 
 	const points = (way: Candidate, t: number[], from: number): WayPoint[] => {
 		const { on } = way.drive;
 		let end = from;
-		while (end + 1 < way.n && t[end] < car.horizonS) end++;
+		while (end + 1 < way.n && (t[end] < car.horizonS || end + 1 < reachN)) end++;
 		const out: WayPoint[] = [];
 		for (let k = from; k <= end; k++) {
 			const next = Math.min(k + 1, way.n - 1);

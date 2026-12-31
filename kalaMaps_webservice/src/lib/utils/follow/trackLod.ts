@@ -105,7 +105,7 @@ interface PlayheadPatch extends Patch {
 }
 
 /** A served detail ("32m", "full") as metres; unknown counts as coarsest. */
-function detailMetres(detail: string): number {
+export function detailMetres(detail: string): number {
 	if (detail === 'full') return 0;
 	const m = parseFloat(detail);
 	return Number.isFinite(m) ? m : Infinity;
@@ -115,6 +115,12 @@ function detailMetres(detail: string): number {
 export function zoomBracket(layerConfig: ZoomBracketRange[], zoom: number): number {
 	const idx = layerConfig.findIndex((l) => zoom < l.maxZoom);
 	return idx === -1 ? layerConfig.length : idx;
+}
+
+/** The distance of the tier asked for at `zoom`, metres: the grid its points are on. */
+export function bracketMetres(layerConfig: ZoomBracketRange[], zoom: number): number {
+	const bracket = Math.min(zoomBracket(layerConfig, Math.round(zoom)), layerConfig.length - 1);
+	return detailMetres(layerConfig[bracket]?.layerName ?? '');
 }
 
 /** inner ⊆ outer (closed). */
@@ -439,18 +445,19 @@ export class LodTrackLoader {
 	 * no claimed-window bookkeeping — a failed fetch stores nothing, so the next
 	 * settle retries. Otherwise fetch the rect inflated to 2× the viewport at the
 	 * bracket's floor zoom, over the loader's full time window (the bbox does the
-	 * spatial filtering).
+	 * spatial filtering). Resolves once there is nothing more to wait for.
 	 */
-	requestVisible(rect: Rect, zoom: number): void {
-		if (this.coarse.length === 0) return;
+	requestVisible(rect: Rect, zoom: number): Promise<void> {
+		const done = Promise.resolve();
+		if (this.coarse.length === 0) return done;
 		const bracket = zoomBracket(this.opts.layerConfig, Math.round(zoom));
 		// The skeleton IS the coarse level; a bracket at or below the coarse bracket
 		// has nothing finer to fetch.
-		if (bracket <= zoomBracket(this.opts.layerConfig, COARSE_ZOOM)) return;
+		if (bracket <= zoomBracket(this.opts.layerConfig, COARSE_ZOOM)) return done;
 		for (const p of this.viewportPatches) {
 			if (p.bbox && bracket <= p.bracket && rectContains(p.bbox, rect)) {
 				p.lastUsed = ++this.useCounter;
-				return;
+				return done;
 			}
 		}
 		const inflated = inflateViewport(rect);
@@ -458,7 +465,7 @@ export class LodTrackLoader {
 		// The bracket's floor zoom: every zoom inside one bracket is the same LOD
 		// tier server-side, and a fixed zoom keeps the request deterministic.
 		const z = bracket < lc.length ? lc[bracket].minZoom : 24;
-		this.fetchViewport(inflated, bracket, z);
+		return this.fetchViewport(inflated, bracket, z);
 	}
 
 	/**
@@ -483,14 +490,14 @@ export class LodTrackLoader {
 
 	/** Fetch a bbox patch. Latest settle wins (aborts the prior viewport fetch);
 	 *  isInnerLoading is untouched (it reflects only the playhead fetch). */
-	private fetchViewport(bbox: Rect, bracket: number, zoom: number): void {
+	private fetchViewport(bbox: Rect, bracket: number, zoom: number): Promise<void> {
 		this.viewportCtl?.abort();
 		const ctl = new AbortController();
 		this.viewportCtl = ctl;
 		const from = this.tStartMs;
 		const to = this.windowEndMs();
 		const gen = this.generation;
-		this.opts
+		return this.opts
 			.fetchWindow(new Date(from), new Date(to), zoom, ctl.signal, bbox)
 			.then((res) => {
 				if (gen !== this.generation) return;
@@ -524,9 +531,7 @@ export class LodTrackLoader {
 	}
 
 	private wantedMetres(zoom: number): number {
-		const lc = this.opts.layerConfig;
-		const bracket = Math.min(zoomBracket(lc, Math.round(zoom)), lc.length - 1);
-		return detailMetres(lc[bracket]?.layerName ?? '');
+		return bracketMetres(this.opts.layerConfig, zoom);
 	}
 
 	private fineAheadMs(): number {

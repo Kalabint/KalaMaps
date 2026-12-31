@@ -1,10 +1,11 @@
 <!--
-  The device panel of /map, Route analysis and Replay: the track range above
-  the device list, over the shared selectedDevices. The search row's tick takes
-  the rows shown; a row click follows its device, or picks it (onpick), where
-  the selected rows wear the followed highlight. With `open` set the list is a
-  step of the page's column: one line names the selection and folds the list,
-  which then sizes to its rows instead of scrolling itself.
+  The one device selection of the app's pages: the track range above the device
+  list, over the shared selectedDevices. The search row's tick takes the rows
+  shown; a row click follows its device, or picks it (onpick), where the
+  selected rows wear the followed highlight. With `open` set the list is a step
+  of the page's column: one line names the selection and folds the list, which
+  then sizes to its rows instead of scrolling itself. With `picked` the page is
+  of one device: no ticks, and the closed line carries its main-device star.
 -->
 <script lang="ts" module>
 	import { setOwnColors } from '$lib/utils/deviceColor';
@@ -45,15 +46,16 @@
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { deviceInfo, loadDeviceDetails } from '$lib/stores/deviceInfo';
-	import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
+	import { apiFetch } from '$lib/utils/settingsPage';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { DeviceDetail } from '$lib/types';
 	import { statusColor, statusText } from '$lib/utils/deviceStatus';
 	import { followedRowKey, scrollRowIntoView } from '$lib/utils/deviceListScroll';
 
-	/** The track range, the page's. */
-	export let t_start: Date;
-	export let t_end: Date;
+	/** The track range, the page's; unused without showRange. */
+	export let t_start: Date = new Date();
+	export let t_end: Date = new Date();
 	/** The page's list (listDevices): FrontendDevice, serverId + id. */
 	export let devices: {
 		serverId: string;
@@ -83,15 +85,26 @@
 	export let open: boolean | undefined = undefined;
 	/** False when the host already shows the date range above this panel (MapWorkspace). */
 	export let showRange = true;
+	/**
+	 * The one device of a page that takes no more (deviceRefKey, null: none yet),
+	 * in place of the shared selection; a row then picks through onpick.
+	 */
+	export let picked: string | null | undefined = undefined;
 	let query = '';
+
+	$: single = picked !== undefined;
+	$: chosen = !single
+		? $selectedDevices
+		: [picked ? parseDeviceRefKey(picked) : null].filter((r) => r !== null);
+	$: chosenKeys = new Set(chosen.map(deviceRefKey));
 
 	/** The selection in one line: the device's name, or how many. */
 	$: foldText =
-		$selectedDevices.length === 0
+		chosen.length === 0
 			? 'No device selected'
-			: $selectedDevices.length === 1
-				? nameOf($selectedDevices[0])
-				: `${$selectedDevices.length} devices`;
+			: chosen.length === 1
+				? nameOf(chosen[0])
+				: `${chosen.length} devices`;
 	function nameOf(ref: DeviceRef): string {
 		const d = devices.find((x) => x.serverId === ref.serverId && getDeviceId(x) === ref.deviceId);
 		return d?.name ?? `Device ${ref.deviceId}`;
@@ -123,17 +136,47 @@
 		const keep = $selectedDevices.filter((r) => !shownKeys.has(deviceRefKey(r)));
 		selectedDevices.setAll(allShown ? keep : [...keep, ...tickable.map(getDeviceRef)]);
 	}
-	$: groups = [...groupByServer(shown).entries()]
-		.map(([serverId, devs]) => ({
-			serverId,
-			label: serverNames[serverId] || serverId,
-			devices: devs
-		}))
-		.sort((a, b) => a.label.localeCompare(b.label));
-	function groupByServer(list: Dev[]): Map<string, Dev[]> {
+	$: groups = grouped(shown, serverNames);
+	function grouped(list: Dev[], names: Record<string, string>) {
 		const m = new Map<string, Dev[]>();
 		for (const d of list) m.set(d.serverId, [...(m.get(d.serverId) ?? []), d]);
-		return m;
+		return [...m.entries()]
+			.map(([serverId, devs]) => ({ serverId, label: names[serverId] || serverId, devices: devs }))
+			.sort((a, b) => a.label.localeCompare(b.label));
+	}
+
+	// The closed line's arrow keys step through the list's order, search or not.
+	const STEPS: Record<string, number> = {
+		ArrowUp: -1,
+		ArrowLeft: -1,
+		ArrowDown: 1,
+		ArrowRight: 1
+	};
+	function stepKey(e: KeyboardEvent): void {
+		const by = STEPS[e.key];
+		if (!by || e.altKey || e.ctrlKey || e.metaKey) return;
+		e.preventDefault();
+		const all = grouped(devices, serverNames).flatMap((g) => g.devices);
+		const at = all.findIndex((d) => deviceRefKey(getDeviceRef(d)) === picked);
+		const next = at < 0 ? undefined : all[at + by];
+		if (next) onpick?.(getDeviceRef(next));
+	}
+
+	// The prefs', and after a save the saved one without waiting for the reload.
+	let mainKey: string | null = null;
+	$: takeMain(prefs.mainDevice);
+	function takeMain(key: string | null): void {
+		mainKey = key;
+	}
+	async function toggleMain() {
+		const next = mainKey === picked ? null : (picked ?? null);
+		try {
+			// Reloads the page data too, so the next page sees the same main device.
+			const { ok } = await apiFetch('PUT', '/api/user/prefs', { mainDevice: next });
+			if (ok) mainKey = next;
+		} catch {
+			/* not saved: the star stays as it is */
+		}
 	}
 
 	/** Follows the row's own (server, id): the same id on two servers is two devices. */
@@ -247,17 +290,35 @@
 	class:step={open !== undefined}
 >
 	{#if open !== undefined}
-		<FoldLine
-			icon="devices"
-			{open}
-			title={open ? 'Fold the device list' : 'Change the devices'}
-			onclick={() => (open = !open)}
-		>
-			{#if $selectedDevices.length === 1}<span
-					class="color-dot"
-					style:background={deviceCss($selectedDevices[0])}
-				></span>{/if}{foldText}
-		</FoldLine>
+		<div class="line" class:single>
+			<FoldLine
+				icon="devices"
+				{open}
+				title={open ? 'Fold the device list' : single ? 'Change the device' : 'Change the devices'}
+				onclick={() => (open = !open)}
+				onkeydown={single ? stepKey : undefined}
+			>
+				{#if chosen.length === 1}<span class="color-dot" style:background={deviceCss(chosen[0])}
+					></span>{/if}{foldText}
+			</FoldLine>
+			{#if single}
+				<button
+					type="button"
+					class="star"
+					class:on={!!picked && mainKey === picked}
+					disabled={!picked}
+					aria-label="Main device"
+					aria-pressed={!!picked && mainKey === picked}
+					title={picked && mainKey === picked
+						? 'Main device: Insights opens on it. Click to unset.'
+						: 'Make this your main device: Insights opens on it'}
+					on:click={toggleMain}
+				>
+					<span class="material-icons">{picked && mainKey === picked ? 'star' : 'star_border'}</span
+					>
+				</button>
+			{/if}
+		</div>
 	{/if}
 	<div class="relative" hidden={open === false}>
 		<div
@@ -269,7 +330,7 @@
 			checked={allShown}
 			indeterminate={someShown && !allShown}
 			disabled={tickable.length === 0}
-			ontoggle={toggleShown}
+			ontoggle={single ? null : toggleShown}
 		/>
 	</div>
 	<div
@@ -292,7 +353,7 @@
 			<div class="server-header">{group.label}</div>
 			{#each group.devices as device, i (device.uniqueId ?? `${group.serverId}:${i}`)}
 				{@const deviceId = getDeviceId(device)}
-				{@const selected = $selectedDeviceKeys.has(deviceRefKey(getDeviceRef(device)))}
+				{@const selected = chosenKeys.has(deviceRefKey(getDeviceRef(device)))}
 				{@const info = infoFor(device, $deviceInfo)}
 				{@const secondary = secondaryText(info, device)}
 				{@const power = powerReadout(info)}
@@ -305,22 +366,24 @@
 					class:coverage-off={device.disabled}
 					title={device.disabled
 						? 'Not loaded — set this device’s coverage under Settings → Stored data'
-						: onpick
+						: onpick && !single
 							? 'Show only this device’s drives'
 							: undefined}
 					on:click={() => rowClick(device)}
 					on:keydown={(e) => (e.key === 'Enter' || e.key === ' ' ? rowClick(device) : null)}
 				>
 					<div class="px-3 py-2 flex items-start gap-3">
-						<input
-							type="checkbox"
-							class="form-checkbox h-5 w-5 mt-0.5 shrink-0 rounded border-[color:var(--km-text-2)]"
-							checked={selected}
-							on:change={() => selectedDevices.toggle(getDeviceRef(device))}
-							on:click|stopPropagation
-							title={onpick ? 'Add to or remove from the selection' : undefined}
-							disabled={device.disabled}
-						/>
+						{#if !single}
+							<input
+								type="checkbox"
+								class="form-checkbox h-5 w-5 mt-0.5 shrink-0 rounded border-[color:var(--km-text-2)]"
+								checked={selected}
+								on:change={() => selectedDevices.toggle(getDeviceRef(device))}
+								on:click|stopPropagation
+								title={onpick ? 'Add to or remove from the selection' : undefined}
+								disabled={device.disabled}
+							/>
+						{/if}
 						<div class="min-w-0 flex-1">
 							<div
 								class="device-name text-sm font-medium text-[color:var(--km-text-strong)] truncate"
@@ -474,6 +537,35 @@
 		flex: 0 0 auto;
 		overflow: visible;
 		padding-bottom: 0;
+	}
+	/* The fold line and, on a page of one device, its star beside it. */
+	.line.single {
+		display: flex;
+		align-items: stretch;
+	}
+	.line.single > :global(.fold-line) {
+		flex: 1;
+		min-width: 0;
+	}
+	.star {
+		display: flex;
+		flex: none;
+		align-items: center;
+		justify-content: center;
+		width: 44px;
+		background: none;
+		border: none;
+		border-top: 1px solid var(--km-border-field);
+		color: var(--km-text-faint-2);
+		cursor: pointer;
+	}
+	.star:disabled {
+		opacity: 0.35;
+		cursor: default;
+	}
+	.star.on,
+	.star:hover:not(:disabled) {
+		color: var(--km-yellow);
 	}
 	.no-match {
 		padding: 10px 12px;

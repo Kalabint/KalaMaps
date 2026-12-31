@@ -8,7 +8,7 @@
   (lib/picture/places, basemap). ShareSheet loads it when one of its tabs is opened.
 -->
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { fetchDriveTrack } from '$lib/utils/tripReplayApi';
 	import { tripHref } from '$lib/utils/urlState';
 	import {
@@ -29,11 +29,12 @@
 		buildReview,
 		type PictureChoices,
 		type PictureKind,
-		type PictureStats
+		type PictureStats,
+		type ReviewPicture
 	} from '$lib/picture/model';
 	import { renderBasemap, type BasemapRequest } from '$lib/picture/basemap';
 	import type { PictureDrive, PictureReview } from '$lib/share/open';
-	import { MOSTLY_TRIM, boundsOf, namedSpots, reachesFurther } from '$lib/picture/reviewTrack';
+	import { framesOf, namedSpots } from '$lib/picture/reviewTrack';
 	import { lookupPlaces } from '$lib/picture/places';
 	import { loadPlaces } from '$lib/stores/places';
 	import { placeAt } from '$lib/utils/places';
@@ -61,7 +62,10 @@
 		kind,
 		choices,
 		choose,
-		only = false
+		only = false,
+		pager,
+		stale = false,
+		failed: unread = false
 	}: {
 		subject: PictureDrive | PictureReview;
 		kind: PictureKind;
@@ -69,6 +73,12 @@
 		choose: (patch: Partial<ShareChoices>) => void;
 		/** The preview alone: the sheet's Link tab has its own choices beside it. */
 		only?: boolean;
+		/** The control of a review's period. */
+		pager?: Snippet;
+		/** The period asked for is still on its way: the picture is the former one's. */
+		stale?: boolean;
+		/** It could not be read. */
+		failed?: boolean;
 	} = $props();
 
 	let canvas: HTMLCanvasElement | undefined = $state();
@@ -208,8 +218,14 @@
 		}
 	}
 
+	/** A review's sheet keeps what it has read while its period changes. */
+	const loadKey = $derived(
+		'review' in subject ? `review|${subject.serverId}|${subject.deviceId}` : subject
+	);
+
 	$effect(() => {
-		const d = subject;
+		void loadKey;
+		const d = untrack(() => subject);
 		const ctl = new AbortController();
 		void load(d, ctl.signal);
 		return () => {
@@ -227,16 +243,50 @@
 
 	// An answer counts only for the ends it was asked for.
 	const wantPlaces = $derived(drawing.placeNames);
-	/** A review's ways as they are drawn, and what the line art is fitted to. */
-	const review = $derived.by(() => {
-		const r = loaded?.review;
-		if (!r) return null;
-		const everywhere = boundsOf(r.ways);
-		const mostly = boundsOf(r.ways, MOSTLY_TRIM);
-		const further = !!mostly && !!everywhere && reachesFurther(mostly, everywhere);
-		const bounds = r.all || !further ? everywhere : mostly;
-		return { data: r.review, ways: r.ways, starts: r.starts, bounds };
+	/** The review shown, which changes with the period while the sheet stays. */
+	const paged = $derived(loaded && 'review' in subject ? subject : null);
+	const frames = $derived(
+		paged ? framesOf(paged.ways, paged.starts, paged.review.usualPlace) : null
+	);
+	type Area = 'main' | 'all' | 'view';
+	/** The frame as the page showed it on opening; it stays over a change of period. */
+	let picked = $state<Area>(
+		untrack(() =>
+			!('review' in subject) ? 'main' : subject.view ? 'view' : subject.all ? 'all' : 'main'
+		)
+	);
+	/** The frames there are to pick from; none where there is only one. */
+	const areas = $derived.by(() => {
+		const out: [Area, string][] = [];
+		if (frames?.main) out.push(['main', 'Main area']);
+		if (frames && (frames.main || paged?.view)) out.push(['all', 'Everything']);
+		if (paged?.view) out.push(['view', 'This view']);
+		return out.length > 1 ? out : [];
 	});
+	/** A review's ways as they are drawn, and what the line art is fitted to. */
+	const area = $derived(picked === 'main' && !frames?.main ? 'all' : picked);
+	const bounds = $derived(
+		area === 'view' && paged?.view
+			? paged.view
+			: frames && ((area === 'main' && frames.main) || frames.all)
+	);
+	const frameKey = $derived(JSON.stringify(bounds));
+	/** The ways read for a frame; the former ones are drawn until these are there. */
+	let framed = $state.raw<(ReviewPicture & { starts: number[]; of: string }) | null>(null);
+	const frameOf = $derived(paged ? `${paged.review.period}|${frameKey}` : '');
+	const framing = $derived(!!paged && framed?.of !== frameOf);
+	$effect(() => {
+		const r = paged;
+		const of = frameOf;
+		if (!r) return;
+		const box = JSON.parse(untrack(() => frameKey)) as ReviewPicture['bounds'];
+		let over = false;
+		void r.frame(box).then((read) => {
+			if (!over) framed = { data: r.review, bounds: box, ...read, of };
+		});
+		return () => (over = true);
+	});
+	const review = $derived(paged ? framed : null);
 	const ends = $derived(
 		!loaded
 			? null
@@ -296,25 +346,29 @@
 	});
 
 	const note = $derived(
-		!loaded
-			? ''
-			: gpx
-				? gpxNote
-				: looking
-					? 'Looking up place names…'
-					: mapping
-						? 'Drawing the map…'
-						: drawnMap && !drawnMap.image
-							? 'No map available.'
-							: videoFailed
-								? 'The video could not be made.'
-								: video && !file && !empty
-									? `${interrupted ? 'Keep this page open. Started over. ' : ''}Making the video… ${Math.round(progress * 100)} %`
-									: wantPlaces && !answered?.names
-										? 'No place names found.'
-										: choices.deviceName && !loaded.device
-											? 'No device name found.'
-											: ''
+		unread
+			? 'The review could not be loaded.'
+			: stale
+				? 'Loading…'
+				: !loaded
+					? ''
+					: gpx
+						? gpxNote
+						: looking
+							? 'Looking up place names…'
+							: mapping
+								? 'Drawing the map…'
+								: drawnMap && !drawnMap.image
+									? 'No map available.'
+									: videoFailed
+										? 'The video could not be made.'
+										: video && !file && !empty
+											? `${interrupted ? 'Keep this page open. Started over. ' : ''}Making the video… ${Math.round(progress * 100)} %`
+											: wantPlaces && !answered?.names
+												? 'No place names found.'
+												: choices.deviceName && !loaded.device
+													? 'No device name found.'
+													: ''
 	);
 
 	/** The finished video, to play in the sheet. */
@@ -335,7 +389,7 @@
 		if (!wantPlaces || !asked) return;
 		// The user's own names are of where the drive began and ended, or of a
 		// review's usual place and far end. The map's names fill in the rest.
-		const usual = untrack(() => loaded)?.review?.review.usualPlace;
+		const usual = untrack(() => paged)?.review.usualPlace;
 		const spots = usual ? [{ lat: usual[1], lng: usual[0] }, asked[1]] : asked;
 		const ctl = new AbortController();
 		void (async () => {
@@ -353,7 +407,7 @@
 		const c = drawing;
 		const places = c.placeNames ? (answered?.names ?? null) : null;
 		const map = drawnMap?.image ?? null;
-		const wait = looking || mapping;
+		const wait = looking || mapping || stale || framing;
 		const period = review?.data.period;
 		const shown = visible;
 		if (!l || !m || !canvas) return;
@@ -408,11 +462,11 @@
 			return () => ctl.abort();
 		}
 
-		let stale = false;
+		let over = false;
 		canvas.toBlob((blob) => {
-			if (blob && !stale) file = new File([blob], nameOf(), { type: 'image/png' });
+			if (blob && !over) file = new File([blob], nameOf(), { type: 'image/png' });
 		}, 'image/png');
-		return () => (stale = true);
+		return () => (over = true);
 	});
 
 	function onVisibility(): void {
@@ -432,7 +486,7 @@
 <svelte:document onvisibilitychange={onVisibility} />
 
 <div class="picture">
-	<div class="preview">
+	<div class="preview" class:stale aria-busy={stale}>
 		<canvas
 			bind:this={canvas}
 			class:sticker={format === 'sticker'}
@@ -453,6 +507,7 @@
 	</div>
 
 	<div class="controls" hidden={only}>
+		{@render pager?.()}
 		{#if !gpx}
 			<div class="seg" role="group" aria-label="Format">
 				{#each FORMATS.filter(([f]) => !video || f !== 'sticker') as [value, label] (value)}
@@ -484,6 +539,16 @@
 					{label}
 				</label>
 			{/each}
+			{#if areas.length}
+				<!-- Two take the switches' free cell, three a line of their own. -->
+				<div class="seg area" class:wide={areas.length > 2} role="group" aria-label="Area">
+					{#each areas as [value, label] (value)}
+						<button type="button" aria-pressed={area === value} onclick={() => (picked = value)}
+							>{label}</button
+						>
+					{/each}
+				</div>
+			{/if}
 		</div>
 		<div class="actions">
 			{#if shareable}
@@ -508,7 +573,8 @@
 <style>
 	.picture {
 		display: grid;
-		grid-template-rows: minmax(0, 1fr) auto;
+		/* The preview keeps some height; an open date panel makes the choices scroll. */
+		grid-template-rows: minmax(120px, 1fr) minmax(0, auto);
 		grid-template-columns: minmax(0, 1fr);
 		height: 100%;
 	}
@@ -518,6 +584,9 @@
 		justify-content: center;
 		min-height: 0;
 		padding: 0 16px 10px;
+	}
+	.stale > * {
+		opacity: 0.4;
 	}
 	canvas,
 	video {
@@ -541,8 +610,14 @@
 	.controls {
 		display: flex;
 		flex-direction: column;
+		min-height: 0;
+		overflow-y: auto;
 		gap: 8px;
 		padding-bottom: max(12px, env(safe-area-inset-bottom));
+	}
+	/* A column that runs out of height scrolls; its rows keep theirs. */
+	.controls > :global(*) {
+		flex: none;
 	}
 	.controls[hidden] {
 		display: none;
@@ -567,6 +642,18 @@
 		grid-template-columns: 1fr 1fr;
 		column-gap: 8px;
 		padding: 0 16px;
+	}
+	.switches .area {
+		margin: 0;
+		align-self: center;
+	}
+	.switches .area.wide {
+		grid-column: 1 / -1;
+	}
+	.area > button {
+		padding: 0 4px;
+		font-size: 12px;
+		white-space: nowrap;
 	}
 	label {
 		display: flex;
@@ -611,10 +698,6 @@
 			overflow-y: auto;
 			gap: 12px;
 			padding-top: 14px;
-		}
-		/* A column that runs out of height scrolls; its rows keep theirs. */
-		.controls > * {
-			flex: none;
 		}
 	}
 </style>

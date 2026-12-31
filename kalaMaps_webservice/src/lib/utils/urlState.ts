@@ -33,6 +33,8 @@ export const URL_KEYS = {
 	 * neither key; the value is the deviceRefKey token everywhere.
 	 */
 	trip: ['device', 'from', 'to'],
+	/** An instant of the drive (epoch ms) a link points at: an alarm's mark; read once. */
+	moment: ['at'],
 	/** A page's date range, `start/end` as ISO times: route analysis; /map reads it. */
 	range: ['period'],
 	/** Route-analysis's source: device or route. */

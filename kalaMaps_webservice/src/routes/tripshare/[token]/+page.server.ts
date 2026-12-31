@@ -87,21 +87,23 @@ export const load: PageServerLoad = async (event) => {
 	// open (the /tripshare/[token]/track poll is deliberately NOT counted). A failure here
 	// must never break the public view, so the whole block is swallowed.
 	const tokenHash = createHash('sha256').update(params.token).digest('hex');
-	try {
-		await audit({ id: null, username: 'share-link' }, 'share.visit', `device:${scope.deviceId}`, {
-			// the resolved client (trusted proxy's X-Forwarded-For), as login-failed rows record
-			ip: clientAddress(event),
-			user_agent: request.headers.get('user-agent') ?? '',
-			token_hash_prefix: tokenHash.slice(0, 12)
-		});
-		await kmQuery(
-			`UPDATE km_share_tokens SET visit_count = visit_count + 1, last_visit_at = now()
+	// A data request is the open page reading a changed link anew, no further visit.
+	if (!event.isDataRequest)
+		try {
+			await audit({ id: null, username: 'share-link' }, 'share.visit', `device:${scope.deviceId}`, {
+				// the resolved client (trusted proxy's X-Forwarded-For), as login-failed rows record
+				ip: clientAddress(event),
+				user_agent: request.headers.get('user-agent') ?? '',
+				token_hash_prefix: tokenHash.slice(0, 12)
+			});
+			await kmQuery(
+				`UPDATE km_share_tokens SET visit_count = visit_count + 1, last_visit_at = now()
 			  WHERE token_hash = $1`,
-			[tokenHash]
-		);
-	} catch {
-		/* best-effort: visit bookkeeping never gates the shared view */
-	}
+				[tokenHash]
+			);
+		} catch {
+			/* best-effort: visit bookkeeping never gates the shared view */
+		}
 
 	return {
 		locked: false as const,

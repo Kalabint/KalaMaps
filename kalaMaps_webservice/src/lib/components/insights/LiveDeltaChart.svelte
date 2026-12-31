@@ -10,6 +10,11 @@
   the vertical line. Hovering tells where and when: a tooltip with the time there,
   and hoverKm for the map.
 
+  A mouse's line stays under the pointer. A finger has no hover: a tap or a
+  sideways drag leaves the line at a place on the road, which it goes with until
+  the column scrolls, a press lands elsewhere, a second tap on it, or the place
+  leaves the plot.
+
   What slides is drawn once around a reference km, a margin beyond the window,
   and a frame only moves it; it is redrawn when the window leaves the margin, or
   when the data, the span or the size change.
@@ -135,6 +140,10 @@
 	const DRIFT = 0.4;
 	/** A resting pointer's km leaves the component at most this often, ms. */
 	const HOVER_MS = 100;
+	/** A finger that has moved no further than this is still a tap, px. */
+	const TAP_SLOP = 8;
+	/** A tap this close to the standing line takes it away, px. */
+	const SAME_PX = 16;
 
 	const uid = $props.id();
 	let W = $state(600);
@@ -475,6 +484,9 @@
 	// ── Pointer: hover, wheel, pinch ────────────────────────────────────────────
 	/** The pointer's x over the plot; the hover line stays with it while the road slides. */
 	let pointer = $state<number | null>(null);
+	/** The km a finger left the line at; null for a mouse. */
+	let pinned = $state<number | null>(null);
+	let svgEl: SVGSVGElement | undefined = $state();
 	/** The km the window stands at. */
 	let centre = 0;
 	let lastRead = 0;
@@ -487,24 +499,61 @@
 		const now = performance.now();
 		if (!force && now - lastRead < HOVER_MS) return;
 		lastRead = now;
-		hoverKm = windowAt(centre)[0] + (pointer - ML) / pxPerKm;
+		hoverKm = pinned ?? windowAt(centre)[0] + (pointer - ML) / pxPerKm;
 	}
 	// The map marker goes with the chart.
 	$effect(() => () => {
 		hoverKm = null;
 	});
 
-	function point(e: PointerEvent) {
+	/** The event's x over the plot; null beside it. */
+	function plotX(e: PointerEvent): number | null {
 		const r = (e.currentTarget as SVGElement).getBoundingClientRect();
 		const px = e.clientX - r.left;
 		const py = e.clientY - r.top;
-		pointer = px < ML || px > W - MR || py < 0 || py > H ? null : px;
+		return px < ML || px > W - MR || py < 0 || py > H ? null : px;
+	}
+	function point(e: PointerEvent) {
+		pinned = null;
+		pointer = plotX(e);
+		readHover(true);
+	}
+	function pin(px: number) {
+		pinned = windowAt(centre)[0] + (px - ML) / pxPerKm;
+		pointer = px;
 		readHover(true);
 	}
 	function unpoint() {
+		pinned = null;
 		pointer = null;
 		readHover(true);
 	}
+	/** Moves a finger's line with its place, and drops it with the place. */
+	function follow() {
+		if (pinned === null) return;
+		const px = ML + (pinned - windowAt(centre)[0]) * pxPerKm;
+		if (px < ML || px > W - MR) unpoint();
+		else pointer = px;
+	}
+
+	// What a finger left standing goes when the reader goes on to something else.
+	const held = $derived(pinned !== null);
+	$effect(() => {
+		const svg = svgEl;
+		if (!held || !svg) return;
+		const scrolled = (e: Event) => {
+			if ((e.target as Node).contains(svg)) unpoint();
+		};
+		const pressed = (e: Event) => {
+			if (!svg.contains(e.target as Node)) unpoint();
+		};
+		document.addEventListener('scroll', scrolled, { capture: true, passive: true });
+		document.addEventListener('pointerdown', pressed, true);
+		return () => {
+			document.removeEventListener('scroll', scrolled, true);
+			document.removeEventListener('pointerdown', pressed, true);
+		};
+	});
 
 	function zoom(f: number) {
 		if (positionKm !== null) spanKm = zoomedSpan(spanKm, f, routeKm);
@@ -521,6 +570,8 @@
 	const touches = new Map<number, number>();
 	/** The two touches' distance at the last move. */
 	let pinch: number | null = null;
+	/** A lone finger's start, and whether it drags; null once a second one joined. */
+	let press: { x: number; y: number; drag: boolean } | null = null;
 	const apart = () => {
 		const [p, q] = [...touches.values()];
 		return Math.abs(p - q);
@@ -529,38 +580,54 @@
 		if (e.pointerType !== 'touch') return;
 		touches.set(e.pointerId, e.clientX);
 		(e.currentTarget as SVGElement).setPointerCapture(e.pointerId);
-		if (touches.size === 1) point(e);
+		// Nothing shows yet: this may turn into a scroll of the column.
+		if (touches.size === 1) press = { x: e.clientX, y: e.clientY, drag: false };
 		else if (touches.size === 2) {
 			pinch = apart();
+			press = null;
 			unpoint();
 		}
 	}
 	function onMove(e: PointerEvent) {
-		if (touches.has(e.pointerId)) {
-			touches.set(e.pointerId, e.clientX);
-			if (pinch !== null) {
-				const d = apart();
-				if (pinch > 0 && d > 0) zoom(pinch / d);
-				pinch = d;
-				return;
-			}
+		if (e.pointerType !== 'touch') {
+			point(e);
+			return;
 		}
-		point(e);
+		if (!touches.has(e.pointerId)) return;
+		touches.set(e.pointerId, e.clientX);
+		if (pinch !== null) {
+			const d = apart();
+			if (pinch > 0 && d > 0) zoom(pinch / d);
+			pinch = d;
+			return;
+		}
+		if (!press) return;
+		const dx = Math.abs(e.clientX - press.x);
+		press.drag ||= dx > TAP_SLOP && dx > Math.abs(e.clientY - press.y);
+		if (!press.drag) return;
+		const px = plotX(e);
+		if (px === null) unpoint();
+		else pin(px);
 	}
-	/** A lifted finger leaves the place standing, unless it left the plot. */
 	function onUp(e: PointerEvent) {
 		if (!touches.delete(e.pointerId)) return;
 		if (touches.size < 2) pinch = null;
-		const r = (e.currentTarget as SVGElement).getBoundingClientRect();
-		const px = e.clientX - r.left;
-		const py = e.clientY - r.top;
-		if (px < ML || px > W - MR || py < 0 || py > H) unpoint();
+		const p = press;
+		press = null;
+		if (!p) return;
+		const px = plotX(e);
+		if (px === null) unpoint();
+		else if (!p.drag && Math.hypot(e.clientX - p.x, e.clientY - p.y) <= TAP_SLOP) {
+			if (pointer !== null && Math.abs(px - pointer) <= SAME_PX) unpoint();
+			else pin(px);
+		}
 	}
 
 	/** A vertical swipe that starts to scroll the column takes the pointer: nothing was picked. */
 	function onCancel(e: PointerEvent) {
 		touches.delete(e.pointerId);
 		if (touches.size < 2) pinch = null;
+		press = null;
 		unpoint();
 	}
 
@@ -582,7 +649,10 @@
 		const shift = `translate(${((ref - km) * pxPerKm).toFixed(2)},0)`;
 		for (const el of layers) el.setAttribute('transform', shift);
 		dotEl?.setAttribute('cy', String(yIn(0, speedDom, kmh)));
-		untrack(() => readHover(still));
+		untrack(() => {
+			follow();
+			readHover(still);
+		});
 	}
 	$effect(() => {
 		// Read so that a new fix, a resize, a zoom or a redraw restarts the loop.
@@ -618,7 +688,7 @@
 		<div class="ldc-read">
 			{#if newest}<b class="t">{clock(newest.t)}</b>{/if}
 			<b>{readout.km.toFixed(2)} km</b>
-			{#if readout.sp}<span>you <b>{f0(readout.sp.v)}</b> km/h</span>{/if}
+			{#if readout.sp}<span><b>{f0(readout.sp.v)}</b> km/h</span>{/if}
 			{#if readout.sb}<span class="k"
 					>usual <b>{f0(readout.sb.mid)}</b> ({f0(readout.sb.lo)}–{f0(readout.sb.hi)})</span
 				>{/if}
@@ -637,6 +707,7 @@
 		bind:clientHeight={slotH}
 	>
 		<svg
+			bind:this={svgEl}
 			width={W}
 			height={H}
 			role="img"
@@ -786,7 +857,7 @@
 						>{/if}
 					{#if tip.when?.ahead}<span>Δ <b>{f1(tip.when.deltaS)}</b> s</span>{/if}
 				{:else}
-					{#if tip.sp}<span>you <b>{f0(tip.sp.v)}</b> km/h</span>{/if}
+					{#if tip.sp}<span><b>{f0(tip.sp.v)}</b> km/h</span>{/if}
 					{#if tip.de}<span>Δ <b>{f1(tip.de.v)}</b> s</span>{/if}
 					{#if tip.td}<span>vs groove <b>{fms(tip.td.v)}</b></span>{/if}
 				{/if}
@@ -825,6 +896,10 @@
 		min-height: 16px;
 		margin-bottom: 2px;
 	}
+	/* A figure goes to the next line whole. */
+	.ldc-read > * {
+		white-space: nowrap;
+	}
 	.ldc-read .k {
 		color: var(--km-text-muted);
 	}
@@ -858,6 +933,10 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0 10px;
+	}
+	/* A figure goes to the next line whole, never its unit alone. */
+	.figs span {
+		white-space: nowrap;
 	}
 	.row-bg {
 		fill: var(--km-surface-sunk);

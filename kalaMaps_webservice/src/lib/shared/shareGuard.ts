@@ -17,8 +17,15 @@ export interface GuardedLink {
 	viewTo: Date | null;
 	secretHash: string | null;
 	shows: ShareShows;
+	/** Whose place names the page shows; null = none. */
+	placesUserId?: number | null;
 	endsAt: Date | null;
 }
+
+/** Told to an open page when what it shows was switched: it reads the link anew. */
+const CHANGED_FRAME = JSON.stringify({ changed: true });
+
+const switches = (link: GuardedLink) => JSON.stringify([link.shows, link.placesUserId ?? null]);
 
 export interface ShareGuardDeps {
 	/** The link now; null = over. */
@@ -57,6 +64,7 @@ export function guardShareSocket(
 	// (the periodic one after a database hiccup) opens the gate again.
 	let changes = 0;
 	let checked = 0;
+	let shown = switches(link);
 	// The link's own end, to the second; set anew after every check, as the link then is.
 	let dueAt: ReturnType<typeof setTimeout> | undefined;
 	const setDue = (endsAt: Date | null) => {
@@ -81,6 +89,8 @@ export function guardShareSocket(
 		if (await deps.upstreamChanged(now)) return { code: 1012, reason: 'Upstream changed' };
 		Object.assign(view, shareView(now));
 		checked = Math.max(checked, change);
+		if (switches(now) !== shown && ws.readyState === OPEN) ws.send(CHANGED_FRAME);
+		shown = switches(now);
 		setDue(now.endsAt);
 		return null;
 	});

@@ -1,15 +1,22 @@
 <!--
-  Review: a month or a year of one device. The ways as a picture fill the first
+  Review: a range of days of one device, the present month unless picked. The ways as a picture fill the first
   screen, under them the figures against the period before, the days, the places
-  and the hours. The address holds device and period.
+  and the hours. The address holds device and range.
 -->
 <script lang="ts">
-	import { fullDate, monthWord, shortWeekdayDate } from '$lib/utils/dateLabels';
+	import {
+		fullDate,
+		isoLocal,
+		monthWord,
+		shortWeekdayDate,
+		weekdayDate
+	} from '$lib/utils/dateLabels';
 	import { onMount, untrack } from 'svelte';
+	import { writable } from 'svelte/store';
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
 	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
-	import DevicePicker from '$lib/components/insights/DevicePicker.svelte';
+	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import PlaceTimes from '$lib/components/insights/PlaceTimes.svelte';
 	import ReviewMap from '$lib/components/insights/ReviewMap.svelte';
 	import {
@@ -17,32 +24,39 @@
 		rememberInsightsTool,
 		insightsMenuRequest
 	} from '$lib/components/insights/tools';
-	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { startDevice, type PickerDevice } from '$lib/utils/deviceGroups';
 	import { places } from '$lib/stores/places';
 	import {
 		dayAfter,
 		daysBetween,
-		parseReviewPeriod,
+		isWhole,
+		kindOf,
+		monthPeriod,
 		periodKey,
 		periodTitle,
 		shiftPeriod,
 		weekday,
+		yearPeriod,
 		type ReviewData,
 		type ReviewDrive,
-		type ReviewPeriod,
-		type ReviewTrack
+		type ReviewPeriod
 	} from '$lib/shared/review';
-	import { calendarShade, dayShare, longestDayM, scaleMarks } from '$lib/picture/calendar';
-	import { openShare } from '$lib/share/open';
-	import { recordableType } from '$lib/picture/record';
+	import { endOfDay, endOfMonth, startOfMonth } from 'date-fns';
 	import {
-		MOSTLY_TRIM,
-		boundsOf,
-		decodeTrack,
-		reachesFurther,
-		type Way
-	} from '$lib/picture/reviewTrack';
+		DAYS_MAX,
+		MONTH_KNEE_M,
+		calendarShade,
+		dayShare,
+		longestDayM,
+		monthsOf,
+		scaleMarks
+	} from '$lib/picture/calendar';
+	import { openShare, type PictureReview, type ReviewPages } from '$lib/share/open';
+	import { recordableType } from '$lib/picture/record';
+	import { framesOf, type Bounds, type Ways } from '$lib/picture/reviewTrack';
+	import { loadReviewTrack, type ReviewTrackSource } from '$lib/picture/reviewLoad';
+	import type { Rect, ZoomBracketRange } from '$lib/utils/follow/trackLod';
 	import { turboColor } from '$lib/utils/colormap';
 	import { placeAt } from '$lib/utils/places';
 	import { fmtKm } from '$lib/utils/pulseCurves';
@@ -51,13 +65,17 @@
 	import { goneDevices } from '$lib/stores/devices';
 	import { shownDevices } from '$lib/utils/deviceLooks';
 	import { stillListed } from '$lib/utils/live/deviceList';
-	import { tripHref, urlSlice } from '$lib/utils/urlState';
+	import { showDisabledDevices } from '$lib/stores/ui';
+	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
+	import { formatPeriod, parsePeriod, tripHref, urlSlice } from '$lib/utils/urlState';
 
 	let {
 		data
 	}: {
 		data: {
-			user?: { prefs?: { mainDevice?: string | null } };
+			/** The zoom ranges of the track's tiers (trackLod). */
+			layerConfig: ZoomBracketRange[];
+			user?: { prefs?: UserPrefs };
 			authorizedDevices?: FrontendDevice[];
 			serverNames?: Record<string, string>;
 		};
@@ -66,11 +84,10 @@
 	const HREF = '/insights/review';
 	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === HREF)!;
 	const tripUrl = urlSlice('trip');
-	// The `period` key of the range slice, here a month or a year (parseReviewPeriod).
+	// The range slice, as route analysis writes it.
 	const periodUrl = urlSlice('range');
 	const tz = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
 	const now = new Date();
-	const thisMonth = { kind: 'month' as const, year: now.getFullYear(), month: now.getMonth() + 1 };
 
 	let menuOpen = $state(false);
 	let isMobile = $state(false);
@@ -89,9 +106,30 @@
 	const devices = $derived(stillListed(known, data.authorizedDevices, $goneDevices));
 	/** The page's device is deleted or withdrawn: its review stays, nothing more is asked. */
 	const gone = $derived(!!selected && $goneDevices.has(selected));
-	let mainDevice = $state(untrack(() => data.user?.prefs?.mainDevice ?? null));
+	const prefs = $derived(data.user?.prefs ?? USER_PREFS_DEFAULTS);
+	const listing = $derived(listDevices(data.authorizedDevices ?? [], prefs, $showDisabledDevices));
+	let devicesOpen = $state(false);
+	function pickDevice(ref: DeviceRef): void {
+		selected = deviceRefKey(ref);
+		devicesOpen = false;
+	}
 	let noDevices = $state(false);
-	let period = $state(parseReviewPeriod(periodUrl.read($page.url).period) ?? thisMonth);
+	const linkedRange = parsePeriod(periodUrl.read($page.url).period);
+	/** The range as the date selection holds it; the review is of its local days. */
+	let t_start = $state.raw(linkedRange?.[0] ?? startOfMonth(now));
+	let t_end = $state.raw(linkedRange?.[1] ?? endOfMonth(now));
+	/** The days of the range; a start typed past the end gives the start's day alone. */
+	const period = $derived.by((): ReviewPeriod => {
+		const [first, end] = [isoLocal(t_start), isoLocal(t_end)];
+		return { first, last: end < first ? first : end };
+	});
+	const today = isoLocal(now);
+
+	const midnight = (day: string) => new Date(`${day}T00:00:00`);
+	function setPeriod(p: ReviewPeriod): void {
+		if (gone) return;
+		[t_start, t_end] = [midnight(p.first), endOfDay(midnight(p.last))];
+	}
 	/** An answer and what it was asked for: it stays up until its successor is there. */
 	interface Answer<T> {
 		device: string;
@@ -100,9 +138,13 @@
 		data: T;
 	}
 	let figuresAnswer = $state.raw<Answer<ReviewData> | null>(null);
-	let trackAnswer = $state.raw<Answer<{ ways: Way[]; starts: number[] }> | null>(null);
+	let trackAnswer = $state.raw<Answer<ReviewTrackSource> | null>(null);
+	/** The finer lines of what the map shows, and whose period they are. */
+	let refined = $state.raw<({ key: string } & Ways) | null>(null);
 	let failed = $state(false);
 	let all = $state(false);
+	/** The view set by hand, kept over periods: it is what they are compared in. */
+	let hand = $state.raw<Bounds | null>(null);
 	let headH = $state(0);
 	let footH = $state(0);
 
@@ -119,7 +161,7 @@
 			serverName: data.serverNames?.[serverId],
 			lastFixMs: lastFixtime ? Date.parse(lastFixtime) : null
 		}));
-		return startDevice(devices, linked, mainDevice);
+		return startDevice(devices, linked, prefs.mainDevice);
 	}
 
 	onMount(async () => {
@@ -137,25 +179,35 @@
 		noDevices = !selected;
 	});
 
+	const key = $derived(periodKey(period));
+	// The address keeps the instants picked, so that a preset stays marked.
+	$effect(() => {
+		periodUrl.write({ period: formatPeriod(t_start, t_end) });
+	});
+
 	$effect(() => {
 		const device = selected;
-		const key = periodKey(period);
 		if (!device || gone) return;
+		if (!key) return;
 		untrack(() => {
 			tripUrl.write({ device, from: null, to: null });
-			periodUrl.write({ period: key });
 		});
-		const asked = { device, period, key: `${device}|${key}` };
+		const asked = { device, period: untrack(() => period), key: `${device}|${key}` };
 		// Another device is a first load: nothing of the former one stands in for it.
 		untrack(() => {
 			if (figuresAnswer?.device !== device) figuresAnswer = null;
 			if (trackAnswer?.device !== device) {
 				trackAnswer = null;
 				all = false;
+				hand = null;
 			}
 		});
 		const ctl = new AbortController();
-		const q = new URLSearchParams({ device, period: key, tz });
+		const span = untrack(() => ({
+			from: midnight(period.first),
+			to: endOfDay(midnight(period.last))
+		}));
+		const q = new URLSearchParams({ device, period: formatPeriod(span.from, span.to), tz });
 		const get = async (path: string) => {
 			const res = await fetch(`${path}?${q}`, { signal: ctl.signal });
 			if (!res.ok) throw new Error(`${path} ${res.status}`);
@@ -173,9 +225,16 @@
 		get('/api/review').then((r: ReviewData) => {
 			if (!ctl.signal.aborted) figuresAnswer = { ...asked, data: r };
 		}, fail);
-		get('/api/review/track').then((t: ReviewTrack) => {
+		loadReviewTrack({
+			layers: data.layerConfig,
+			ref: parseDeviceRefKey(device)!,
+			...span,
+			signal: ctl.signal,
+			onLines: (lines) => (refined = { key: asked.key, ...lines })
+		}).then((source) => {
 			if (ctl.signal.aborted) return;
-			trackAnswer = { ...asked, data: { ways: decodeTrack(t), starts: t.starts } };
+			refined = null;
+			trackAnswer = { ...asked, data: source };
 			all = false;
 		}, fail);
 		return () => ctl.abort();
@@ -183,17 +242,26 @@
 
 	const wanted = $derived(`${selected}|${periodKey(period)}`);
 	const review = $derived(figuresAnswer?.data ?? null);
-	const ways = $derived(trackAnswer?.data.ways ?? null);
+	const ways = $derived(trackAnswer?.data.base.ways ?? null);
+	const lines = $derived(refined && refined.key === trackAnswer?.key ? refined.ways : ways);
+	/** Where the map's view goes for finer points; anew with each track. */
+	const onview = $derived.by(() => {
+		const source = trackAnswer?.data;
+		return source && !gone ? (view: Rect, zoom: number) => source.show(view, zoom) : null;
+	});
 	/** What the figures on screen are about; the heading names the one asked for. */
 	const shown = $derived(figuresAnswer?.period ?? period);
 	const oldFigures = $derived(!!figuresAnswer && figuresAnswer.key !== wanted);
 	const oldTrack = $derived(!!trackAnswer && trackAnswer.key !== wanted);
 
-	const mostly = $derived(ways && boundsOf(ways, MOSTLY_TRIM));
-	const everywhere = $derived(ways && boundsOf(ways));
-	const further = $derived(!!mostly && !!everywhere && reachesFurther(mostly, everywhere));
+	/** Of the figures that belong to the lines on screen, or none yet. */
+	const usual = $derived(
+		figuresAnswer && figuresAnswer.key === trackAnswer?.key ? figuresAnswer.data.usualPlace : null
+	);
+	const frames = $derived(ways && framesOf(ways, trackAnswer!.data.base.starts, usual));
 	// Where the whole track is hardly larger, show it whole: nothing to tap for.
-	const bounds = $derived(all || !further ? everywhere : mostly);
+	const further = $derived(!!frames?.main);
+	const bounds = $derived(frames && ((!all && frames.main) || frames.all));
 	const padding = $derived({ top: headH, bottom: footH });
 
 	const f = $derived(review?.figures ?? null);
@@ -203,33 +271,32 @@
 		const at = review?.usualPlace;
 		return at ? placeAt($places, at[1], at[0])?.name : undefined;
 	});
-	const title = $derived(periodTitle(period));
-	const shownTitle = $derived(periodTitle(shown));
-	const beforeTitle = $derived(
-		periodTitle(shiftPeriod(shown, -1)).replace(
-			shown.kind === 'month' && shown.month > 1 ? ` ${shown.year}` : '',
-			''
-		)
-	);
-	const isLast = $derived(
-		period.year > thisMonth.year ||
-			(period.year === thisMonth.year &&
-				(period.kind === 'year' || period.month >= thisMonth.month))
-	);
-	const isFirst = $derived.by(() => {
-		const since = review?.since;
-		return !!since && periodKey(period) <= since.slice(0, period.kind === 'year' ? 4 : 7);
+	const onRecord = $derived(review ? { since: review.since, today: review.today } : undefined);
+	const title = $derived(periodTitle(period, onRecord));
+	const shownTitle = $derived(periodTitle(shown, onRecord));
+	/** Nothing lies before or after the whole record. */
+	const whole = $derived(isWhole(period, review?.since ?? null, today));
+	const isFirst = $derived(!!review?.since && period.first <= review.since);
+	const isLast = $derived(period.last >= today);
+	/** A year and its months keep their names; other lengths are "the days before". */
+	const beforeTitle = $derived.by(() => {
+		const then = shiftPeriod(shown, -1);
+		const kind = kindOf(shown);
+		if (kind === 'days') {
+			const length = daysBetween(shown.first, dayAfter(shown.last)).length;
+			return length === 1 ? 'the day before' : `the ${length} days before`;
+		}
+		const name = periodTitle(then);
+		return kind === 'month' && then.first.slice(0, 4) === shown.first.slice(0, 4)
+			? name.slice(0, -5)
+			: name;
 	});
+	/** Dates of a record that runs over several years say which. */
+	const overYears = $derived(!!review && review.from.slice(0, 4) !== review.to.slice(0, 4));
 
-	function setKind(kind: 'month' | 'year') {
-		if (kind === period.kind) return;
-		// A year opens on its newest month that is not in the future.
-		const month = period.year >= thisMonth.year ? thisMonth.month : 12;
-		period = { kind, year: period.year, month: kind === 'year' ? 1 : month };
-	}
-
-	const dayName = (day: string) => shortWeekdayDate(Date.parse(`${day}T12:00:00Z`), 'UTC');
-	const driveDay = (d: ReviewDrive) => shortWeekdayDate(d.startedAt);
+	const dayName = (day: string) =>
+		(overYears ? weekdayDate : shortWeekdayDate)(Date.parse(`${day}T12:00:00Z`), 'UTC');
+	const driveDay = (d: ReviewDrive) => (overYears ? weekdayDate : shortWeekdayDate)(d.startedAt);
 	const km = (m: number) => `${fmtKm(m / 1000)} km`;
 	const driveHref = (d: ReviewDrive) => {
 		const ref = parseDeviceRefKey(figuresAnswer?.device ?? '');
@@ -266,12 +333,12 @@
 			},
 			{ label: 'Drives', value: count(f.drives), diff: change(f.drives, before?.drives, count) },
 			{
-				label: 'At the wheel',
+				label: 'On the move',
 				value: fmtDuration(f.drivingS),
 				diff: change(f.drivingS, before?.drivingS, fmtDuration)
 			},
 			{
-				label: 'Days driven',
+				label: 'Days with drives',
 				value: count(f.daysDriven),
 				diff: change(f.daysDriven, before?.daysDriven, count)
 			},
@@ -310,8 +377,34 @@
 
 	// ── Days ─────────────────────────────────────────────────────────────────
 
+	/** How many days the figures on screen are of: it picks the calendar's form. */
+	const length = $derived(review ? daysBetween(review.from, dayAfter(review.to)).length : 0);
+
+	/** A long period: a row per year, a cell per month. */
+	const byMonth = $derived.by(() => {
+		if (!review || length <= DAYS_MAX) return null;
+		const start = review.since && review.since > review.from ? review.since : review.from;
+		const months = monthsOf(review.days, start, review.to);
+		const max = Math.max(1000, ...months.map((o) => o.m));
+		const cells = months.map((o) => {
+			const t = o.drove ? calendarShade(dayShare(o.m, max, MONTH_KNEE_M)) : null;
+			const name = monthWord(`${o.month}-01`, { long: true, year: true });
+			return {
+				month: o.month,
+				rec: o.rec,
+				future: o.month > review!.today.slice(0, 7),
+				rgb: t === null ? null : turboColor(t).slice(0, 3).join(' '),
+				title: `${name}: ${!o.rec ? 'no data' : o.drove ? km(o.m) : 'no drive'}`
+			};
+		});
+		const years = Array.from({ length: cells.length / 12 }, (_, i) =>
+			cells.slice(i * 12, i * 12 + 12)
+		);
+		return { years, max };
+	});
+
 	const calendar = $derived.by(() => {
-		if (!review) return null;
+		if (!review || length > DAYS_MAX) return null;
 		const days = daysBetween(review.from, dayAfter(review.to));
 		const on = new Map(review.days.map(([day, m, first]) => [day, { m, first }]));
 		const max = longestDayM(review.days);
@@ -333,16 +426,18 @@
 		});
 		const lead = weekday(days[0]);
 		const months =
-			shown.kind === 'year'
+			length > WEEKS_GRID_DAYS
 				? days.flatMap((day, i) =>
 						day.endsWith('-01')
-							? [{ col: Math.floor((lead + i) / 7) + 1, label: monthWord(day) }]
+							? [{ col: Math.floor((lead + i) / 7) + 1, day, label: monthWord(day) }]
 							: []
 					)
 				: [];
 		return { cells, lead, months, max };
 	});
 	const SCALE_PX = 240;
+	/** Up to this many days the weeks fit under each other, beyond they run across. */
+	const WEEKS_GRID_DAYS = 62;
 	// theme-lint: data colour (Turbo distance scale)
 	const SCALE_COLOURS = `linear-gradient(to right, ${Array.from(
 		{ length: 21 },
@@ -379,19 +474,62 @@
 
 	const records = browser && !!recordableType();
 
-	function openSheet(as: 'picture' | 'video') {
+	const subject = $derived.by((): PictureReview | null => {
 		const ref = parseDeviceRefKey(selected ?? '');
-		if (ref && current && review && trackAnswer) {
-			openShare({ ...ref, as, period: { ...ref, review, ...trackAnswer.data, all } });
+		if (!ref || !current || !review || !trackAnswer) return null;
+		const { base, frame } = trackAnswer.data;
+		return { ...ref, review, ...base, frame, all, view: hand };
+	});
+	/** What the sheet of picture and video is told while it is open. */
+	const sheet = writable<Parameters<Parameters<ReviewPages['state']['subscribe']>[0]>[0]>(null);
+	const pages: ReviewPages = {
+		state: sheet,
+		setStart: (at) => {
+			if (!gone) t_start = at;
+		},
+		setEnd: (at) => {
+			if (!gone) t_end = at;
+		}
+	};
+	let given: PictureReview | null = null;
+	$effect(() => {
+		given = subject ?? given;
+		if (!given) return;
+		sheet.set({ subject: given, start: t_start, end: t_end, current: !!subject, failed });
+	});
+
+	function openSheet(as: 'picture' | 'video') {
+		if (subject) {
+			const { serverId, deviceId } = subject;
+			openShare({ serverId, deviceId, as, period: subject, pages });
 		}
 	}
+
+	/** Closing the sheet goes back an entry, whose address has the period it was opened on. */
+	function readdress() {
+		periodUrl.write({ period: formatPeriod(t_start, t_end) });
+		if (selected) tripUrl.write({ device: selected, from: null, to: null });
+	}
 </script>
+
+<svelte:window onpopstate={readdress} />
 
 <svelte:head>
 	<title>KalaMaps - Insights · Review</title>
 </svelte:head>
 
 <InsightsFrame current={TOOL.href} bind:menuOpen bind:isMobile bind:insetLeft bind:insetBottom />
+
+{#snippet scale(max: number, knee?: number)}
+	<div class="scale" aria-hidden="true">
+		<div style:width="{SCALE_PX}px">
+			<i style:background={SCALE_COLOURS}></i>
+			{#each scaleMarks(max, SCALE_PX, knee) as m (m.text)}
+				<span style:left="{m.share * 100}%">{m.text}</span>
+			{/each}
+		</div>
+	</div>
+{/snippet}
 
 <main
 	class="review km-scroll"
@@ -401,48 +539,51 @@
 >
 	<section class="hero">
 		<ReviewMap
-			ways={ways ?? []}
-			{bounds}
+			ways={lines ?? []}
+			bounds={hand ? null : bounds}
+			onhand={(view) => (hand = view)}
 			{padding}
 			of={trackAnswer?.device ?? null}
 			dim={oldTrack}
+			layers={data.layerConfig}
+			{onview}
 		/>
 		<div class="head" bind:clientHeight={headH}>
 			<div class="row">
-				<DevicePicker {devices} {selected} onpick={(key) => (selected = key)} bind:mainDevice />
-				<div class="seg kind" role="group" aria-label="Month or year">
-					<button
-						type="button"
-						aria-pressed={period.kind === 'month'}
-						disabled={gone}
-						onclick={() => setKind('month')}>Month</button
-					>
-					<button
-						type="button"
-						aria-pressed={period.kind === 'year'}
-						disabled={gone}
-						onclick={() => setKind('year')}>Year</button
-					>
+				<div class="devices">
+					<div class="device-box">
+						<DevicePanel
+							devices={listing.devices}
+							serverNames={data.serverNames ?? {}}
+							{prefs}
+							disabledCount={listing.disabledCount}
+							bind:t_start
+							bind:t_end
+							picked={selected}
+							onpick={pickDevice}
+							bind:open={devicesOpen}
+						/>
+					</div>
 				</div>
 			</div>
 			<div class="when">
-				<div class="seg step">
+				<div class="seg step" class:none={whole}>
 					<button
 						type="button"
-						aria-label="The {period.kind} before"
+						aria-label="The range before"
 						disabled={gone || isFirst}
-						onclick={() => (period = shiftPeriod(period, -1))}
+						onclick={() => setPeriod(shiftPeriod(period, -1))}
 					>
 						<span class="material-icons">chevron_left</span>
 					</button>
 				</div>
-				<h1>{title}</h1>
-				<div class="seg step">
+				<h1 class:long={kindOf(period) === 'days'}>{title}</h1>
+				<div class="seg step" class:none={whole}>
 					<button
 						type="button"
-						aria-label="The {period.kind} after"
+						aria-label="The range after"
 						disabled={gone || isLast}
-						onclick={() => (period = shiftPeriod(period, 1))}
+						onclick={() => setPeriod(shiftPeriod(period, 1))}
 					>
 						<span class="material-icons">chevron_right</span>
 					</button>
@@ -463,22 +604,34 @@
 					</p>
 				{:else}
 					<div class="big">
-						{fmtKm(f.distanceM / 1000)}<span>km{review.running ? ' so far' : ''}</span>
+						{fmtKm(f.distanceM / 1000)}<span>
+							km{#if review.running && !review.whole}<small>so far</small>{/if}
+						</span>
 					</div>
 					<p class="sum">
 						{f.drives}
-						{f.drives === 1 ? 'drive' : 'drives'} · {fmtDuration(f.drivingS)} at the wheel ·
+						{f.drives === 1 ? 'drive' : 'drives'} · {fmtDuration(f.drivingS)} on the move ·
 						{f.daysDriven}
 						{f.daysDriven === 1 ? 'day' : 'days'}
 					</p>
 				{/if}
 			</div>
 			<div class="acts">
-				{#if further}
-					<button type="button" aria-pressed={all} disabled={!current} onclick={() => (all = !all)}>
-						<span class="material-icons">{all ? 'zoom_in_map' : 'zoom_out_map'}</span>All
-					</button>
-				{/if}
+				<!-- Holds its room, so that a gesture does not move the buttons. -->
+				<button
+					type="button"
+					class="round"
+					class:none={!further && !hand}
+					aria-label={hand ? 'Reset view' : 'Everything'}
+					title={hand ? 'Reset view' : 'Everything'}
+					aria-pressed={hand ? undefined : all}
+					disabled={!current}
+					onclick={() => (hand ? (hand = null) : (all = !all))}
+				>
+					<span class="material-icons">
+						{hand ? 'fit_screen' : all ? 'zoom_in_map' : 'zoom_out_map'}
+					</span>
+				</button>
 				<button
 					type="button"
 					class="go"
@@ -487,7 +640,7 @@
 				>
 					<span class="material-icons">photo_camera</span>Picture
 				</button>
-				{#if records}
+				{#if records && period.first !== period.last}
 					<button
 						type="button"
 						disabled={!current || !f?.drives}
@@ -512,7 +665,7 @@
 					</svelte:element>
 				{/each}
 			</section>
-			{#if before && review.running}
+			{#if before && review.to > review.today}
 				<p class="quiet">Compared with the first {before.days} days of {beforeTitle}.</p>
 			{/if}
 			{#if review.since && review.since > review.from}
@@ -521,12 +674,43 @@
 				</p>
 			{/if}
 
+			{#if byMonth}
+				<section class="card">
+					<h2>Months</h2>
+					<div class="record">
+						<span></span>
+						{#each 'JFMAMJJASOND' as letter, i (i)}<span class="dow">{letter}</span>{/each}
+						{#each byMonth.years as cells (cells[0].month)}
+							{@const year = Number(cells[0].month.slice(0, 4))}
+							<button type="button" class="yr" onclick={() => setPeriod(yearPeriod(year))}
+								>{year}</button
+							>
+							{#each cells as c, i (c.month)}
+								<button
+									type="button"
+									class="day"
+									class:rec={c.rec}
+									class:on={c.rgb}
+									class:future={c.future}
+									style:--c={c.rgb}
+									disabled={!c.rec}
+									title={c.title}
+									aria-label={c.title}
+									onclick={() => setPeriod(monthPeriod(year, i + 1))}
+								></button>
+							{/each}
+						{/each}
+					</div>
+					{@render scale(byMonth.max, MONTH_KNEE_M)}
+				</section>
+			{/if}
+
 			{#if calendar}
 				<section class="card">
 					<h2>Days</h2>
 					<!-- Anew per answer, so a year's strip opens on its own newest weeks. -->
 					{#key figuresAnswer?.key}
-						{#if shown.kind === 'month'}
+						{#if length <= WEEKS_GRID_DAYS}
 							<div class="month">
 								{#each WEEKDAYS as w (w)}<span class="dow">{w}</span>{/each}
 								{#each { length: calendar.lead }, i (i)}<span></span>{/each}
@@ -549,7 +733,14 @@
 							<div class="year km-scroll" use:toNewest>
 								<div class="months">
 									{#each calendar.months as m (m.col)}
-										<span style:grid-column={m.col}>{m.label}</span>
+										<button
+											type="button"
+											style:grid-column={m.col}
+											onclick={() =>
+												setPeriod(
+													monthPeriod(Number(m.day.slice(0, 4)), Number(m.day.slice(5, 7)))
+												)}>{m.label}</button
+										>
 									{/each}
 								</div>
 								<div class="weeks">
@@ -572,14 +763,7 @@
 							</div>
 						{/if}
 					{/key}
-					<div class="scale" aria-hidden="true">
-						<div style:width="{SCALE_PX}px">
-							<i style:background={SCALE_COLOURS}></i>
-							{#each scaleMarks(calendar.max, SCALE_PX) as m (m.text)}
-								<span style:left="{m.share * 100}%">{m.text}</span>
-							{/each}
-						</div>
-					</div>
+					{@render scale(calendar.max)}
 				</section>
 			{/if}
 
@@ -657,13 +841,57 @@
 	}
 	.head {
 		top: 0;
+		/* Over .foot, for the open device list. */
+		z-index: 3;
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
 		background: linear-gradient(var(--km-glass) 55%, transparent);
 		padding-bottom: 22px;
 	}
-	.row,
+	.row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		width: 100%;
+		max-width: 560px;
+		margin: 0 auto;
+	}
+	/* The device panel holds one line's room; its open list lies over the map. */
+	.devices {
+		position: relative;
+		flex: 1;
+		min-width: 0;
+		/* The range line, its presets and the device line, closed. */
+		height: 118px;
+	}
+	.devices .device-box {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		max-height: 65dvh;
+		overflow-y: auto;
+		z-index: 1;
+		pointer-events: auto;
+	}
+	/* A long device name may need more than the line under it. */
+	.row {
+		width: fit-content;
+		min-width: min(560px, 100%);
+		max-width: 100%;
+	}
+	@media (max-width: 600px) {
+		.row {
+			flex-direction: column;
+			align-items: stretch;
+			gap: 8px;
+		}
+		.devices {
+			flex: none;
+		}
+	}
 	.when {
 		display: flex;
 		align-items: center;
@@ -673,30 +901,20 @@
 		max-width: 560px;
 		margin: 0 auto;
 	}
-	/* The picker may need more than the line under it. */
-	.row {
-		width: fit-content;
-		min-width: min(560px, 100%);
-		max-width: 100%;
-	}
-	.kind {
-		flex: none;
-	}
-	@media (max-width: 600px) {
-		.row {
-			flex-direction: column;
-			align-items: stretch;
-			gap: 8px;
-		}
-		.kind {
-			align-self: center;
-		}
+	/* Keeps its room, so the heading stays where it was. */
+	.step.none {
+		visibility: hidden;
 	}
 	h1 {
 		margin: 0;
 		font-size: 24px;
 		font-weight: 700;
+		white-space: nowrap;
 		color: var(--km-text-strong);
+	}
+	/* Two dates: smaller, to stay between the arrows on a phone. */
+	h1.long {
+		font-size: 17px;
 	}
 	.foot {
 		bottom: 0;
@@ -721,7 +939,11 @@
 	.stale {
 		opacity: 0.4;
 	}
+	/* One line at any length: a second one would lie over what is below. */
 	.big {
+		display: flex;
+		align-items: center;
+		white-space: nowrap;
 		font-size: 54px;
 		font-weight: 700;
 		line-height: 1.05;
@@ -729,10 +951,17 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.big span {
+		display: flex;
+		flex-direction: column;
 		margin-left: 6px;
+		line-height: 1.1;
+		text-align: left;
 		font-size: 18px;
 		font-weight: 600;
 		color: var(--km-text-muted);
+	}
+	.big small {
+		font-size: 13px;
 	}
 	.sum {
 		max-width: 100%;
@@ -769,6 +998,22 @@
 		font-size: 14px;
 		font-weight: 600;
 		cursor: pointer;
+	}
+	/* Beside the centred pair, so that it comes and goes without moving it. */
+	.acts {
+		position: relative;
+	}
+	.acts .round {
+		position: absolute;
+		right: calc(100% + 8px);
+	}
+	.acts .round.none {
+		visibility: hidden;
+	}
+	.acts .round {
+		justify-content: center;
+		min-width: 40px;
+		padding: 0;
 	}
 	.acts button[aria-pressed='true'] {
 		border-color: var(--km-accent);
@@ -896,6 +1141,55 @@
 		text-align: center;
 		font-size: 11px;
 		color: var(--km-text-faint);
+	}
+	.record {
+		display: grid;
+		grid-template-columns: auto repeat(12, 1fr);
+		gap: 3px;
+		max-width: 480px;
+		width: 100%;
+		margin: 0 auto;
+	}
+	.record .day {
+		height: 26px;
+		min-width: 0;
+		padding: 0;
+		background: transparent;
+		cursor: pointer;
+	}
+	.record .day.rec {
+		background: var(--km-surface-raised);
+	}
+	/* theme-lint: data colour (Turbo distance scale) */
+	.record .day.on {
+		background: rgb(var(--c));
+	}
+	.record .day:disabled {
+		cursor: default;
+	}
+	.yr,
+	.months button {
+		border: 0;
+		background: none;
+		padding: 0;
+		color: var(--km-text-muted);
+		font: inherit;
+		cursor: pointer;
+	}
+	.yr {
+		padding-right: 6px;
+		font-size: 12px;
+		font-variant-numeric: tabular-nums;
+		text-align: left;
+	}
+	.months button {
+		/* As wide as its word, past its own week's column. */
+		width: max-content;
+		text-align: left;
+		min-height: 24px;
+		color: var(--km-text-3);
+		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 	.year {
 		position: relative;

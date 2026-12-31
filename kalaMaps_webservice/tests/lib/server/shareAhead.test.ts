@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { middleWay, onwardTo } from '../../../src/lib/server/shareAhead';
+import { arrival, middleWay, onwardTo } from '../../../src/lib/server/shareAhead';
 import type { PassTrack } from '../../../src/lib/server/storage/passes';
 
 // Invented: the spot is at (20, 10), the place 2 km north of it.
@@ -53,9 +53,31 @@ describe('the way ahead from earlier drives', () => {
 		).toBeNull();
 	});
 
+	it('leaves out a drive that was silent for long right after the spot', () => {
+		expect(
+			onwardTo(
+				track([
+					[-0.001, -10],
+					[0.018, 9000]
+				]),
+				PLACE
+			)
+		).toBeNull();
+		expect(onwardTo(track([[0.018, 9000]]), PLACE)).toBeNull();
+	});
+
 	it('answers with the middle one, or nothing', () => {
 		const ways = [straight(600), straight(180), straight(240)];
 		expect(middleWay(ways, PLACE)!.s).toBe(240);
 		expect(middleWay([track([[0.001, 10]])], PLACE)).toBeNull();
+	});
+});
+
+describe('the time of arrival', () => {
+	it('counts from the present once the position is older than the way takes', () => {
+		const now = 1_000_000_000;
+		expect(arrival(now - 20_000, 300, now)).toBe(now + 280_000);
+		expect(arrival(now - 90_000, 60, now)).toBe(now - 30_000);
+		expect(arrival(now - 400_000, 120, now)).toBe(now + 120_000);
 	});
 });
