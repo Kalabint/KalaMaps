@@ -34,6 +34,7 @@ All identity data lives in `kalamaps_db` (see the
 | `km_devices`         | device registry: from Traccar unique id, last fix time and details (device poller, Sync, OIDC login); phones and import devices; KalaMaps-owned coverage, consent and changed details      | `tc_devices`        |
 | `km_device_access`   | user↔device grants                                                                                                                                                                        | `tc_user_device`    |
 | `km_deleted_devices` | deleted-device markers: `(server_id, device_id)` the sync skips, with `unique_id`, `deleted_at`, `deleted_by`, `purged_at` (NULL while the loader's purge of the device's rows is pending) | (none)              |
+| `km_deleted_users`   | deleted-account markers: `(oidc_issuer, oidc_sub)` the automatic round skips, with `deleted_at`, `deleted_by`                                                                              | (none)              |
 | `km_audit`           | append-only log of auth + admin actions, actor denormalised                                                                                                                                | `LogAction`         |
 
 **Device details** (name, category, model, phone, contact, note) are KalaMaps'
@@ -112,10 +113,33 @@ wins): name, email, device grants (added only, see
 `zoom` into `prefs.mapDefault`; Traccar's 0,0 clears it, pages fall back to
 the `webservice.map_*` settings) and `deviceSecondary` when KalaMaps can show
 that field. An OIDC user's KalaMaps edit of a synced pref is overwritten at
-their next login. Never synced: `is_admin` and `disabled`; an IdP must not
-promote an account without a KalaMaps admin knowing.
+their next login or Sync. Never synced: `is_admin` and `disabled`; an IdP must not
+promote an account without a KalaMaps admin knowing. An account disabled or expired
+in Traccar arrives disabled, also with auto-enable; Traccar's temporary accounts
+(device share links) and the service token's own are not people and are not added.
+Accounts deleted in Traccar stay here.
 Local accounts sync nothing. They are the way in when OIDC is off, so a
 person who uses both has two accounts.
+
+**The automatic round** (device poller, after each connection's devices) only adds:
+
+- A new account gets its grants and prefs once, at creation; a known one only its
+  name and email. A full sync every round would give back a device an administrator
+  has taken away and overwrite a start view just set. A failed grant fetch is not
+  retried; Sync repairs it.
+- Not added: a person whose email is the "Traccar login" of a local account, and
+  anything while there is no account, so that the first person still makes the
+  administrator.
+- A deleted account is marked (`km_deleted_users`), else it would be back a round
+  later. Only this round respects the mark; a Sync or a sign-in through Traccar is
+  deliberate, brings the account back and lifts it.
+
+**Without an issuer** a connection's accounts are keyed by Traccar's own address
+(origin of `api_url` + `/api/oidc`); `'traccar'` under the `.env` provider takes that
+issuer, where its logins are keyed. They cannot sign in until the connection has an
+issuer or an administrator sets a password. A first issuer, with the address
+unchanged, takes the accounts and marks along; a changed issuer or address moves
+nothing, as it may be another Traccar whose ids mean other people.
 
 **Deleting a device** (admin, `DELETE /api/devices/[id]`). The dialog offers the
 device's positions as a GPX download first (`GET /api/devices/[id]/export`), all

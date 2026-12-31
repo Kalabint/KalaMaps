@@ -1,5 +1,8 @@
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { syncServerDevices } from '$lib/server/devices';
+import { syncServerUsers, userCount } from '$lib/server/users';
+import { userIssuer } from '$lib/server/connections';
+import { getEffectiveSetting } from '$lib/server/settings';
 import { env } from '$env/dynamic/private';
 import { logger } from '$lib/logger';
 
@@ -9,6 +12,7 @@ import { logger } from '$lib/logger';
  * TARGET — the loader itself only reads km_devices, never polls Traccar's device list,
  * so a target left stale here would stop the loader from seeing new data. ~10-min
  * cadence matches the pipeline's lag; live positions come from the WS relay separately.
+ * Each round also adds the accounts Traccar has and KalaMaps has not (users.ts).
  */
 
 const POLL_MS = Math.max(60_000, Number(env.DEVICE_POLL_MS ?? 600_000)); // default 10 min, floor 1 min
@@ -17,13 +21,55 @@ export const DEVICE_POLL_S = POLL_MS / 1000;
 
 let started = false;
 
-async function pollOnce(): Promise<void> {
+/** Why the last round of a connection added no users; no entry while it worked. */
+const userFailures = new Map<string, string>();
+
+export function userSyncFailure(serverId: string): string | null {
+	return userFailures.get(serverId) ?? null;
+}
+
+interface PolledConnection {
+	server_id: string;
+	api_url: string;
+	service_token: string;
+	oidc_issuer: string | null;
+}
+
+async function pollUsers(c: PolledConnection): Promise<void> {
+	try {
+		// An account made here would take the "create administrator" page from the first person.
+		if ((await userCount()) === 0) return;
+		const issuer = await userIssuer({
+			serverId: c.server_id,
+			apiUrl: c.api_url,
+			oidcIssuer: c.oidc_issuer
+		});
+		const autoEnable = (await getEffectiveSetting('webservice.oidc_auto_enable')) === true;
+		const r = await syncServerUsers(c.server_id, c.api_url, c.service_token, issuer, autoEnable, {
+			addOnly: true
+		});
+		userFailures.delete(c.server_id);
+		if (r.created || r.grantErrors) {
+			logger.info('user-poll: accounts added', {
+				server: c.server_id,
+				created: r.created,
+				grantErrors: r.grantErrors
+			});
+		}
+	} catch (e) {
+		const message = e instanceof Error ? e.message : String(e);
+		userFailures.set(c.server_id, message);
+		logger.warn('user-poll failed', { server: c.server_id, message });
+	}
+}
+
+export async function pollOnce(): Promise<void> {
 	// Fully self-contained: the callers fire-and-forget (`void pollOnce()`), so any
 	// escape here is an unhandledRejection that kills the process (it did, on a DB
 	// outage — the connections query was outside the try).
 	try {
-		const r = await kmQuery<{ server_id: string; api_url: string; service_token: string }>(
-			`SELECT server_id, api_url, service_token FROM km_connections
+		const r = await kmQuery<PolledConnection>(
+			`SELECT server_id, api_url, service_token, oidc_issuer FROM km_connections
 			 WHERE enabled AND api_url IS NOT NULL AND service_token IS NOT NULL`
 		);
 		for (const c of r.rows) {
@@ -36,6 +82,7 @@ async function pollOnce(): Promise<void> {
 					message: e instanceof Error ? e.message : String(e)
 				});
 			}
+			await pollUsers(c);
 		}
 	} catch (e) {
 		logger.warn('device-poll skipped (DB unavailable)', {

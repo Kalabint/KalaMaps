@@ -7,6 +7,7 @@ import { deviceRefKey, type DeviceRef } from '$lib/deviceRef';
 import { endSharesWithoutRight } from '$lib/server/security/shareToken';
 import { publishShareChange } from '$lib/shared/shareBus';
 import { publishListChange } from '$lib/shared/pushBus';
+import { audit } from '$lib/server/security/audit';
 
 // The admin user list is identity + access only; UI prefs are the user's own
 // business (read via the session, written from /settings/preferences).
@@ -241,10 +242,27 @@ export async function updateUser(
 	publishListChange();
 }
 
-export async function deleteUser(id: number): Promise<void> {
-	await kmQuery('DELETE FROM km_users WHERE id = $1', [id]);
+export async function deleteUser(id: number, deletedBy: number): Promise<void> {
+	// One statement: the account does not go without its marker.
+	await kmQuery(
+		`WITH gone AS (DELETE FROM km_users WHERE id = $1 RETURNING oidc_issuer, oidc_sub)
+		 INSERT INTO km_deleted_users (oidc_issuer, oidc_sub, deleted_by)
+		 SELECT oidc_issuer, oidc_sub, $2::bigint FROM gone
+		  WHERE oidc_issuer IS NOT NULL AND oidc_sub IS NOT NULL
+		 ON CONFLICT (oidc_issuer, oidc_sub)
+		 DO UPDATE SET deleted_at = now(), deleted_by = EXCLUDED.deleted_by`,
+		[id, deletedBy]
+	);
 	// The rows of their links went with the account.
 	publishShareChange();
+}
+
+/** A person brought back by a Sync or a sign-in is not a deleted account any more. */
+async function liftDeletedMark(issuer: string, sub: string): Promise<void> {
+	await kmQuery('DELETE FROM km_deleted_users WHERE oidc_issuer = $1 AND oidc_sub = $2', [
+		issuer,
+		sub
+	]);
 }
 
 /**
@@ -301,6 +319,7 @@ export async function upsertOidcUser(
 		);
 	}
 	const row = r.rows[0];
+	if (row.created) await liftDeletedMark(profile.issuer, profile.sub);
 	return {
 		id: parseInt(row.id),
 		disabled: row.disabled,
@@ -311,7 +330,7 @@ export async function upsertOidcUser(
 }
 
 export interface UserSyncResult {
-	/** Roster entries processed (service account excluded). */
+	/** Roster entries processed (service account and temporary accounts excluded). */
 	users: number;
 	/** New km_users rows. */
 	created: number;
@@ -336,20 +355,24 @@ function isUsernameCollision(err: unknown): boolean {
 
 /**
  * Bulk-provisions OIDC accounts and their device grants from a connection's
- * Traccar roster (admin-initiated Sync) — so accounts exist ONCE, before first
- * login, instead of trickling in as each user logs in. Same account shape as
- * upsertOidcUser, and the same invariant: the conflict path refreshes name/email
- * ONLY — disabled and is_admin are admin decisions and stick. is_admin is always
- * false here (KalaMaps admin is a KalaMaps decision, never mirrored from
- * Traccar), and there is no first-user-becomes-admin: this path is
- * admin-initiated, so an admin already exists.
+ * Traccar roster (the admin's Sync, and the device poller with `addOnly`), so
+ * accounts exist before the first login. Same account shape as upsertOidcUser, and
+ * the same invariant: the conflict path refreshes name/email ONLY; disabled and
+ * is_admin are admin decisions and stick. is_admin is always false here (KalaMaps
+ * admin is never mirrored from Traccar), and there is no first-user-becomes-admin:
+ * neither caller runs before an account exists.
+ *
+ * `addOnly` (the automatic round) gives devices and settings to the accounts it
+ * creates and to no other, so that it undoes nothing set here; it adds no account
+ * deleted here and no person a local account names as its Traccar login.
  */
 export async function syncServerUsers(
 	serverId: string,
 	apiUrl: string,
 	serviceToken: string,
 	issuer: string,
-	autoEnable: boolean
+	autoEnable: boolean,
+	{ addOnly = false }: { addOnly?: boolean } = {}
 ): Promise<UserSyncResult> {
 	const base = apiUrl.replace(/\/$/, '');
 	const headers = { Authorization: `Bearer ${serviceToken}`, Accept: 'application/json' };
@@ -371,8 +394,7 @@ export async function syncServerUsers(
 	if (!resp.ok) {
 		if (resp.status === 400 || resp.status === 403) {
 			throw new Error(
-				"Traccar refused to list users — the service token's account cannot list users. " +
-					'It must be an admin (or a manager) in Traccar.'
+				"The service token's account cannot list users. It must be an admin (or a manager) in Traccar."
 			);
 		}
 		throw new Error(`Traccar /users failed: ${resp.status} ${resp.statusText}`);
@@ -385,9 +407,13 @@ export async function syncServerUsers(
 		longitude?: number;
 		zoom?: number;
 		attributes?: Record<string, unknown>;
+		disabled?: boolean;
+		expirationTime?: string | null;
+		// Traccar's stand-in account behind a shared device link, not a person
+		temporary?: boolean;
 	}[];
 	const roster = (Array.isArray(body) ? body : []).filter(
-		(u) => u && typeof u.id === 'number' && u.id !== serviceAccountId
+		(u) => u && typeof u.id === 'number' && u.id !== serviceAccountId && !u.temporary
 	);
 
 	const result: UserSyncResult = {
@@ -398,34 +424,74 @@ export async function syncServerUsers(
 		grantErrors: 0
 	};
 
+	// The people who are here as local accounts, and the accounts this issuer has.
+	const known = new Set<string>();
+	const local = new Set<string>();
+	if (addOnly) {
+		const r = await kmQuery<{ oidc_sub: string | null; email: string }>(
+			`SELECT oidc_sub, email FROM km_users
+			  WHERE NOT service AND (oidc_issuer = $1 OR oidc_sub IS NULL)`,
+			[issuer]
+		);
+		for (const row of r.rows) {
+			if (row.oidc_sub !== null) known.add(row.oidc_sub);
+			else if (row.email) local.add(row.email.toLowerCase());
+		}
+	}
+
 	for (const u of roster) {
 		const traccarId = u.id as number;
+		const sub = String(traccarId);
+		if (addOnly && !known.has(sub) && u.email && local.has(u.email.toLowerCase())) continue;
+		const blocked =
+			u.disabled === true || (!!u.expirationTime && Date.parse(u.expirationTime) <= Date.now());
 		let kmUserId: number;
+		let created: boolean;
+		let disabled: boolean;
 		try {
-			const r = await kmQuery<{ id: string; created: boolean }>(
+			// The marker is part of the insert, so that a round under way during a
+			// delete does not bring the account back.
+			const r = await kmQuery<{ id: string; created: boolean; disabled: boolean }>(
 				`INSERT INTO km_users (username, name, email, is_admin, disabled, oidc_issuer, oidc_sub)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7)
+				 SELECT $1::text, $2::text, $3::text, $4::boolean, $5::boolean, $6::text, $7::text
+				  WHERE NOT $8::boolean OR NOT EXISTS (
+				        SELECT 1 FROM km_deleted_users WHERE oidc_issuer = $6::text AND oidc_sub = $7::text)
 				 ON CONFLICT (oidc_issuer, oidc_sub)
 				 DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email
-				 RETURNING id, (xmax = 0) AS created`,
+				 RETURNING id, (xmax = 0) AS created, disabled`,
 				[
 					`traccar-${traccarId}`,
 					u.name || u.email || `traccar-${traccarId}`,
 					u.email ?? '',
 					false,
-					!autoEnable,
+					blocked || !autoEnable,
 					issuer,
-					String(traccarId)
+					sub,
+					addOnly
 				]
 			);
+			if (!r.rows[0]) continue; // deleted here
 			kmUserId = parseInt(r.rows[0].id);
-			if (r.rows[0].created) result.created++;
+			({ created, disabled } = r.rows[0]);
 		} catch (err) {
 			if (isUsernameCollision(err)) {
 				result.skippedUsername++;
 				continue;
 			}
 			throw err;
+		}
+
+		if (created) {
+			result.created++;
+			if (!addOnly) await liftDeletedMark(issuer, sub);
+			await audit(
+				{ id: kmUserId, username: `traccar-${sub}` },
+				'oidc-provision',
+				`user:${kmUserId}`,
+				{ pending: disabled, by: 'sync' }
+			);
+		} else if (addOnly) {
+			continue;
 		}
 
 		// Same prefs the OIDC login copies; the roster already carries them.

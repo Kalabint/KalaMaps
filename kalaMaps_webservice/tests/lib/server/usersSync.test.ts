@@ -17,11 +17,13 @@ vi.mock('$lib/server/devices', () => ({
 vi.mock('$lib/server/userPrefs', () => ({
 	setUserPrefs: vi.fn()
 }));
+vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn() }));
 
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { importDevicesForUser } from '$lib/server/devices';
 import { setUserPrefs } from '$lib/server/userPrefs';
-import { syncServerUsers } from '../../../src/lib/server/users';
+import { audit } from '$lib/server/security/audit';
+import { deleteUser, syncServerUsers, upsertOidcUser } from '../../../src/lib/server/users';
 
 const kmQueryMock = vi.mocked(kmQuery);
 const importMock = vi.mocked(importDevicesForUser);
@@ -69,6 +71,7 @@ beforeEach(() => {
 	kmQueryMock.mockReset();
 	importMock.mockReset();
 	prefsMock.mockReset();
+	vi.mocked(audit).mockReset();
 	kmQueryMock.mockResolvedValue({ rowCount: 1, rows: [{ id: '10', created: true }] } as never);
 	importMock.mockResolvedValue(undefined as never);
 });
@@ -95,7 +98,8 @@ describe('syncServerUsers (roster provisioning)', () => {
 			false,
 			true,
 			'https://idp',
-			'7'
+			'7',
+			false // the Sync is not held back by a deleted-account marker
 		]);
 	});
 
@@ -160,7 +164,6 @@ describe('syncServerUsers (roster provisioning)', () => {
 		const r = await syncServerUsers('srv1', 'http://t/api', 'tok', 'https://idp', false);
 
 		expect(r.users).toBe(1);
-		expect(kmQueryMock).toHaveBeenCalledTimes(1);
 		expect((paramsOf(0) as unknown[])[6]).toBe('7'); // oidc_sub of the real user only
 	});
 
@@ -205,5 +208,135 @@ describe('syncServerUsers (roster provisioning)', () => {
 		expect(r.grants).toBe(2);
 		expect(r.grantErrors).toBe(1);
 		expect(r.users).toBe(2);
+	});
+});
+
+/** A km_users that holds `existing` accounts and local logins, and marks on `deleted`. */
+function stubDb(state: { existing?: string[]; localEmails?: string[]; deleted?: string[] }) {
+	kmQueryMock.mockImplementation((async (text: string, params: unknown[]) => {
+		const sql = flat(text);
+		if (sql.startsWith('SELECT oidc_sub, email')) {
+			return {
+				rows: [
+					...(state.existing ?? []).map((sub) => ({ oidc_sub: sub, email: '' })),
+					...(state.localEmails ?? []).map((email) => ({ oidc_sub: null, email }))
+				]
+			};
+		}
+		if (sql.startsWith('INSERT INTO km_users')) {
+			const sub = params[6] as string;
+			const held = state.existing?.includes(sub);
+			if (params[7] && state.deleted?.includes(sub)) return { rows: [] };
+			return { rows: [{ id: `1${sub}`, created: !held, disabled: params[4] }] };
+		}
+		return { rows: [] };
+	}) as never);
+}
+
+const inserts = () =>
+	kmQueryMock.mock.calls
+		.filter((c) => flat(c[0] as string).startsWith('INSERT INTO km_users'))
+		.map((c) => c[1] as unknown[]);
+const lifted = () =>
+	kmQueryMock.mock.calls
+		.filter((c) => flat(c[0] as string).startsWith('DELETE FROM km_deleted_users'))
+		.map((c) => c[1]);
+
+const sync = (addOnly: boolean, autoEnable = false) =>
+	syncServerUsers('srv1', 'http://t/api', 'tok', 'https://idp', autoEnable, { addOnly });
+
+describe('who is added', () => {
+	it('leaves out temporary accounts in both ways', async () => {
+		for (const addOnly of [false, true]) {
+			kmQueryMock.mockReset();
+			stubDb({});
+			stubTraccar({ users: res([{ id: 3, temporary: true }, { id: 7 }]) });
+			expect((await sync(addOnly)).users).toBe(1);
+			expect(inserts().map((p) => p[6])).toEqual(['7']);
+		}
+	});
+
+	it('brings an account disabled or expired in Traccar disabled, also with auto-enable', async () => {
+		stubDb({});
+		stubTraccar({
+			users: res([
+				{ id: 1, disabled: true },
+				{ id: 2, expirationTime: '2000-01-01T00:00:00.000+00:00' },
+				{ id: 3, expirationTime: '2999-01-01T00:00:00.000+00:00' }
+			])
+		});
+		await sync(true, true);
+		expect(inserts().map((p) => p[4])).toEqual([true, true, false]);
+	});
+
+	it('audits each new account once, without name or email', async () => {
+		stubDb({ existing: ['1'] });
+		stubTraccar({ users: res([{ id: 1 }, { id: 2, name: 'B', email: 'b@example.com' }]) });
+		await sync(false);
+		expect(audit).toHaveBeenCalledExactlyOnceWith(
+			{ id: 12, username: 'traccar-2' },
+			'oidc-provision',
+			'user:12',
+			{ pending: true, by: 'sync' }
+		);
+	});
+});
+
+describe('the automatic round', () => {
+	const roster = () =>
+		stubTraccar({
+			users: res([
+				{ id: 1, email: 'here@example.com', zoom: 4 },
+				{ id: 2, email: 'Local@Example.com' },
+				{ id: 3, latitude: 1, longitude: 2, zoom: 4 }
+			]),
+			devices: { '3': res([{ id: 30 }]) }
+		});
+
+	it('gives devices and settings to new accounts only', async () => {
+		stubDb({ existing: ['1'], localEmails: ['local@example.com'] });
+		const fetchMock = roster();
+		const r = await sync(true);
+		expect(r.created).toBe(1);
+		// the known account is refreshed, the local person's is not added
+		expect(inserts().map((p) => p[6])).toEqual(['1', '3']);
+		expect(prefsMock.mock.calls.map((c) => c[0])).toEqual([13]);
+		expect(importMock).toHaveBeenCalledExactlyOnceWith('srv1', 13, [{ id: 30 }]);
+		expect(fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('userId'))).toEqual(
+			['http://t/api/devices?userId=3']
+		);
+	});
+
+	it('does not add a deleted account, and lifts no marker', async () => {
+		stubDb({ deleted: ['3'] });
+		roster();
+		const r = await sync(true);
+		expect(r.created).toBe(2);
+		expect(importMock).not.toHaveBeenCalledWith('srv1', 13, expect.anything());
+		expect(lifted()).toEqual([]);
+	});
+
+	it('the Sync brings a deleted or a local person back and lifts the marker', async () => {
+		stubDb({ deleted: ['3'], localEmails: ['local@example.com'] });
+		roster();
+		expect((await sync(false)).created).toBe(3);
+		expect(lifted()).toContainEqual(['https://idp', '3']);
+	});
+});
+
+describe('the deleted-account marker', () => {
+	it('is written with the delete, naming the administrator', async () => {
+		await deleteUser(5, 1);
+		const [sql, params] = [sqlOf(0), paramsOf(0)];
+		expect(sql).toContain('DELETE FROM km_users WHERE id = $1 RETURNING oidc_issuer, oidc_sub');
+		expect(sql).toContain('INSERT INTO km_deleted_users (oidc_issuer, oidc_sub, deleted_by)');
+		expect(sql).toContain('oidc_sub IS NOT NULL');
+		expect(params).toEqual([5, 1]);
+	});
+
+	it('is lifted by a sign-in that makes the account again', async () => {
+		kmQueryMock.mockResolvedValue({ rows: [{ n: 2, id: '9', created: true }] } as never);
+		await upsertOidcUser({ issuer: 'https://idp', sub: '5', name: '', email: '' }, false);
+		expect(lifted()).toEqual([['https://idp', '5']]);
 	});
 });

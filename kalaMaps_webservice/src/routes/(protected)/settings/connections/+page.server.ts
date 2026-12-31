@@ -5,7 +5,8 @@ import {
 	duplicateServerPairs,
 	upsertConnection,
 	deleteConnection,
-	getDataSource
+	getDataSource,
+	userIssuer
 } from '$lib/server/connections';
 import {
 	syncServerDevices,
@@ -125,8 +126,8 @@ export const actions: Actions = {
 	},
 
 	// Pull the device registry AND the user roster (with device grants) for a
-	// data-source connection from its Traccar. Users need the row's OIDC issuer
-	// to key accounts; a user-sync failure is partial success (devices synced).
+	// data-source connection from its Traccar. A user-sync failure is partial
+	// success (devices synced).
 	sync: async ({ request, locals }) => {
 		const admin = requireAdmin(locals);
 		const form = await request.formData();
@@ -150,22 +151,20 @@ export const actions: Actions = {
 		let u: UserSyncResult | null = null;
 		let userSyncError: string | null = null;
 		let pendingApproval = false;
-		if (ds.oidcIssuer) {
-			// Approval mode mirrors the OIDC login path: synced accounts arrive
-			// disabled unless auto-enable is on.
-			const autoEnable = (await getEffectiveSetting('webservice.oidc_auto_enable')) === true;
-			try {
-				u = await syncServerUsers(
-					ds.serverId,
-					ds.apiUrl,
-					ds.serviceToken,
-					ds.oidcIssuer,
-					autoEnable
-				);
-				pendingApproval = u.created > 0 && !autoEnable;
-			} catch (err) {
-				userSyncError = err instanceof Error ? err.message : 'User sync failed';
-			}
+		// Approval mode mirrors the OIDC login path: synced accounts arrive
+		// disabled unless auto-enable is on.
+		const autoEnable = (await getEffectiveSetting('webservice.oidc_auto_enable')) === true;
+		try {
+			u = await syncServerUsers(
+				ds.serverId,
+				ds.apiUrl,
+				ds.serviceToken,
+				await userIssuer(ds),
+				autoEnable
+			);
+			pendingApproval = u.created > 0 && !autoEnable;
+		} catch (err) {
+			userSyncError = err instanceof Error ? err.message : 'User sync failed';
 		}
 
 		const windowDays =
@@ -191,7 +190,6 @@ export const actions: Actions = {
 			usersSkipped: u?.skippedUsername ?? 0,
 			grants: u?.grants ?? 0,
 			grantErrors: u?.grantErrors ?? 0,
-			usersUnavailable: !ds.oidcIssuer,
 			pendingApproval,
 			userSyncError,
 			windowDays

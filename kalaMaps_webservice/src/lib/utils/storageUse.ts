@@ -38,6 +38,7 @@ export const CORE_TABLES: readonly string[] = [
 	'km_devices',
 	'km_device_access',
 	'km_deleted_devices',
+	'km_deleted_users',
 	'km_settings',
 	'km_connections',
 	'km_jobs',
