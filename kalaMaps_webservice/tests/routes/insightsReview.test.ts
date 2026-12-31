@@ -11,12 +11,18 @@ const map = vi.hoisted(() => ({
 	fitBounds: vi.fn(),
 	setData: vi.fn(),
 	setPaintProperty: vi.fn(),
-	resize: [] as (() => void)[]
+	resize: [] as (() => void)[],
+	moved: [] as (() => void)[]
 }));
 vi.mock('maplibre-gl', () => ({
 	setWorkerUrl: () => {},
 	Map: class {
-			fitBounds = map.fitBounds;
+			// The mock of the map: a fit settles it.
+			fitBounds = (...args: unknown[]) => {
+				// eslint-disable-next-line no-restricted-syntax
+				map.fitBounds(...args);
+				map.moved.forEach((cb) => cb());
+			};
 			getZoom = () => 9;
 			getCenter = () => ({ lat: 46 });
 			getBounds = () => ({
@@ -27,7 +33,7 @@ vi.mock('maplibre-gl', () => ({
 			});
 			setPaintProperty = map.setPaintProperty;
 			once = (_: string, cb: () => void) => queueMicrotask(cb);
-			on = (_: string, cb: () => void) => map.resize.push(cb);
+			on = (kind: string, cb: () => void) => (kind === 'moveend' ? map.moved : map.resize).push(cb);
 			off() {}
 			addSource() {}
 			addLayer() {}
@@ -87,10 +93,25 @@ function figures(period: string, drives = 3) {
 		stays: []
 	};
 }
-/** A short way somewhere else for each month. */
-const track = (period: string) => {
-	const at = Number(period.slice(5)) * 100_000;
-	return { runs: [[at, 4_600_000, 1000, 1000]], starts: [at], tier: 7 };
+/** A short way somewhere else for each month, as the trip endpoint answers. */
+const track = (period: string, detail = '128m') => {
+	const month = Number(period.slice(5));
+	const ts = month * 100_000_000;
+	const at = (i: number) => ({
+		ts: ts + i * 60_000,
+		lng: month + i / 100,
+		lat: 46 + i / 100,
+		speed: 50,
+		course: 0,
+		alt: 0
+	});
+	return { positions: [at(0), at(1)], metadata: { detail } };
+};
+/** The month a window of the trip endpoint starts in, or "all". */
+const periodOf = (url: string) => {
+	const from = new Date(new URL(url, 'http://km.test').searchParams.get('from')!);
+	if (from.getFullYear() === 2000) return 'all';
+	return `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, '0')}`;
 };
 
 /** Requests stay open until answered by hand. */
@@ -99,7 +120,7 @@ function server() {
 	vi.stubGlobal(
 		'fetch',
 		vi.fn((url: string) => {
-			if (!url.startsWith('/api/review')) return new Promise<Response>(() => {});
+			if (!/^\/api\/(review|trip-replay)/.test(url)) return new Promise<Response>(() => {});
 			return new Promise<Response>((resolve) => {
 				open.push({
 					url,
@@ -109,19 +130,19 @@ function server() {
 			});
 		})
 	);
-	const request = (path: string, period: string) =>
-		open.findLast((r) => r.url.startsWith(`${path}?`) && r.url.includes(`period=${period}&`))!;
+	const request = (period: string) =>
+		open.findLast((r) => r.url.startsWith('/api/review?') && r.url.includes(`period=${period}&`))!;
 	return {
 		figures: async (period: string, drives?: number, more: object = {}) => {
-			request('/api/review', period).answer({ ...figures(period, drives), ...more });
+			request(period).answer({ ...figures(period, drives), ...more });
 			await settle();
 		},
 		track: async (period: string, body: unknown = track(period)) => {
-			request('/api/review/track', period).answer(body);
+			open.findLast((r) => r.url.startsWith('/api/trip-replay/') && periodOf(r.url) === period)!.answer(body);
 			await settle();
 		},
 		fail: async (period: string) => {
-			request('/api/review', period).answer({}, false);
+			request(period).answer({}, false);
 			await settle();
 		}
 	};
@@ -139,7 +160,18 @@ async function setup() {
 		}
 	);
 	const devices = [{ serverId: 's', id: 1, name: 'd1', disabled: false, lastFixtime: null }];
-	const view = render(Review, { props: { data: { authorizedDevices: devices } } });
+	const view = render(Review, {
+		props: {
+			data: {
+				authorizedDevices: devices,
+				layerConfig: [
+					{ minZoom: 0, maxZoom: 7, layerName: '2048m' },
+					{ minZoom: 7, maxZoom: 11, layerName: '256m' },
+					{ minZoom: 11, maxZoom: 24, layerName: '32m' }
+				]
+			}
+		}
+	});
 	await settle();
 	const $ = <T extends Element>(q: string) => view.container.querySelector<T>(q)!;
 	const tap = async (name: RegExp) => {
@@ -166,6 +198,7 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.clearAllMocks();
 	map.resize.length = 0;
+	map.moved.length = 0;
 });
 
 describe('review, from month to month', () => {
@@ -323,15 +356,20 @@ describe('the period in the sheet of picture and video', () => {
 });
 
 describe('the ways on a map zoomed in past their points', () => {
-	it('asks for the part in view from a finer tier', async () => {
+	it('asks the trip endpoint for the part in view, through the loader', async () => {
 		const v = await setup();
-		await v.api.track('2025-10', { ...track('2025-10'), tier: 12 });
+		await v.api.track('2025-10', track('2025-10', '2048m'));
 		await v.api.figures('2025-10');
-		const asked = vi.mocked(fetch).mock.calls.map((c) => String(c[0])).filter((u) => u.includes('view='));
-		expect(asked).toHaveLength(1);
-		const q = new URL(asked[0], 'http://km.test').searchParams;
-		expect([q.get('tier'), q.get('period')]).toEqual(['9', '2025-10']);
-		// Half the view around it.
-		expect(q.get('view')!.split(',').map(Number)).toEqual([7.5, 45.5, 9.5, 47.5]);
+		await settle();
+		const asked = vi
+			.mocked(fetch)
+			.mock.calls.map((c) => new URL(String(c[0]), 'http://km.test'))
+			.filter((u) => u.pathname.startsWith('/api/trip-replay/'))
+			.map((u) => [u.searchParams.get('zoom'), u.searchParams.get('bbox')]);
+		// The skeleton round the world, then twice the view at its tier's zoom.
+		expect(asked).toEqual([
+			['11', '-180,-85,180,85'],
+			['7', '7.5,45.5,9.5,47.5']
+		]);
 	});
 });

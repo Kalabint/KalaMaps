@@ -203,7 +203,8 @@ describe('reviewFilm', () => {
 			data,
 			ways,
 			starts: ways.map(() => Date.parse('2026-11-01T12:00:00') / 1000),
-			bounds: boundsOf(ways)
+			bounds: boundsOf(ways),
+			cell: 120
 		};
 		const m = buildReview(review, {
 			format: 'story',

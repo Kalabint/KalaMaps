@@ -4,7 +4,13 @@
   and the hours. The address holds device and period.
 -->
 <script lang="ts">
-	import { fullDate, monthWord, shortWeekdayDate, weekdayDate } from '$lib/utils/dateLabels';
+	import {
+		fullDate,
+		isoLocal,
+		monthWord,
+		shortWeekdayDate,
+		weekdayDate
+	} from '$lib/utils/dateLabels';
 	import { onMount, untrack } from 'svelte';
 	import { writable } from 'svelte/store';
 	import { browser } from '$app/environment';
@@ -26,14 +32,14 @@
 		dayAfter,
 		daysBetween,
 		parseReviewPeriod,
+		periodBounds,
 		periodKey,
 		periodTitle,
 		shiftPeriod,
 		weekday,
 		type ReviewData,
 		type ReviewDrive,
-		type ReviewPeriod,
-		type ReviewTrack
+		type ReviewPeriod
 	} from '$lib/shared/review';
 	import {
 		MONTH_KNEE_M,
@@ -45,7 +51,9 @@
 	} from '$lib/picture/calendar';
 	import { openShare, type PictureReview, type ReviewPages } from '$lib/share/open';
 	import { recordableType } from '$lib/picture/record';
-	import { decodeTrack, framesOf, type Way } from '$lib/picture/reviewTrack';
+	import { framesOf, type Ways } from '$lib/picture/reviewTrack';
+	import { loadReviewTrack, type ReviewTrackSource } from '$lib/picture/reviewLoad';
+	import type { Rect, ZoomBracketRange } from '$lib/utils/follow/trackLod';
 	import { turboColor } from '$lib/utils/colormap';
 	import { placeAt } from '$lib/utils/places';
 	import { fmtKm } from '$lib/utils/pulseCurves';
@@ -62,6 +70,8 @@
 		data
 	}: {
 		data: {
+			/** The zoom ranges of the track's tiers (trackLod). */
+			layerConfig: ZoomBracketRange[];
 			user?: { prefs?: UserPrefs };
 			authorizedDevices?: FrontendDevice[];
 			serverNames?: Record<string, string>;
@@ -111,9 +121,9 @@
 		data: T;
 	}
 	let figuresAnswer = $state.raw<Answer<ReviewData> | null>(null);
-	let trackAnswer = $state.raw<Answer<{ ways: Way[]; starts: number[]; tier: number }> | null>(
-		null
-	);
+	let trackAnswer = $state.raw<Answer<ReviewTrackSource> | null>(null);
+	/** The finer lines of what the map shows, and whose period they are. */
+	let refined = $state.raw<({ key: string } & Ways) | null>(null);
 	let failed = $state(false);
 	let all = $state(false);
 	let headH = $state(0);
@@ -149,6 +159,15 @@
 		if (selected === early) selected = fresh;
 		noDevices = !selected;
 	});
+
+	/** The instants a period's local days cover; "all" reaches back past any record. */
+	function windowOf(p: ReviewPeriod): { from: Date; to: Date } {
+		const { first, next } = periodBounds(p, { first: '2000-01-01', last: isoLocal(new Date()) });
+		return {
+			from: new Date(`${first}T00:00:00`),
+			to: new Date(Date.parse(`${next}T00:00:00`) - 1)
+		};
+	}
 
 	$effect(() => {
 		const device = selected;
@@ -186,37 +205,30 @@
 		get('/api/review').then((r: ReviewData) => {
 			if (!ctl.signal.aborted) figuresAnswer = { ...asked, data: r };
 		}, fail);
-		get('/api/review/track').then((t: ReviewTrack) => {
+		loadReviewTrack({
+			layers: data.layerConfig,
+			ref: parseDeviceRefKey(device)!,
+			...untrack(() => windowOf(asked.period)),
+			signal: ctl.signal,
+			onLines: (lines) => (refined = { key: asked.key, ...lines })
+		}).then((source) => {
 			if (ctl.signal.aborted) return;
-			trackAnswer = { ...asked, data: { ways: decodeTrack(t), starts: t.starts, tier: t.tier } };
+			refined = null;
+			trackAnswer = { ...asked, data: source };
 			all = false;
 		}, fail);
 		return () => ctl.abort();
 	});
 
-	/** The part of the ways on screen from a finer tier, for a map zoomed in. */
-	async function finer(view: number[], tier: number, signal: AbortSignal): Promise<Way[] | null> {
-		if (!trackAnswer || gone) return null;
-		const { device, period: of_ } = trackAnswer;
-		const q = new URLSearchParams({
-			device,
-			period: periodKey(of_),
-			tz,
-			view: view.map((v) => v.toFixed(5)).join(),
-			tier: String(tier)
-		});
-		try {
-			const res = await fetch(`/api/review/track?${q}`, { signal });
-			return res.ok ? decodeTrack(await res.json()) : null;
-		} catch {
-			// Aborted, or no answer: the coarser ways stay.
-			return null;
-		}
-	}
-
 	const wanted = $derived(`${selected}|${periodKey(period)}`);
 	const review = $derived(figuresAnswer?.data ?? null);
-	const ways = $derived(trackAnswer?.data.ways ?? null);
+	const ways = $derived(trackAnswer?.data.base.ways ?? null);
+	const lines = $derived(refined && refined.key === trackAnswer?.key ? refined.ways : ways);
+	/** Where the map's view goes for finer points; anew with each track. */
+	const onview = $derived.by(() => {
+		const source = trackAnswer?.data;
+		return source && !gone ? (view: Rect, zoom: number) => source.show(view, zoom) : null;
+	});
 	/** What the figures on screen are about; the heading names the one asked for. */
 	const shown = $derived(figuresAnswer?.period ?? period);
 	const oldFigures = $derived(!!figuresAnswer && figuresAnswer.key !== wanted);
@@ -226,7 +238,7 @@
 	const usual = $derived(
 		figuresAnswer && figuresAnswer.key === trackAnswer?.key ? figuresAnswer.data.usualPlace : null
 	);
-	const frames = $derived(ways && framesOf(ways, trackAnswer!.data.starts, usual));
+	const frames = $derived(ways && framesOf(ways, trackAnswer!.data.base.starts, usual));
 	// Where the whole track is hardly larger, show it whole: nothing to tap for.
 	const further = $derived(!!frames?.main);
 	const bounds = $derived(frames && ((!all && frames.main) || frames.all));
@@ -435,8 +447,8 @@
 	const subject = $derived.by((): PictureReview | null => {
 		const ref = parseDeviceRefKey(selected ?? '');
 		if (!ref || !current || !review || !trackAnswer) return null;
-		const { ways, starts } = trackAnswer.data;
-		return { ...ref, review, ways, starts, all };
+		const { base, frame } = trackAnswer.data;
+		return { ...ref, review, ...base, frame, all };
 	});
 	/** What the sheet of picture and video is told while it is open. */
 	const sheet = writable<Parameters<Parameters<ReviewPages['state']['subscribe']>[0]>[0]>(null);
@@ -495,13 +507,13 @@
 >
 	<section class="hero">
 		<ReviewMap
-			ways={ways ?? []}
+			ways={lines ?? []}
 			{bounds}
 			{padding}
 			of={trackAnswer?.device ?? null}
 			dim={oldTrack}
-			tier={trackAnswer?.data.tier ?? 0}
-			{finer}
+			layers={data.layerConfig}
+			{onview}
 		/>
 		<div class="head" bind:clientHeight={headH}>
 			<div class="row">

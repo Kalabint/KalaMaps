@@ -14,10 +14,7 @@ vi.mock('$lib/server/storage/keptTrips', async (actual) => ({
 }));
 
 import {
-	TRACK_MAX,
-	encodeTrack,
 	queryReview,
-	queryReviewTrack,
 	usualPlace,
 	type Trip
 } from '$lib/server/storage/review';
@@ -146,48 +143,6 @@ describe('the review of the whole record', () => {
 		expect(filled).toHaveBeenCalledTimes(1);
 		expect(drives).not.toHaveBeenCalled();
 	});
-
-	it('takes its track from the 1 km tier, over all the years', async () => {
-		long.mockResolvedValue({ rows: [] });
-		const r = await queryReviewTrack(
-			'UTC',
-			'srv',
-			1,
-			parseReviewPeriod('all')!,
-			new Date('2026-12-04T12:00:00Z')
-		);
-		expect(r.tier).toBe(10);
-		const [sql, params] = long.mock.calls[0];
-		expect(sql).toContain("d_log2 = ANY('{10,");
-		expect(params.slice(2)).toEqual(['2000-01-01T00:00:00.000Z', '2026-12-05T00:00:00.000Z']);
-	});
-});
-
-describe('a part of the track in view', () => {
-	it('reads that box alone from the finer tier, and draws no chord across it', async () => {
-		long.mockResolvedValue({
-			rows: [
-				{ t: 0, lon: 8, lat: 47 },
-				{ t: 10, lon: 8.01, lat: 47 },
-				// Left the box and came back by another side.
-				{ t: 400, lon: 8.3, lat: 47.3 },
-				{ t: 410, lon: 8.31, lat: 47.3 }
-			]
-		});
-		const r = await queryReviewTrack(
-			'UTC',
-			'srv',
-			1,
-			parseReviewPeriod('all')!,
-			new Date('2026-12-04T12:00:00Z'),
-			{ view: [8, 47, 8.4, 47.4], tier: 2 }
-		);
-		expect(r.tier).toBe(6);
-		expect(r.runs).toHaveLength(2);
-		const [sql, params] = long.mock.calls[0];
-		expect(sql).toContain('geom && ST_MakeEnvelope($5, $6, $7, $8, 4326)');
-		expect(params.slice(4)).toEqual([8, 47, 8.4, 47.4]);
-	});
 });
 
 describe('the stays of a review', () => {
@@ -227,51 +182,6 @@ describe('usualPlace', () => {
 		expect(at[0]).toBeCloseTo(HOME[0], 2);
 		expect(at[1]).toBe(HOME[1]);
 		expect(usualPlace([])).toBeNull();
-	});
-});
-
-describe('the track', () => {
-	const row = (t: number, lon: number) => ({ t, lon, lat: 47 });
-
-	it('codes steps, joins a silence within a drive and breaks between drives', () => {
-		const { runs, starts } = encodeTrack([
-			row(0, 8),
-			row(10, 8.001),
-			row(2000, 8.002),
-			row(2010, 8.003),
-			row(2400, 8.2),
-			row(2410, 8.201)
-		]);
-		expect(runs).toEqual([
-			[800_000, 4_700_000, 100, 0],
-			[800_200, 4_700_000, 100, 0, 19_700, 0, 100, 0]
-		]);
-		expect(starts).toEqual([0, 2000]);
-	});
-
-	it('keeps the starts in step with the runs where one is too short to draw', () => {
-		const { runs, starts } = encodeTrack([
-			// Alone: no line, so no start either.
-			row(0, 8),
-			row(5000, 8.1),
-			row(5010, 8.101),
-			row(9000, 8.3),
-			row(20_000, 8.5),
-			row(20_010, 8.501)
-		]);
-		expect(runs.map((r) => r[0])).toEqual([810_000, 850_000]);
-		expect(starts).toEqual([5000, 20_000]);
-	});
-
-	it('takes the next coarser tier when one has too many points', async () => {
-		long.mockImplementation(async (sql: string) => ({
-			rows: sql.includes("d_log2 = ANY('{7,")
-				? new Array(TRACK_MAX + 1).fill(row(0, 8))
-				: [row(0, 8), row(10, 8.01)]
-		}));
-		const r = await queryReviewTrack('UTC', 'srv', 1, parseReviewPeriod('2026-11')!);
-		expect(r.tier).toBe(8);
-		expect(r.runs).toHaveLength(1);
 	});
 });
 

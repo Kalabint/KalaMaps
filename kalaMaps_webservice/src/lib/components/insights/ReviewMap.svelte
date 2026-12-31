@@ -15,7 +15,9 @@
 	import { FULL_CREDIT, quietMapStyle } from '$lib/picture/basemap';
 	import { DATA_CREDIT } from '$lib/publicConfig';
 	import { WEB_TOKENS } from '$lib/picture/draw';
-	import { LEVELS, cellAtZoom, countWays, type Bounds, type Way } from '$lib/picture/reviewTrack';
+	import { LEVELS, countWays, type Bounds, type Way } from '$lib/picture/reviewTrack';
+	import { bracketMetres, type Rect, type ZoomBracketRange } from '$lib/utils/follow/trackLod';
+	import { createBurstDebounce, type BurstDebounce } from '$lib/utils/follow/refineScheduler';
 	import type { CountRequest, CountResult } from '$lib/picture/countWays.worker';
 	import { cssColour, mapDark } from '$lib/theme';
 
@@ -25,8 +27,8 @@
 		padding,
 		of,
 		dim,
-		tier,
-		finer
+		layers,
+		onview
 	}: {
 		ways: readonly Way[];
 		bounds: Bounds | null;
@@ -36,10 +38,9 @@
 		of: string | null;
 		/** The ways are those of the period before the one asked for. */
 		dim: boolean;
-		/** The tier the ways were taken from. */
-		tier: number;
-		/** The ways within [w, s, e, n] from `tier`; null where they cannot be read. */
-		finer: (view: number[], tier: number, signal: AbortSignal) => Promise<Way[] | null>;
+		layers: ZoomBracketRange[];
+		/** Null while there is no track to refine; anew with each. */
+		onview: ((view: Rect, zoom: number) => void) | null;
 	} = $props();
 
 	const WIDTHS = [2.2, 2.6, 3.2, 4];
@@ -50,50 +51,22 @@
 	/** Counts up when a style has its line layers: the data is set again. */
 	let drawn = $state(0);
 	let failed = $state(false);
-	/** The grid of the zoom the map has settled at. */
+	/** The grid of the zoom the map has settled at: the distance of its tier. */
 	let cell = $state<number | null>(null);
 	/** The lines on the map: the former ones stay until the new count is there. */
 	let levels = $state.raw<Way[][]>([]);
 
-	/** The finest tier there is to ask for. */
-	const FINEST_TIER = 6;
-	/** A finer part of the ways, for the view the map is zoomed in on. */
-	let detail = $state.raw<{ of: readonly Way[]; box: number[]; tier: number; ways: Way[] } | null>(
-		null
-	);
-	let asking: AbortController | undefined;
-
-	function settle(m: maplibregl.Map) {
-		const grid = cellAtZoom(m.getZoom(), m.getCenter().lat);
-		cell = grid;
-		refine(m, Math.max(FINEST_TIER, Math.floor(Math.log2(grid)) + 1));
-	}
-
-	/** Asks for finer ways where the grid is finer than the points the ways have. */
-	function refine(m: maplibregl.Map, wanted: number) {
-		asking?.abort();
-		if (wanted >= tier) return void (detail = null);
+	/** A map's view, told as a move settles: the finer points come back as `ways`. */
+	const report = (m: maplibregl.Map) => {
+		cell = bracketMetres(layers, m.getZoom());
 		const b = m.getBounds();
-		const [w, s, e, n] = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
-		const holds =
-			detail?.of === ways &&
-			w >= detail.box[0] &&
-			s >= detail.box[1] &&
-			e <= detail.box[2] &&
-			n <= detail.box[3];
-		if (holds && detail!.tier <= wanted) return;
-		// Outside the part held, all of the ways stand in until the next one is there.
-		if (!holds) detail = null;
-		// Half the view around it, for a small move.
-		const [x, y] = [(e - w) / 2, (n - s) / 2];
-		const box = [w - x, s - y, e + x, n + y];
-		const of_ = ways;
-		asking = new AbortController();
-		const { signal } = asking;
-		void finer(box, wanted, signal).then((found) => {
-			if (found && !signal.aborted) detail = { of: of_, box, tier: wanted, ways: found };
-		});
-	}
+		onview?.(
+			{ west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() },
+			m.getZoom()
+		);
+	};
+
+	let settled: BurstDebounce | undefined;
 
 	const ground = () => (get(mapDark) ? 'night' : 'day');
 
@@ -143,7 +116,8 @@
 				const m = made;
 				m.once('load', () => {
 					addLines(m);
-					m.on('moveend', () => settle(m));
+					settled = createBurstDebounce(() => report(m));
+					m.on('moveend', () => settled!.schedule());
 					map = m;
 					let first = true;
 					unsubscribe = mapDark.subscribe(() => {
@@ -179,11 +153,11 @@
 		};
 	onDestroy(() => {
 		counter?.terminate();
-		asking?.abort();
+		settled?.cancel();
 	});
 
 	$effect(() => {
-		const [of_, grid] = [detail?.of === ways ? detail.ways : ways, cell];
+		const [of_, grid] = [ways, cell];
 		const id = ++asked;
 		if (!of_.length) levels = [];
 		else if (grid === null) return;
@@ -193,6 +167,12 @@
 			held = of_;
 			counter.postMessage(request);
 		}
+	});
+
+	// A new track asks for its finer points though the camera stays.
+	$effect(() => {
+		const m = map;
+		if (m && onview) untrack(() => settled!.schedule());
 	});
 
 	$effect(() => {
@@ -236,8 +216,6 @@
 			const still = fittedFor !== of || matchMedia('(prefers-reduced-motion: reduce)').matches;
 			fittedFor = of;
 			fit(m, b, still ? 0 : GLIDE_MS);
-			// A glide counts when it ends.
-			if (still) settle(m);
 		});
 	});
 	$effect(() => {

@@ -323,23 +323,6 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	},
 	{
 		method: 'GET',
-		route: '/(protected)/api/review/track',
-		summary: 'The ways of a month, a year or all, from a coarse tier',
-		query: [
-			DEVICE,
-			req('period', 'string', 'YYYY-MM, YYYY or all (the whole record)'),
-			TZ,
-			p('view', 'string', 'w,s,e,n: that part of the ways alone'),
-			p('tier', 'integer', 'With view: detail tier wanted, log2 of metres')
-		],
-		answer: {
-			runs: 'Per unbroken run lon, lat in 1e-5 degrees, each pair after the first as a step',
-			starts: 'Per run the epoch second of its first fix',
-			tier: 'Detail tier, log2 of metres'
-		}
-	},
-	{
-		method: 'GET',
 		route: '/(protected)/api/pulse',
 		summary: 'Distance per day; with a device also moving time, trips and detail',
 		query: [
