@@ -18,7 +18,7 @@
 	export let onchange: () => void = () => {};
 </script>
 
-<div class="dev-frame">
+<div class="dev-frame page-list">
 	<DemoData kind="line" {onchange} />
 	{#if search}
 		<DeviceSearchRow bind:query {checked} {indeterminate} {disabled} {ontoggle} />

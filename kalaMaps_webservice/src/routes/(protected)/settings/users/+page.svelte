@@ -253,7 +253,7 @@
 			</form>
 		{/if}
 
-		<div class="tscroll km-scroll">
+		<div class="tscroll km-scroll page-list">
 			<table>
 				<thead>
 					<tr>

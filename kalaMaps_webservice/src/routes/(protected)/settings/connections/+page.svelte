@@ -276,7 +276,7 @@
 		{#if data.connections.length === 0}
 			<p class="empty">No connection yet.</p>
 		{:else}
-			<div class="tscroll km-scroll">
+			<div class="tscroll km-scroll page-list">
 				<table class="dtable conns">
 					<thead>
 						<tr>
@@ -782,7 +782,7 @@
 			display: flex;
 			flex-direction: column;
 			gap: 0.5rem;
-			padding: 0.75rem 0.875rem;
+			padding: 0.75rem;
 			border-bottom: 1px solid var(--km-divider-soft);
 		}
 		.conns tbody tr:last-child {
