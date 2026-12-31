@@ -250,6 +250,7 @@
 	style:--map-glide="{FADE.ms}ms"
 	class:docked={insetBottom > 0}
 	class:framed={insetTop > 0 || insetLeft > 0}
+	class:undrawn={undrawable}
 >
 	<div
 		class="map-container"
@@ -302,7 +303,9 @@
 		position: absolute;
 		inset: 0;
 	}
-	.page-container.docked {
+	/* Without a map the layout's light page ground would show through. */
+	.page-container.docked,
+	.page-container.undrawn {
 		background: var(--km-surface-deep);
 	}
 

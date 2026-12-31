@@ -95,6 +95,7 @@ describe('a map whose shaders are refused', () => {
 		await tick();
 		const card = screen.getByRole('alert');
 		expect(card.textContent).toContain('graphics stopped working');
+		expect(card.closest('.page-container')).toHaveClass('undrawn');
 		expect(card.textContent).toContain(`${message.slice(0, -2)} · Test Renderer`);
 		map.redraw();
 		await vi.waitFor(() => expect(map.removed).toBe(true));
