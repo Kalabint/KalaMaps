@@ -201,3 +201,19 @@ describe('a hidden device', () => {
 		expect(mod.listChanged([dev(1)], [{ ...dev(1), hidden: true as const }])).toBe(true);
 	});
 });
+
+describe('dropDisabled', () => {
+	it('takes hidden disabled devices out of the selection, the follow and the open drive', async () => {
+		const route = await import('$lib/stores/pointRoute');
+		devices.selectedDevices.setAll([ref(1), ref(2)]);
+		shared.followDevice.set('s:2');
+		route.pointRouteStats.set({ serverId: 's', deviceId: 2 } as never);
+		mod.dropDisabled([dev(1), dev(2, 'D2', true)]);
+		expect(get(devices.selectedDevices)).toEqual([ref(1)]);
+		expect(get(shared.followDevice)).toBeNull();
+		expect(get(route.pointRouteStats)).toBeNull();
+		// Not gone: the pref off again, it can be chosen as before.
+		devices.selectedDevices.toggle(ref(2), true);
+		expect(get(devices.selectedDevices)).toEqual([ref(1), ref(2)]);
+	});
+});

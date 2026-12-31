@@ -184,8 +184,8 @@
 			<div class="set-info">
 				<div class="keyline"><span class="kkey">Hide disabled devices</span></div>
 				<div class="desc">
-					Leave devices disabled in Traccar out of the sidebar list and the live map layer. Off
-					shows them like any other device.
+					Leave devices disabled in Traccar out of the device list and the live map. The device list
+					has the same tick.
 				</div>
 			</div>
 			<div class="set-ctl">

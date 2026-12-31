@@ -47,7 +47,6 @@
 	import { goneDevices } from '$lib/stores/devices';
 	import { shownDevices } from '$lib/utils/deviceLooks';
 	import { stillListed } from '$lib/utils/live/deviceList';
-	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 	import { KNOTS_TO_KMH } from '$lib/shared/units';
 	import { openTRCWebSocket } from '$lib/utils/live/traccar_ws';
@@ -127,7 +126,7 @@
 	const gone = $derived(!!selected && $goneDevices.has(selected));
 	const prefs = $derived(data.user?.prefs ?? USER_PREFS_DEFAULTS);
 	const mainDevice = $derived(prefs.mainDevice);
-	const listing = $derived(listDevices(data.authorizedDevices ?? [], prefs, $showDisabledDevices));
+	const listing = $derived(listDevices(data.authorizedDevices ?? [], prefs));
 	let devicesOpen = $state(false);
 
 	let fleetLoading = $state(true);
@@ -404,6 +403,18 @@
 		devicesOpen = false;
 		const key = deviceRefKey(ref);
 		if (key !== selected) pickDevice(key);
+	}
+
+	/** The device shown was disabled and is hidden: another, else none. */
+	function dropHidden(off: Set<string>, next: DeviceRef | null): void {
+		if (!selected || !off.has(selected)) return;
+		if (next) return pickDevice(deviceRefKey(next));
+		selected = null;
+		devReq++;
+		devLoading = false;
+		detail = null;
+		devRow = null;
+		if (!fleetLoaded) void loadFleet();
 	}
 
 	function setRange(n: number) {
@@ -892,6 +903,7 @@
 							showRange={false}
 							picked={selected}
 							onpick={pickInPanel}
+							onhide={dropHidden}
 							bind:open={devicesOpen}
 						/>
 					</div>

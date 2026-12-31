@@ -42,7 +42,6 @@
 	} from '$lib/stores/places';
 	import { selectedDevices } from '$lib/stores/devices';
 	import { startSelection } from '$lib/utils/deviceLooks';
-	import { showDisabledDevices } from '$lib/stores/ui';
 	import type { SessionUser } from '$lib/types';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import { placeNaming } from '$lib/utils/placeNaming';
@@ -83,7 +82,7 @@
 
 	const prefs = $derived(data.user?.prefs ?? USER_PREFS_DEFAULTS);
 	const all = $derived(data.authorizedDevices ?? []);
-	const listing = $derived(listDevices(all, prefs, $showDisabledDevices));
+	const listing = $derived(listDevices(all, prefs));
 	const refOf = (d: FrontendDevice): DeviceRef => ({ serverId: d.serverId, deviceId: d.id });
 	const names = $derived(new Map(all.map((d) => [deviceRefKey(refOf(d)), d.name])));
 	/** The selected devices of this user, by key. */

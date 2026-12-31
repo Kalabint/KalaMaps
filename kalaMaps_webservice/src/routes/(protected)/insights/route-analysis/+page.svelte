@@ -55,7 +55,6 @@
 	import { analysisCursor, firstTsAtKm, kmAtTs, tsAtKm } from '$lib/stores/analysisCursor';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import { ParkedWatch } from '$lib/utils/parked';
-	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { FrontendDevice } from '../../layout-helpers';
 	import { cumulativeKm, kmNearScreen, pointAtKm, routeHasExtent } from '$lib/utils/routeGeometry';
@@ -143,8 +142,7 @@
 	$: prefs = data.user?.prefs ?? USER_PREFS_DEFAULTS;
 	$: ({ devices: visibleDevices, disabledCount } = listDevices(
 		data.authorizedDevices ?? [],
-		prefs,
-		$showDisabledDevices
+		prefs
 	));
 
 	// ── Tool menu (see stats/tools.ts) ───────────────────────────────────────────

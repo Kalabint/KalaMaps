@@ -26,7 +26,6 @@
 	import { goneDevices } from '$lib/stores/devices';
 	import { shownDevices } from '$lib/utils/deviceLooks';
 	import { stillListed } from '$lib/utils/live/deviceList';
-	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 
 	let {
@@ -67,7 +66,7 @@
 	let selected = $state<string | null>(null);
 	const devices = $derived(stillListed(known, data.authorizedDevices, $goneDevices));
 	const prefs = $derived(data.user?.prefs ?? USER_PREFS_DEFAULTS);
-	const listing = $derived(listDevices(data.authorizedDevices ?? [], prefs, $showDisabledDevices));
+	const listing = $derived(listDevices(data.authorizedDevices ?? [], prefs));
 	let devicesOpen = $state(false);
 	/** The range the list shows: the DevicePanel's dates and the timeline's. */
 	let t_start = $state.raw(new Date());
@@ -179,6 +178,15 @@
 		tripUrl.write({ from: null, to: null });
 	}
 
+	/** The device shown was disabled and is hidden: another, else none. */
+	function dropHidden(off: Set<string>, next: DeviceRef | null): void {
+		if (!selected || !off.has(selected)) return;
+		selected = next ? deviceRefKey(next) : null;
+		marks = [];
+		setOpen(null);
+		if (!selected) tripUrl.write({ device: null });
+	}
+
 	/** The marks shrink to the open row alone (none without one). */
 	function resetMarks(): void {
 		marks = openDrive ? [markOf(openDrive)] : [];
@@ -260,6 +268,7 @@
 				bind:t_end
 				picked={selected}
 				onpick={pickDevice}
+				onhide={dropHidden}
 				bind:open={devicesOpen}
 			/>
 		</div>
