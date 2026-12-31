@@ -171,7 +171,7 @@
 </script>
 
 <!-- --------------------------- MARKUP ------------------------------------- -->
-<!-- `live` (the followed vehicle's gauges are up): the card and the scale make room by it. -->
+<!-- `live` (the followed vehicle's gauges are up): the card makes room by it. -->
 <div
 	class="gauges"
 	class:live={speed === null && $followedLive}
@@ -243,7 +243,7 @@
 		}
 	}
 
-	/* Beside the column, the device card and the scale there is no room for two side by side. By
+	/* Beside the column and the device card there is no room for two side by side. By
 	   the width alone, so nothing that opens rearranges them. */
 	@media (min-width: 1024px) and (max-width: 1365px) {
 		:global(.page-container:has(> .sidebar)) .gauges {

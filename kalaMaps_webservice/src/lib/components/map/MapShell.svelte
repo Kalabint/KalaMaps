@@ -295,37 +295,17 @@
 	}
 
 	/* ≥1024px the scale lives bottom-left (mapInit), beside the sidebar column, its foot level with
-	   the panel's: the strip below is the credit line's. With a live vehicle's gauges up the card
-	   stands there, and the scale goes right of it on the same line. */
+	   the panel's: the strip below is the credit line's. It has this one place, whatever else is on
+	   the map: the device card stands above it where they would meet. */
 	@media (min-width: 1024px) {
 		.map-container :global(.maplibregl-ctrl-bottom-left) {
 			left: calc(var(--km-column, 0px) + 10px);
 			bottom: 20px;
-			transition:
-				left var(--map-glide) ease,
-				bottom var(--map-glide) ease;
+			transition: left var(--map-glide) ease;
 		}
 		/* Under the card's foot: the insights layout's scale is in the map's corner. */
 		.framed .map-container :global(.maplibregl-ctrl-scale) {
 			margin-bottom: 6px;
-		}
-	}
-	@media (min-width: 1110px) {
-		.map-container:has(> :global(.gauges.live)) :global(.maplibregl-ctrl-bottom-left) {
-			left: calc(var(--km-column, 0px) + 370px);
-		}
-	}
-	/* No room on that line for card, scale and gauges: the top beside the panel, its top edge
-	   level with the panel's (30px, 8px in a low window), its left with the card's. */
-	@media (min-width: 1024px) and (width < 1110px) {
-		.map-container:has(> :global(.gauges.live)) :global(.maplibregl-ctrl-bottom-left) {
-			left: var(--km-column, 0px);
-			bottom: calc(100% - 62px);
-		}
-	}
-	@media (min-width: 1024px) and (width < 1110px) and (max-height: 500px) {
-		.map-container:has(> :global(.gauges.live)) :global(.maplibregl-ctrl-bottom-left) {
-			bottom: calc(100% - 40px);
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {
