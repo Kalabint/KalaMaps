@@ -437,7 +437,7 @@
 		max-width: 46rem;
 	}
 
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.fields .f-name,
 		.fields .f-uid {
 			flex-basis: 100%;

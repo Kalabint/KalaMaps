@@ -373,7 +373,7 @@
 		min-height: 44px;
 		margin: 0;
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.imp-top {
 			grid-template-columns: minmax(0, 1fr);
 		}

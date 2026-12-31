@@ -1094,7 +1094,7 @@
 		color: var(--km-ok-hover);
 	}
 
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.fld {
 			flex: 1 1 100%;
 			min-width: 0;

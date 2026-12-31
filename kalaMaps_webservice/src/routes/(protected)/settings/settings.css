@@ -1092,14 +1092,14 @@
 	gap: 24px;
 }
 
-/* ===== Mobile (≤1023px — the app-wide chrome breakpoint, same as TopBar/BottomMenu) ===== */
+/* ===== Mobile (width < 1024px — the app-wide chrome breakpoint, same as TopBar/BottomMenu) ===== */
 
 /* Phone-only chrome: the bottom bar and the page list sheet above it. */
 .settings-phone-menu {
 	display: none;
 }
 
-@media (max-width: 1023px) {
+@media (width < 1024px) {
 	.settings-layout {
 		flex-direction: column;
 	}

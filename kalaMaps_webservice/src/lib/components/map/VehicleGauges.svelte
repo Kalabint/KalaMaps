@@ -9,6 +9,7 @@
 	import { ENGINE_ATTRS } from '$lib/shared/engineAttrs';
 	import { RPM_DIAL_START, rpmDialStep, type RpmSample } from '$lib/utils/rpmDial';
 	import Dial from './Dial.svelte';
+	import { isMobile } from '$lib/stores/ui';
 	import { cardNode } from '$lib/stores/cardDismissed';
 	import { gaugeLift } from '$lib/utils/cardPlacement';
 
@@ -48,8 +49,6 @@
 	// --- Clear of a phone's device card ------------------------------------------
 	/** A phone's card is as wide as the map, so the gauges stand on it. A desktop's is at the
 	 *  side and the gauges have one place. */
-	let phone = false;
-	let unfollowWidth = () => {};
 
 	/** What the gauges must not cover on their way up: the top bar and the map's buttons. */
 	const BLOCKERS =
@@ -59,7 +58,7 @@
 	let lift: number | null = 0;
 
 	function place() {
-		const card = phone ? $cardNode : null;
+		const card = $isMobile ? $cardNode : null;
 		const map = row?.offsetParent;
 		if (!card || !map || !row.offsetHeight) {
 			lift = 0;
@@ -94,7 +93,7 @@
 	}
 	let unwatch = () => {};
 
-	$: if (mounted) watchCard(phone ? $cardNode : null);
+	$: if (mounted) watchCard($isMobile ? $cardNode : null);
 	// The map's buttons and the route strip arrive on their own time: looked at with each fix.
 	$: if (mounted && liveDataValue) tick().then(place);
 
@@ -102,16 +101,10 @@
 		mounted = true;
 		updateDisplayConditions();
 		window.addEventListener('resize', updateDisplayConditions);
-		const mq = window.matchMedia('(max-width: 1023px)');
-		const update = () => (phone = mq.matches);
-		update();
-		mq.addEventListener('change', update);
-		unfollowWidth = () => mq.removeEventListener('change', update);
 	});
 
 	onDestroy(() => {
 		unwatch();
-		unfollowWidth();
 		if (browser) {
 			window.removeEventListener('resize', updateDisplayConditions);
 		}
@@ -218,7 +211,7 @@
 		pointer-events: none;
 	}
 
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.gauges {
 			bottom: 72px;
 		}

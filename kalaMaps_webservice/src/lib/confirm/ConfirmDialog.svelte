@@ -228,7 +228,7 @@
 		opacity: 0.5;
 		cursor: not-allowed;
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		li {
 			/* the line between two is part of the box */
 			min-height: 45px;

@@ -767,7 +767,7 @@
 		margin: 0 0 0.75rem;
 	}
 
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		button {
 			min-height: 34px;
 		}

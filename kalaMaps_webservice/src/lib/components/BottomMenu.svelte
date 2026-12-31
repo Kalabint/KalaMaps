@@ -7,10 +7,10 @@
 <script lang="ts">
 	import { page } from '$app/stores';
 	import { afterNavigate, goto } from '$app/navigation';
-	import { createEventDispatcher } from 'svelte';
+	import { createEventDispatcher, onMount } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { insightsMenuRequest } from '$lib/components/insights/tools';
-	import { settingsMenuRequest } from '$lib/stores/ui';
+	import { isMobile, settingsMenuRequest } from '$lib/stores/ui';
 	import { ownPages } from '$lib/settingsNav';
 	import ThemeSwitch from '$lib/components/ThemeSwitch.svelte';
 	import type { Theme } from '$lib/userPrefs';
@@ -18,17 +18,6 @@
 	export let anchored = false; // When true: stays in normal flow (no position:fixed/absolute)
 
 	const dispatch = createEventDispatcher();
-
-	// --- Responsive helper ---
-	let isMobileView = false;
-	import { onMount } from 'svelte';
-	onMount(() => {
-		const mq = window.matchMedia('(max-width: 1023px)');
-		const update = () => (isMobileView = mq.matches);
-		update();
-		mq.addEventListener('change', update);
-		return () => mq.removeEventListener('change', update);
-	});
 
 	// --- Account dropdown state & actions ---
 	let accountMenuOpen = false;
@@ -160,7 +149,7 @@
 
 	<!-- Account Menu Dropdown -->
 	{#if accountMenuOpen}
-		<div class="account-menu" class:mobile={isMobileView} bind:this={menuEl} transition:fade>
+		<div class="account-menu" class:mobile={$isMobile} bind:this={menuEl} transition:fade>
 			{#if user}
 				<div class="account-who" title="Signed in as {user.username}">
 					<span class="account-initial" aria-hidden="true">
@@ -218,7 +207,7 @@
 
 	/* Phone, not anchored in a flex column. By the media query, so it holds from the
 	   first paint. */
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.bottom-menu:not(.anchored) {
 			position: fixed;
 			bottom: 0;

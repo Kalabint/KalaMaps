@@ -60,7 +60,7 @@
 		}
 	}
 	/* Under the scale where that stands at the top (MapShell). */
-	@media (min-width: 1024px) and (max-width: 1109px) {
+	@media (min-width: 1024px) and (width < 1110px) {
 		:global(.map-container:has(> .gauges.live)) .legend-stack {
 			top: 60px;
 		}
