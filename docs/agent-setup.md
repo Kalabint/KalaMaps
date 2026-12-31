@@ -18,11 +18,11 @@ For an assistant with a shell on the machine that will run KalaMaps. It adds to 
 
 ```bash
 docker compose version   # 2.24 or newer: the compose file uses env_file with required: false
-docker compose ls        # a project named like the checkout's folder must not exist yet
+docker compose ls -a     # no project named kalamaps (the checkout's folder in lower case) yet
 ss -ltn | grep -E ':(27155|5446) '   # must print nothing
 ```
 
-Memory and disk: [Installation](installation.md#prerequisites). The database lies in `postgis/data` inside the checkout, so the checkout's disk is the one that fills.
+Where Docker, git or openssl is missing, ask before installing it. Memory and disk: [Installation](installation.md#prerequisites). The database lies in `postgis/data` inside the checkout, so the checkout's disk is the one that fills.
 
 ## Install
 
@@ -34,27 +34,27 @@ cp .env.template .env && chmod 600 .env
 
 Set these in `.env` before the first start:
 
-- `KM_ADMIN_PASSWORD` and `POSTGRES_PASSWORD`: two generated ones (`openssl rand -hex 16`). Both are taken once, when the database is made; a later change in `.env` changes neither.
-- `PUBLIC_OSRM_BASE_URL`, if there is an OSRM server.
+- `KM_ADMIN_PASSWORD` and `POSTGRES_PASSWORD`: two generated ones (`openssl rand -hex 16`). The first only counts while there is no account yet. The second is fixed in the database at its first start: changed later in `.env` alone, the services can no longer log in to it.
+- `PUBLIC_OSRM_BASE_URL`, if there is an OSRM server. The browser calls it, so it must be reachable from every device that opens the map, and over HTTPS where the map is.
 - `KM_TRUSTED_PROXIES`, if there is an HTTPS proxy: the proxy's own address, never a Docker range ([why](deployment.md#request-identity-behind-a-proxy)). The proxy has to pass `/ws/traccar` on as a WebSocket.
 - Leave `ORIGIN`, `PROTOCOL_HEADER` and `HOST_HEADER` unset. `OIDC_*` and `TRACCAR_URL` are for a login through Traccar, not for its positions.
 
 ```bash
-docker compose up -d --build
+docker compose up -d --build --wait --wait-timeout 600   # ends when all five services are healthy
 docker compose ps
-curl -fsS http://localhost:27155/api/health | head -3
+curl -fsSL -o /dev/null -w '%{http_code}\n' http://localhost:27155/   # 200: the login page
 ```
 
-All five services become `healthy`; `kalamaps_fuposta` is last, it waits for the pruner's tables. Then tell the user the address (`http://<the machine's LAN address>:27155`), the user name and the password from `.env`.
+If it ends with an error, read `docker compose logs --tail 50 <service>` of the one that is not `healthy`. Then tell the user the address (`http://<the machine's LAN address>:27155`, or the HTTPS one), the user name and the password from `.env`.
 
 ## Connect the positions
 
-The user does this in the app: programs have no write access. Do not ask for a Traccar token in the chat.
+The user does this in the app; access keys only read. Do not ask for a Traccar token in the chat, and do not sign in with the user's password.
 
-- **Traccar:** Settings → Connections → **Connect Traccar**, then the sync. The address must be reachable from inside a container: not `localhost`, but the host's LAN address, or Traccar's service name once both share a network (`docker-compose.override.yml`: network `kalamaps_backend` with `external: true`). Devices arrive switched off; the app asks what to load.
-- **Phones:** Settings → Devices, add one, scan the QR code with Traccar Client. The address in it must be one the phone also reaches away from home.
+- **Traccar:** Settings → Connections → **Connect Traccar**, then **Sync devices and users**. The address must be reachable from inside a container: for a Traccar on the same machine its LAN address and port, not `localhost`. Devices arrive switched off; the app then asks what to load and whether it counts in the statistics (later under Settings → Stored data).
+- **Phones:** Settings → Devices → **Add device**, then scan the QR code with Traccar Client. The code holds the address the page was opened under: open the outside address first if the phone is to send away from home.
 - **Files:** Settings → Stored data → **Import tracks** ([formats](import.md#formats)).
-- **Demo data:** **Try it with demo data** in the device list on the map, as long as there is no device.
+- **Demo data:** **Try it with demo data** in the device list on the map, as long as there is neither a device nor a connection.
 
 ## Check that positions arrive
 
