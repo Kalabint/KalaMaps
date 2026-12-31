@@ -263,5 +263,21 @@ seen "the path as written" "GET /settings/devices/osmand%3A1?a=%2F" --path-as-is
 seen "the live socket upgrades" "upgrade=websocket|connection=upgrade" -H 'Connection: Upgrade' -H 'Upgrade: websocket' $url/ws/traccar
 seen "nothing else upgrades" "upgrade=|connection=close" -H 'Connection: Upgrade' -H 'Upgrade: websocket' $url/map
 
+# The log names the visitor first and the asking proxy last.
+logged() { # label, the line's start, path [curl options]
+	label=$1 start=$2 path=$3
+	shift 3
+	curl -s -m 10 -o /dev/null -H 'Host: demo.example' "$@" "$url$path"
+	line=$(grep -F "GET $path " /tmp/door.log)
+	case "$line" in
+	"$start - "*" via 127.0.0.1") report ok ok "$label" ;;
+	*) report "$start - ... via 127.0.0.1" "$line" "$label" ;;
+	esac
+}
+logged "the log: the proxy's right-most entry" 198.51.100.9 /map?log=1 -H 'X-Forwarded-For: 192.0.2.7, 198.51.100.9'
+logged "the log: IPv6" 2001:db8::7 /map?log=2 -H 'X-Forwarded-For: 2001:db8::7'
+logged "the log: a refused request" 198.51.100.9 /api/log-3 -H 'X-Forwarded-For: 198.51.100.9'
+logged "the log: no proxy" 127.0.0.1 /map?log=4
+
 echo "door: $((total - failed)) of $total passed"
 [ $failed -eq 0 ]
