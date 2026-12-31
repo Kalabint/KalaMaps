@@ -279,7 +279,7 @@
 				{:else}
 					<p>
 						The browser's graphics stopped working while the map was being drawn. Reload the page.
-						If it happens again, update the graphics driver or open KalaMaps in another browser.
+						If it happens again, open KalaMaps in a newer version of this browser or in another one.
 					</p>
 				{/if}
 				<code>{undrawable.report}</code>
