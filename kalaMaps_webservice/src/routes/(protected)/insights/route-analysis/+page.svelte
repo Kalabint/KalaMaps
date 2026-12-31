@@ -79,8 +79,10 @@
 	import DriveNav, { type RowNav } from '$lib/components/insights/DriveNav.svelte';
 	import DriveChart, {
 		driveSeries,
+		driveFailText,
 		hasDriveRows
 	} from '$lib/components/insights/DriveChart.svelte';
+	import RetryNotice from '$lib/components/insights/RetryNotice.svelte';
 	import InsightsPanel from '$lib/components/insights/InsightsPanel.svelte';
 	import { clockAt, clockSecAt, dateText, minuteStamp, shortDate } from '$lib/utils/dateLabels';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
@@ -857,15 +859,18 @@
 		$pointRouteStats.to - $pointRouteStats.from <= DRIVE_MAX_MS
 			? $pointRouteStats
 			: null;
-	/** The drive's columns: undefined while loading, null when the request failed. */
+	/** The drive's columns, undefined until they are here. */
 	let series: Awaited<ReturnType<typeof driveSeries>> | undefined;
+	/** Why they did not load; it stays while Try again asks, so the Drive view does too. */
+	let seriesFail: string | null = null;
+	let seriesRetrying = false;
 	let seriesTrip: PointRouteStats | null = null;
 	let seriesCtl: AbortController | null = null;
 	// Asked for once per recorded trip of 24 h or less as it loads: whether it has value
 	// rows decides the Drive button, and the view reuses these columns.
 	$: loadSeries(driveTrip);
 	/** The Drive view exists only for a trip with a value besides speed: speed alone repeats the speed chart. */
-	$: driveView = driveTrip && hasDriveRows(series) ? driveTrip : null;
+	$: driveView = driveTrip && (seriesFail !== null || hasDriveRows(series)) ? driveTrip : null;
 	// A planned route, a followed device, a trip over 24 h or one with speed alone has no drive view.
 	$: noDriveView = source !== null && (!driveTrip || series !== undefined) && !driveView;
 	$: if (mode === 'drive' && noDriveView) mode = 'speed';
@@ -875,16 +880,30 @@
 		seriesTrip = t;
 		seriesCtl?.abort();
 		series = undefined;
-		if (!t) return;
+		seriesFail = null;
+		seriesRetrying = false;
+		if (t) askSeries(t);
+	}
+	function askSeries(t: PointRouteStats): void {
 		const ctl = (seriesCtl = new AbortController());
 		driveSeries(t, ctl.signal).then(
 			(s) => {
-				if (!ctl.signal.aborted) series = s;
+				if (ctl.signal.aborted) return;
+				series = s;
+				seriesFail = null;
+				seriesRetrying = false;
 			},
-			() => {
-				if (!ctl.signal.aborted) series = null;
+			(error) => {
+				if (ctl.signal.aborted) return;
+				seriesFail = driveFailText(error);
+				seriesRetrying = false;
 			}
 		);
+	}
+	function retrySeries(): void {
+		if (!seriesTrip) return;
+		seriesRetrying = true;
+		askSeries(seriesTrip);
 	}
 	const kmAtMs = (ms: number) => (trip ? kmAtTs(trip.timeline, ms) : null);
 	/** The instant the drive view marks: the hovered km, else the marker's. */
@@ -1522,8 +1541,10 @@
 					onhover={(ms) => (hoverKm = ms === null ? null : kmAtMs(ms))}
 					onpick={drivePick}
 				/>
+			{:else if seriesFail && !seriesRetrying}
+				<RetryNotice message={seriesFail} onretry={retrySeries} />
 			{:else}
-				<p class="muted">{series === null ? 'No rows for this drive.' : 'Loading the drive…'}</p>
+				<p class="muted">Loading the drive…</p>
 			{/if}
 		</div>
 	{/if}
