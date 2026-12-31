@@ -6,13 +6,33 @@ import { listDevices, setUserDevices } from '$lib/server/devices';
 import { hashPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
+import { listConnections } from '$lib/server/connections';
+import { DEVICE_POLL_S, userSyncFailure } from '$lib/server/devicePoller';
+import { getEffectiveSetting } from '$lib/server/settings';
 import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
+
+/** What the automatic user sync does, or why it did not; null where no Traccar is asked. */
+async function userSync() {
+	const polled = (await listConnections()).filter(
+		(c) => c.enabled && c.apiUrl && c.hasServiceToken
+	);
+	if (polled.length === 0) return null;
+	return {
+		minutes: Math.round(DEVICE_POLL_S / 60),
+		autoEnable: (await getEffectiveSetting('webservice.oidc_auto_enable')) === true,
+		failures: polled.flatMap((c) => {
+			const failure = userSyncFailure(c.serverId);
+			return failure ? [{ serverId: c.serverId, name: c.name || c.serverId, ...failure }] : [];
+		})
+	};
+}
 
 export const load: PageServerLoad = async ({ locals }) => {
 	requireAdmin(locals);
 	return {
 		users: await listUsers(),
-		devices: await listDevices()
+		devices: await listDevices(),
+		userSync: await userSync()
 	};
 };
 
@@ -134,7 +154,7 @@ export const actions: Actions = {
 		if (id === admin.id) {
 			return fail(400, { deleteError: 'You cannot delete your own account' });
 		}
-		await deleteUser(id);
+		await deleteUser(id, admin.id);
 		logger.info('User deleted', { id, by: admin.id });
 		await audit(admin, 'user-delete', `user:${id}`);
 		return { deleted: id };

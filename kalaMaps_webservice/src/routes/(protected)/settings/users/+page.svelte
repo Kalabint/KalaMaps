@@ -68,7 +68,9 @@
 		: data.users;
 
 	function providerLabel(user: User): string {
-		return user.oidcSub ? 'OIDC' : 'local';
+		if (!user.oidcSub) return 'local';
+		// Traccar's own provider sits at this path
+		return user.oidcIssuer?.endsWith('/api/oidc') ? 'Traccar' : 'OIDC';
 	}
 
 	function isExpired(user: User): boolean {
@@ -186,9 +188,28 @@
 </svelte:head>
 
 <div class="settings-content users-page">
-	<div class="ch">
+	<div class="ch" class:alone={!data.userSync}>
 		<h3>Users</h3>
 	</div>
+	{#if data.userSync}
+		{#if data.userSync.failures.length}
+			{#each data.userSync.failures as f (f.serverId)}
+				<p class="ch-sub failed">
+					{f.users === null
+						? 'Traccar users'
+						: `${f.users} Traccar user${f.users === 1 ? '' : 's'}`} of “{f.name}” not added: {f.reason}
+				</p>
+			{/each}
+		{:else}
+			<p class="ch-sub">
+				New Traccar users are added every {data.userSync.minutes === 1
+					? 'minute'
+					: `${data.userSync.minutes} minutes`}{data.userSync.autoEnable
+					? '.'
+					: ', disabled until you enable them.'}
+			</p>
+		{/if}
+	{/if}
 
 	<section>
 		{#if form && 'created' in form && form.created}
@@ -345,7 +366,7 @@
 														<input name="email" type="text" value={user.email} />
 													</label>
 													<label>
-														New password {user.hasPassword ? '(set)' : '(none — OIDC only)'}
+														New password {user.hasPassword ? '(set)' : '(none)'}
 														<input
 															name="password"
 															type="password"
@@ -471,8 +492,13 @@
 	}
 
 	/* No line under the heading on this page: the gap the other pages get from it. */
-	.users-page .ch {
+	.users-page .ch.alone {
 		margin-bottom: 22px;
+	}
+
+	.ch-sub.failed {
+		color: var(--km-danger);
+		overflow-wrap: anywhere;
 	}
 
 	h2 {

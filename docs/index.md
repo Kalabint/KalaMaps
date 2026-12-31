@@ -86,4 +86,4 @@ required for identity. Details and reasoning:
 ## Security
 
 - Every route requires a session (`hooks.server.ts`), except the login pages, `/api/health`, `/api/osmand` (the device's unique id is the credential) and share-link paths. Programs use a read-only [access key](api.md) instead
-- Device authorisation: users can only query data for devices granted to them (`km_device_access`, filled from Traccar's permissions by connection sync and OIDC login). The H3 statistics are the exception: they are made from all devices and shown to every account that has a device
+- Device authorisation: users can only query data for devices granted to them (`km_device_access`, filled from Traccar's permissions by connection sync, OIDC login and, for new accounts, the device poller). The H3 statistics are the exception: they are made from all devices and shown to every account that has a device

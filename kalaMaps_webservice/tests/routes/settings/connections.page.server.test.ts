@@ -6,7 +6,8 @@ vi.mock('$lib/server/connections', () => ({
 	duplicateServerPairs: vi.fn(),
 	upsertConnection: vi.fn(),
 	deleteConnection: vi.fn(),
-	getDataSource: vi.fn()
+	getDataSource: vi.fn(),
+	userIssuer: vi.fn()
 }));
 vi.mock('$lib/server/devices', () => ({
 	syncServerDevices: vi.fn(),
@@ -21,9 +22,16 @@ vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn() }));
 vi.mock('$lib/server/osmand', () => ({ autoRegister: vi.fn(), serverId: vi.fn() }));
 vi.mock('$lib/server/traccarToken', () => ({ probeTraccar: vi.fn(), testTraccarToken: vi.fn() }));
 
-import { listConnections, duplicateServerPairs, upsertConnection } from '$lib/server/connections';
+import {
+	listConnections,
+	duplicateServerPairs,
+	upsertConnection,
+	getDataSource,
+	userIssuer
+} from '$lib/server/connections';
+import { syncServerUsers } from '$lib/server/users';
 import { getOidcDiscovery } from '$lib/server/config';
-import { countPhones } from '$lib/server/devices';
+import { countPhones, syncServerDevices } from '$lib/server/devices';
 import { getEffectiveSetting } from '$lib/server/settings';
 import { autoRegister, serverId } from '$lib/server/osmand';
 import { actions, load } from '../../../src/routes/(protected)/settings/connections/+page.server';
@@ -88,5 +96,31 @@ describe('/settings/connections save', () => {
 	it('does not check a connection whose login is off', async () => {
 		await save({ oidcIssuer: ISSUER });
 		expect(getOidcDiscovery).not.toHaveBeenCalled();
+	});
+});
+
+describe('/settings/connections sync', () => {
+	it('copies the users of a connection that names no issuer under its own key', async () => {
+		const ds = { serverId: 'abc', apiUrl: 'http://t/api', serviceToken: 'tok', oidcIssuer: null };
+		vi.mocked(getDataSource).mockResolvedValue({ ...ds, enabled: true });
+		vi.mocked(syncServerDevices).mockResolvedValue({ total: 0, created: [] });
+		vi.mocked(userIssuer).mockResolvedValue('http://t/api/oidc');
+		vi.mocked(syncServerUsers).mockResolvedValue({
+			users: 1,
+			created: 1,
+			skippedUsername: 0,
+			takenUsernames: [],
+			grants: 0,
+			grantErrors: 0
+		});
+		const body = new FormData();
+		body.set('serverId', 'abc');
+		const r = await actions.sync({
+			request: new Request('http://localhost/', { method: 'POST', body }),
+			locals: { user: { isAdmin: true } }
+		} as never);
+		// no options: the Sync is not the add-only round
+		expect(syncServerUsers).toHaveBeenCalledWith('abc', 'http://t/api', 'tok', 'http://t/api/oidc', false);
+		expect(r).toMatchObject({ synced: true, users: 1, usersCreated: 1, pendingApproval: true });
 	});
 });

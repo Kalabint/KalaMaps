@@ -49,7 +49,7 @@ serves both. Traccar fills both, an IdP such as Authentik only the second. No ro
 ## Loader Traccar credential
 
 - **A Traccar administrator's token**, made on Traccar's token page: an administrator sees
-  every device and can list users, which Sync needs. It is full Traccar admin, so treat the
+  every device and can list users, which Sync and the automatic user round need. It is full Traccar admin, so treat the
   database and its dumps accordingly.
 - **Not minted through OIDC:** such a token is as short-lived as the OIDC session, and the
   loader runs around the clock.
