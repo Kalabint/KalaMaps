@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { cssColour, themeVersion } from '$lib/theme';
+	import { brightMode, cssColour, themeVersion } from '$lib/theme';
 	import { onMount, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
 	import { get } from 'svelte/store';
@@ -717,12 +717,12 @@
 	// The smoothing toggle applies to the corridor's grid (speedStrip).
 	// Columns here are DEFAULT_COL_M (20 m) rather than routeKm/600, so sigmaCol=1
 	// is a slightly tighter blur in metres than it was; the shape is unchanged.
-	// Baked once per corridor and setting: every live fix sets the corridor again.
+	// Baked once per corridor, setting and mode: every live fix sets the corridor again.
 	let strip: HTMLCanvasElement | null = null;
 	let baked: unknown[] = [];
-	$: if (corridor !== baked[0] || smooth !== baked[1]) {
-		baked = [corridor, smooth];
-		strip = corridor ? speedStrip(corridor, smooth) : null;
+	$: if (corridor !== baked[0] || smooth !== baked[1] || $brightMode !== baked[2]) {
+		baked = [corridor, smooth, $brightMode];
+		strip = corridor ? speedStrip(corridor, $brightMode, smooth) : null;
 	}
 	$: sections =
 		source === 'live'
@@ -972,7 +972,8 @@
 			panelTrail,
 			clockOf,
 			chartView,
-			$themeVersion);
+			$themeVersion,
+			$brightMode);
 		drawChart();
 	}
 
@@ -1057,10 +1058,10 @@
 	}
 	$: if ($themeVersion !== undefined) colours.clear();
 
-	/** The fold's grid, baked once per data, smoothing and length. */
+	/** The fold's grid, baked once per data, smoothing, length and mode. */
 	let foldBaked: { of: unknown[]; strip: HTMLCanvasElement; grid: Grid } | null = null;
 	function foldStrip(data: FoldResponse, smoothed: boolean, km: number) {
-		const of = [data, smoothed, km];
+		const of = [data, smoothed, km, $brightMode];
 		if (!foldBaked?.of.every((v, i) => v === of[i])) {
 			const columns = foldColumns(
 				data.positions.map((p) => p.cum_km),
@@ -1069,7 +1070,7 @@
 			const raw = buildFoldGrid(data.positions, data.n_bins, km, columns);
 			const grid = smoothed ? gaussianSmoothMasked(raw, 1, 1, true) : raw;
 			// The bake (row flip, turbo, background for an empty bin) is the fly-by's.
-			foldBaked = { of, strip: bakeStrip(grid), grid };
+			foldBaked = { of, strip: bakeStrip(grid, $brightMode), grid };
 		}
 		return foldBaked;
 	}
