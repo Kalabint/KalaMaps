@@ -2,7 +2,7 @@
   The ways of a period over a quiet map: brighter and wider the more often they
   were driven (countWays), counted anew in a worker for the zoom the map is at.
   One finger scrolls the page, two move the map; new bounds and a new size refit
-  the camera, a theme change redraws.
+  the camera, a view moved by hand is told to the page, a theme change redraws.
 -->
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
@@ -28,7 +28,8 @@
 		of,
 		dim,
 		layers,
-		onview
+		onview,
+		onhand
 	}: {
 		ways: readonly Way[];
 		bounds: Bounds | null;
@@ -41,6 +42,8 @@
 		layers: ZoomBracketRange[];
 		/** Null while there is no track to refine; anew with each. */
 		onview: ((view: Rect, zoom: number) => void) | null;
+		/** What the map shows once a gesture has moved it. */
+		onhand: (view: Bounds) => void;
 	} = $props();
 
 	const WIDTHS = [2.2, 2.6, 3.2, 4];
@@ -117,7 +120,15 @@
 				m.once('load', () => {
 					addLines(m);
 					settled = createBurstDebounce(() => report(m));
-					m.on('moveend', () => settled!.schedule());
+					m.on('moveend', (e) => {
+						settled!.schedule();
+						if (!e.originalEvent) return;
+						const b = m.getBounds();
+						onhand([
+							[b.getWest(), b.getSouth()],
+							[b.getEast(), b.getNorth()]
+						]);
+					});
 					map = m;
 					let first = true;
 					unsubscribe = mapDark.subscribe(() => {

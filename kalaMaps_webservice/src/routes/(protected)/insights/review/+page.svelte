@@ -51,7 +51,7 @@
 	} from '$lib/picture/calendar';
 	import { openShare, type PictureReview, type ReviewPages } from '$lib/share/open';
 	import { recordableType } from '$lib/picture/record';
-	import { framesOf, type Ways } from '$lib/picture/reviewTrack';
+	import { framesOf, type Bounds, type Ways } from '$lib/picture/reviewTrack';
 	import { loadReviewTrack, type ReviewTrackSource } from '$lib/picture/reviewLoad';
 	import type { Rect, ZoomBracketRange } from '$lib/utils/follow/trackLod';
 	import { turboColor } from '$lib/utils/colormap';
@@ -126,6 +126,8 @@
 	let refined = $state.raw<({ key: string } & Ways) | null>(null);
 	let failed = $state(false);
 	let all = $state(false);
+	/** The view set by hand, kept over periods: it is what they are compared in. */
+	let hand = $state.raw<Bounds | null>(null);
 	let headH = $state(0);
 	let footH = $state(0);
 
@@ -184,6 +186,7 @@
 			if (trackAnswer?.device !== device) {
 				trackAnswer = null;
 				all = false;
+				hand = null;
 			}
 		});
 		const ctl = new AbortController();
@@ -448,7 +451,7 @@
 		const ref = parseDeviceRefKey(selected ?? '');
 		if (!ref || !current || !review || !trackAnswer) return null;
 		const { base, frame } = trackAnswer.data;
-		return { ...ref, review, ...base, frame, all };
+		return { ...ref, review, ...base, frame, all, view: hand };
 	});
 	/** What the sheet of picture and video is told while it is open. */
 	const sheet = writable<Parameters<Parameters<ReviewPages['state']['subscribe']>[0]>[0]>(null);
@@ -508,7 +511,8 @@
 	<section class="hero">
 		<ReviewMap
 			ways={lines ?? []}
-			{bounds}
+			bounds={hand ? null : bounds}
+			onhand={(view) => (hand = view)}
 			{padding}
 			of={trackAnswer?.device ?? null}
 			dim={oldTrack}
@@ -576,19 +580,21 @@
 				{/if}
 			</div>
 			<div class="acts">
-				{#if further}
-					<button
-						type="button"
-						class="round"
-						aria-label="Everything"
-						title="Everything"
-						aria-pressed={all}
-						disabled={!current}
-						onclick={() => (all = !all)}
-					>
-						<span class="material-icons">{all ? 'zoom_in_map' : 'zoom_out_map'}</span>
-					</button>
-				{/if}
+				<!-- Holds its room, so that a gesture does not move the buttons. -->
+				<button
+					type="button"
+					class="round"
+					class:none={!further && !hand}
+					aria-label={hand ? 'Reset view' : 'Everything'}
+					title={hand ? 'Reset view' : 'Everything'}
+					aria-pressed={hand ? undefined : all}
+					disabled={!current}
+					onclick={() => (hand ? (hand = null) : (all = !all))}
+				>
+					<span class="material-icons">
+						{hand ? 'fit_screen' : all ? 'zoom_in_map' : 'zoom_out_map'}
+					</span>
+				</button>
 				<button
 					type="button"
 					class="go"
@@ -926,6 +932,9 @@
 		font-size: 14px;
 		font-weight: 600;
 		cursor: pointer;
+	}
+	.acts .round.none {
+		visibility: hidden;
 	}
 	.acts .round {
 		justify-content: center;

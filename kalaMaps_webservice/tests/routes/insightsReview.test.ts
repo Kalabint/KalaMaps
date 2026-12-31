@@ -12,7 +12,7 @@ const map = vi.hoisted(() => ({
 	setData: vi.fn(),
 	setPaintProperty: vi.fn(),
 	resize: [] as (() => void)[],
-	moved: [] as (() => void)[]
+	moved: [] as ((e: { originalEvent?: unknown }) => void)[]
 }));
 vi.mock('maplibre-gl', () => ({
 	setWorkerUrl: () => {},
@@ -21,7 +21,7 @@ vi.mock('maplibre-gl', () => ({
 			fitBounds = (...args: unknown[]) => {
 				// eslint-disable-next-line no-restricted-syntax
 				map.fitBounds(...args);
-				map.moved.forEach((cb) => cb());
+				map.moved.forEach((cb) => cb({}));
 			};
 			getZoom = () => 9;
 			getCenter = () => ({ lat: 46 });
@@ -33,7 +33,8 @@ vi.mock('maplibre-gl', () => ({
 			});
 			setPaintProperty = map.setPaintProperty;
 			once = (_: string, cb: () => void) => queueMicrotask(cb);
-			on = (kind: string, cb: () => void) => (kind === 'moveend' ? map.moved : map.resize).push(cb);
+			on = (kind: string, cb: (e?: unknown) => void) =>
+				(kind === 'moveend' ? map.moved : map.resize).push(cb);
 			off() {}
 			addSource() {}
 			addLayer() {}
@@ -371,5 +372,29 @@ describe('the ways on a map zoomed in past their points', () => {
 			['11', '-180,-85,180,85'],
 			['7', '7.5,45.5,9.5,47.5']
 		]);
+	});
+});
+
+describe('a view set by hand', () => {
+	it('holds over another period, moves no camera and is dropped by the round button', async () => {
+		const v = await setup();
+		await v.api.track('2025-10');
+		await v.api.figures('2025-10');
+		map.moved.forEach((cb) => cb({ originalEvent: {} }));
+		await settle();
+		const fits = map.fitBounds.mock.calls.length;
+		await v.back();
+		await v.api.track('2025-09');
+		await v.api.figures('2025-09');
+		expect(map.fitBounds.mock.calls.length).toBe(fits);
+		await fireEvent.click(v.picture());
+		expect(vi.mocked(openShare).mock.lastCall![0].period!.view).toEqual([
+			[8, 46],
+			[9, 47]
+		]);
+		await v.tap(/Reset view/);
+		expect(map.fitBounds.mock.calls.length).toBe(fits + 1);
+		await fireEvent.click(v.picture());
+		expect(vi.mocked(openShare).mock.lastCall![0].period!.view).toBeNull();
 	});
 });

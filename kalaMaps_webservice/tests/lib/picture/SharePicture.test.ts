@@ -44,11 +44,12 @@ const openDrive = () => {
 	openShare({ serverId, deviceId, drive: { from, to } });
 };
 /** A review whose frames are read from its own ways. */
-const framed = (r: Omit<PictureReview, 'frame'>): PictureReview => ({
+const framed = (r: Omit<PictureReview, 'frame' | 'view'>): PictureReview => ({
+	view: null,
 	...r,
 	frame: async () => ({ ways: r.ways, starts: r.starts, cell: 120 })
 });
-const openReview = (r: Omit<PictureReview, 'frame'>) => openShare({ ...r, period: framed(r) });
+const openReview = (r: Omit<PictureReview, 'frame' | 'view'>) => openShare({ ...r, period: framed(r) });
 /** What is stored: the Picture tab without map and device name, then `patch`. */
 const keep = (patch: object = {}) =>
 	localStorage.setItem(
@@ -327,6 +328,57 @@ describe('SharePicture', () => {
 		expect(vi.mocked(recordVideo).mock.calls.length).toBe(recorded + 1);
 		await fireEvent.click(save);
 		expect(saved.at(-1)).toMatch(/^kalamaps-review-2026-10-.*story\.mp4$/);
+	});
+
+	it('offers the view set by hand, preset, and frames the picture by it', async () => {
+		const review = {
+			period: '2026-11',
+			from: '2026-11-01',
+			to: '2026-11-30',
+			today: '2026-12-01',
+			running: false,
+			figures: { distanceM: 9000, drives: 1, drivingS: 0, daysDriven: 1 },
+			days: [],
+			usualPlace: null
+		} as unknown as ReviewData;
+		const view: PictureReview['view'] = [
+			[7, 46],
+			[9, 48]
+		];
+		const frame = vi.fn(async () => ({
+			ways: [] as PictureReview['ways'],
+			starts: [] as number[],
+			cell: 120
+		}));
+		const r = {
+			...framed({
+				serverId: 'a1b2',
+				deviceId: 30,
+				review,
+				ways: [
+					[
+						[8, 47],
+						[8, 47.1]
+					]
+				],
+				starts: [0],
+				all: false
+			}),
+			view,
+			frame
+		};
+		const sheet = render(ShareSheet);
+		openShare({ ...r, period: r });
+		const area = await sheet.findByRole('button', { name: 'This view' });
+		expect(area.getAttribute('aria-pressed')).toBe('true');
+		await waitFor(() => expect(frame).toHaveBeenLastCalledWith(view));
+		await fireEvent.click(sheet.getByRole('button', { name: 'Everything' }));
+		await waitFor(() =>
+			expect(frame).toHaveBeenLastCalledWith([
+				[8, 47],
+				[8, 47.1]
+			])
+		);
 	});
 
 	it('says so and still saves when no place is known', async () => {
