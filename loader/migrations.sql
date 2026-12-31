@@ -9,3 +9,14 @@
 --
 -- Every step is a no-op when its table does not exist (a new database: schema.sql creates the
 -- table in its current shape right after) or the change is already made.
+
+-- step 2 | since 2026-12-31 | km_positions without analyze settings -> with them
+-- Why: schema.sql, km_positions. Set once, so an owner's own value outlasts the next start and a
+-- start asks for no lock. Readers and writers do not wait for the lock this takes.
+DO $$
+BEGIN
+  IF to_regclass('km_positions') IS NULL THEN RETURN; END IF;
+  IF EXISTS (SELECT 1 FROM pg_class WHERE oid = to_regclass('km_positions')
+              AND reloptions::text LIKE '%autovacuum_analyze_scale_factor%') THEN RETURN; END IF;
+  ALTER TABLE km_positions SET (autovacuum_analyze_scale_factor = 0.002, autovacuum_analyze_threshold = 50000);
+END $$;
