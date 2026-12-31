@@ -7,6 +7,8 @@
 // For the photograph only, the map's credit line starts with a mark and FICTIONAL.
 // Usage: NODE_PATH=<dir holding puppeteer-core> node tests/ui/doc_shots.cjs [base] [picture ...]
 // A picture is its file name without .png: map, map-bright.
+// `live` follows a device that is driving at that moment (LIVE): give it a base whose
+// stack has one, `doc_shots.cjs http://localhost:<port> live live-bright`.
 // (mints a km_sessions row; puppeteer-core is not a webservice dependency)
 const crypto = require('crypto');
 const path = require('path');
@@ -26,11 +28,31 @@ const DRIVE = {
 	to: '2026-12-16T21:44:48Z'
 };
 
-// id, route, lat, lng, zoom, pitch, bearing, query, then
+/** A drive with engine values, in town and on the motorway. A demo stack started anew has other times. */
+const OBD_DRIVE = {
+	device: 'osmand:54',
+	from: '2026-11-26T14:14:33Z',
+	to: '2026-11-26T14:43:18Z'
+};
+
+/** A whole month of one person, in the browser's zone (this machine's). */
+const MONTH = {
+	device: 'osmand:53',
+	period: `${new Date(2026, 7, 1).toISOString()}/${new Date(2026, 7, 31, 23, 59, 59, 999).toISOString()}`
+};
+
+/** A device that is on the road whenever the stack runs. */
+const LIVE = 'Taxi 1';
+
+// id, route, lat, lng, zoom, pitch, bearing, query, then, { height, crop, live }
+// `height`: the window's; `crop`: how much of it the picture keeps.
 const SHOTS = [
 	['map', '/map', 47.522, 8.765, 11.7, 55, -12, {}, everyPoint],
 	['heatmap', '/map', 47.499, 8.712, 13.2, 60, 25, { layers: 'traffic' }, cellsOnly],
-	['replay', '/trip-replay', 47.4876, 8.7033, 15, 60, 20, DRIVE, seek('2026-12-16T21:41:00Z')]
+	['replay', '/trip-replay', 47.4876, 8.7033, 15, 60, 20, DRIVE, seek('2026-12-16T21:41:00Z')],
+	['drive', '/insights/route-analysis', 47.5, 8.7, 11, 0, 0, OBD_DRIVE, driveChart, { height: 800 }],
+	['review', '/insights/review', 47.5, 8.7, 11, 0, 0, MONTH, month, { height: 800, crop: 746 }],
+	['live', '/map', 47.5, 8.72, 14, 55, 0, {}, follow(LIVE), { live: true }]
 ];
 
 /** Map: the device panel's All range, so every stored point shows; then the panel closed. */
@@ -85,14 +107,111 @@ function seek(at) {
 }
 
 /**
+ * Route analysis with a drive linked: its Drive view, the map over the chart. The
+ * device's other tracks off and the chart pulled up so that the engine rows are in view.
+ */
+async function driveChart(page) {
+	const press = (words) =>
+		page
+			.waitForFunction(
+				(w) => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === w),
+				{ timeout: 60000 },
+				words
+			)
+			.then((b) => b.click());
+	await press('Drive');
+	await page.waitForFunction(() => document.querySelector('.dc .chart')?.textContent.includes('rpm'), {
+		timeout: 60000
+	});
+	await page.$$eval('.device-item', (rows) =>
+		rows.find((r) => r.querySelector('input:checked'))?.querySelector('input').click()
+	);
+	await sleep(500);
+	const grip = await (await page.$('.dock-resize')).boundingBox();
+	const [x, y] = [grip.x + grip.width / 2, grip.y + grip.height / 2];
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.mouse.move(x, y - 112, { steps: 8 });
+	await page.mouse.up();
+	// The whole drive in the map left over.
+	await page.evaluate(async (drive) => {
+		const q = new URLSearchParams({ from: drive.from, to: drive.to, zoom: '24', server: 'osmand' });
+		const res = await fetch(`/api/trip-replay/${drive.device.split(':')[1]}?${q}`);
+		const { positions } = await res.json();
+		const lngs = positions.map((p) => p.lng);
+		const lats = positions.map((p) => p.lat);
+		window.__kalaMap.fitBounds(
+			[
+				[Math.min(...lngs), Math.min(...lats)],
+				[Math.max(...lngs), Math.max(...lats)]
+			],
+			{ padding: 40, duration: 0 }
+		);
+	}, OBD_DRIVE);
+	await page.mouse.move(0, 0);
+	return '';
+}
+
+/** Review: wait for the figures and the month's lines on the map over them. */
+async function month(page) {
+	await page.waitForSelector('.tiles .tile');
+	await page.waitForSelector('.card .month .day');
+	await page.waitForSelector('.rm .maplibregl-canvas');
+	return '';
+}
+
+/**
+ * Live: a click on the device's row follows it; then close the panel and the card,
+ * which would cover the vehicle, and wait until the way ahead has been answered and
+ * the gauge shows motion.
+ */
+function follow(name) {
+	return async (page) => {
+		await page.waitForSelector('.device-item .device-name');
+		const ahead = page.waitForResponse((r) => r.url().includes('/api/predict-path') && r.ok(), {
+			timeout: 60000
+		});
+		await page.$$eval(
+			'.device-item',
+			(rows, wanted) => rows.find((r) => r.querySelector('.device-name').textContent.trim() === wanted).click(),
+			name
+		);
+		await ahead;
+		await page.click('[aria-label="Toggle devices"]');
+		await page.click('[aria-label="Close the card"]');
+		await page.waitForFunction(() => parseFloat(document.querySelector('#speed-gauge')?.textContent) > 20, {
+			timeout: 120000
+		});
+		return name;
+	};
+}
+
+/**
  * In the page before its scripts: hold the root's mode and map look, which the server
- * and the layout fill from the user's preferences (theme.ts reads both).
+ * and the layout fill from the user's preferences (theme.ts reads both). The layout's
+ * own write is dropped on the way in: a map made straight after it (Review's) reads
+ * the look before an observer can put it back.
  */
 function holdLook(look) {
+	let held = null;
 	const set = () => {
-		const data = document.documentElement?.dataset;
-		if (data && data.theme !== look) data.theme = look;
-		if (data && data.map !== look) data.map = look;
+		const root = document.documentElement;
+		if (!root) return;
+		if (held !== root) {
+			held = root;
+			const data = root.dataset;
+			const kept = new Proxy(data, {
+				get: (t, k) => t[k],
+				set: (t, k, v) => {
+					t[k] = k === 'theme' || k === 'map' ? look : v;
+					return true;
+				}
+			});
+			Object.defineProperty(root, 'dataset', { get: () => kept });
+		}
+		const data = root.dataset;
+		if (data.theme !== look) data.theme = look;
+		if (data.map !== look) data.map = look;
 	};
 	new MutationObserver(set).observe(document, {
 		subtree: true,
@@ -101,14 +220,29 @@ function holdLook(look) {
 	});
 }
 
+/** In the page before its scripts: a WebSocket that never opens. */
+function muteSocket() {
+	window.WebSocket = class {
+		static CONNECTING = 0;
+		static OPEN = 1;
+		static CLOSING = 2;
+		static CLOSED = 3;
+		readyState = 0;
+		send() {}
+		close() {}
+		addEventListener() {}
+		removeEventListener() {}
+	};
+}
+
 /**
  * Put the mark in front of the map's credit, in the credit's own font, colour and
  * separator. MapLibre rewrites that line when the map moves, so this is for the
- * moment before the photograph.
+ * moment before the photograph. Review's map has a credit line of its own.
  */
 async function markCredit(page) {
 	await page.$eval(
-		'.maplibregl-ctrl-attrib-inner',
+		'.maplibregl-ctrl-attrib-inner, .rm .credit',
 		async (credit, words) => {
 			const icon = document.createElement('span');
 			icon.className = 'material-icons';
@@ -140,31 +274,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			args: ['--no-sandbox', '--disable-dev-shm-usage', '--enable-unsafe-swiftshader', '--use-angle=swiftshader']
 		});
 		const page = await browser.newPage();
-		// Stored data only: no live feed (the /api/live-bridge trail, and a WebSocket
-		// that never opens), so the images do not depend on where each device is now.
 		const cdp = await page.createCDPSession();
 		await cdp.send('Network.enable');
-		await cdp.send('Network.setBlockedURLs', { urls: ['*/api/live-bridge*'] });
-		await page.evaluateOnNewDocument(() => {
-			window.WebSocket = class {
-				static CONNECTING = 0;
-				static OPEN = 1;
-				static CLOSING = 2;
-				static CLOSED = 3;
-				readyState = 0;
-				send() {}
-				close() {}
-				addEventListener() {}
-				removeEventListener() {}
-			};
-		});
-		await page.setViewport(VIEWPORT);
 		await page.setCookie({ name: 'km_session', value: token, url: BASE });
 		const pictures = SHOTS.flatMap((row) =>
 			['dark', 'bright'].map((look) => [look === 'dark' ? row[0] : `${row[0]}-${look}`, look, ...row.slice(1)])
 		);
-		for (const [name, look, route, lat, lng, zoom, pitch, bearing, query = {}, then] of pictures) {
+		for (const [name, look, route, lat, lng, zoom, pitch, bearing, query = {}, then, opts = {}] of pictures) {
 			if (ONLY.length && !ONLY.includes(name)) continue;
+			// Stored data only, but for a live row: no live feed (the /api/live-bridge
+			// trail, and a WebSocket that never opens), so the images do not depend on
+			// where each device is now.
+			await cdp.send('Network.setBlockedURLs', { urls: opts.live ? [] : ['*/api/live-bridge*'] });
+			const muted = opts.live ? null : await page.evaluateOnNewDocument(muteSocket);
+			await page.setViewport({ ...VIEWPORT, height: opts.height ?? VIEWPORT.height });
 			const q = new URLSearchParams({
 				...query,
 				longitude: String(lng),
@@ -181,8 +304,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 			await page.waitForNetworkIdle({ idleTime: 1500, concurrency: 2, timeout: 90000 });
 			await sleep(2500);
 			await markCredit(page);
-			await page.screenshot({ path: path.join(OUT, `${name}.png`) });
+			const { width, height } = page.viewport();
+			await page.screenshot({
+				path: path.join(OUT, `${name}.png`),
+				clip: { x: 0, y: 0, width, height: opts.crop ?? height }
+			});
 			await page.removeScriptToEvaluateOnNewDocument(held.identifier);
+			if (muted) await page.removeScriptToEvaluateOnNewDocument(muted.identifier);
 			console.log(`${name}.png  ${route}${note ? `  ${note}` : ''}`);
 		}
 	} finally {
