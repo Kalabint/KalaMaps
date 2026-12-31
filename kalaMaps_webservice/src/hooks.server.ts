@@ -10,6 +10,7 @@ import {
 	sessionCookies
 } from '$lib/server/security/session';
 import { isCrossSiteForm } from '$lib/server/security/csrfGuard';
+import { withBrowserPrefs } from '$lib/server/sharedPrefs';
 import { redactToken } from '$lib/server/security/redactToken';
 import { bearerKey } from '$lib/server/security/apiKeys';
 import { keyAuth, keyRequired } from '$lib/server/security/apiKeyAuth';
@@ -160,7 +161,7 @@ const auth: Handle = async ({ event, resolve }) => {
 		throw redirect(303, `/?redirect=${encodeURIComponent(url.pathname + url.search)}`);
 	}
 
-	const { user } = session;
+	const user = withBrowserPrefs(event, session.user);
 	event.locals.user = user;
 	event.locals.sessionToken = session.token;
 
