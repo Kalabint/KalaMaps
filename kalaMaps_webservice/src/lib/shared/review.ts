@@ -1,24 +1,19 @@
 /**
  * A review's period and answer, shared by the page, the picture and the server.
- * A period is a month ("2026-12"), a year ("2026") or a device's whole record
- * ("all"); its days are the viewer's.
+ * A period is the viewer's first and last local day; a calendar month, a year and
+ * the whole record are ranges that are recognised, for the title and the arrows.
  */
 
 import type { Stay } from './stays';
+import { fullDate, shortDay } from '$lib/utils/dateLabels';
 
 export interface ReviewPeriod {
-	kind: 'month' | 'year' | 'all';
-	/** 0 where the address said "all" and no month or year was open before. */
-	year: number;
-	/** 1..12; 1 for a year. "all" keeps the month to go back to. */
-	month: number;
-}
-
-/** First and last local day. */
-export interface DaySpan {
 	first: string;
 	last: string;
 }
+
+/** The first day of the app's "All" preset (DatePanel's ALL_FROM). */
+const ALL_FIRST = '2010-01-01';
 
 export interface ReviewDrive {
 	startedAt: number;
@@ -55,6 +50,8 @@ export interface ReviewData {
 	to: string;
 	today: string;
 	running: boolean;
+	/** The period holds the whole record: `from` is then its first day. */
+	whole: boolean;
 	/** The device's first day on record; null without any. */
 	since: string | null;
 	figures: ReviewFigures;
@@ -69,52 +66,66 @@ export interface ReviewData {
 	stays: Stay[];
 }
 
-const pad = (n: number) => String(n).padStart(2, '0');
+const DAY_MS = 86_400_000;
+const at = (day: string) => Date.parse(`${day}T00:00:00Z`);
+export const addDays = (day: string, n: number) =>
+	new Date(at(day) + n * DAY_MS).toISOString().slice(0, 10);
 
-export function parseReviewPeriod(raw: string | null | undefined): ReviewPeriod | null {
-	if (raw === 'all') return { kind: 'all', year: 0, month: 0 };
-	const m = /^(\d{4})(?:-(\d{2}))?$/.exec(raw ?? '');
-	if (!m) return null;
-	const year = Number(m[1]);
-	const month = m[2] ? Number(m[2]) : 1;
-	if (year < 2000 || year > 2100 || month < 1 || month > 12) return null;
-	return { kind: m[2] ? 'month' : 'year', year, month };
+/** The month `month` (1..12, past either end it runs into the next year). */
+export function monthPeriod(year: number, month: number): ReviewPeriod {
+	const day = (m: number, d: number) => new Date(Date.UTC(year, m, d)).toISOString().slice(0, 10);
+	return { first: day(month - 1, 1), last: day(month, 0) };
 }
 
-export function periodKey(p: ReviewPeriod): string {
-	if (p.kind === 'all') return 'all';
-	return p.kind === 'year' ? String(p.year) : `${p.year}-${pad(p.month)}`;
+export const yearPeriod = (year: number): ReviewPeriod => ({
+	first: `${year}-01-01`,
+	last: `${year}-12-31`
+});
+
+/**
+ * A `period=` as the app writes a range, `start/end` as ISO instants, or as two
+ * days; `dayOf` says which day an instant falls on for the viewer.
+ */
+export function parseReviewPeriod(
+	raw: string | null | undefined,
+	dayOf: (ms: number) => string
+): ReviewPeriod | null {
+	const parts = (raw ?? '').split('/');
+	if (parts.length !== 2) return null;
+	const [first, last] = parts.map((part) => {
+		if (/^\d{4}-\d{2}-\d{2}$/.test(part)) {
+			const ms = at(part);
+			return Number.isNaN(ms) || addDays(part, 0) !== part ? null : part;
+		}
+		const ms = Date.parse(part);
+		return Number.isNaN(ms) ? null : dayOf(ms);
+	});
+	if (!first || !last || first > last || first < '2000' || last > '2101') return null;
+	return { first, last };
 }
 
-/** There is nothing before or after the whole record. */
+export const periodKey = (p: ReviewPeriod): string => `${p.first}/${p.last}`;
+
+export function kindOf({ first, last }: ReviewPeriod): 'month' | 'year' | 'days' {
+	const [year, month] = [Number(first.slice(0, 4)), Number(first.slice(5, 7))];
+	const same = (p: ReviewPeriod) => p.first === first && p.last === last;
+	if (same(monthPeriod(year, month))) return 'month';
+	return same(yearPeriod(year)) ? 'year' : 'days';
+}
+
+/** The range of the same kind `by` steps on: a month, a year, else its own length. */
 export function shiftPeriod(p: ReviewPeriod, by: number): ReviewPeriod {
-	if (p.kind === 'all') return p;
-	if (p.kind === 'year') return { ...p, year: p.year + by };
-	const n = p.year * 12 + p.month - 1 + by;
-	return { kind: 'month', year: Math.floor(n / 12), month: (((n % 12) + 12) % 12) + 1 };
+	const [year, month] = [Number(p.first.slice(0, 4)), Number(p.first.slice(5, 7))];
+	const kind = kindOf(p);
+	if (kind === 'month') return monthPeriod(year, month + by);
+	if (kind === 'year') return yearPeriod(year + by);
+	const length = (at(p.last) - at(p.first)) / DAY_MS + 1;
+	return { first: addDays(p.first, by * length), last: addDays(p.last, by * length) };
 }
 
-/**
- * `p` as another kind. A year opens on its newest month that is not in the future;
- * the whole record keeps the month it was left from.
- */
-export function withKind(p: ReviewPeriod, kind: ReviewPeriod['kind'], now: Date): ReviewPeriod {
-	if (kind === p.kind) return p;
-	const year = p.year || now.getFullYear();
-	const newest = year >= now.getFullYear() ? now.getMonth() + 1 : 12;
-	const month = p.kind === 'year' || !p.month ? newest : p.month;
-	return { kind, year, month: kind === 'year' ? 1 : month };
-}
-
-/**
- * The first local day of the period and of the one after it. Those of "all" are
- * the record's, which the caller has to say.
- */
-export function periodBounds(p: ReviewPeriod, record?: DaySpan): { first: string; next: string } {
-	if (p.kind === 'all') return { first: record!.first, next: dayAfter(record!.last) };
-	const next = shiftPeriod(p, 1);
-	return { first: `${p.year}-${pad(p.month)}-01`, next: `${next.year}-${pad(next.month)}-01` };
-}
+/** Whether the period holds all there is: from the first day on record, or before, to today. */
+export const isWhole = (p: ReviewPeriod, since: string | null, today: string): boolean =>
+	p.first === ALL_FIRST || (!!since && p.first <= since && p.last >= today);
 
 const monthName = (day: string, month: 'long' | 'short', year?: 'numeric') =>
 	new Date(`${day.slice(0, 7)}-15T00:00:00Z`).toLocaleDateString('en-GB', {
@@ -124,17 +135,28 @@ const monthName = (day: string, month: 'long' | 'short', year?: 'numeric') =>
 	});
 
 /**
- * "December 2026" or "2026". The whole record is named by its span: "2017 to
- * 2026", within one year by its months; "All" while the span is not known.
+ * "December 2026", "2026", "24.12. to 30.12.2026". The whole record is named by
+ * its span, "2017 to 2026" or within one year its months; "All" while the span
+ * is not known.
  */
-export function periodTitle(p: ReviewPeriod, span?: DaySpan): string {
-	if (p.kind === 'year') return String(p.year);
-	if (p.kind === 'month') return monthName(`${p.year}-${pad(p.month)}`, 'long', 'numeric');
-	if (!span) return 'All';
-	const { first, last } = span;
-	if (first.slice(0, 4) !== last.slice(0, 4)) return `${first.slice(0, 4)} to ${last.slice(0, 4)}`;
-	if (first.slice(0, 7) === last.slice(0, 7)) return monthName(first, 'long', 'numeric');
-	return `${monthName(first, 'short')} to ${monthName(last, 'short', 'numeric')}`;
+export function periodTitle(
+	p: ReviewPeriod,
+	record?: { since: string | null; today: string }
+): string {
+	const kind = kindOf(p);
+	if (kind === 'year') return p.first.slice(0, 4);
+	if (kind === 'month') return monthName(p.first, 'long', 'numeric');
+	if (record?.since && isWhole(p, record.since, record.today)) {
+		const [first, last] = [record.since, record.today];
+		if (first.slice(0, 4) !== last.slice(0, 4))
+			return `${first.slice(0, 4)} to ${last.slice(0, 4)}`;
+		if (first.slice(0, 7) === last.slice(0, 7)) return monthName(first, 'long', 'numeric');
+		return `${monthName(first, 'short')} to ${monthName(last, 'short', 'numeric')}`;
+	}
+	if (p.first === ALL_FIRST) return 'All';
+	if (p.first === p.last) return fullDate(p.first);
+	const sameYear = p.first.slice(0, 4) === p.last.slice(0, 4);
+	return `${(sameYear ? shortDay : fullDate)(p.first)} to ${fullDate(p.last)}`;
 }
 
 export const dayAfter = (day: string) =>

@@ -9,9 +9,10 @@ import { kmQueryLong } from './kalamapsDb';
 import { TRIP_GAP_S, isoDate, zonedMidnight } from './pulse';
 import { dayIn, queryDrivesAndQuarters, queryTripRows, type TripRow } from './keptTrips';
 import {
+	addDays,
 	daysBetween,
-	periodBounds,
-	parseReviewPeriod,
+	isWhole,
+	monthPeriod,
 	periodKey,
 	shiftPeriod,
 	weekday,
@@ -214,7 +215,7 @@ function intoDay(tz: string, now: Date): number {
 
 /** The first instant of the month `step` months from that of the local day `day`. */
 const monthStart = (tz: string, day: string, step: number): Date =>
-	zonedMidnight(tz, periodBounds(shiftPeriod(parseReviewPeriod(day.slice(0, 7))!, step)).first)!;
+	zonedMidnight(tz, monthPeriod(Number(day.slice(0, 4)), Number(day.slice(5, 7)) + step).first)!;
 
 /**
  * The nearest drive that starts before `t` (step -1) or from `t` on (1), in
@@ -249,18 +250,16 @@ export async function queryReview(
 	period: ReviewPeriod,
 	now: Date = new Date()
 ): Promise<ReviewData> {
-	const whole = period.kind === 'all';
 	const today = isoDate(tz, now);
 	const [since, seen] = await Promise.all([
 		firstFix(serverId, deviceId),
 		lastFix(serverId, deviceId)
 	]);
 	const sinceDay = since ? isoDate(tz, since) : null;
-	// The whole record runs from the first fix to today.
-	const { first, next } = periodBounds(period, {
-		first: sinceDay && sinceDay < today ? sinceDay : today,
-		last: today
-	});
+	// The whole record runs from its first day to today, whatever was asked around it.
+	const whole = isWhole(period, sinceDay, today);
+	const first = whole ? (sinceDay && sinceDay < today ? sinceDay : today) : period.first;
+	const next = addDays(whole ? today : period.last, 1);
 	const from = zonedMidnight(tz, first)!;
 	const end = zonedMidnight(tz, next)!;
 	const running = first <= today && today < next;
@@ -268,8 +267,8 @@ export async function queryReview(
 	const all = daysBetween(first, next);
 	const days = all.filter((d) => d <= today);
 	// The whole record has no period before: it is its own, and covered by nothing.
-	const prevPeriod = shiftPeriod(period, -1);
-	const prev = whole ? { first, next } : periodBounds(prevPeriod);
+	const prevPeriod = whole ? { first, last: today } : shiftPeriod(period, -1);
+	const prev = { first: prevPeriod.first, next: addDays(prevPeriod.last, 1) };
 	const prevFrom = zonedMidnight(tz, prev.first)!;
 	const prevDays = daysBetween(prev.first, prev.next);
 	// A running period is set against as many days of the one before, up to the
@@ -368,6 +367,7 @@ export async function queryReview(
 		to: all[all.length - 1],
 		today,
 		running,
+		whole,
 		since: sinceDay,
 		figures: {
 			...cur.figures,

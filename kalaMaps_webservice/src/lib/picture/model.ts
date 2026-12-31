@@ -7,10 +7,10 @@ import { knownHeights } from '$lib/shared/height';
 import { fmtDistance, fmtDuration } from '$lib/utils/route_eta.js';
 import { fmtKm } from '$lib/utils/pulseCurves';
 import { topSpeed } from '$lib/utils/driveSummary';
-import { dayAfter, daysBetween, periodTitle, parseReviewPeriod, weekday } from '$lib/shared/review';
+import { dayAfter, daysBetween, periodTitle, weekday } from '$lib/shared/review';
 import type { ReviewData } from '$lib/shared/review';
 import { pictureEnds, splitRuns, thin, type PicturePoint, type WayPoint } from './track';
-import { MONTH_KNEE_M, dayShare, longestDayM, monthsOf } from './calendar';
+import { DAYS_MAX, MONTH_KNEE_M, dayShare, longestDayM, monthsOf } from './calendar';
 import { countWays, type Bounds, type Way } from './reviewTrack';
 
 export type PictureFormat = 'story' | 'square' | 'sticker';
@@ -723,10 +723,10 @@ function monthsIn(data: ReviewData, box: Box): NonNullable<PictureModel['calenda
 	});
 }
 
-/** The period's days inside `box`: a strip for a month, weeks in columns for a year. */
+/** The period's days inside `box`: a strip up to two months, else weeks in columns. */
 function calendarOf(data: ReviewData, box: Box): NonNullable<PictureModel['calendar']> {
-	const year = parseReviewPeriod(data.period)?.kind === 'year';
 	const all = daysBetween(data.from, dayAfter(data.to));
+	const year = all.length > 62;
 	const driven = new Map(data.days.map(([day, m, first]) => [day, first ? m : null]));
 	const max = longestDayM(data.days);
 	const lead = year ? weekday(all[0]) : 0;
@@ -752,8 +752,9 @@ export function buildReview(
 	choices: Pick<PictureChoices, 'format' | 'ground' | 'map' | 'deviceName' | 'placeNames'>,
 	names: { device?: string | null; places?: string | null } = {}
 ): PictureModel {
-	const period = parseReviewPeriod(data.period)!;
-	const title = periodTitle(period, { first: data.from, last: data.to });
+	const [first, last] = data.period.split('/');
+	const title = periodTitle({ first, last }, data);
+	const long = daysBetween(data.from, dayAfter(data.to)).length > DAYS_MAX;
 	const sub = data.running ? `so far, to ${fullDate(data.today)}` : 'in review';
 	const values = reviewFigures(data);
 	const device = choices.deviceName && names.device;
@@ -785,9 +786,7 @@ export function buildReview(
 		stops: [],
 		ribbon: null,
 		web,
-		calendar: layout.ribbon
-			? (period.kind === 'all' ? monthsIn : calendarOf)(data, layout.ribbon)
-			: undefined,
+		calendar: layout.ribbon ? (long ? monthsIn : calendarOf)(data, layout.ribbon) : undefined,
 		// The column of figures beside a tall track is not to be drawn over.
 		clip: {
 			x: 0,

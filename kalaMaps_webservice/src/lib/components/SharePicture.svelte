@@ -573,7 +573,8 @@
 <style>
 	.picture {
 		display: grid;
-		grid-template-rows: minmax(0, 1fr) auto;
+		/* The preview keeps some height; an open date panel makes the choices scroll. */
+		grid-template-rows: minmax(120px, 1fr) minmax(0, auto);
 		grid-template-columns: minmax(0, 1fr);
 		height: 100%;
 	}
@@ -609,8 +610,14 @@
 	.controls {
 		display: flex;
 		flex-direction: column;
+		min-height: 0;
+		overflow-y: auto;
 		gap: 8px;
 		padding-bottom: max(12px, env(safe-area-inset-bottom));
+	}
+	/* A column that runs out of height scrolls; its rows keep theirs. */
+	.controls > :global(*) {
+		flex: none;
 	}
 	.controls[hidden] {
 		display: none;
@@ -691,10 +698,6 @@
 			overflow-y: auto;
 			gap: 12px;
 			padding-top: 14px;
-		}
-		/* A column that runs out of height scrolls; its rows keep theirs. */
-		.controls > * {
-			flex: none;
 		}
 	}
 </style>

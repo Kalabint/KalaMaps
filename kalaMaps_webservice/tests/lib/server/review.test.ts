@@ -18,7 +18,7 @@ import {
 	usualPlace,
 	type Trip
 } from '$lib/server/storage/review';
-import { parseReviewPeriod } from '$lib/shared/review';
+import { monthPeriod, yearPeriod } from '$lib/shared/review';
 import { callTool } from '$lib/server/api/mcpTools';
 
 const at = (iso: string) => Date.parse(iso);
@@ -76,8 +76,15 @@ beforeEach(() => {
 	}));
 });
 
+/** "2026-12", "2026", "all" (the app's preset) or two days. */
+const periodOf = (raw: string, now: string) => {
+	if (raw === 'all') return { first: '2010-01-01', last: now.slice(0, 10) };
+	const [year, month] = raw.split('-').map(Number);
+	if (raw.includes('/')) return { first: raw.split('/')[0], last: raw.split('/')[1] };
+	return month ? monthPeriod(year, month) : yearPeriod(year);
+};
 const review = (period: string, now: string) =>
-	queryReview('UTC', 'srv', 1, parseReviewPeriod(period)!, new Date(now));
+	queryReview('UTC', 'srv', 1, periodOf(period, now), new Date(now));
 
 describe('queryReview', () => {
 	it('sets a running month against as many days of the month before', async () => {
@@ -85,7 +92,7 @@ describe('queryReview', () => {
 		expect(r.running).toBe(true);
 		expect(r.figures).toMatchObject({ distanceM: 40_000, drives: 2, daysDriven: 1 });
 		// The drive of 20 November lies past the fourth day.
-		expect(r.before).toMatchObject({ period: '2026-11', days: 4, distanceM: 30_000, drives: 2 });
+		expect(r.before).toMatchObject({ period: '2026-11-01/2026-11-30', days: 4, distanceM: 30_000, drives: 2 });
 	});
 
 	it('sets a month that is over against the whole month before', async () => {
@@ -135,13 +142,22 @@ describe('queryReview', () => {
 describe('the review of the whole record', () => {
 	it('runs from the first fix to today, with nothing before and no new ground', async () => {
 		const r = await review('all', '2026-12-04T12:00:00Z');
-		expect([r.period, r.from, r.to, r.running]).toEqual(['all', '2026-09-15', '2026-12-04', true]);
+		expect([r.whole, r.from, r.to, r.running]).toEqual([true, '2026-09-15', '2026-12-04', true]);
 		expect(r.figures).toMatchObject({ drives: 6, distanceM: 230_000, newCells: null });
 		expect(r.before).toBeNull();
 		expect(long.mock.calls.some(([sql]) => sql.includes('km_device_hour_cells'))).toBe(false);
 		// Read once, from the first day to today, and no drive looked for beyond it.
 		expect(filled).toHaveBeenCalledTimes(1);
 		expect(drives).not.toHaveBeenCalled();
+	});
+});
+
+describe('a free range', () => {
+	it('is set against as many days right before it', async () => {
+		const r = await review('2026-11-20/2026-12-02', '2026-12-04T12:00:00Z');
+		expect([r.from, r.to, r.running, r.whole]).toEqual(['2026-11-20', '2026-12-02', false, false]);
+		expect(r.before).toMatchObject({ period: '2026-11-07/2026-11-19', days: 13 });
+		expect(r.figures).toMatchObject({ drives: 3, distanceM: 110_000 });
 	});
 });
 
@@ -202,7 +218,7 @@ describe('the MCP tool time_at_places', () => {
 			: path === '/api/places'
 				? { places: [{ id: 1, name: 'Work', icon: 'work', lat: 47, lon: 8, radiusM: 300 }] }
 				: {
-						period: '2026-12',
+						period: '2026-12-01/2026-12-31',
 						from: '2026-12-01',
 						to: '2026-12-31',
 						running: false,
@@ -213,7 +229,7 @@ describe('the MCP tool time_at_places', () => {
 
 	it('says up to when a device still there was heard from', async () => {
 		const running = { ...stay(4), left: null, running: true, until: at('2026-12-04T09:00:00Z') };
-		const r = await callTool('time_at_places', { device: 'srv:1', period: '2026-12' }, async (path) =>
+		const r = await callTool('time_at_places', { device: 'srv:1', period: '2026-12-01/2026-12-31' }, async (path) =>
 			path === '/api/places' || path.startsWith('/api/devices')
 				? api(path)
 				: { status: 200, data: { ...(await api(path)).data, stays: [running] } }
@@ -226,7 +242,7 @@ describe('the MCP tool time_at_places', () => {
 	it('names the places and says when one is usually there, in the asked zone', async () => {
 		const r = await callTool(
 			'time_at_places',
-			{ device: 'srv:1', period: '2026-12', time_zone: 'Europe/Zurich' },
+			{ device: 'srv:1', period: '2026-12-01/2026-12-31', time_zone: 'Europe/Zurich' },
 			api
 		);
 		expect(r.structuredContent).toMatchObject({
@@ -260,11 +276,11 @@ describe('the MCP tool review', () => {
 		status: 200,
 		data: path.startsWith('/api/devices')
 			? [{ serverId: 'srv', id: 1, name: 'Test van' }]
-			: { period: '2026-12', running: true, since: '2026-12-01', figures, before: null }
+			: { period: '2026-12-01/2026-12-31', running: true, since: '2026-12-01', figures, before: null }
 	}));
 
 	it('answers in km and keeps what is missing missing', async () => {
-		const r = await callTool('review', { device: 'srv:1', period: '2026-12' }, api);
+		const r = await callTool('review', { device: 'srv:1', period: '2026-12-01/2026-12-31' }, api);
 		expect(r.structuredContent).toMatchObject({
 			distance_km: 12.35,
 			still_running: true,

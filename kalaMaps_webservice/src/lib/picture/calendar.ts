@@ -35,6 +35,9 @@ export function scaleMarks(longestM: number, barPx: number, knee = SCALE_KNEE_M)
 	return [...round, end];
 }
 
+/** A period of more days than this shows months: a year of days still fits as weeks. */
+export const DAYS_MAX = 371;
+
 export interface MonthSum {
 	/** "YYYY-MM" */
 	month: string;

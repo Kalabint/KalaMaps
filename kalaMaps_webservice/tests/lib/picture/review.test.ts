@@ -17,12 +17,13 @@ import { dayAt, dayTimeline, GROW_S } from '$lib/picture/timeline';
 import {
 	dayAfter,
 	daysBetween,
+	kindOf,
+	monthPeriod,
 	parseReviewPeriod,
-	periodBounds,
 	periodKey,
+	yearPeriod,
 	periodTitle,
 	shiftPeriod,
-	withKind,
 	type ReviewData
 } from '$lib/shared/review';
 import { LAT_M } from './fixes';
@@ -38,53 +39,59 @@ const metres = (a: [number, number], b: [number, number]) =>
 	Math.hypot((b[0] - a[0]) * 111_320 * Math.cos((47 * Math.PI) / 180), (b[1] - a[1]) * 110_540);
 
 describe('a period', () => {
-	it('reads a month or a year and nothing else', () => {
-		expect(periodKey(parseReviewPeriod('2026-12')!)).toBe('2026-12');
-		expect(parseReviewPeriod('2026')!.kind).toBe('year');
-		for (const bad of ['2026-13', '2026-1', '', 'x', '2026-01-01', null])
-			expect(parseReviewPeriod(bad)).toBeNull();
+	const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+	const read = (raw: string | null) => parseReviewPeriod(raw, dayOf);
+
+	it('reads the app’s range form and two days, and nothing else', () => {
+		expect(read('2026-12-01T00:00:00.000Z/2026-12-09T23:59:59.999Z')).toEqual({
+			first: '2026-12-01',
+			last: '2026-12-09'
+		});
+		expect(periodKey(read('2026-12-01/2026-12-09')!)).toBe('2026-12-01/2026-12-09');
+		const bad = ['2026-12', '2026', 'all', '', null, '2026-02-30/2026-03-02', '2026-12-09/2026-12-01'];
+		for (const raw of bad) expect(read(raw), String(raw)).toBeNull();
 	});
-	it('steps over the year', () => {
-		expect(periodKey(shiftPeriod(parseReviewPeriod('2026-01')!, -1))).toBe('2025-12');
+
+	it('knows a month and a year, and steps each by its kind', () => {
+		expect(kindOf(monthPeriod(2028, 2))).toBe('month');
+		expect(monthPeriod(2028, 2).last).toBe('2028-02-29');
+		expect(shiftPeriod(monthPeriod(2026, 1), -1)).toEqual(monthPeriod(2025, 12));
+		expect(shiftPeriod(monthPeriod(2026, 2), 1).last).toBe('2026-03-31');
+		expect(shiftPeriod(yearPeriod(2026), -1)).toEqual(yearPeriod(2025));
+		const nine = { first: '2026-12-22', last: '2026-12-30' };
+		expect(kindOf(nine)).toBe('days');
+		expect(shiftPeriod(nine, -1)).toEqual({ first: '2026-12-13', last: '2026-12-21' });
 		expect(daysBetween('2028-02-28', dayAfter('2028-02-29'))).toEqual(['2028-02-28', '2028-02-29']);
+	});
+
+	it.each([
+		['2026-12-01', '2026-12-31', 'December 2026'],
+		['2026-01-01', '2026-12-31', '2026'],
+		['2026-12-24', '2026-12-30', '24.12. to 30.12.2026'],
+		['2025-12-24', '2026-01-02', '24.12.2025 to 02.01.2026'],
+		['2026-12-24', '2026-12-24', '24.12.2026'],
+		['2010-01-01', '2026-12-30', 'All']
+	])('is named from %s to %s', (first, last, title) => {
+		expect(periodTitle({ first, last })).toBe(title);
 	});
 });
 
-describe('the whole record as a period', () => {
-	const all = parseReviewPeriod('all')!;
-
-	it('has nothing before or after it, and the record’s days', () => {
-		expect(periodKey(all)).toBe('all');
-		expect(shiftPeriod(all, -1)).toBe(all);
-		expect(periodBounds(all, { first: '2020-05-03', last: '2026-12-31' })).toEqual({
-			first: '2020-05-03',
-			next: '2027-01-01'
-		});
-	});
+describe('the whole record', () => {
+	const all = { first: '2010-01-01', last: '2026-12-30' };
 
 	it.each([
 		['2017-10-01', '2026-12-30', '2017 to 2026'],
 		['2026-03-09', '2026-12-30', 'Mar to Dec 2026'],
 		['2026-03-09', '2026-03-30', 'March 2026']
-	])('is named by its span from %s to %s', (first, last, title) => {
-		expect(periodTitle(all, { first, last })).toBe(title);
-	});
-
-	it('goes back to the month it was left from, else to the newest', () => {
-		const now = new Date(2026, 4, 15);
-		const to = (raw: string, ...kinds: ('month' | 'year' | 'all')[]) =>
-			periodKey(kinds.reduce((p, k) => withKind(p, k, now), parseReviewPeriod(raw)!));
-		expect(to('2025-03', 'all', 'month')).toBe('2025-03');
-		expect(to('2025', 'all', 'month')).toBe('2025-12');
-		expect(to('2026', 'month')).toBe('2026-05');
-		expect(to('all', 'month')).toBe('2026-05');
-		expect(to('all', 'year')).toBe('2026');
+	])('is named by its span from %s to %s', (since, today, title) => {
+		expect(periodTitle(all, { since, today })).toBe(title);
 	});
 
 	const record: ReviewData = {
 		...data,
-		period: 'all',
-		from: '2025-11-20',
+		period: '2010-01-01/2026-02-10',
+		from: '2025-01-20',
+		since: '2025-01-20',
 		to: '2026-02-10',
 		days: [
 			['2025-11-20', 400_000, drive],
@@ -346,7 +353,8 @@ describe('the ways at any grid', () => {
 
 const drive = { startedAt: 0, endedAt: 1, distanceM: 1000 };
 const data: ReviewData = {
-	period: '2026-11',
+	period: '2026-11-01/2026-11-30',
+	whole: false,
 	tz: 'UTC',
 	from: '2026-11-01',
 	to: '2026-11-30',

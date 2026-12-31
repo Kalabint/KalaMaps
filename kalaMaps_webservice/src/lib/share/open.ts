@@ -5,7 +5,7 @@
  */
 import { writable, type Readable } from 'svelte/store';
 import type { OwnShare } from '$lib/shared/shareRequest';
-import type { ReviewData, ReviewPeriod } from '$lib/shared/review';
+import type { ReviewData } from '$lib/shared/review';
 import type { Bounds, Way } from '$lib/picture/reviewTrack';
 import type { ReviewTrackSource } from '$lib/picture/reviewLoad';
 
@@ -33,21 +33,21 @@ export interface PictureReview {
 }
 
 /**
- * The period of a review's sheet. The page holds it, so that a pick in the sheet
+ * The range of a review's sheet. The page holds it, so that a pick in the sheet
  * changes the page behind it too.
  */
 export interface ReviewPages {
 	state: Readable<{
 		/** The last review whose figures and ways are both there. */
 		subject: PictureReview;
-		/** The period asked for, which `subject` is of once `current`. */
-		period: ReviewPeriod;
-		title: string;
-		since: string | null;
+		/** The range asked for, which `subject` is of once `current`. */
+		start: Date;
+		end: Date;
 		current: boolean;
 		failed: boolean;
 	} | null>;
-	pick: (period: ReviewPeriod) => void;
+	setStart: (at: Date) => void;
+	setEnd: (at: Date) => void;
 }
 
 /** A drive, or a review (picture and video); with neither, the live position (link only). */

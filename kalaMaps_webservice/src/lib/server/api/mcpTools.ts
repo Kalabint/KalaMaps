@@ -5,6 +5,7 @@
  */
 import { cellArea, cellToLatLng, latLngToCell } from 'h3-js';
 import { logger } from '$lib/logger';
+import { dayIn } from '$lib/server/storage/keptTrips';
 import { parseReviewPeriod } from '$lib/shared/review';
 import { groupStays, usualTimes } from '$lib/shared/stays';
 import { placeAt, type NamedPlace } from '$lib/utils/places';
@@ -104,8 +105,8 @@ async function namedPlaces(api: ApiCall): Promise<NamedPlace[]> {
 /** The review of the period asked for (/api/review), for the device and zone asked. */
 async function reviewOf(api: ApiCall, args: Args) {
 	const tz = zone(args);
-	if (typeof args.period !== 'string' || !parseReviewPeriod(args.period)) {
-		throw new ToolError('period must be YYYY-MM, YYYY or all.');
+	if (typeof args.period !== 'string' || !parseReviewPeriod(args.period, dayIn(tz))) {
+		throw new ToolError('period must be YYYY-MM-DD/YYYY-MM-DD.');
 	}
 	const d = await device(api, args);
 	const r = await ask(api, `/api/review?${query({ device: d.ref, period: args.period, tz })}`);
@@ -180,7 +181,7 @@ interface Tool {
 	run: (api: ApiCall, args: Args) => Promise<Out | string>;
 }
 
-const PERIOD_ARG = { type: 'string', description: '"YYYY-MM", "YYYY" or "all"' };
+const PERIOD_ARG = { type: 'string', description: 'First and last day, "YYYY-MM-DD/YYYY-MM-DD"' };
 const DEVICE_ARG = { type: 'string', description: '"serverId:deviceId" from list_devices' };
 const ZONE_ARG = {
 	type: 'string',
@@ -356,9 +357,9 @@ const DEFINITIONS: Tool[] = [
 	},
 	{
 		name: 'review',
-		title: 'A month, a year or all',
+		title: 'A range of days',
 		description:
-			'The totals of one device in a month ("2026-12"), a year ("2026") or its whole record ("all"): distance, drives, time on the move, days with drives, longest drive, furthest from the usual place, new ground and busiest day, with the period before where it is recorded whole. A running period is compared over the same number of days. Answers "how far did I go in December".',
+			'The totals of one device over a range of days (a month: "2026-12-01/2026-12-31"): distance, drives, time on the move, days with drives, longest drive, furthest from the usual place, new ground and busiest day, with the period before where it is recorded whole. A running period is compared over the same number of days. Answers "how far did I go in December".',
 		properties: {
 			device: DEVICE_ARG,
 			period: PERIOD_ARG,
@@ -404,7 +405,7 @@ const DEFINITIONS: Tool[] = [
 		name: 'time_at_places',
 		title: 'Time at places',
 		description:
-			'How long and how often one device stood in each place in a month ("2026-12"), a year ("2026") or its whole record ("all"), most time first: seconds, stays, days, the average stay and the usual times of arriving and leaving on weekdays and weekends. Places carry the names the key owner gave them; other spots have their position, rare ones are summed as other stops. A stay is the time between two drives, so stops under 15 minutes are none. Answers "how many days was I at work in December, from when to when" and "how long does the car stand at home".',
+			'How long and how often one device stood in each place over a range of days (a month: "2026-12-01/2026-12-31"), most time first: seconds, stays, days, the average stay and the usual times of arriving and leaving on weekdays and weekends. Places carry the names the key owner gave them; other spots have their position, rare ones are summed as other stops. A stay is the time between two drives, so stops under 15 minutes are none. Answers "how many days was I at work in December, from when to when" and "how long does the car stand at home".',
 		properties: {
 			device: DEVICE_ARG,
 			period: PERIOD_ARG,
