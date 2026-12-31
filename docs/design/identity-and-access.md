@@ -128,8 +128,10 @@ person who uses both has two accounts.
   has taken away and overwrite a start view just set. As no later round gives them,
   an account is added only once Traccar has told its devices; grants go to the
   devices that exist here.
-- The round needs `/session` to name the service token's account, else it adds
-  nobody: unattended, it must not make a person of that account.
+- The round needs to know the service token's account, else it adds nobody:
+  unattended, it must not make a person of that account. The token names it; the
+  static service account token does not, and `/session?token=` is asked (Traccar
+  answers no user to a Bearer header alone).
 - A username `traccar-<id>` already taken leaves that person out, and Settings >
   Users says so. No second name is made up: after a changed issuer that would double
   every account.

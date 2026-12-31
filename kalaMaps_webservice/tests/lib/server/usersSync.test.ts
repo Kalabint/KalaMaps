@@ -49,7 +49,7 @@ function res(body: unknown, init: { status?: number; statusText?: string } = {})
 	} as unknown as Response;
 }
 
-/** Routes fetch by path: /session, /users, /devices?userId=<id>. */
+/** Routes fetch by path: /session?token=, /users, /devices?userId=<id>. */
 function stubTraccar(opts: {
 	session?: Response;
 	users: Response;
@@ -57,7 +57,9 @@ function stubTraccar(opts: {
 }) {
 	const fetchMock = vi.fn(async (url: string | URL) => {
 		const u = String(url);
-		if (u.endsWith('/session')) return opts.session ?? res({ id: 999 });
+		// as Traccar answers: a user only for the token in the address
+		if (u.endsWith('/session')) return res(null, { status: 404 });
+		if (u.includes('/session?token=')) return opts.session ?? res({ id: 999 });
 		if (u.endsWith('/users')) return opts.users;
 		const m = u.match(/\/devices\?userId=(\d+)$/);
 		if (m) return opts.devices?.[m[1]] ?? res([]);
@@ -329,6 +331,23 @@ describe('the automatic round', () => {
 		expect(r).toMatchObject({ created: 2, grantErrors: 1 });
 		expect(prefsMock).toHaveBeenCalledTimes(2);
 		expect(importMock).toHaveBeenCalledTimes(2);
+	});
+
+	it('takes the account from the token itself, else asks with the token', async () => {
+		// [signature length][signature][JSON], as Traccar issues them
+		const issued = Buffer.concat([Buffer.from([1, 7]), Buffer.from('{"u":42}')]).toString(
+			'base64url'
+		);
+		stubDb({});
+		const fetchMock = stubTraccar({ users: res([{ id: 42 }, { id: 7 }]) });
+		await syncServerUsers('srv1', 'http://t/api', issued, 'https://idp', false, { addOnly: true });
+		expect(inserts().map((p) => p[6])).toEqual(['7']);
+		expect(fetchMock.mock.calls.map((c) => String(c[0])).join()).not.toContain('/session');
+
+		// the static service account: an id of its own and no row in /users
+		kmQueryMock.mockClear();
+		stubTraccar({ session: res({ id: 2147483647 }), users: res([{ id: 7 }]) });
+		expect((await sync(true)).created).toBe(1);
 	});
 
 	it('adds nobody when Traccar does not say whose token it is; the Sync goes on', async () => {

@@ -3,6 +3,7 @@ import {
 	readTraccarToken,
 	traccarBase,
 	testTraccarToken,
+	traccarTokenUser,
 	probeTraccar
 } from '$lib/server/traccarToken';
 
@@ -104,6 +105,41 @@ describe('testTraccarToken', () => {
 		const r = await testTraccarToken('traccar:8082/api', good);
 		expect(r.ok).toBe(false);
 		expect(calls).toHaveLength(0);
+	});
+});
+
+describe('traccarTokenUser', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	/** /session as Traccar answers it: 404 without the token in the address. */
+	const session = (status = 200) => {
+		const fetch = vi.fn(async (url: string) => {
+			const given = new URL(url).searchParams.get('token');
+			return new Response(JSON.stringify({ id: 2147483647 }), { status: given ? status : 404 });
+		});
+		vi.stubGlobal('fetch', fetch);
+		return fetch;
+	};
+
+	it('reads an issued token without asking Traccar', async () => {
+		const fetch = session();
+		expect(await traccarTokenUser('http://t/api', token({ u: 3 }))).toBe(3);
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it('asks with the token in the address for one that says nothing', async () => {
+		const fetch = session();
+		expect(await traccarTokenUser('http://t/api/', 'static token&1')).toBe(2147483647);
+		expect(fetch.mock.calls[0][0]).toBe('http://t/api/session?token=static%20token%261');
+	});
+
+	it('is null when Traccar refuses or does not answer', async () => {
+		session(401);
+		expect(await traccarTokenUser('http://t/api', 'static')).toBeNull();
+		vi.stubGlobal('fetch', async () => {
+			throw new TypeError('fetch failed');
+		});
+		expect(await traccarTokenUser('http://t/api', 'static')).toBeNull();
 	});
 });
 
