@@ -46,6 +46,15 @@ still fits the held one: two exits taking turns leave the icon where it is until
 a fix decides. Without a way the run-on turns as the last fixes turn and
 straightens out within a few seconds.
 
+**After a hidden page or a lost socket** the newest fix is there first and the
+ones between come from `/api/live-bridge`, which the map's trail asks anyway.
+They go to the engines too (`fill`), and an icon that would have to cross a
+stretch of 10 s and 100 m that nothing is known of waits up to 1.5 s for them,
+then runs the driven way. Where they never come, or the way is over 2 km (it
+rushes past unreadably), it glides straight as before. A hole with nothing
+asked for (a tunnel) is crossed without waiting. The way not yet run is kept up
+to 5 minutes.
+
 Measured against one shared budget, over recorded drives and feeds with a
 forecast beside, scattered, alternating or lost: the median distance across the
 line falls to about a third without a forecast and to nothing with one, and the

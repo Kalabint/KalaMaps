@@ -16,6 +16,16 @@ export function dropMotion(key: string): void {
 	engines.delete(key);
 }
 
+/** The feed was away: every icon waits a moment for the way it missed. */
+export function expectMotions(): void {
+	for (const engine of engines.values()) engine.expectFill();
+}
+
+/** Fixes the feed missed while it was away, to the engine of a device already drawn. */
+export function fillMotion(key: string, positions: readonly LiveFix[]): void {
+	engines.get(key)?.fill(followFixes(positions));
+}
+
 /** A live position as Traccar sends it. */
 export interface LiveFix {
 	latitude: number;

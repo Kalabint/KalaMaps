@@ -21,7 +21,10 @@
 //     never goes back: too far ahead it slows or stands.
 //   - Across the line it is pulled in by a damped spring, within a second at any
 //     speed: a place beside the road is wrong, however small the pace is.
-//   - No jumps: a long way is run in a moment.
+//   - No jumps: a long way is run in a moment, along the line. After a hidden
+//     page or a lost socket the fixes in between can come after the newest one
+//     (fill): the icon waits a moment for them. Over a hole in the line, or a way
+//     too long to be seen going by, it glides straight.
 //
 // Only fix times and arrival times are compared with each other and with now, so
 // a device with a wrong clock needs no rule of its own.
@@ -94,6 +97,16 @@ const CORRECT_MIN_MS = 250;
 const BEHIND_MS = 1000;
 /** A long way to make up is run in this time. */
 const CATCH_MS = 2000;
+/** The longest way run along the line: more rushes past unreadably, and is crossed straight. */
+const RUN_AT_LENGTH_M = 2000;
+/** A stretch between two fixes this long in time and space is a hole in the line. */
+const HOLE_MS = 10_000;
+const HOLE_M = 100;
+/** How long the icon waits for the fixes of a hole, and how long after a gap they are expected. */
+const WAIT_MS = 1500;
+const EXPECT_MS = 5000;
+/** The longest way kept for an icon that has not run it yet. */
+const KEEP_MS = 5 * 60_000;
 /** Further behind than this it is another place, and the icon may turn back to it. */
 const ELSEWHERE_M = 1000;
 /** A frame this long after the one before is the first of a hidden page's return: it moves nothing. */
@@ -287,6 +300,12 @@ export class FollowEngine {
 	/** The speed of a catch-up under way, m/ms; 0 without one. */
 	private catching = 0;
 	private passedTs = -Infinity;
+	/** The newest fix the icon was up with: what is newer is still to be run. */
+	private reachedTs = -Infinity;
+	/** How long the icon has waited for the fixes of a hole. */
+	private waitedMs = 0;
+	/** While above 0, fixes missed are on their way (expectFill). */
+	private expectMs = 0;
 
 	/**
 	 * Take the fixes of one update, at their own times. Repeats and late ones are
@@ -321,6 +340,40 @@ export class FollowEngine {
 		if (this.delays.length > 30) this.delays.shift();
 	}
 
+	/** The page was away or the feed lost: the fixes in between are being asked for. */
+	expectFill(): void {
+		this.expectMs = EXPECT_MS;
+	}
+
+	/**
+	 * Fixes of a while the feed was away, older than the newest taken: they are
+	 * the way there, and say nothing of the feed.
+	 */
+	fill(fixes: FollowFix[]): void {
+		if (!this.buf.length) return;
+		const held = new Set(this.buf.map((f) => f.ts));
+		for (const fix of fixes)
+			if (fix.ts < this.heardTs && fix.ts >= this.heardTs - KEEP_MS && !held.has(fix.ts)) {
+				held.add(fix.ts);
+				this.buf.push({ ...fix, at: fix.ts, paired: false });
+			}
+		this.buf.sort((a, b) => a.ts - b.ts);
+	}
+
+	/** Whether the line from the icon to the newest fix jumps a stretch nothing is known of. */
+	private holed(): boolean {
+		let ts = this.reachedTs;
+		let [x, y] = this.drawn!;
+		for (const f of this.buf) {
+			if (f.ts <= this.reachedTs) continue;
+			const p = this.xy(f.lat, f.lng);
+			if (f.ts - ts > HOLE_MS && gap([x, y], p) > HOLE_M) return true;
+			ts = f.ts;
+			[x, y] = p;
+		}
+		return false;
+	}
+
 	/**
 	 * A tracker can write a second record right after its regular one, already at
 	 * the next place: that place holds one record interval after the regular one,
@@ -335,7 +388,10 @@ export class FollowEngine {
 		const at = paired && !samePlace(fix, regular) ? regular.at + record : fix.ts;
 		if (!paired) this.buf.length = i + 1;
 		this.buf.push({ ...fix, at, paired });
-		const cutoff = fix.ts - FollowEngine.MAX_BUFFER_MS;
+		// What the icon has not run yet is kept: a hidden page draws nothing.
+		let cutoff = fix.ts - FollowEngine.MAX_BUFFER_MS;
+		if (this.reachedTs > -Infinity)
+			cutoff = Math.max(fix.ts - KEEP_MS, Math.min(cutoff, this.reachedTs));
 		while (this.buf.length > 2 && this.buf[0].ts < cutoff) this.buf.shift();
 	}
 
@@ -579,6 +635,9 @@ export class FollowEngine {
 		const drawn = this.drawn!;
 
 		const speed = Math.max(0, v + braking * t) * 3.6;
+		// Up with the newest fix: neither catching up nor waiting to.
+		if (!this.catching && !this.waitedMs && gap(drawn, target) <= this.longM(v))
+			this.reachedTs = newest.ts;
 		const course =
 			this.coversGround() && now - this.arrivedAt <= FollowEngine.MAX_BUFFER_MS && this.head
 				? ((Math.atan2(this.head[0], this.head[1]) * 180) / Math.PI + 360) % 360
@@ -644,12 +703,24 @@ export class FollowEngine {
 		);
 		const { point: base, dir } = pointAt(line, here);
 		const forward = at - here;
-		const long = 2 * Math.max(v, 5) * (spacing / 1000) + 40;
-		if (this.catching < 0) this.catching = Math.max(off, forward) / CATCH_MS;
-		else if (!this.catching && (forward > long || off > ELSEWHERE_M))
+		const long = this.longM(v);
+		this.expectMs -= frame;
+		const behind = this.catching < 0 || forward > long || off > ELSEWHERE_M;
+		if (this.catching <= 0 && behind) {
+			// The fixes in between may be on their way: rather wait than cut across.
+			if (this.expectMs > 0 && this.waitedMs < WAIT_MS && this.holed()) {
+				this.waitedMs += frame;
+				this.drift = [0, 0];
+				return;
+			}
 			this.catching = Math.max(off, forward) / CATCH_MS;
-		// The line does not reach back to an icon left behind by a long hole: straight there.
-		if (this.catching && gap(drawn, base) > WAY_OFF_M) {
+		}
+		this.waitedMs = 0;
+		// Straight where the line does not reach back to the icon, or is too long to run.
+		if (
+			this.catching &&
+			(gap(drawn, base) > WAY_OFF_M || this.catching * CATCH_MS > RUN_AT_LENGTH_M)
+		) {
 			const go = Math.min(off, this.catching * frame);
 			if (off > 0)
 				this.drawn = [
@@ -691,6 +762,11 @@ export class FollowEngine {
 		this.dir = next.dir;
 	}
 
+	/** Further off than this is a long way, run in a moment and not by the correction. */
+	private longM(v: number): number {
+		return 2 * Math.max(v, 5) * (this.spacingMs / 1000) + 40;
+	}
+
 	// Old driving stays in the buffer while a device stands: its repeats push it out.
 	private coversGround(): boolean {
 		const last = this.buf[this.buf.length - 1];
@@ -706,6 +782,9 @@ export class FollowEngine {
 		this.jump();
 		this.steppedAt = null;
 		this.passedTs = -Infinity;
+		this.reachedTs = -Infinity;
+		this.waitedMs = 0;
+		this.expectMs = 0;
 	}
 
 	get hasData(): boolean {
