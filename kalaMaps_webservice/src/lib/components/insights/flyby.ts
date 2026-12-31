@@ -9,6 +9,7 @@
 
 import {
 	GAP_FACTOR,
+	gaussianSmoothMasked,
 	mapColumnsToPositions,
 	normalizeToUnitMax,
 	speedBucketMasses,
@@ -256,6 +257,15 @@ export function bakeStrip(grid: Grid): HTMLCanvasElement {
 	}
 	ctx.putImageData(img, 0, 0);
 	return canvas;
+}
+
+/**
+ * The speed heat of a corridor, one rule for every chart that shows it: smoothed
+ * by half a speed bucket and one column, then baked. drawStripWindow draws it,
+ * with 0 km/h at the plot's foot and `topKmh` at its head.
+ */
+export function speedStrip(corridor: Corridor, smooth = true): HTMLCanvasElement {
+	return bakeStrip(smooth ? gaussianSmoothMasked(corridor.grid, 0.5, 1.0) : corridor.grid);
 }
 
 /**

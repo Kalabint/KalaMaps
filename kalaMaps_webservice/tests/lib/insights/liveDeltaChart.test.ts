@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vites
 import { render, fireEvent, cleanup } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import LiveDeltaChart from '$lib/components/insights/LiveDeltaChart.svelte';
-import { SPEED_EDGES } from '$lib/components/insights/flyby';
+import { buildCorridor, SPEED_EDGES } from '$lib/components/insights/flyby';
 import { cellsFrom, clock, type TrailFix } from '$lib/utils/liveDelta';
 import type { Playback } from '$lib/utils/flybyPlayback';
 
@@ -39,6 +39,8 @@ beforeAll(() => {
 	vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(W);
 	vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => slot);
 	vi.spyOn(performance, 'now').mockImplementation(() => now);
+	// jsdom draws nothing; the heat's test hands in a recording context.
+	vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
 });
 afterAll(() => {
 	vi.restoreAllMocks();
@@ -342,5 +344,62 @@ describe('LiveDeltaChart in a slot', () => {
 		const low = await sized(100, false);
 		expect(low.rows).toEqual([48, 32]);
 		expect(low.height).toBe(124);
+	});
+});
+
+describe('LiveDeltaChart on the corridor’s heat', () => {
+	it('scales the speed row by it, draws it once and only moves it per frame', async () => {
+		const drawImage = vi.fn();
+		const ctx = new Proxy(
+			{
+				drawImage,
+				createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) })
+			} as Record<string, unknown>,
+			{ get: (t, k: string) => (k in t ? t[k] : () => {}), set: () => true }
+		);
+		const spy = vi
+			.spyOn(HTMLCanvasElement.prototype, 'getContext')
+			.mockReturnValue(ctx as never);
+		const corridor = buildCorridor(
+			Array.from({ length: 400 }, (_, i) => ({
+				pos: i,
+				cum_km: i * 0.02,
+				n: 50,
+				t: 10,
+				cdf: SPEED_EDGES.map((e) => (e > 36 ? 1 : 0))
+			})),
+			SPEED_EDGES,
+			8
+		);
+		const car = { x: 4.9 };
+		const playback = {
+			sample: () => ({ x: car.x, kmh: 36, settled: false, lagMs: 0 })
+		} as unknown as Playback;
+		const { container } = render(LiveDeltaChart, {
+			props: {
+				corridor,
+				speedBand: [],
+				speed: [],
+				delta: [],
+				positionKm: 5,
+				aheadFromKm: null,
+				routeKm: 8,
+				playback
+			}
+		});
+		await frame();
+		const canvas = container.querySelector<HTMLCanvasElement>('.heat canvas')!;
+		expect(container.querySelector('.tick-y')!.textContent).toBe(String(corridor.topKmh));
+		// The window and half a span beyond each side of it.
+		expect(parseFloat(canvas.style.width)).toBeCloseTo(8 * PX_KM, 6);
+		const draws = drawImage.mock.calls.length;
+		expect(draws).toBeGreaterThan(0);
+		const at = () => Number(/translateX\(([-\d.]+)px\)/.exec(canvas.style.transform)![1]);
+		const before = at();
+		car.x = 4.95;
+		await frame();
+		expect(at() - before).toBeCloseTo(-0.05 * PX_KM, 1);
+		expect(drawImage.mock.calls.length).toBe(draws);
+		spy.mockRestore();
 	});
 });
