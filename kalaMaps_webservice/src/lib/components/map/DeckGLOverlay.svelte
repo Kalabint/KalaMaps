@@ -70,6 +70,13 @@
 		userMoving = false; // reactive → picking restored
 	}
 
+	// With the graphics context away no shader compiles, so no layer is built. MapShell
+	// makes the map, and with it this component, again when the context is back.
+	let contextLost = false;
+	function onContextLost() {
+		contextLost = true;
+	}
+
 	const dispatch = createEventDispatcher();
 
 	// --- Reactive Layer Generation ---
@@ -86,6 +93,7 @@
 	): void {
 		if (frame !== null) cancelAnimationFrame(frame);
 		frame = null;
+		if (contextLost) return;
 		const f = fader.frame(onDark ? configs.flatMap(onDarkMap) : configs, performance.now());
 		layers = f.layers
 			.map(({ config, alpha, leaving }) => {
@@ -362,6 +370,9 @@
 				// the map: 5000 ms only keeps the limit out of the way.
 				eventRecognizerOptions: { pan: { threshold: 9 }, click: { time: 5000 } },
 				interleaved: true,
+				// luma.gl lays a white box with the shader's source over the page when one
+				// fails to compile or link: for development only.
+				deviceProps: { debugShaders: import.meta.env.DEV ? 'errors' : 'never' },
 				layers: layers // Initial layers
 			});
 			map.addControl(deckOverlay);
@@ -369,6 +380,7 @@
 			// Gate deck.gl picking on real user gestures only (see userMoving).
 			map.on('movestart', onUserMoveStart);
 			map.on('moveend', onMoveEnd);
+			map.on('webglcontextlost', onContextLost);
 			// console.log("DeckGLOverlay Mounted and added to map");
 		} else {
 			console.error('DeckGLOverlay: Map instance not provided on mount.');
@@ -381,6 +393,7 @@
 		frame = null;
 		map?.off('movestart', onUserMoveStart);
 		map?.off('moveend', onMoveEnd);
+		map?.off('webglcontextlost', onContextLost);
 		unwatchWheel();
 		// Clean up Deck instance and remove control from map
 		if (deckOverlay) {
