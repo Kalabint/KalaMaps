@@ -437,12 +437,9 @@ class Users:
         return {"type": "data", "nodes": [None, {"type": "data", "data": values}]}
 
     def request(self, method, path, body=None, form=None):
-        action = path.split("?/")[1]
-        self.posted.append((action, form))
-        if action == "create":
-            self.users.append(
-                account(id=7, username=form["username"], readonly=False, deviceKeys=[])
-            )
+        assert method == "POST" and path.endswith("?/save")
+        user = path.removeprefix("/settings/users/").removesuffix("?/save")
+        self.posted.append((user, form))
         return 200, {}, b""
 
 
@@ -465,11 +462,10 @@ OWN = {"early": {"serverId": "osmand", "id": 2}, "office": {"serverId": "osmand"
 def test_a_missing_visitor_is_made_without_rights_and_with_the_demo_devices():
     km = Users([account(id=1, username="boss", isAdmin=True)])
     assert cars.keep_visitor(km, "demo", "kalamaps-demo", OWN, reset=False)
-    assert [a for a, _ in km.posted] == ["create", "update", "setDevices"]
-    create, update, grants = (f for _, f in km.posted)
-    assert "isAdmin" not in create and "isAdmin" not in update
-    assert "passwordChange" not in update and update["active"] == "on"
-    assert grants == {"id": 7, "deviceIds": ["osmand:1", "osmand:2"]}
+    ((user, form),) = km.posted
+    assert user == "new" and form["username"] == "demo" and form["active"] == "on"
+    assert "isAdmin" not in form and "passwordChange" not in form
+    assert form["devices"] == "on" and form["deviceIds"] == ["osmand:1", "osmand:2"]
 
 
 def test_a_visitor_as_wanted_is_left_alone():
@@ -479,18 +475,18 @@ def test_a_visitor_as_wanted_is_left_alone():
 
 
 @pytest.mark.parametrize(
-    "fields, actions",
+    "fields, sent",
     [
-        ({"isAdmin": True}, ["update"]),
-        ({"disabled": True}, ["update"]),
-        ({"readonly": False}, ["update"]),
-        ({"deviceKeys": ["osmand:1", "osmand:2", "osmand:9"]}, ["setDevices"]),
+        ({"isAdmin": True}, {"name", "active", "password"}),
+        ({"disabled": True}, {"name", "active", "password"}),
+        ({"readonly": False}, {"name", "active", "password"}),
+        ({"deviceKeys": ["osmand:1", "osmand:2", "osmand:9"]}, {"devices", "deviceIds"}),
     ],
 )
-def test_rights_the_visitor_should_not_have_are_taken_back(fields, actions):
+def test_rights_the_visitor_should_not_have_are_taken_back(fields, sent):
     km = Users([account(**fields)])
     cars.keep_visitor(km, "demo", "kalamaps-demo", OWN, reset=False)
-    assert [a for a, _ in km.posted] == actions
+    assert [(user, set(form)) for user, form in km.posted] == [("4", sent)]
 
 
 def test_the_visitor_never_shares_the_administrators_name():

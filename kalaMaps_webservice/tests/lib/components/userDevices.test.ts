@@ -1,9 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, fireEvent, waitFor } from '@testing-library/svelte';
 
-vi.mock('$app/navigation', () => ({ invalidateAll: vi.fn() }));
+vi.mock('$app/navigation', () => ({
+	invalidateAll: vi.fn(),
+	goto: vi.fn(),
+	afterNavigate: vi.fn()
+}));
 
-import UsersPage from '../../../src/routes/(protected)/settings/users/+page.svelte';
+import UserPage from '../../../src/routes/(protected)/settings/users/[id]/+page.svelte';
 
 const device = (serverId: string, id: number, name: string) => ({
 	serverId,
@@ -12,11 +16,13 @@ const device = (serverId: string, id: number, name: string) => ({
 	disabled: false
 });
 
-/** The device picker of one user, opened. */
-async function picker(deviceKeys: string[]) {
-	const { container, getByText } = render(UsersPage, {
+/** The page of one user. */
+async function picker(deviceKeys: string[], over: Record<string, unknown> = {}) {
+	const { container } = render(UserPage, {
 		data: {
-			users: [{ id: 1, username: 'a', name: 'A', email: '', isAdmin: false, deviceKeys }],
+			user: { id: 2, username: 'a', name: 'A', email: '', isAdmin: false, deviceKeys, ...over },
+			source: '',
+			own: false,
 			devices: [
 				device('north', 1, 'Rover'),
 				device('south', 1, 'Cart'),
@@ -25,13 +31,19 @@ async function picker(deviceKeys: string[]) {
 				device('north', 4, 'Kite')
 			],
 			serverNames: { north: 'North', south: 'South' }
-		} as never,
-		form: null
+		} as never
 	});
-	await fireEvent.click(getByText(`Show (${deviceKeys.length})`));
-	await waitFor(() => expect(container.querySelector('.field')).toBeTruthy());
 	return container;
 }
+
+/** Whether the save would replace the user's devices. */
+const sends = (c: HTMLElement) => !!c.querySelector('input[type=hidden][name=devices]');
+const add = async (c: HTMLElement, name: string) => {
+	await fireEvent.click(c.querySelector('.field') as HTMLElement);
+	await waitFor(() => expect(c.querySelector('.panel')).toBeTruthy());
+	const option = [...c.querySelectorAll('.opt')].find((o) => o.textContent?.includes(name));
+	await fireEvent.click(option as HTMLElement);
+};
 
 const chips = (c: HTMLElement) =>
 	[...c.querySelectorAll('.chip')].map((e) =>
@@ -59,11 +71,31 @@ describe('device access of a user', () => {
 	it('posts reference keys, one device of a shared number at a time', async () => {
 		const c = await picker(['south:1']);
 		expect(posted(c)).toEqual(['south:1']);
-		await fireEvent.click(c.querySelector('.field') as HTMLElement);
-		await waitFor(() => expect(c.querySelector('.panel')).toBeTruthy());
-		const rover = [...c.querySelectorAll('.opt')].find((o) => o.textContent?.includes('Rover'));
-		await fireEvent.click(rover as HTMLElement);
+		await add(c, 'Rover');
 		expect(posted(c)).toEqual(['south:1', 'north:1']);
+	});
+
+	it('sends the devices only once they differ from the stored ones', async () => {
+		const c = await picker(['south:1']);
+		expect(sends(c)).toBe(false);
+		await add(c, 'Rover');
+		expect(sends(c)).toBe(true);
+		await fireEvent.click(c.querySelector('[aria-label="Remove Rover"]') as HTMLElement);
+		expect(sends(c)).toBe(false);
+	});
+
+	it('tells "none chosen" from unchanged', async () => {
+		const c = await picker(['south:1']);
+		await fireEvent.click(c.querySelector('[aria-label="Remove Cart"]') as HTMLElement);
+		expect(sends(c)).toBe(true);
+		expect(posted(c)).toEqual([]);
+	});
+
+	it('has no picker and sends no devices for an administrator', async () => {
+		const c = await picker(['south:1'], { isAdmin: true });
+		expect(c.querySelector('.dms')).toBeNull();
+		expect(c).toHaveTextContent('An administrator sees all devices.');
+		expect(sends(c)).toBe(false);
 	});
 
 	it('shows a grant of a device that is not listed by its number', async () => {

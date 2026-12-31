@@ -620,14 +620,12 @@ state('settings-preferences-password', '/settings/preferences', {
 	optional: true
 });
 both('settings-users', '/settings/users', { tall: true });
-state('settings-users-new', '/settings/users', { tall: true, steps: (s) => s.text('.toolbar button', 'New user') });
-state('settings-users-edit', '/settings/users', { tall: true, steps: seq(click('.iconbtn[title="Edit account"]'), (s) => s.wait('.edit-row'), click('.edit-row .km-date input')) });
-state('settings-users-devices', '/settings/users', {
-	tall: true,
-	steps: seq(click('td .link-button'), (s) => s.wait('.devices-fieldset'), click('.devices-fieldset .field, .devices-fieldset [class*="field"]')),
-	optional: true
-});
-state('settings-users-delete', '/settings/users', { steps: seq(click('.iconbtn.danger:not([disabled])'), (s) => s.wait('dialog[open]')), optional: true });
+both('settings-users-new', '/settings/users/new', { tall: true });
+const userPage = seq(click('.dev-line .lead'), (s) => s.wait('.fp'));
+state('settings-users-edit', '/settings/users', { tall: true, steps: seq(userPage, click('.expires .km-date input')) });
+state('settings-users-devices', '/settings/users', { tall: true, steps: seq(userPage, click('.picker .field')), optional: true });
+// the last line: the own account has no Delete
+state('settings-users-delete', '/settings/users', { steps: seq(click('tr.dev-line:last-child .lead'), (s) => s.wait('.fp'), click('form.delete button'), (s) => s.wait('dialog[open]')), optional: true });
 both('settings-shares', '/settings/shares', { tall: true });
 state('settings-shares-devices', '/settings/shares', { steps: seq(click('.dev-pick input'), (s) => s.wait('.dev-list'), (s) => s.hover('.dev-list li:nth-child(2)')) });
 state('settings-shares-date', '/settings/shares', { steps: seq(click('.create-section .km-date input'), (s) => s.pause(400)) });

@@ -199,10 +199,9 @@ POST //?/setup
 POST /__data.json?/setup
 POST /map?/setup
 POST /?/create
-POST /settings/users?/create
-POST /settings/users?/update
-POST /settings/users?/setDevices
-POST /settings/users?/delete
+POST /settings/users/new?/save
+POST /settings/users/1?/save
+POST /settings/users/1?/delete
 POST /settings/connections?/save
 POST /settings/shares?/create
 POST /tripshare/abc?/unlock

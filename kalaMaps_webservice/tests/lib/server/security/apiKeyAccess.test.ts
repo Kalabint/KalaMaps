@@ -150,6 +150,7 @@ describe('every route and method of the app', () => {
 	it('the walk sees the app', () => {
 		expect(ids).toContain('/(protected)/api/settings/[key]');
 		expect(ids).toContain('/(protected)/settings/users');
+		expect(ids).toContain('/(protected)/settings/users/[id]');
 		expect(ids).toContain('/(protected)/api/user/keys/[id]');
 		for (const e of ENDPOINTS) expect(ids).toContain(e.route);
 	});
@@ -240,6 +241,7 @@ describe('every route and method of the app', () => {
 			'/map',
 			'/settings',
 			'/settings/users',
+			'/settings/users/new',
 			'/settings/access-keys',
 			'/login',
 			'/tripshare/abc',

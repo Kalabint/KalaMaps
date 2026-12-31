@@ -27,10 +27,11 @@
 	import { watchParked } from '$lib/utils/parkedState.svelte';
 	import PhoneCard, { type CardState } from '../../PhoneCard.svelte';
 	import { errorOf } from '../../connections/phoneSetup';
-	import FormPart from './FormPart.svelte';
-	import FormField from './FormField.svelte';
+	import FormColumn from '../../form/FormColumn.svelte';
+	import FormPart from '../../form/FormPart.svelte';
+	import FormField from '../../form/FormField.svelte';
+	import TickRow from '../../form/TickRow.svelte';
 	import AttributeList from './AttributeList.svelte';
-	import Tick from './Tick.svelte';
 
 	let { data } = $props();
 
@@ -272,7 +273,7 @@
 </svelte:head>
 
 <div class="settings-content">
-	<div class="form">
+	<FormColumn>
 		{#key ref}
 			<div class="parts">
 				<FormPart title="Required" open>
@@ -321,21 +322,17 @@
 							</button>
 						{/each}
 					</div>
-					<label class="tick">
-						<Tick bind:checked={draft.main} />Main device
-					</label>
-					<label
-						class="tick"
+					<TickRow label="Main device" bind:checked={draft.main} />
+					<TickRow
+						label="Tracks on Map"
 						title="Its tracks are drawn as soon as Map opens, and Places starts with it ticked."
-					>
-						<Tick bind:checked={draft.atStart} />Tracks on Map
-					</label>
-					<label
-						class="tick"
+						bind:checked={draft.atStart}
+					/>
+					<TickRow
+						label="Hide this device"
 						title="It leaves the map and the device lists. Its data goes on being loaded."
-					>
-						<Tick bind:checked={draft.hidden} />Hide this device
-					</label>
+						bind:checked={draft.hidden}
+					/>
 					{#if data.canEdit && phone && start.uniqueId}
 						<button type="button" class="btn btn-ghost qr" aria-expanded={!!qrCard} onclick={showQr}
 							>QR code</button
@@ -384,31 +381,10 @@
 			<button type="button" class="btn btn-ghost" onclick={leave}>Cancel</button>
 			<button type="button" class="btn btn-accent" disabled={busy} onclick={save}>Save</button>
 		</div>
-	</div>
+	</FormColumn>
 </div>
 
 <style>
-	.form {
-		max-width: 440px;
-		margin: 0 auto;
-	}
-	.note {
-		--ff-ground: var(--km-ground);
-		margin-top: 20px;
-	}
-	.buttons {
-		display: flex;
-		justify-content: space-evenly;
-		margin-top: 16px;
-	}
-	.buttons .btn {
-		flex-basis: 33%;
-		justify-content: center;
-		min-height: 44px;
-	}
-	.buttons .btn:disabled {
-		opacity: 0.5;
-	}
 	.swatches {
 		display: flex;
 		justify-content: space-between;
@@ -440,16 +416,6 @@
 		font-size: 18px;
 		/* theme-lint: data colour (the tick on a device's colour) */
 		color: #111;
-	}
-	.tick {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		min-height: 32px;
-		margin: 0;
-		font-size: 14px;
-		color: var(--km-text-strong);
-		cursor: pointer;
 	}
 	.qr {
 		justify-content: center;
