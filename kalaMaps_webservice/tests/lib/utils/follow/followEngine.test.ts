@@ -396,6 +396,45 @@ describe('after a hidden page', () => {
 	});
 });
 
+describe('a feed that arrives in bursts', () => {
+	// A record every second; four of them arrive one after another every 4 s.
+	const bursts = feed(60, 4).flatMap(([s, fixes]): Feed => fixes.map((f) => [s, [f]]));
+	const straight: [number, number][] = [
+		[8, 47],
+		[8, 47 + 3000 / M]
+	];
+
+	/** The speed on screen over the driven one, per half second, after the first bursts. */
+	function halves(way?: [number, number][]) {
+		const engine = new FollowEngine();
+		if (way) engine.setWay(way);
+		const m = from(watch(bursts, 55, engine), 20)
+			.filter((_, i) => i % (500 / FRAME) === 0)
+			.map((f) => f.m);
+		return steps(m.map((m) => ({ s: 0, m, newest: 0 }))).map((step) => step / (V / 2));
+	}
+
+	it('keeps moving in every silence on a way', () => {
+		expect(Math.min(...halves(straight))).toBeGreaterThan(0.5);
+	});
+
+	it('slows in the silence without a way', () => {
+		// The run-on is at rest; only the correction, a fifth of the speed, still moves it.
+		expect(Math.min(...halves())).toBeLessThan(0.25);
+	});
+
+	it('rests as ever where an evenly sending device on a way falls silent', () => {
+		const engine = new FollowEngine();
+		engine.setWay(straight);
+		const frames = watch(feed(20), 60, engine);
+		const end = frames.at(-1)!.m;
+		expect(end).toBeGreaterThan(V * 20);
+		expect(end).toBeLessThan(V * 19 + 2.2 * V);
+		expect(frames.at(-500)!.m).toBeCloseTo(end, 1);
+		expect(engine.step(T0 + 60_000)!.settled).toBe(true);
+	});
+});
+
 describe('a hole in the feed with nothing on its way', () => {
 	it('is crossed at once', () => {
 		const updates = feed(60).filter(([s]) => s < 20 || s > 40);

@@ -13,7 +13,8 @@
 //     by the braking the last fixes show, by stretches of the forecast that are
 //     driven much slower, and by an even slowing to rest once the next update is
 //     overdue. Overdue counts from the last arrival, not from the fix: a feed
-//     that delivers late is not slow.
+//     that delivers late is not slow. Along a way the run-on is laid out for the
+//     longest recent silence between arrivals: a feed in bursts is not overdue.
 //   - The icon moves along a line: the received fixes up to the newest, from
 //     there the way or the heading.
 //   - Along the line, what the next fix says otherwise is worked off by at most
@@ -75,6 +76,10 @@ type Point = [number, number];
 const M_PER_DEG = 111_195;
 /** The longest spacing the run-on is laid out for, however rarely the feed sends. */
 const RUN_MAX_MS = 5000;
+/** How many silences between arrivals are remembered. */
+const SILENCES = 32;
+/** A silence this long is a hidden page or a lost socket, not the feed's way of sending. */
+const LOST_MS = 15_000;
 /** Past the usual spacing, how late an update may be before the slowing starts: a share of
  *  the spacing, at most this many seconds. */
 const LATE_SHARE = 0.25;
@@ -296,6 +301,8 @@ export class FollowEngine {
 	private gaps: number[] = [];
 	/** Arrival less fix time of the newest fix of each update. */
 	private delays: number[] = [];
+	/** Between the arrivals of successive updates, ms of the page's clock. */
+	private silences: number[] = [];
 	private arrivedAt = 0;
 	/** The newest fix time heard; a pair's second holds its place later than its own time. */
 	private heardTs = 0;
@@ -340,6 +347,7 @@ export class FollowEngine {
 			this.buf = [];
 			this.gaps = [];
 			this.delays = [];
+			this.silences = [];
 			if (this.drawn) this.catching = -1;
 		}
 		if (this.buf.length) {
@@ -348,6 +356,8 @@ export class FollowEngine {
 			if (!this.gaps.length && this.drawn && this.stale) this.catching = -1;
 			this.gaps.push(last.ts - this.heardTs);
 			if (this.gaps.length > 16) this.gaps.shift();
+			if (arrivedAt - this.arrivedAt < LOST_MS) this.silences.push(arrivedAt - this.arrivedAt);
+			if (this.silences.length > SILENCES) this.silences.shift();
 			for (const fix of fixes) if (fix.ts > this.heardTs) this.take(fix);
 		} else this.buf = [{ ...last, at: last.ts, paired: false }];
 		this.heardTs = last.ts;
@@ -481,9 +491,14 @@ export class FollowEngine {
 			if (dt > 0 && dt < 10 && p.speed !== undefined) braking = Math.min(0, v - p.speed / 3.6) / dt;
 			break;
 		}
+		const course = this.courseOfNewest();
+		const way = this.way.length > 1 ? this.onWay(n, course) : null;
 		// Before the second update tells the spacing, a fresh fix may be one of a slow feed.
 		const spacing = this.gaps.length ? this.spacingMs : this.stale ? 0 : RUN_MAX_MS;
-		const h = Math.min(spacing, RUN_MAX_MS) / 1000;
+		// A feed in bursts is silent for longer than its records are apart. Only a way
+		// holds the longer run: straight on it would carry past a missed corner.
+		const awaited = way ? Math.max(spacing, ...this.silences) : spacing;
+		const h = Math.min(awaited, RUN_MAX_MS) / 1000;
 		const full = h + Math.min(LATE_MAX_S, h * LATE_SHARE);
 		const run = (ageS: number, sinceS: number) => {
 			// Full pace until the next update is overdue, then evenly to rest over one spacing.
@@ -495,7 +510,7 @@ export class FollowEngine {
 			const t = braking < 0 ? Math.min(e, v / -braking) : e;
 			return { t, metres: v * t + (braking * t * t) / 2 };
 		};
-		return { n, from, v, braking, run, rest: full + h };
+		return { n, from, v, braking, course, way, run, rest: full + h };
 	}
 
 	/** Only one fix is known and it arrived long after it was taken: a stored place. */
@@ -507,7 +522,12 @@ export class FollowEngine {
 	 * The line the icon moves on, how far along it the device is taken to be,
 	 * `metres` past the newest fix, and the direction there.
 	 */
-	private lineTo(from: Point, metres: number) {
+	private lineTo(
+		from: Point,
+		metres: number,
+		course: number | undefined,
+		way: ReturnType<FollowEngine['onWay']>
+	) {
 		const line = [from];
 		for (let i = this.buf.length - 2; i >= 0; i--) {
 			const p = this.xy(this.buf[i].lat, this.buf[i].lng);
@@ -516,14 +536,12 @@ export class FollowEngine {
 		let at = 0;
 		for (let i = 1; i < line.length; i++) at += gap(line[i - 1], line[i]);
 		const n = this.buf[this.buf.length - 1];
-		const course = this.courseOfNewest();
 		const rad = course === undefined ? undefined : (course * Math.PI) / 180;
 		let head: Point | null = rad === undefined ? null : [Math.sin(rad), Math.cos(rad)];
 		let on = metres;
-		const way = this.way.length > 1 ? this.onWay(n, course, metres) : null;
 		if (way) {
 			line.push(...way.ahead);
-			({ head, metres: on } = way);
+			({ head, metres: on } = way.cover(metres));
 		} else if (head) {
 			const turned = this.turned(n, from, head, metres);
 			line.push(...turned.ahead);
@@ -567,9 +585,10 @@ export class FollowEngine {
 
 	/**
 	 * The forecast's way from the newest fix on, at the fix's own distance beside
-	 * it, and how much of it `metres` of the run-on cover.
+	 * it; `cover` tells how much of it `metres` of the run-on reach, and the
+	 * direction there. Null where no way fits.
 	 */
-	private onWay(n: FollowFix, course: number | undefined, metres: number) {
+	private onWay(n: FollowFix, course: number | undefined) {
 		const here: [number, number] = [n.lng, n.lat];
 		const projected = projectOnto(here, this.way);
 		// A way that starts at the fix may start a step past it: its first stretch holds.
@@ -578,7 +597,7 @@ export class FollowEngine {
 		const a = this.xy(this.way[first - 1][1], this.way[first - 1][0]);
 		const b = this.xy(this.way[first][1], this.way[first][0]);
 		const length = gap(a, b) || 1;
-		let head: Point = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+		const head: Point = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
 		if (course !== undefined) {
 			const bearing = (Math.atan2(head[0], head[1]) * 180) / Math.PI;
 			if (Math.abs(((bearing - course + 540) % 360) - 180) > WAY_ANGLE) return null;
@@ -590,27 +609,31 @@ export class FollowEngine {
 			const p = this.xy(lat, lng);
 			return [p[0] + beside[0], p[1] + beside[1]];
 		});
-		let at = from;
-		let left = metres;
-		let covered = 0;
-		for (let i = 0; i < ahead.length; i++) {
-			const d = gap(at, ahead[i]);
-			if (d > 0) head = [(ahead[i][0] - at[0]) / d, (ahead[i][1] - at[1]) / d];
-			// Where earlier drives brake, the same time covers less of the way. The device
-			// itself may not: no more comes off than a correction could make up.
-			const k = first + i;
-			const usual = this.wayKmh[first - 1];
-			const share = usual > 0 ? Math.min(1, this.wayKmh[k - 1] / usual / WAY_SLOWER) : 1;
-			const pace = Math.max(1 - CORRECT_SPEED, share);
-			if (left * pace <= d || i + 1 >= ahead.length) {
-				covered += left * pace;
-				break;
+		const cover = (metres: number) => {
+			let dir = head;
+			let at = from;
+			let left = metres;
+			let covered = 0;
+			for (let i = 0; i < ahead.length; i++) {
+				const d = gap(at, ahead[i]);
+				if (d > 0) dir = [(ahead[i][0] - at[0]) / d, (ahead[i][1] - at[1]) / d];
+				// Where earlier drives brake, the same time covers less of the way. The device
+				// itself may not: no more comes off than a correction could make up.
+				const k = first + i;
+				const usual = this.wayKmh[first - 1];
+				const share = usual > 0 ? Math.min(1, this.wayKmh[k - 1] / usual / WAY_SLOWER) : 1;
+				const pace = Math.max(1 - CORRECT_SPEED, share);
+				if (left * pace <= d || i + 1 >= ahead.length) {
+					covered += left * pace;
+					break;
+				}
+				left -= d / pace;
+				covered += d;
+				at = ahead[i];
 			}
-			left -= d / pace;
-			covered += d;
-			at = ahead[i];
-		}
-		return { ahead, head, metres: covered };
+			return { head: dir, metres: covered };
+		};
+		return { ahead, cover };
 	}
 
 	private courseOfNewest(): number | undefined {
@@ -636,14 +659,14 @@ export class FollowEngine {
 		this.steppedAt = now;
 		const frame = dt > PAUSE_MS ? 0 : Math.max(0, dt);
 
-		const { n, from, v, braking, run, rest } = this.runOn();
+		const { n, from, v, braking, course: heading, way, run, rest } = this.runOn();
 		const least = Math.min(...this.delays);
 		const made =
 			Math.max(0, Math.min(least, LATENCY_MAX_MS)) * Math.max(0, 1 - least / OWN_CLOCK_MS);
 		const age = (now - least + made - n.at) / 1000;
 		const since = (now - this.arrivedAt) / 1000;
 		const { t, metres } = run(age, since);
-		const { line, at, newest: newestAt, head } = this.lineTo(from, metres);
+		const { line, at, newest: newestAt, head } = this.lineTo(from, metres, heading, way);
 		const target = line.length > 1 ? pointAt(line, at).point : from;
 		if (head) this.head = head;
 		const s = frame / 1000;
@@ -806,6 +829,7 @@ export class FollowEngine {
 		this.buf = [];
 		this.gaps = [];
 		this.delays = [];
+		this.silences = [];
 		this.way = [];
 		this.jump();
 		this.steppedAt = null;

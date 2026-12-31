@@ -29,9 +29,17 @@ along it from the newest fix at its speed.
 | --- | --- |
 | the braking the last fixes show | a device that stops is not run far past |
 | forecast stretches driven much slower than here, by a fifth at most | earlier drives brake there, this one may not |
-| an even slowing to rest once the next update is overdue by a little (usual spacing at most 5 s) | past it the guess has nothing to stand on |
+| an even slowing to rest once the next update is overdue by a little (usual spacing, on a way the longest recent silence, at most 5 s) | past it the guess has nothing to stand on |
 | a correction of at most a fifth of the speed, never backwards | no surge, no hop, no way back |
 | a long way is run in about 2 s, along the line | no jump, no cut across the fields |
+
+**A feed in bursts** can record every second and be silent for 4 to 5 s. Where
+the newest fix lies on a forecast's way, the run-on is laid out for the longest
+of the last 32 silences between arrivals (under 15 s, at most 5 s) instead of
+the usual spacing, or the icon stands in every one and rushes after it. Only on
+a way: straight on for longer would carry it past a missed corner over the
+houses. Measured, standing while driving fell from 14 to 7-8 % of the time in a
+town recording and from 4 to 0 % on a motorway; even feeds are unchanged.
 
 **Across the line is its own quantity.** A critically damped spring pulls the
 icon onto the line; it shares no budget with the pace. A fifth of the speed,
