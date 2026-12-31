@@ -220,6 +220,97 @@ describe('a followed vehicle stands where it is now', () => {
 	});
 });
 
+// Roads in the plane: metres east and north of an invented origin.
+type Road = (d: number) => [number, number];
+const K = Math.cos((47 * Math.PI) / 180);
+const lngLat = ([x, y]: [number, number]): [number, number] => [8 + x / M / K, 47 + y / M];
+
+/** A bend to the right of radius `r`, entered northwards after `lead` metres. */
+const bend =
+	(r: number, lead: number): Road =>
+	(d) => {
+		const a = Math.max(0, d - lead) / r;
+		return d < lead ? [0, d] : [r * (1 - Math.cos(a)), lead + r * Math.sin(a)];
+	};
+
+/** How far `p` lies beside `road`. */
+const beside = (road: Road, [x, y]: [number, number]) => {
+	let best = Infinity;
+	for (let d = -100; d < 2000; d += 0.25) {
+		const [a, b] = road(d);
+		best = Math.min(best, Math.hypot(a - x, b - y));
+	}
+	return best;
+};
+
+/**
+ * A car at `v` m/s on `road`, a fix every `every` s, 0.3 s late; `way(s)` is the
+ * forecast's at second `s`. Returns how far beside the road each frame stands.
+ */
+function across(road: Road, v: number, every: number, to: number, way?: (s: number) => number[][]) {
+	const engine = new FollowEngine();
+	const frames: { s: number; off: number }[] = [];
+	let sent = 0;
+	for (let ms = 0; ms <= to * 1000; ms += FRAME) {
+		while (sent * every * 1000 + 300 <= ms) {
+			const s = sent++ * every;
+			const [from, ahead] = [road(v * s), road(v * s + 1)];
+			const course = (Math.atan2(ahead[0] - from[0], ahead[1] - from[1]) * 180) / Math.PI;
+			const [lng, lat] = lngLat(from);
+			engine.push(
+				{ ts: T0 + s * 1000, lat, lng, speed: v * 3.6, course: ((course + 359.999) % 360) + 0.001 },
+				T0 + ms
+			);
+		}
+		if (way) engine.setWay(way(ms / 1000) as [number, number][]);
+		const sample = engine.step(T0 + ms)?.sample;
+		if (!sample) continue;
+		const x = (sample.longitude - 8) * M * K;
+		frames.push({ s: ms / 1000, off: beside(road, [x, north(sample.latitude)]) });
+	}
+	return frames;
+}
+
+const worst = (frames: { s: number; off: number }[], after = 0) =>
+	Math.max(...frames.filter((f) => f.s >= after).map((f) => f.off));
+
+/** The forecast's way from where the car is at second `s`; past `exit` m it may turn off. */
+const wayOf = (road: Road, v: number, s: number, exit = Infinity) =>
+	Array.from({ length: 30 }, (_, i) => {
+		const d = v * Math.floor(s) + 10 * i;
+		if (d <= exit) return lngLat(road(d));
+		const [x, y] = road(exit);
+		return lngLat([x + (d - exit) * 0.6, y + (d - exit) * 0.8]);
+	});
+
+describe('across the road', () => {
+	const long = bend(300, 100);
+
+	it('keeps to a long bend without a forecast', () => {
+		expect(worst(across(long, 17, 1, 30), 3)).toBeLessThan(2);
+	});
+
+	it('is back on the road within a moment after a corner missed at 15 km/h', () => {
+		const corner: Road = (d) => (d < 25 ? [0, d] : [d - 25, 25]);
+		const frames = across(corner, 4.2, 5, 30);
+		// The fix past the corner is taken at 10 s and arrives 0.3 s later.
+		expect(worst(frames.filter((f) => f.s < 10.3))).toBeGreaterThan(4);
+		expect(worst(frames, 11.5)).toBeLessThan(4);
+	});
+
+	it('does not swing between two exits that take turns', () => {
+		const road: Road = (d) => [0, d];
+		const way = (s: number) => wayOf(road, 17, s, Math.floor(s / 2) % 2 ? 300 : Infinity);
+		expect(worst(across(road, 17, 1, 16, way))).toBeLessThan(1);
+	});
+
+	it('stays on the road where the way is lost and found again', () => {
+		const tight = bend(80, 50);
+		const way = (s: number) => (Math.floor(s / 2) % 4 === 3 ? [] : wayOf(tight, 12, s));
+		expect(worst(across(tight, 12, 1, 24, way), 3)).toBeLessThan(1.5);
+	});
+});
+
 describe('a steady speed', () => {
 	/** Per half second, the speed on screen over the driven one, after the feed is learnt. */
 	function ratios(

@@ -14,9 +14,13 @@
 //     driven much slower, and by an even slowing to rest once the next update is
 //     overdue. Overdue counts from the last arrival, not from the fix: a feed
 //     that delivers late is not slow.
-//   - What the next fix says otherwise is worked off by at most a fifth of the
-//     speed on top or below, over longer if it needs to. The icon never goes
-//     back: too far ahead it slows or stands.
+//   - The icon moves along a line: the received fixes up to the newest, from
+//     there the way or the heading.
+//   - Along the line, what the next fix says otherwise is worked off by at most
+//     a fifth of the speed on top or below, over longer if it needs to. The icon
+//     never goes back: too far ahead it slows or stands.
+//   - Across the line it is pulled in by a damped spring, within a second at any
+//     speed: a place beside the road is wrong, however small the pace is.
 //   - No jumps: a long way is run in a moment.
 //
 // Only fix times and arrival times are compared with each other and with now, so
@@ -96,11 +100,62 @@ const ELSEWHERE_M = 1000;
 const PAUSE_MS = 1000;
 /** Fix time and arrival time moving apart by more than this: the device's clock was set. */
 const CLOCK_SET_MS = 60_000;
+/** The stiffness of the spring across the line, 1/s: nine tenths are gone in 0.8 s. */
+const ACROSS = 5;
+/** Fixes closer than this to each other are no stretch of the line: scatter has no direction. */
+const LINE_STEP_M = 3;
+/** Two ways this close under the icon are one road there. */
+const SAME_ROAD_M = 5;
+/** A turn is read over at least this long, and the run-on straightens out in this time. */
+const TURN_READ_S = 1.5;
+const TURN_OUT_S = 2;
+const TURN_STEP_S = 0.5;
+const TURN_STEPS = 16;
 /** A forecast's way further than this from the fix, or at more than this angle, is not its road. */
 const WAY_OFF_M = 25;
 const WAY_ANGLE = 60;
 
 const samePlace = (a: FollowFix, b: FollowFix) => a.lat === b.lat && a.lng === b.lng;
+
+const gap = (a: Point, b: Point) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+
+/** The place `s` metres along `line`, and the direction there; both ends run on. */
+function pointAt(line: Point[], s: number): { point: Point; dir: Point } {
+	let i = 1;
+	let d = gap(line[0], line[1]);
+	while (i < line.length - 1 && s > d) {
+		s -= d;
+		d = gap(line[i], line[++i]);
+	}
+	const a = line[i - 1];
+	const dir: Point = [(line[i][0] - a[0]) / (d || 1), (line[i][1] - a[1]) / (d || 1)];
+	return { point: [a[0] + dir[0] * s, a[1] + dir[1] * s], dir };
+}
+
+/** How far along `line` the place nearest to `p` is, among the stretches that lead `way`. */
+function arcOf(line: Point[], p: Point, way: Point | null): number {
+	let best = Infinity;
+	let arc = 0;
+	let before = 0;
+	for (let i = 1; i < line.length; i++) {
+		const [a, b] = [line[i - 1], line[i]];
+		const d = gap(a, b);
+		if (!d) continue;
+		const dir = [(b[0] - a[0]) / d, (b[1] - a[1]) / d];
+		let t = (p[0] - a[0]) * dir[0] + (p[1] - a[1]) * dir[1];
+		if (i > 1) t = Math.max(0, t);
+		if (i < line.length - 1) t = Math.min(d, t);
+		// A line that doubles back has two places side by side: the one going our way counts.
+		const against = way && dir[0] * way[0] + dir[1] * way[1] < 0 ? 1e6 : 0;
+		const off = Math.hypot(p[0] - a[0] - dir[0] * t, p[1] - a[1] - dir[1] * t) + against;
+		if (off < best) {
+			best = off;
+			arc = before + t;
+		}
+		before += d;
+	}
+	return arc;
+}
 
 /** Clockwise-from-north bearing between two lat/lng points. */
 export function bearingBetween(
@@ -224,6 +279,10 @@ export class FollowEngine {
 	private kx = 1;
 	/** The way the drawn point moves, as a unit vector. */
 	private head: Point | null = null;
+	/** The direction of the line under the drawn point. */
+	private dir: Point | null = null;
+	/** The speed across the line, m/s: the spring's own. */
+	private drift: Point = [0, 0];
 	private steppedAt: number | null = null;
 	/** The speed of a catch-up under way, m/ms; 0 without one. */
 	private catching = 0;
@@ -293,8 +352,24 @@ export class FollowEngine {
 
 	/** The forecast's way ahead of the device, [lng, lat]; empty where there is none. */
 	setWay(way: [number, number][], kmh: readonly number[] = []): void {
+		if (this.holdsWay(way)) return;
 		this.way = way;
 		this.wayKmh = kmh;
+	}
+
+	/**
+	 * The line under the icon does not swing: a way that leaves the old one behind
+	 * the icon, or none at all, is not taken while the newest fix still fits the old.
+	 */
+	private holdsWay(next: [number, number][]): boolean {
+		const n = this.buf[this.buf.length - 1];
+		const icon = this.place;
+		if (!n || !icon || this.way.length < 2) return false;
+		const off = projectOnto([n.lng, n.lat], this.way).offM;
+		const other = next.length < 2 ? Infinity : projectOnto([n.lng, n.lat], next).offM;
+		if (off > WAY_OFF_M || off > other + SAME_ROAD_M) return false;
+		if (projectOnto(icon, this.way).offM > SAME_ROAD_M) return false;
+		return next.length < 2 || projectOnto(icon, next).offM > SAME_ROAD_M;
 	}
 
 	/** Put the sample at its place at the next step, without the way there. */
@@ -302,6 +377,8 @@ export class FollowEngine {
 		this.drawn = null;
 		this.catching = 0;
 		this.head = null;
+		this.dir = null;
+		this.drift = [0, 0];
 	}
 
 	/** Where the sample was last, [lng, lat]. */
@@ -354,59 +431,112 @@ export class FollowEngine {
 		return this.delays[0] >= RUN_MAX_MS;
 	}
 
-	/** The point `metres` on from the newest fix, and the direction there. */
-	private along(from: Point, metres: number): { point: Point; head: Point | null } {
+	/**
+	 * The line the icon moves on, how far along it the device is taken to be,
+	 * `metres` past the newest fix, and the direction there.
+	 */
+	private lineTo(from: Point, metres: number) {
+		const line = [from];
+		for (let i = this.buf.length - 2; i >= 0; i--) {
+			const p = this.xy(this.buf[i].lat, this.buf[i].lng);
+			if (gap(p, line[0]) >= LINE_STEP_M) line.unshift(p);
+		}
+		let at = 0;
+		for (let i = 1; i < line.length; i++) at += gap(line[i - 1], line[i]);
 		const n = this.buf[this.buf.length - 1];
 		const course = this.courseOfNewest();
 		const rad = course === undefined ? undefined : (course * Math.PI) / 180;
-		const straight: Point | null = rad === undefined ? null : [Math.sin(rad), Math.cos(rad)];
-		if (this.way.length > 1) {
-			const on = this.onWay(n, course, metres);
-			if (on) return on;
+		let head: Point | null = rad === undefined ? null : [Math.sin(rad), Math.cos(rad)];
+		let on = metres;
+		const way = this.way.length > 1 ? this.onWay(n, course, metres) : null;
+		if (way) {
+			line.push(...way.ahead);
+			({ head, metres: on } = way);
+		} else if (head) {
+			const turned = this.turned(n, from, head, metres);
+			line.push(...turned.ahead);
+			head = turned.head;
 		}
-		if (!straight) return { point: from, head: null };
-		return {
-			point: [from[0] + straight[0] * metres, from[1] + straight[1] * metres],
-			head: straight
-		};
+		return { line, at: at + on, head };
 	}
 
-	/** `along` on the forecast's way, at the fix's own distance beside it. */
+	/**
+	 * The run-on without a way: where the last fixes turn steadily it turns with
+	 * them and straightens out; from the newest fix on, on the newest course.
+	 */
+	private turned(n: FollowFix, from: Point, head: Point, metres: number) {
+		let rate = 0;
+		const v = (n.speed ?? 0) / 3.6;
+		for (let i = this.buf.length - 2; i >= 0 && n.course && v > 1; i--) {
+			const p = this.buf[i];
+			const dt = (n.ts - p.ts) / 1000;
+			if (dt < TURN_READ_S && i > 0) continue;
+			if (dt > 0 && dt < 2 * RUN_MAX_MS * 1e-3 && p.course)
+				rate = (((((n.course - p.course + 540) % 360) - 180) / dt) * Math.PI) / 180;
+			break;
+		}
+		if (!rate) return { ahead: [[from[0] + head[0], from[1] + head[1]] as Point], head };
+		const start = Math.atan2(head[0], head[1]);
+		const ahead: Point[] = [];
+		let point = from;
+		let dir = head;
+		for (let i = 0; i < TURN_STEPS; i++) {
+			const t = (i + 0.5) * TURN_STEP_S;
+			const rad = start + rate * TURN_OUT_S * (1 - Math.exp(-t / TURN_OUT_S));
+			const next: Point = [Math.sin(rad), Math.cos(rad)];
+			if (i * TURN_STEP_S * v <= metres) dir = next;
+			point = [point[0] + next[0] * v * TURN_STEP_S, point[1] + next[1] * v * TURN_STEP_S];
+			ahead.push(point);
+		}
+		return { ahead, head: dir };
+	}
+
+	/**
+	 * The forecast's way from the newest fix on, at the fix's own distance beside
+	 * it, and how much of it `metres` of the run-on cover.
+	 */
 	private onWay(n: FollowFix, course: number | undefined, metres: number) {
 		const here: [number, number] = [n.lng, n.lat];
-		const { first, offM } = projectOnto(here, this.way);
-		if (offM > WAY_OFF_M || first < 1 || first >= this.way.length) return null;
+		const projected = projectOnto(here, this.way);
+		// A way that starts at the fix may start a step past it: its first stretch holds.
+		const first = Math.max(1, projected.first);
+		if (projected.offM > WAY_OFF_M || first >= this.way.length) return null;
 		const a = this.xy(this.way[first - 1][1], this.way[first - 1][0]);
-		let to = this.xy(this.way[first][1], this.way[first][0]);
-		const from = this.xy(n.lat, n.lng);
-		const length = Math.hypot(to[0] - a[0], to[1] - a[1]) || 1;
-		let head: Point = [(to[0] - a[0]) / length, (to[1] - a[1]) / length];
+		const b = this.xy(this.way[first][1], this.way[first][0]);
+		const length = gap(a, b) || 1;
+		let head: Point = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
 		if (course !== undefined) {
 			const bearing = (Math.atan2(head[0], head[1]) * 180) / Math.PI;
 			if (Math.abs(((bearing - course + 540) % 360) - 180) > WAY_ANGLE) return null;
 		}
+		const from = this.xy(n.lat, n.lng);
 		const t = (from[0] - a[0]) * head[0] + (from[1] - a[1]) * head[1];
-		let at: Point = [a[0] + head[0] * t, a[1] + head[1] * t];
-		const beside: Point = [from[0] - at[0], from[1] - at[1]];
+		const beside: Point = [from[0] - a[0] - head[0] * t, from[1] - a[1] - head[1] * t];
+		const ahead = this.way.slice(first).map(([lng, lat]): Point => {
+			const p = this.xy(lat, lng);
+			return [p[0] + beside[0], p[1] + beside[1]];
+		});
+		let at = from;
 		let left = metres;
-		const usual = this.wayKmh[first - 1];
-		for (let i = first; ; i++) {
-			const d = Math.hypot(to[0] - at[0], to[1] - at[1]);
-			if (d > 0) head = [(to[0] - at[0]) / d, (to[1] - at[1]) / d];
+		let covered = 0;
+		for (let i = 0; i < ahead.length; i++) {
+			const d = gap(at, ahead[i]);
+			if (d > 0) head = [(ahead[i][0] - at[0]) / d, (ahead[i][1] - at[1]) / d];
 			// Where earlier drives brake, the same time covers less of the way. The device
 			// itself may not: no more comes off than a correction could make up.
-			const share = usual > 0 ? Math.min(1, this.wayKmh[i - 1] / usual / WAY_SLOWER) : 1;
+			const k = first + i;
+			const usual = this.wayKmh[first - 1];
+			const share = usual > 0 ? Math.min(1, this.wayKmh[k - 1] / usual / WAY_SLOWER) : 1;
 			const pace = Math.max(1 - CORRECT_SPEED, share);
-			if (left * pace <= d || i + 1 >= this.way.length) {
-				left *= pace;
+			if (left * pace <= d || i + 1 >= ahead.length) {
+				covered += left * pace;
 				break;
 			}
 			left -= d / pace;
-			at = to;
-			to = this.xy(this.way[i + 1][1], this.way[i + 1][0]);
+			covered += d;
+			at = ahead[i];
 		}
-		const point: Point = [at[0] + head[0] * left + beside[0], at[1] + head[1] * left + beside[1]];
-		return { point, head };
+		return { ahead, head, metres: covered };
 	}
 
 	private courseOfNewest(): number | undefined {
@@ -439,11 +569,13 @@ export class FollowEngine {
 		const age = (now - least + made - n.at) / 1000;
 		const since = (now - this.arrivedAt) / 1000;
 		const { t, metres } = run(age, since);
-		const target = this.along(from, metres);
-		if (target.head) this.head = target.head;
+		const { line, at, head } = this.lineTo(from, metres);
+		const target = line.length > 1 ? pointAt(line, at).point : from;
+		if (head) this.head = head;
 		const s = frame / 1000;
-		if (this.drawn) this.approach(target.point, metres - run(age - s, since - s).metres, v, frame);
-		else this.drawn = target.point;
+		if (this.drawn)
+			this.approach(line, at, target, metres - run(age - s, since - s).metres, v, frame);
+		else this.drawn = target;
 		const drawn = this.drawn!;
 
 		const speed = Math.max(0, v + braking * t) * 3.6;
@@ -464,8 +596,8 @@ export class FollowEngine {
 		const crossed = this.buf.filter((f) => f.ts > this.passedTs && f.ts <= passedTs).length;
 		const first = this.passedTs === -Infinity;
 		this.passedTs = passedTs;
-		const dx = target.point[0] - drawn[0];
-		const dy = target.point[1] - drawn[1];
+		const dx = target[0] - drawn[0];
+		const dy = target[1] - drawn[1];
 		const off = Math.hypot(dx, dy);
 		// Short of where a device stands, the icon still has to get there.
 		const closing = !!this.head && dx * this.head[0] + dy * this.head[1] > 0.5;
@@ -486,44 +618,77 @@ export class FollowEngine {
 		};
 	}
 
-	/** Move the drawn point toward the target, which itself went `own` metres this frame. */
-	private approach(target: Point, own: number, v: number, frame: number): void {
+	/**
+	 * Move the drawn point: along the line toward `at`, where the target itself
+	 * went `own` metres this frame, and across it onto the line.
+	 */
+	private approach(
+		line: Point[],
+		at: number,
+		target: Point,
+		own: number,
+		v: number,
+		frame: number
+	): void {
 		const drawn = this.drawn!;
-		const ex = target[0] - drawn[0];
-		const ey = target[1] - drawn[1];
-		const off = Math.hypot(ex, ey);
+		const off = gap(drawn, target);
 		const spacing = this.spacingMs;
-		const head = this.head;
-		const forward = head ? ex * head[0] + ey * head[1] : off;
+		if (line.length < 2) line = [drawn, target];
+		let here = arcOf(line, drawn, this.dir ?? this.head);
+		// At a corner the nearest place can lie behind the icon: it counts from abreast,
+		// or the spring across would pull it back.
+		const corner = pointAt(line, here);
+		here += Math.max(
+			0,
+			(drawn[0] - corner.point[0]) * corner.dir[0] + (drawn[1] - corner.point[1]) * corner.dir[1]
+		);
+		const { point: base, dir } = pointAt(line, here);
+		const forward = at - here;
 		const long = 2 * Math.max(v, 5) * (spacing / 1000) + 40;
-		if (this.catching < 0) this.catching = off / CATCH_MS;
-		else if (!this.catching && off > long && (forward > 0 || off > ELSEWHERE_M))
-			this.catching = off / CATCH_MS;
-		if (this.catching) {
+		if (this.catching < 0) this.catching = Math.max(off, forward) / CATCH_MS;
+		else if (!this.catching && (forward > long || off > ELSEWHERE_M))
+			this.catching = Math.max(off, forward) / CATCH_MS;
+		// The line does not reach back to an icon left behind by a long hole: straight there.
+		if (this.catching && gap(drawn, base) > WAY_OFF_M) {
 			const go = Math.min(off, this.catching * frame);
-			if (off > 0) this.drawn = [drawn[0] + (ex / off) * go, drawn[1] + (ey / off) * go];
+			if (off > 0)
+				this.drawn = [
+					drawn[0] + ((target[0] - drawn[0]) / off) * go,
+					drawn[1] + ((target[1] - drawn[1]) / off) * go
+				];
 			if (off - go < Math.max(v, 5)) this.catching = 0;
 			return;
 		}
-		const over = spacing * CORRECT_SHARE;
-		const late = forward > own ? Math.min(over, BEHIND_MS) : over;
-		const k = 1 - Math.exp(-frame / Math.max(late, CORRECT_MIN_MS));
-		if (!head) {
-			this.drawn = [drawn[0] + ex * k, drawn[1] + ey * k];
-			return;
+		let go: number;
+		if (this.catching) {
+			go = Math.max(0, Math.min(forward, this.catching * frame));
+			if (forward - go < Math.max(v, 5)) this.catching = 0;
+		} else {
+			const over = spacing * CORRECT_SHARE;
+			const late = forward > own ? Math.min(over, BEHIND_MS) : over;
+			const k = 1 - Math.exp(-frame / Math.max(late, CORRECT_MIN_MS));
+			// Ahead of the target it slows or stands, never backwards; by a part of the
+			// speed only, or the correction would show as a surge. The floor is for a
+			// device that stands: on a moving one it would be a surge.
+			const floor = CORRECT_SPEED_MIN * Math.max(0, 1 - v / CORRECT_SPEED_MIN);
+			const most = Math.max(CORRECT_SPEED * v, floor) * (frame / 1000);
+			go = Math.max(0, own + Math.max(-most, Math.min(most, (forward - own) * k)));
 		}
-		// Ahead of the target it slows or stands, never backwards; sideways it closes in.
-		// Either way by a part of the speed only, or the correction would show as a surge.
-		// The floor is for a device that stands: on a moving one it would be a surge.
-		const floor = CORRECT_SPEED_MIN * Math.max(0, 1 - v / CORRECT_SPEED_MIN);
-		const most = Math.max(CORRECT_SPEED * v, floor) * (frame / 1000);
-		const cx = ex - forward * head[0];
-		const cy = ey - forward * head[1];
-		// Along and sideways together: a bend adds nothing to the speed on screen.
-		const wanted = (forward - own) * k;
-		const fit = Math.min(1, most / (Math.hypot(wanted, Math.hypot(cx, cy) * k) || 1));
-		const go = Math.max(0, own + wanted * fit);
-		this.drawn = [drawn[0] + go * head[0] + cx * k * fit, drawn[1] + go * head[1] + cy * k * fit];
+		// Across the line: a critically damped spring, so it starts without a step.
+		const across: Point = [drawn[0] - base[0], drawn[1] - base[1]];
+		const lengthwise = this.drift[0] * dir[0] + this.drift[1] * dir[1];
+		const dt = frame / 1000;
+		const fade = Math.exp(-ACROSS * dt);
+		const next = pointAt(line, here + go);
+		const beside: Point = [0, 0];
+		for (const i of [0, 1] as const) {
+			const drift = this.drift[i] - lengthwise * dir[i];
+			const pull = (drift + ACROSS * across[i]) * dt;
+			beside[i] = (across[i] + pull) * fade;
+			this.drift[i] = (drift - ACROSS * pull) * fade;
+		}
+		this.drawn = [next.point[0] + beside[0], next.point[1] + beside[1]];
+		this.dir = next.dir;
 	}
 
 	// Old driving stays in the buffer while a device stands: its repeats push it out.

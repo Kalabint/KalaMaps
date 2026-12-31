@@ -21,8 +21,9 @@ the driven one, at every speed and every feed spacing up to 5 s. It is not
 traded for a shorter overrun at stops: an icon that stands before each update
 and is then thrown forward reads as lag, however close it is on average.
 
-**Rule** (`followEngine.ts`): run on from the newest fix at its speed, along
-the forecast's way or the heading.
+**Rule** (`followEngine.ts`): the icon moves along a line, the received fixes up
+to the newest and from there the forecast's way, or the heading. It runs on
+along it from the newest fix at its speed.
 
 | what shortens or slows the run-on | why |
 | --- | --- |
@@ -30,7 +31,27 @@ the forecast's way or the heading.
 | forecast stretches driven much slower than here, by a fifth at most | earlier drives brake there, this one may not |
 | an even slowing to rest once the next update is overdue by a little (usual spacing at most 5 s) | past it the guess has nothing to stand on |
 | a correction of at most a fifth of the speed, never backwards | no surge, no hop, no way back |
-| a long way is run in about 2 s | no jump |
+| a long way is run in about 2 s, along the line | no jump, no cut across the fields |
+
+**Across the line is its own quantity.** A critically damped spring pulls the
+icon onto the line, nine tenths in 0.8 s at any speed; it shares no budget with
+the pace. A fifth of the speed, which is right along the road, left the icon
+metres beside a long bend for as long as the bend lasted, and over the houses
+after a missed corner. On screen 0.6 of the speed sideways adds only a fifth to
+the pace.
+
+**The line under the icon does not swing.** A forecast that leaves the held way
+behind the icon, or an answer without a way, is not taken while the newest fix
+still fits the held one: two exits taking turns leave the icon where it is until
+a fix decides. Without a way the run-on turns as the last fixes turn and
+straightens out within a few seconds.
+
+Measured against one shared budget, over recorded drives and feeds with a
+forecast beside, scattered, alternating or lost: the median distance across the
+line falls to about a third without a forecast and to nothing with one, and the
+time more than 4 m off falls from minutes to seconds where a forecast is there.
+The price: without a forecast, or with a scattered one, the icon follows the
+line closely enough to show its wiggles, up to twice the sideways reversals.
 
 **A second record already at the next place** (some trackers write one 10 ms
 after the regular one) holds one record interval later, not one update later:
