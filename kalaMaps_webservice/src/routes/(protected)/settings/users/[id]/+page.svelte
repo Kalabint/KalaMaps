@@ -19,7 +19,7 @@
 
 	let { data } = $props();
 
-	let user = $derived(data.user);
+	let user = $derived(data.account);
 	let title = $derived(user ? user.name || user.username : 'New user');
 
 	// The server is named only where a number or a name alone does not say which device.
@@ -41,7 +41,7 @@
 
 	// ── The form: what is typed and ticked, and the devices as the page opened ──
 	function read() {
-		const u = data.user;
+		const u = data.account;
 		return {
 			name: u?.name ?? '',
 			username: u?.username ?? '',
@@ -55,12 +55,12 @@
 		};
 	}
 	// Read once per user: a reload of the page's data leaves what is typed.
-	let filled = untrack(() => data.user?.id);
+	let filled = untrack(() => data.account?.id);
 	let start = $state.raw(untrack(read));
 	let draft = $state(untrack(read));
 	$effect.pre(() => {
-		if (data.user?.id === filled) return;
-		filled = data.user?.id;
+		if (data.account?.id === filled) return;
+		filled = data.account?.id;
 		untrack(() => {
 			start = read();
 			draft = read();
@@ -75,10 +75,10 @@
 		!user
 			? 'At least 8 characters.'
 			: user.hasPassword
-				? 'set'
+				? 'A password is set. Leave empty to keep it.'
 				: data.signIn
-					? `none, signs in through ${data.source}`
-					: 'none, so this user cannot sign in yet'
+					? `None, signs in through ${data.source}.`
+					: 'None, so this user cannot sign in yet.'
 	);
 
 	// ── Save, Cancel and Delete ──
