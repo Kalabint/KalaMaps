@@ -248,10 +248,28 @@
 	const frames = $derived(
 		paged ? framesOf(paged.ways, paged.starts, paged.review.usualPlace) : null
 	);
+	type Area = 'main' | 'all' | 'view';
 	/** The frame as the page showed it on opening; it stays over a change of period. */
-	let everything = $state(untrack(() => 'review' in subject && subject.all));
+	let picked = $state<Area>(
+		untrack(() =>
+			!('review' in subject) ? 'main' : subject.view ? 'view' : subject.all ? 'all' : 'main'
+		)
+	);
+	/** The frames there are to pick from; none where there is only one. */
+	const areas = $derived.by(() => {
+		const out: [Area, string][] = [];
+		if (frames?.main) out.push(['main', 'Main area']);
+		if (frames && (frames.main || paged?.view)) out.push(['all', 'Everything']);
+		if (paged?.view) out.push(['view', 'This view']);
+		return out.length > 1 ? out : [];
+	});
 	/** A review's ways as they are drawn, and what the line art is fitted to. */
-	const bounds = $derived(frames && ((!everything && frames.main) || frames.all));
+	const area = $derived(picked === 'main' && !frames?.main ? 'all' : picked);
+	const bounds = $derived(
+		area === 'view' && paged?.view
+			? paged.view
+			: frames && ((area === 'main' && frames.main) || frames.all)
+	);
 	const frameKey = $derived(JSON.stringify(bounds));
 	/** The ways read for a frame; the former ones are drawn until these are there. */
 	let framed = $state.raw<(ReviewPicture & { starts: number[]; of: string }) | null>(null);
@@ -521,14 +539,12 @@
 					{label}
 				</label>
 			{/each}
-			{#if frames?.main}
-				<!-- In the switches' free cell: a row of its own would come off the preview. -->
-				<div class="seg area" role="group" aria-label="Area">
-					{#each [[false, 'Main area'], [true, 'Everything']] as const as [value, label] (label)}
-						<button
-							type="button"
-							aria-pressed={everything === value}
-							onclick={() => (everything = value)}>{label}</button
+			{#if areas.length}
+				<!-- Two take the switches' free cell, three a line of their own. -->
+				<div class="seg area" class:wide={areas.length > 2} role="group" aria-label="Area">
+					{#each areas as [value, label] (value)}
+						<button type="button" aria-pressed={area === value} onclick={() => (picked = value)}
+							>{label}</button
 						>
 					{/each}
 				</div>
@@ -623,6 +639,9 @@
 	.switches .area {
 		margin: 0;
 		align-self: center;
+	}
+	.switches .area.wide {
+		grid-column: 1 / -1;
 	}
 	.area > button {
 		padding: 0 4px;

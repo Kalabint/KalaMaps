@@ -6,7 +6,7 @@
 import { writable, type Readable } from 'svelte/store';
 import type { OwnShare } from '$lib/shared/shareRequest';
 import type { ReviewData, ReviewPeriod } from '$lib/shared/review';
-import type { Way } from '$lib/picture/reviewTrack';
+import type { Bounds, Way } from '$lib/picture/reviewTrack';
 import type { ReviewTrackSource } from '$lib/picture/reviewLoad';
 
 export interface PictureDrive {
@@ -28,6 +28,8 @@ export interface PictureReview {
 	frame: ReviewTrackSource['frame'];
 	/** The page shows the far trips too. */
 	all: boolean;
+	/** The view its map was moved to by hand. */
+	view: Bounds | null;
 }
 
 /**
