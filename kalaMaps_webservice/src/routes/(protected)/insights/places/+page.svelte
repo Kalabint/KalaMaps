@@ -11,6 +11,7 @@
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import PlacesOverview from '$lib/components/insights/PlacesOverview.svelte';
+	import RetryNotice from '$lib/components/insights/RetryNotice.svelte';
 	import {
 		INSIGHTS_TOOLS,
 		rememberInsightsTool,
@@ -42,7 +43,6 @@
 	} from '$lib/stores/places';
 	import { selectedDevices } from '$lib/stores/devices';
 	import { startSelection } from '$lib/utils/deviceLooks';
-	import { showDisabledDevices } from '$lib/stores/ui';
 	import type { SessionUser } from '$lib/types';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import { placeNaming } from '$lib/utils/placeNaming';
@@ -83,7 +83,7 @@
 
 	const prefs = $derived(data.user?.prefs ?? USER_PREFS_DEFAULTS);
 	const all = $derived(data.authorizedDevices ?? []);
-	const listing = $derived(listDevices(all, prefs, $showDisabledDevices));
+	const listing = $derived(listDevices(all, prefs));
 	const refOf = (d: FrontendDevice): DeviceRef => ({ serverId: d.serverId, deviceId: d.id });
 	const names = $derived(new Map(all.map((d) => [deviceRefKey(refOf(d)), d.name])));
 	/** The selected devices of this user, by key. */
@@ -432,9 +432,7 @@
 				<p class="quiet" role="alert">{names.get(key)} could not be read.</p>
 			{/each}
 			{#if broken.length}
-				<button type="button" class="retry" onclick={retry}>
-					<span class="material-icons">refresh</span>Try again
-				</button>
+				<RetryNotice onretry={retry} />
 			{/if}
 			{#if suggesting}
 				<p class="quiet">Names in italics are suggestions.</p>
@@ -744,7 +742,6 @@
 	.more a {
 		color: var(--km-accent);
 	}
-	.retry,
 	.fold {
 		display: flex;
 		align-items: center;

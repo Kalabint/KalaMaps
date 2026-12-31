@@ -1,4 +1,4 @@
-<!-- A part of the device's form that folds under its heading. -->
+<!-- A part of a settings form that folds under its heading. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 

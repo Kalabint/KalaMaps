@@ -484,14 +484,19 @@ def _push_units_query(km):
 
 
 def has_pending(km, server_id, device):
-    """True when the device has unresolved rows (is_spike IS NULL); index-only probe on
-    km_positions_pending_idx."""
+    """True when the device has rows to take up: unresolved ones (is_spike IS NULL), or
+    resolved ones past the published frontier, moved there in time and judged already (a
+    simulated device's, webservice demoRing.ts). Index probes."""
     try:
         with km.cursor() as cur:
             cur.execute(
                 "SELECT EXISTS (SELECT 1 FROM km_positions "
-                "WHERE server_id=%s AND deviceid=%s AND is_spike IS NULL)",
-                (server_id, device),
+                "WHERE server_id=%s AND deviceid=%s AND is_spike IS NULL) "
+                "OR EXISTS (SELECT 1 FROM km_loader_state s JOIN km_positions p "
+                "ON p.server_id=s.server_id AND p.deviceid=s.deviceid "
+                "AND p.fixtime > s.despiked_fixtime AND p.is_spike IS NOT NULL "
+                "WHERE s.server_id=%s AND s.deviceid=%s)",
+                (server_id, device, server_id, device),
             )
             found = cur.fetchone()[0]
         km.commit()
@@ -651,12 +656,14 @@ def fetch_window(conn, device, lo_aware, hi_aware):
         yield batch
         if FULL_WINDOW_ROWS <= 0 or len(batch) < FULL_WINDOW_ROWS:
             return
-        last = _last_fixtime(batch)
+        last, count = _last_fixtime(batch), len(batch)
+        # one answer in memory at a time: it is the largest thing the loader holds
+        del batch
         if last is None or last <= frm:
             # A full answer that does not move forward: every row shares one fix
             # time. from/to cannot step past it, so stop instead of looping.
             log.warning(
-                f"{conn['server_id']}/{device}: {len(batch)} positions at one fix time "
+                f"{conn['server_id']}/{device}: {count} positions at one fix time "
                 f"({frm.isoformat()}); the rest of the window to {hi_aware.isoformat()} "
                 "may be cut by Traccar's report.maxPositions"
             )
@@ -678,6 +685,7 @@ def fetch_range(km, conn, device, frm_aware, to_aware, step=None):
         hi = min(lo + FETCH_WINDOW, to_aware)
         for batch in fetch_window(conn, device, lo, hi):
             total += _upsert_batch(km, conn["server_id"], device, batch)
+            del batch  # before the next answer is read (fetch_window)
             _tick()
             beat(km)
         lo = hi
@@ -1108,6 +1116,7 @@ def _backfill_chunk(km, conn, device, lo_naive, hi_naive):
         )
         # raw committed per batch; despike then resolves it block by block
         fetched += _upsert_batch(km, server_id, device, batch)
+        del batch  # before the next answer is read (fetch_window)
     if span:
         queue_late_recovery(km, server_id, device, *span)
 

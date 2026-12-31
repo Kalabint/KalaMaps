@@ -640,6 +640,7 @@ async function disabledNeverSent(page, check) {
 	};
 
 	// Heatmap asks /api/heat, the track cloud its tiles: one is shown at a time, so each in turn.
+	let unticked = false;
 	for (const layers of ['heat', 'tracks']) {
 		let from = Date.now();
 		await openMap(page, `layers=${layers}`);
@@ -648,8 +649,9 @@ async function disabledNeverSent(page, check) {
 		check(leaked(from).length === 0, `${layers}, default selection: no coverage-off device in any request`, leaked(from).join(' '));
 
 		// Show the coverage-off devices if the viewer's pref hides them; their rows then list but cannot be ticked.
-		const showAll = await page.$('.show-disabled input');
-		if (showAll) await showAll.click();
+		const hiding = await page.$('.hide-disabled input:checked');
+		if (hiding) await hiding.click();
+		unticked ||= !!hiding;
 		await sleep(1000);
 		const rows = await page.$$eval('.device-item.coverage-off input[type=checkbox]', (els) => els.map((e) => e.disabled));
 		check(rows.length > 0 && rows.every(Boolean), `${layers}: shown coverage-off rows have an unticked, disabled box`, `${rows.length} rows`);
@@ -678,6 +680,8 @@ async function disabledNeverSent(page, check) {
 		}
 	}
 	page.off('request', onRequest);
+	// The box is the viewer's preference: put it back.
+	if (unticked) await page.click('.hide-disabled input');
 }
 
 /** In the page: a point (page px) over a cell of the deck layer `id`, from a grid clear of the sidebar and the cards, and 60 px from `avoid`; null if none. */

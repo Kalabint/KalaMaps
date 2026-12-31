@@ -43,7 +43,9 @@ CREATE TABLE IF NOT EXISTS km_positions (
     attributes  text,                                  -- verbatim JSON (kept: archive fidelity via km_pruned)
     is_spike    boolean,                               -- NULL = pending, false = clean, true = spike
     PRIMARY KEY (server_id, deviceid, id)
-);
+    -- At the default of 10 % changed rows, a device added to a large table is unknown to
+    -- the planner for months, and it picks plans that read the whole device per row.
+) WITH (autovacuum_analyze_scale_factor = 0.002, autovacuum_analyze_threshold = 50000);
 
 -- resume cursor max(fixtime) + despike fixtime-window scan
 CREATE INDEX IF NOT EXISTS km_positions_fix_idx

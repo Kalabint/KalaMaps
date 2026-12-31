@@ -198,6 +198,8 @@ describe('importDevicesForUser (OIDC login import)', () => {
 		const grantSql = sqlOf(1);
 		expect(grantSql).toContain('INSERT INTO km_device_access');
 		expect(grantSql).toContain("'allow'");
+		// only devices that exist: one deleted here would break the foreign key for all
+		expect(grantSql).toContain('FROM km_devices d WHERE d.server_id = $1');
 		expect(paramsOf(1)).toEqual(['mirror-a', 5, [1, 2]]);
 	});
 

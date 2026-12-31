@@ -1,5 +1,5 @@
 <!--
-  A field of the device's form: outlined, its label in the border. A line of text, a text
+  A field of a settings form: outlined, its label in the border. A line of text, a text
   that grows with what is typed, or a choice whose options carry an icon.
 -->
 <script module lang="ts">
@@ -19,7 +19,8 @@
 		disabled = false,
 		help = '',
 		maxlength,
-		type = 'text'
+		type = 'text',
+		name
 	}: {
 		label: string;
 		value?: string;
@@ -28,7 +29,9 @@
 		disabled?: boolean;
 		help?: string;
 		maxlength?: number;
-		type?: 'text' | 'tel';
+		type?: 'text' | 'tel' | 'password';
+		/** For a form that is posted as it stands. */
+		name?: string;
 	} = $props();
 
 	const id = $props.id();
@@ -72,10 +75,19 @@
 				<span class="material-icons arrow" aria-hidden="true">arrow_drop_down</span>
 			</button>
 		{:else if kind === 'multiline'}
-			<textarea {id} class="box" rows="2" {maxlength} {disabled} bind:value use:grow={value}
+			<textarea {id} {name} class="box" rows="2" {maxlength} {disabled} bind:value use:grow={value}
 			></textarea>
 		{:else}
-			<input {id} class="box" {type} {maxlength} {disabled} bind:value autocomplete="off" />
+			<input
+				{id}
+				{name}
+				class="box"
+				{type}
+				{maxlength}
+				{disabled}
+				bind:value
+				autocomplete={type === 'password' ? 'new-password' : 'off'}
+			/>
 		{/if}
 		<label id="{id}-label" for={id}>{label}</label>
 		{#if open}

@@ -59,22 +59,6 @@
 			width: 200px;
 		}
 	}
-	/* Under the scale where that stands at the top (MapShell). */
-	@media (min-width: 1024px) and (max-width: 1109px) {
-		:global(.map-container:has(> .gauges.live)) .legend-stack {
-			top: 60px;
-		}
-	}
-	@media (min-width: 1024px) {
-		.legend-stack {
-			transition: top var(--map-glide) ease;
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.legend-stack {
-			transition: none;
-		}
-	}
 	.map-legend {
 		padding: 4px 8px 5px;
 		background: var(--km-glass-soft);

@@ -66,6 +66,8 @@ def _run(monkeypatch, despiked, state, band_kept=5, last_bead=None):
         calls["save_state"].append((band_end, extra))
 
     monkeypatch.setattr(pruner, "prune_band", fake_prune_band)
+    # fewer rows than a band holds: its end is that of the time bound
+    monkeypatch.setattr(pruner, "_band_end", lambda km, s, d, start, end: end)
     monkeypatch.setattr(pruner, "save_state", fake_save_state)
     result = pruner.process_device_incremental(FakeKm(), "srv", 1, TIERS, NOW)
     return result, calls

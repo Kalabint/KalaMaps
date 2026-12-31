@@ -1102,7 +1102,7 @@
 		border-color: var(--km-ok-mid);
 	}
 
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		/* tap targets ≥ ~34px */
 		.act {
 			width: 40px;

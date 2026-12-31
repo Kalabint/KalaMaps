@@ -21,16 +21,58 @@ the driven one, at every speed and every feed spacing up to 5 s. It is not
 traded for a shorter overrun at stops: an icon that stands before each update
 and is then thrown forward reads as lag, however close it is on average.
 
-**Rule** (`followEngine.ts`): run on from the newest fix at its speed, along
-the forecast's way or the heading.
+**Rule** (`followEngine.ts`): the icon moves along a line, the received fixes up
+to the newest and from there the forecast's way, or the heading. It runs on
+along it from the newest fix at its speed.
 
 | what shortens or slows the run-on | why |
 | --- | --- |
 | the braking the last fixes show | a device that stops is not run far past |
 | forecast stretches driven much slower than here, by a fifth at most | earlier drives brake there, this one may not |
-| an even slowing to rest once the next update is overdue by a little (usual spacing at most 5 s) | past it the guess has nothing to stand on |
+| an even slowing to rest once the next update is overdue by a little (usual spacing, on a way the longest recent silence, at most 5 s) | past it the guess has nothing to stand on |
 | a correction of at most a fifth of the speed, never backwards | no surge, no hop, no way back |
-| a long way is run in about 2 s | no jump |
+| a long way is run in about 2 s, along the line | no jump, no cut across the fields |
+
+**A feed in bursts** can record every second and be silent for 4 to 5 s. Where
+the newest fix lies on a forecast's way, the run-on is laid out for the longest
+of the last 32 silences between arrivals (under 15 s, at most 5 s) instead of
+the usual spacing, or the icon stands in every one and rushes after it. Only on
+a way: straight on for longer would carry it past a missed corner over the
+houses. Measured, standing while driving fell from 14 to 7-8 % of the time in a
+town recording and from 4 to 0 % on a motorway; even feeds are unchanged.
+
+**Across the line is its own quantity.** A critically damped spring pulls the
+icon onto the line; it shares no budget with the pace. A fifth of the speed,
+which is right along the road, left the icon metres beside a long bend for as
+long as the bend lasted, and over the houses after a missed corner. The spring
+is as stiff as the offset is clear: against what the line is unsure of (the
+scatter of a fix, and a twentieth of the way run past the newest one) a large
+error is gone within a second, a small one is followed slowly, or each noisy
+course 100 m ahead would swing the icon. The line under the icon is read rounded
+over 8 m to each side, so that a vertex out of place is no swing either.
+
+**The line under the icon does not swing.** A forecast that leaves the held way
+behind the icon, or an answer without a way, is not taken while the newest fix
+still fits the held one: two exits taking turns leave the icon where it is until
+a fix decides. Without a way the run-on turns as the last fixes turn and
+straightens out within some seconds; a turn as sharp as a corner is not carried on.
+
+**After a hidden page or a lost socket** the newest fix is there first and the
+ones between come from `/api/live-bridge`, which the map's trail asks anyway.
+They go to the engines too (`fill`), and an icon that would have to cross a
+stretch of 10 s and 100 m that nothing is known of waits up to 1.5 s for them,
+then runs the driven way. Where they never come, or the way is over 2 km (it
+rushes past unreadably), it glides straight as before. A hole with nothing
+asked for (a tunnel) is crossed without waiting. The way not yet run is kept up
+to 5 minutes.
+
+Measured against one shared budget, over recorded drives and feeds: the median
+distance across the line falls on most feeds, a car's to a third or less, and
+the time more than 4 m off from minutes to seconds where a forecast is there.
+Sideways reversals of 1 m are fewer than with the shared budget on most feeds,
+more on some with a scattered forecast or none, where the line itself is
+uncertain; calming those further (softer spring, averaged course) cost distance
+across.
 
 **A second record already at the next place** (some trackers write one 10 ms
 after the regular one) holds one record interval later, not one update later:

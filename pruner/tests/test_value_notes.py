@@ -82,6 +82,24 @@ def test_invalid_sample_does_not_hide_the_dip():
     assert notes[5]["power"]["hi"] == [12.5, 40, 1]
 
 
+def test_samples_are_built_as_looked_at():
+    # raw fixes and `read` give the notes of ready samples; a band's rows after the last
+    # host are never turned into one
+    fixes = [(0, 12.4), (10, 9.0), (20, 12.5), (30, 12.3), (40, 1.0)]
+    kept = [True, False, True, False, False]
+    looked = []
+
+    def read(f):
+        looked.append(f[0])
+        return sample(f[0], None, None, json.dumps({"power": f[1]}))
+
+    notes = band_notes(fixes, kept, read=read)
+    assert notes == band_notes([read(f) for f in fixes], kept)
+    looked.clear()
+    band_notes(fixes, kept, read=read)
+    assert sorted(looked) == [0, 10, 20]
+
+
 def test_inside_both_neighbours_stores_nothing():
     s = [S(0, power=12.0), S(1, power=12.2), S(2, power=12.4)]
     assert band_notes(s, [True, False, True]) == {}

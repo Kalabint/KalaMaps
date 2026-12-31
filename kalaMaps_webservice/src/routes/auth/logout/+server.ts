@@ -6,6 +6,7 @@ import {
 	ownSessionCookie,
 	sessionCookies
 } from '$lib/server/security/session';
+import { clearBrowserPrefs } from '$lib/server/sharedPrefs';
 import { audit } from '$lib/server/security/audit';
 
 /**
@@ -30,6 +31,7 @@ async function handleLogout(event: RequestEvent): Promise<never> {
 
 	logger.debug('Logout: clearing session cookie');
 	for (const name of names) cookies.set(name, '', cookieOptions(event, { maxAge: 0 }));
+	clearBrowserPrefs(event);
 
 	throw redirect(303, '/');
 }

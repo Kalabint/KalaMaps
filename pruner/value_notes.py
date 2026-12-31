@@ -143,9 +143,11 @@ def _stretch(stretch, neighbours, host_t):
 
 
 def band_notes(
-    samples: list[Sample], kept: list[bool], prev: Sample | None = None
+    samples: list, kept: list[bool], prev: Sample | None = None, read=lambda s: s
 ) -> dict[int, dict]:
-    """Notes for one span. samples: the span's clean fixes in fixtime order; kept: whether
+    """Notes for one span. samples: the span's clean fixes in fixtime order; `read` turns one
+    into its Sample, when it is looked at: a Sample holds a dict of the fix's channels, too
+    much to build for a whole band at once. kept: whether
     each is a committed kept row; prev: the kept row just before the span (the bead the
     span continues from), or None when it is not known. Returns {sample index of host:
     note}, only hosts with something outside. Fixes after the last host are not looked at
@@ -155,10 +157,11 @@ def band_notes(
     for h, is_kept in enumerate(kept):
         if not is_kept:
             continue
-        note = _stretch(samples[start:h], (before, samples[h]), samples[h].t)
+        host = read(samples[h])
+        note = _stretch(map(read, samples[start:h]), (before, host), host.t)
         if note:
             out[h] = note
-        start, before = h + 1, samples[h]
+        start, before = h + 1, host
     return out
 
 

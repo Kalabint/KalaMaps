@@ -41,6 +41,14 @@ if [ -n "$VH_BAD" ]; then
 	exit 1
 fi
 
+# 1c. one phone boundary: at 125 % scaling a window can be 1023.2 px wide, where neither
+#     max-width: 1023px nor min-width: 1024px holds. A range has no such hole.
+if GAP=$(cd "$ROOT" && git grep -nE 'max-width: *(1023|1109)px' -- kalaMaps_webservice/src); then
+	echo "lint: write width < 1024px, not max-width: 1023px (width < 1110px, not max-width: 1109px):" >&2
+	echo "$GAP" >&2
+	exit 1
+fi
+
 # 2. python services
 RUFF="$ROOT/.venv/bin/ruff"
 if [ ! -x "$RUFF" ]; then

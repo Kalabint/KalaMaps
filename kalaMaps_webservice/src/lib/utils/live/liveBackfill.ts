@@ -22,6 +22,8 @@ import {
 } from '$lib/stores/shared';
 import { liveServerId } from '$lib/stores/deviceInfo';
 import { seedTrail } from './dataProcessing';
+import { expectMotions, fillMotion } from '$lib/utils/follow/liveMotion';
+import { deviceRefKey } from '$lib/deviceRef';
 
 /**
  * Asked for again before a gap's start: a fix stamped before the newest one the
@@ -68,6 +70,17 @@ export async function fetchBridge(
 	return { positions };
 }
 
+function byDevice(positions: BridgeFix[]): Map<string, BridgeFix[]> {
+	const out = new Map<string, BridgeFix[]>();
+	for (const p of positions) {
+		const key = deviceRefKey(p);
+		const own = out.get(key);
+		if (own) own.push(p);
+		else out.set(key, [p]);
+	}
+	return out;
+}
+
 /**
  * Fetches the load window now and every gap after; returns the stop. One request
  * in flight at a time: a recovery while one runs asks again once it lands, from
@@ -96,12 +109,17 @@ export function startLiveBackfill(): () => void {
 	/** `from` null: the server's default window, the load seed. */
 	async function ask(from: number | null): Promise<void> {
 		busy = true;
-		if (from !== null) since = null;
+		if (from !== null) {
+			since = null;
+			expectMotions();
+		}
 		const query = from === null ? '' : `?from=${Math.floor(from - OVERLAP_MS)}`;
 		try {
 			const { positions } = await fetchBridge(query, ctl.signal);
 			liveBridge.set({ seq: get(liveBridge).seq + 1, positions });
 			seedTrail(positions);
+			// The way the icons have still to run.
+			for (const [key, own] of byDevice(positions)) fillMotion(key, own);
 			if (from !== null) {
 				console.log(
 					`[liveBackfill] ${positions.length} fixes since ${new Date(from).toISOString()}`

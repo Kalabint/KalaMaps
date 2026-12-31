@@ -42,7 +42,7 @@
 	} from '$lib/components/insights/tools';
 	import { getInitialViewState } from '$lib/utils/viewStateUrl';
 	import MapWorkspace from '$lib/components/map/MapWorkspace.svelte';
-	import { isMobile, showDisabledDevices } from '$lib/stores/ui';
+	import { isMobile } from '$lib/stores/ui';
 	import { LiveData, followDevice } from '$lib/stores/shared';
 	import { deviceRefKey, parseDeviceRefKey } from '$lib/deviceRef';
 	import {
@@ -133,8 +133,7 @@
 	$: prefs = data.user?.prefs ?? USER_PREFS_DEFAULTS;
 	$: ({ devices: visibleDevices, disabledCount } = listDevices(
 		data.authorizedDevices ?? [],
-		prefs,
-		$showDisabledDevices
+		prefs
 	));
 
 	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === '/insights/live-delta')!;
@@ -825,6 +824,7 @@
 			</div>
 
 			<LiveDeltaChart
+				corridor={$fly.corridor}
 				{speedBand}
 				speed={trail.map((f) => ({ km: f.km, v: f.kmh }))}
 				delta={deltaSeries}
@@ -854,7 +854,7 @@
 		font-size: 12px;
 		color: var(--km-text-muted);
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.cp-head {
 			padding: 0 0 10px;
 		}
@@ -947,7 +947,7 @@
 	.err {
 		color: var(--km-danger);
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.ld-nums {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 		}

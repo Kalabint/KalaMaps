@@ -6,7 +6,7 @@ milliseconds of the local clock since the first week's Monday, as demo_people re
 people files, so that the weeks can be laid to end with any week.
 
 The taxis' loop is one block (demo_people.TAXI_LOOP), its times since the start of a round,
-laid round after round over the last TAXI_DAYS days, for each taxi by its shift.
+laid round after round over the last ring (TAXI_RING_MS), for each taxi by its shift.
 
 The file is xz of text, in blocks of one week of one person, the newest week first, so that a
 load has the newest tracks at once and holds one block at a time. A block is a line
@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import accumulate
 from pathlib import Path
 
-from demo_people import LOOP_MS, TAXI_DAYS, TZ
+from demo_people import LOOP_MS, TAXI_RING_MS, TZ
 
 FILE = Path(__file__).with_name("archive.xz")
 WEEKS = 11  # ten weeks up to now need the running one besides
@@ -114,12 +114,12 @@ def laid(columns, epoch, now_ms, days=DAYS_KEPT):
 
 
 def laid_loops(columns, now_ms, shift_s=0):
-    """The taxis' block laid on every round of its loop in the last TAXI_DAYS days, for the
+    """The taxis' block laid on every round of its loop in the last TAXI_RING_MS, for the
     taxi `shift_s` later: for each round, the newest first, the (row number, epoch ms) of
-    its rows. A round with none of them in the window is an empty list."""
+    its rows. A round with none of them in the window is an empty list. A row a whole ring
+    old is left out: it is the one of now."""
     shift = shift_s * 1000
-    newest = (now_ms - shift) // LOOP_MS
-    oldest = (now_ms - TAXI_DAYS * 86_400_000 - shift) // LOOP_MS
-    for turn in range(newest, oldest - 1, -1):
+    since = now_ms - TAXI_RING_MS
+    for turn in range((now_ms - shift) // LOOP_MS, (since - shift) // LOOP_MS - 1, -1):
         start = turn * LOOP_MS + shift
-        yield list(laid(columns, lambda t: start + t, now_ms, TAXI_DAYS))
+        yield [(i, start + t) for i, t in enumerate(columns["t"]) if since < start + t <= now_ms]

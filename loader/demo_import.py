@@ -126,7 +126,7 @@ def _weight(people, archive, devices):
     """The weights of all steps for these devices: the people's rows as the file holds them,
     the taxis' loop as often as each of them gets it."""
     taxis = sum(taxi.key in devices for taxi in people.TAXIS)
-    rounds = archive.TAXI_DAYS * 86_400_000 / people.LOOP_MS
+    rounds = people.TAXI_RING_MS / people.LOOP_MS
     return sum(
         rows * taxis * rounds if key == people.TAXI_LOOP else rows * (key in devices)
         for key, _week, rows in archive.sizes()

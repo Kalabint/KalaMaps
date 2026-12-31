@@ -197,6 +197,17 @@ CREATE TABLE IF NOT EXISTS km_deleted_devices (
 	purged_at timestamptz,
 	PRIMARY KEY (server_id, device_id)
 );
+-- Deleted-account markers: the automatic round of the user sync skips these, so an
+-- account deleted here does not come back while Traccar still has it. A Sync or a
+-- sign-in through Traccar brings it back and lifts the marker (users.ts).
+CREATE TABLE IF NOT EXISTS km_deleted_users (
+	oidc_issuer text NOT NULL,
+	oidc_sub text NOT NULL,
+	deleted_at timestamptz NOT NULL DEFAULT now(),
+	deleted_by bigint REFERENCES km_users(id) ON DELETE SET NULL,
+	PRIMARY KEY (oidc_issuer, oidc_sub)
+);
+
 -- Monotonic device_id source for OsmAnd phones: a dismissed id is never handed to another
 -- phone (allocation is GREATEST(max+1, nextval), under the register lock).
 CREATE SEQUENCE IF NOT EXISTS km_osmand_device_seq;
@@ -386,15 +397,28 @@ function quoteIdent(name: string): string {
 	return '"' + name.replace(/"/g, '""') + '"';
 }
 
-async function ensureDatabaseExists(): Promise<void> {
-	// Connect to the always-present `postgres` maintenance DB to create kalamaps_db.
-	const admin = new pg.Client({
+/**
+ * Makes kalamaps_db where it is missing. The service's own database is asked first: a role
+ * that owns it may be refused at `postgres`, and needs nothing there while it exists.
+ */
+export async function ensureDatabaseExists(): Promise<void> {
+	const login = {
 		host: dbConfig.host,
 		port: dbConfig.port,
 		user: dbConfig.user,
-		password: dbConfig.password,
-		database: 'postgres'
-	});
+		password: dbConfig.password
+	};
+	const own = new pg.Client({ ...login, database: APP_DB_NAME });
+	try {
+		await own.connect();
+		await own.end();
+		return;
+	} catch (err) {
+		// 3D000 invalid_catalog_name: the database does not exist
+		if ((err as { code?: string }).code !== '3D000') throw err;
+	}
+	// Connect to the always-present `postgres` maintenance DB to create kalamaps_db.
+	const admin = new pg.Client({ ...login, database: 'postgres' });
 	await admin.connect();
 	try {
 		const r = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [APP_DB_NAME]);

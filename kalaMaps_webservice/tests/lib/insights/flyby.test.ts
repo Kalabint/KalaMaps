@@ -1,5 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
+	bakeStrip,
+	heatAlpha,
 	foldColumns,
 	bucketAt,
 	buildCorridor,
@@ -26,6 +28,39 @@ function pos(cum_km: number, bucket: number, n = 100): SpeedPositionRow {
 	const cdf = EDGES.map((_, k) => (k <= bucket ? 0 : 1));
 	return { pos: 0, cum_km, n, t: n * 3, cdf };
 }
+
+describe('the heat on its ground', () => {
+	it('is opaque for every value in dark mode', () => {
+		for (const v of [0.001, 0.05, 0.15, 1]) expect(heatAlpha(v, false)).toBe(255);
+	});
+
+	it('rises with the value in bright mode, from a fifth to full at 0.15', () => {
+		const alphas = [0.001, 0.05, 0.1, 0.14].map((v) => heatAlpha(v, true));
+		expect(alphas).toEqual([...alphas].sort((a, b) => a - b));
+		expect(alphas[0]).toBeGreaterThanOrEqual(0.2 * 255);
+		expect(alphas.at(-1)).toBeLessThan(255);
+		expect(heatAlpha(0.15, true)).toBe(255);
+		expect(heatAlpha(1, true)).toBe(255);
+	});
+
+	it('bakes that alpha into the strip, and leaves an empty cell clear', () => {
+		let data: ArrayLike<number> = [];
+		const ctx = {
+			createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+			putImageData: (img: ImageData) => (data = img.data)
+		};
+		vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+			ctx as unknown as CanvasRenderingContext2D
+		);
+		const grid = { values: new Float32Array([0, 0.01, 1]), nCols: 3, nRows: 1 };
+		const alphas = () => [data[3], data[7], data[11]];
+		bakeStrip(grid, true);
+		expect(alphas()).toEqual([0, heatAlpha(0.01, true), 255]);
+		bakeStrip(grid, false);
+		expect(alphas()).toEqual([0, 255, 255]);
+		vi.restoreAllMocks();
+	});
+});
 
 describe('columnCountAt', () => {
 	it('is metres-per-column, not a cap on the route', () => {

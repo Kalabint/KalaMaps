@@ -20,8 +20,6 @@ TZ = ZoneInfo("Europe/Zurich")
 DATA = Path(__file__).with_name("people")
 WEEKS = 26  # length of each file
 DAYS = 7 * WEEKS
-# The taxis' history: their loop comes round twice a day, so three days show all of it.
-TAXI_DAYS = 3
 # The names under which KalaMaps reads a Teltonika with OBD (webservice, engineAttrs.ts).
 ATTRIBUTES = (
     ("rpm", "io36", int),
@@ -53,6 +51,9 @@ PEOPLE = [
 # knows no calendar: a taxi is at the time since the epoch, less its shift, modulo LOOP_MS.
 TAXI_LOOP = "taxi"
 LOOP_MS = 39_890_570
+# The taxis' history, and the ring the web service moves it round in (demoRing.ts): six
+# rounds, not quite three days.
+TAXI_RING_MS = 6 * LOOP_MS
 # The second taxi's shift leaves both standing at the same time 1.9 % of the time, never over
 # 22 s (one alone stands 17.4 %). make_loop.py searches it in steps of 1 s; a shift within
 # a few seconds of its best holds as well.

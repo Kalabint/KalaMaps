@@ -1,5 +1,6 @@
-import { kmQuery } from '$lib/server/storage/kalamapsDb';
+import { kmQuery, kmTransaction } from '$lib/server/storage/kalamapsDb';
 import { oidcConfig, bustOidcCache } from '$lib/server/config';
+import { traccarOwnIssuer } from '$lib/shared/relayDb';
 import { readTraccarToken } from '$lib/server/traccarToken';
 
 /**
@@ -135,6 +136,48 @@ export async function listConnections(): Promise<ConnectionView[]> {
 	return r.rows.map((row) => toView(row, Number(row.device_count), row.last_fixtime));
 }
 
+const sameUrl = (a: string | null | undefined, b: string | null | undefined): boolean => {
+	const norm = (u: string | null | undefined) =>
+		(u ? (URL.parse(u)?.href ?? u) : '').replace(/\/+$/, '');
+	return norm(a) !== '' && norm(a) === norm(b);
+};
+
+/** Accounts and deleted-account markers follow their connection to its first issuer. */
+async function moveUserKeys(
+	c: Parameters<Parameters<typeof kmTransaction>[0]>[0],
+	from: string | null,
+	to: string
+): Promise<void> {
+	if (!from || from === to) return;
+	for (const table of ['km_users', 'km_deleted_users']) {
+		await c.query(
+			`UPDATE ${table} a SET oidc_issuer = $2
+			  WHERE a.oidc_issuer = $1 AND NOT EXISTS (
+			        SELECT 1 FROM ${table} b WHERE b.oidc_issuer = $2 AND b.oidc_sub = a.oidc_sub)`,
+			[from, to]
+		);
+	}
+}
+
+/**
+ * What keys the accounts synced from a connection (km_users.oidc_issuer): its issuer,
+ * else Traccar's own address. The `.env` provider, while no connection has one, is
+ * the issuer of 'traccar', where its logins are keyed (resolveOidcConfig).
+ */
+export async function userIssuer(c: {
+	serverId: string;
+	apiUrl: string;
+	oidcIssuer: string | null;
+}): Promise<string> {
+	if (c.oidcIssuer) return c.oidcIssuer;
+	if (c.serverId === 'traccar' && oidcConfig.enabled && oidcConfig.issuerUrl) {
+		if (!(await getOidcProvider())) return oidcConfig.issuerUrl;
+	}
+	const own = traccarOwnIssuer(c.apiUrl);
+	if (!own) throw new Error('The API URL is not a web address.');
+	return own;
+}
+
 /**
  * Upsert a connection. Secret fields are only written when a non-empty value is
  * supplied — passing `undefined`/`null`/'' leaves the stored secret untouched,
@@ -155,8 +198,13 @@ export interface ConnectionInput {
 }
 
 export async function upsertConnection(input: ConnectionInput): Promise<void> {
-	await kmQuery(
-		`INSERT INTO km_connections
+	await kmTransaction(async (c) => {
+		const old = await c.query<{ api_url: string | null; oidc_issuer: string | null }>(
+			'SELECT api_url, oidc_issuer FROM km_connections WHERE server_id = $1 FOR UPDATE',
+			[input.serverId]
+		);
+		await c.query(
+			`INSERT INTO km_connections
 		   (server_id, name, api_url, internal_base, service_token,
 		    oidc_issuer, oidc_client_id, oidc_client_secret, oidc_redirect_uri, oidc_enabled, enabled)
 		 VALUES ($1, COALESCE($2,''), $3, $4, $5, $6, $7, $8, $9, COALESCE($10,false), COALESCE($11,false))
@@ -172,20 +220,25 @@ export async function upsertConnection(input: ConnectionInput): Promise<void> {
 		   oidc_redirect_uri = $9,
 		   oidc_enabled = COALESCE($10, km_connections.oidc_enabled),
 		   enabled      = COALESCE($11, km_connections.enabled)`,
-		[
-			input.serverId,
-			input.name ?? null,
-			input.apiUrl ?? null,
-			input.internalBase ?? null,
-			input.serviceToken ?? null,
-			input.oidcIssuer ?? null,
-			input.oidcClientId ?? null,
-			input.oidcClientSecret ?? null,
-			input.oidcRedirectUri ?? null,
-			input.oidcEnabled ?? null,
-			input.enabled ?? null
-		]
-	);
+			[
+				input.serverId,
+				input.name ?? null,
+				input.apiUrl ?? null,
+				input.internalBase ?? null,
+				input.serviceToken ?? null,
+				input.oidcIssuer ?? null,
+				input.oidcClientId ?? null,
+				input.oidcClientSecret ?? null,
+				input.oidcRedirectUri ?? null,
+				input.oidcEnabled ?? null,
+				input.enabled ?? null
+			]
+		);
+		const prev = old.rows[0];
+		if (prev && !prev.oidc_issuer && input.oidcIssuer && sameUrl(prev.api_url, input.apiUrl)) {
+			await moveUserKeys(c, traccarOwnIssuer(prev.api_url), input.oidcIssuer);
+		}
+	});
 	// DB-stored OIDC config is cached in-process (discovery doc); invalidate so a
 	// connection edit takes effect without a restart.
 	bustOidcCache();
@@ -202,7 +255,7 @@ export interface DataSource {
 	apiUrl: string;
 	serviceToken: string;
 	enabled: boolean;
-	/** Keys synced user accounts (km_users.oidc_issuer); null = users can't be synced from this row. */
+	/** The configured issuer; userIssuer() says what keys this row's synced accounts. */
 	oidcIssuer: string | null;
 }
 

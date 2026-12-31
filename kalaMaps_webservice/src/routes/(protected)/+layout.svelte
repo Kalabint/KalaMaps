@@ -4,7 +4,7 @@
 	import { browser } from '$app/environment';
 	import { navigating } from '$app/stores';
 	import { get } from 'svelte/store';
-	import { followDeviceList, takeList } from '$lib/utils/live/deviceList';
+	import { dropDisabled, followDeviceList, takeList } from '$lib/utils/live/deviceList';
 	import { setDeviceOrder } from '$lib/utils/deviceColor';
 	import type { FrontendDevice } from './layout-helpers';
 	import { carryQuery, keepsFollow } from '$lib/utils/urlCarry';
@@ -28,6 +28,7 @@
 		authorizedDevices?: FrontendDevice[];
 		everyDevice?: FrontendDevice[];
 		devicesRead?: boolean;
+		user?: { prefs?: { hideDisabledDevices: boolean } };
 	};
 
 	// The colours follow every device, hidden ones too: hiding one changes no other's.
@@ -41,6 +42,15 @@
 			data.authorizedDevices ?? [],
 			(data.everyDevice ?? []).filter((d) => d.hidden)
 		);
+
+	// On the turn of the pref, wherever it was ticked: a link may name a disabled device
+	// while it is on.
+	let hiding: boolean | undefined;
+	$: if (browser) takeHiding(!!data.user?.prefs?.hideDisabledDevices);
+	function takeHiding(on: boolean): void {
+		if (on && hiding === false) dropDisabled(data.authorizedDevices ?? []);
+		hiding = on;
+	}
 
 	// The live WS opens on the map page only — the other pages don't consume the
 	// live feed, so an idle relay socket per tab is pointless.

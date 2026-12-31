@@ -1,8 +1,9 @@
 <!--
   The live drive along distance, three rows on one km axis. The device stands in
   the middle and the road glides under it, as in Route analysis: driven to the
-  left, expected to the right. The rows: speed against the
-  usual moving speed band (p10–p90, median line), the running delta with its
+  left, expected to the right. The rows: speed over the
+  heat of the speeds driven on each stretch (Route analysis's) with the usual
+  moving speed (median), the running delta with its
   projection over the stretch ahead, and the clock against the device's groove as a spectrum: per anchor,
   the density of its past traversals' clocks around the groove's median (the
   centre line), today's offset from it as a line over it, dashed ahead at its
@@ -24,7 +25,7 @@
   groove the clock row is only its note.
 -->
 <script module lang="ts">
-	/** A span of the corridor and the usual band over it: p10, median, p90. */
+	/** A span of the corridor and its usual moving speed: p10, median, p90. */
 	export interface Band {
 		km0: number;
 		km1: number;
@@ -50,8 +51,11 @@
 		TICK_MIN_PX,
 		TICK_STEPS_KM,
 		WHEEL_ZOOM,
+		drawStripWindow,
+		speedStrip,
 		windowFor,
-		zoomedSpan
+		zoomedSpan,
+		type Corridor
 	} from '$lib/components/insights/flyby';
 	import { tipLeft } from '$lib/components/insights/routeChart';
 	import { kde } from '$lib/utils/liveGroove';
@@ -64,10 +68,11 @@
 		type TrailFix
 	} from '$lib/utils/liveDelta';
 	import { wheelPixels } from '$lib/utils/wheel';
-	import { cssColour, themeVersion } from '$lib/theme';
+	import { brightMode, cssColour, themeVersion } from '$lib/theme';
 	import type { Playback } from '$lib/utils/flybyPlayback';
 
 	let {
+		corridor = null,
 		speedBand,
 		speed,
 		delta,
@@ -85,6 +90,8 @@
 		riverNote = null,
 		fill = false
 	}: {
+		/** The priced corridor on this axis: its heat and its speed scale fill the speed row. */
+		corridor?: Corridor | null;
 		speedBand: Band[];
 		/** The device's own speed at each fix, km along the corridor. */
 		speed: { km: number; v: number }[];
@@ -203,11 +210,36 @@
 		return [lo - span * pad, hi + span * pad];
 	}
 
+	/** By identity: a fix that leaves the corridor alone bakes nothing again. */
+	const heat = $derived(corridor);
+	const strip = $derived(heat ? speedStrip(heat, $brightMode) : null);
+	let heatEl: HTMLCanvasElement | undefined = $state();
+	/** The heat over `lo` to `hi`, drawn once; a frame only moves the canvas. */
+	$effect(() => {
+		const el = heatEl;
+		if (!el) return;
+		const w = (hi - lo) * pxPerKm;
+		const h = rowH[0];
+		const dpr = window.devicePixelRatio || 1;
+		el.width = Math.round(w * dpr);
+		el.height = Math.round(h * dpr);
+		el.style.width = `${w}px`;
+		el.style.height = `${h}px`;
+		el.style.left = `${x(lo) - ML}px`;
+		const ctx = el.getContext('2d');
+		if (!ctx || !heat || !strip) return;
+		ctx.scale(dpr, dpr);
+		const org = heat.originKm ?? 0;
+		const { grid, routeKm: km } = heat;
+		drawStripWindow(ctx, strip, grid, km / grid.nCols, [lo - org, hi - org], [0, 0, w, h]);
+	});
+
 	const projected = $derived(outlook ? projectionPoints(outlook) : []);
 
 	// The scales are over all the data, not the window, and rounded outwards, so
 	// that they do not move with every fix.
 	const speedDom = $derived.by((): [number, number] => {
+		if (heat) return [0, heat.topKmh];
 		const [, hiV] = extent(
 			[...speedBand.map((b) => b.hi), ...speed.map((p) => p.v)],
 			0.05,
@@ -377,33 +409,7 @@
 		return top(i) + h - ((c - dom[0]) / (dom[1] - dom[0])) * h;
 	}
 
-	/** One closed polygon per contiguous run of bands (a gap > 50 m breaks it). */
-	function bandPath(bands: Band[], i: number, dom: [number, number]): string {
-		let d = '';
-		let run: Band[] = [];
-		const flush = () => {
-			if (!run.length) return;
-			const upper = run.map(
-				(b) =>
-					`${x(b.km0).toFixed(1)},${yIn(i, dom, b.hi).toFixed(1)}L${x(b.km1).toFixed(1)},${yIn(i, dom, b.hi).toFixed(1)}`
-			);
-			const lower = [...run]
-				.reverse()
-				.map(
-					(b) =>
-						`${x(b.km1).toFixed(1)},${yIn(i, dom, b.lo).toFixed(1)}L${x(b.km0).toFixed(1)},${yIn(i, dom, b.lo).toFixed(1)}`
-				);
-			d += `M${upper.join('L')}L${lower.join('L')}Z`;
-			run = [];
-		};
-		for (const b of bands) {
-			if (run.length && b.km0 - run[run.length - 1].km1 > 0.05) flush();
-			run.push(b);
-		}
-		flush();
-		return d;
-	}
-
+	/** The usual speed's line; broken over a gap of more than 50 m. */
 	function midPath(bands: Band[], i: number, dom: [number, number]): string {
 		let d = '';
 		let prev: Band | null = null;
@@ -648,6 +654,7 @@
 		}
 		const shift = `translate(${((ref - km) * pxPerKm).toFixed(2)},0)`;
 		for (const el of layers) el.setAttribute('transform', shift);
+		if (heatEl) heatEl.style.transform = `translateX(${((ref - km) * pxPerKm).toFixed(2)}px)`;
 		dotEl?.setAttribute('cy', String(yIn(0, speedDom, kmh)));
 		untrack(() => {
 			follow();
@@ -706,6 +713,16 @@
 		style:min-height={fill ? `${minH}px` : null}
 		bind:clientHeight={slotH}
 	>
+		<!-- Under the svg, in the speed row's place: the other rows bring their own ground. -->
+		<div
+			class="heat"
+			style:left="{ML}px"
+			style:top="{top(0)}px"
+			style:width="{Math.max(0, W - ML - MR)}px"
+			style:height="{rowH[0]}px"
+		>
+			<canvas bind:this={heatEl}></canvas>
+		</div>
 		<svg
 			bind:this={svgEl}
 			width={W}
@@ -746,15 +763,25 @@
 				</g>
 			</g>
 			{#each rows as row, i (row.key)}
-				<rect class="row-bg" x={ML} y={top(i)} width={Math.max(0, W - ML - MR)} height={rowH[i]} />
+				<rect
+					class="row-bg"
+					class:clear={row.key === 'speed'}
+					x={ML}
+					y={top(i)}
+					width={Math.max(0, W - ML - MR)}
+					height={rowH[i]}
+				/>
 				<text class="lbl" x={4} y={top(i) + rowH[i] / 2 + 4}>{row.label}</text>
 			{/each}
+			<!-- Over the heat behind the device, as Route analysis: its line stands out there. -->
+			{#if positionKm !== null}
+				<rect class="driven-shade" x={ML} y={top(0)} width={midX - ML} height={rowH[0]} />
+			{/if}
 			<line class="zero" x1={ML} x2={W - MR} y1={yIn(1, deltaDom, 0)} y2={yIn(1, deltaDom, 0)} />
 
 			<!-- Under the car and past it alike: the usual speed and the groove -->
 			<g clip-path="url(#{uid}-plot)">
 				<g class="slide" use:slides>
-					<path class="band" d={bandPath(bands, 0, speedDom)} />
 					<path class="mid" d={midPath(bands, 0, speedDom)} />
 					{#each spectrum as c, k (k)}
 						<rect class="cell" x={c.x} y={c.y} width={c.w} height={c.h} fill={c.fill} />
@@ -903,6 +930,16 @@
 	.ldc-read .k {
 		color: var(--km-text-muted);
 	}
+	.heat {
+		position: absolute;
+		overflow: hidden;
+		background: var(--km-surface-sunk);
+	}
+	.heat canvas {
+		position: absolute;
+		top: 0;
+		will-change: transform;
+	}
 	svg {
 		display: block;
 		position: absolute;
@@ -941,6 +978,10 @@
 	.row-bg {
 		fill: var(--km-surface-sunk);
 	}
+	/* The heat below the svg is the speed row's ground. */
+	.row-bg.clear {
+		fill: none;
+	}
 	.ahead {
 		fill: var(--km-tint-05);
 	}
@@ -961,18 +1002,20 @@
 	.tick-x.unit {
 		text-anchor: end;
 	}
-	.band {
-		fill: var(--km-accent-30);
+	.driven-shade {
+		fill: var(--km-chart-shade);
 	}
+	/* Both lines as Route analysis draws them on the heat. */
 	.mid {
 		fill: none;
-		stroke: var(--km-accent);
-		stroke-width: 1;
+		stroke: var(--km-chart-spine);
+		stroke-width: 1.3;
+		stroke-dasharray: 4 3;
 	}
 	.own {
 		fill: none;
 		stroke: var(--km-text-strong);
-		stroke-width: 1.6;
+		stroke-width: 2;
 	}
 	.zero {
 		stroke: var(--km-text-faint-4);

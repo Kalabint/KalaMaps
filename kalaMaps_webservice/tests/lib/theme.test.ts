@@ -3,6 +3,7 @@ import { get } from 'svelte/store';
 import {
 	applyMapLook,
 	applyTheme,
+	brightMode,
 	cssColour,
 	holdDarkMap,
 	mapDark,
@@ -80,6 +81,22 @@ describe('themeVersion', () => {
 		await observed();
 		stop();
 		expect(get(themeVersion)).toBe(before + 1);
+	});
+});
+
+describe('brightMode', () => {
+	it('is the resolved mode, also after a change nobody heard', async () => {
+		const system = fakeSystem(true);
+		expect(get(brightMode)).toBe(false);
+		applyTheme('auto');
+		system.set(false);
+		expect(get(brightMode)).toBe(true);
+		let bright: boolean | null = null;
+		const stop = brightMode.subscribe((b) => (bright = b));
+		applyTheme('dark');
+		await observed();
+		expect(bright).toBe(false);
+		stop();
 	});
 });
 

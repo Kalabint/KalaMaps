@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { createEventDispatcher, onMount } from 'svelte';
+	import { createEventDispatcher } from 'svelte';
+	import { isMobile } from '$lib/stores/ui';
 
 	const dispatch = createEventDispatcher();
 
@@ -15,19 +16,9 @@
 	export let layersOpen = false;
 	/** Tab tools (MapTool.tab): a button each, active while its panel is open. */
 	export let tabs: { name: string; label: string; icon: string; open: boolean }[] = [];
-
-	let isMobileView = false;
-
-	onMount(() => {
-		const mq = window.matchMedia('(max-width: 1023px)');
-		const update = () => (isMobileView = mq.matches);
-		update();
-		mq.addEventListener('change', update);
-		return () => mq.removeEventListener('change', update);
-	});
 </script>
 
-<div class="top-bar" class:mobile={isMobileView}>
+<div class="top-bar" class:mobile={$isMobile}>
 	<button
 		class="icon-button"
 		aria-label="Toggle devices"

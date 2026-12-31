@@ -39,9 +39,9 @@ own, day or night by the same `mapDark`.
   everything and a motorway zoomed out read as that. The discs are opaque, as a see-through one
   with depth hides what is behind it; a cap on their size does not remove the edge. Off while
   extruded columns are on the map, which the points' depth would cut into.
-  A tile's points come and go by their size (`tileFade.ts`), not by their alpha: a see-through
-  disc lies behind all opaque ones, and an alpha fade ends in one frame that moves a tile to the
-  front. Under columns there is no order and the alpha fade stays.
+  A tile's points fade by alpha (`tileFade.ts`) at the depth their own disc gives them: a depth
+  by the faded alpha moves a tile to the front in the frame its fade ends. What is opaque is drawn
+  before what is fading, or a fading point keeps out an opaque one behind it.
 - **The place dots** of villages, towns and cities are a black image in the style; the dark map
   names a light one of its own (contrast 7.4; black has 1.3).
 - **Darkening by tools** (`darkening.ts`) is chosen on the bright map; the dark one gets a share

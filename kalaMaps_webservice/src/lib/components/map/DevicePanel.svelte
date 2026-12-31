@@ -9,24 +9,24 @@
 -->
 <script lang="ts" module>
 	import { setOwnColors } from '$lib/utils/deviceColor';
+	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import type { UserPrefs } from '$lib/userPrefs';
 
 	/**
-	 * The devices a page lists, from the user's whole list: the hideDisabledDevices
-	 * pref drops coverage-off ones unless the session peek (showDisabledDevices) is
-	 * on. disabledCount is what the pref could hide, not what is hidden, so the
-	 * panel's "Show all devices" survives its own toggle.
+	 * The devices a page lists, from the user's whole list: without the disabled ones
+	 * while the hideDisabledDevices pref is on. disabledCount is how many there are to
+	 * hide, the pref on or off; a device the user hid is not one of them.
 	 */
 	export function listDevices<T extends { serverId: string; id: number; disabled: boolean }>(
 		all: T[],
-		prefs: UserPrefs,
-		peek: boolean
+		prefs: UserPrefs
 	): { devices: T[]; disabledCount: number } {
 		setOwnColors(prefs.deviceLooks);
-		const hide = prefs.hideDisabledDevices;
+		const own = (d: T) =>
+			prefs.deviceLooks[deviceRefKey({ serverId: d.serverId, deviceId: d.id })]?.hidden;
 		return {
-			devices: all.filter((d) => !hide || peek || !d.disabled),
-			disabledCount: hide ? all.filter((d) => d.disabled).length : 0
+			devices: all.filter((d) => !prefs.hideDisabledDevices || !d.disabled),
+			disabledCount: all.filter((d) => d.disabled && !own(d)).length
 		};
 	}
 </script>
@@ -44,9 +44,7 @@
 	import { followDevice } from '$lib/stores/shared';
 	import { selectDevice } from '$lib/stores/cardDismissed';
 	import { selectedDevices, selectedDeviceKeys } from '$lib/stores/devices';
-	import { showDisabledDevices } from '$lib/stores/ui';
 	import { deviceInfo, loadDeviceDetails } from '$lib/stores/deviceInfo';
-	import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 	import { apiFetch } from '$lib/utils/settingsPage';
 	import { USER_PREFS_DEFAULTS } from '$lib/userPrefs';
 	import type { DeviceDetail } from '$lib/types';
@@ -73,8 +71,14 @@
 	export let serverNames: Record<string, string> = {};
 	/** The viewer's own UI preferences; the rows read the device-row keys off it. */
 	export let prefs: UserPrefs = USER_PREFS_DEFAULTS;
-	/** How many devices the hideDisabledDevices pref can hide; >0 renders the override. */
+	/** How many devices the hideDisabledDevices pref can hide; >0 renders its box. */
 	export let disabledCount = 0;
+	/**
+	 * The box was ticked and saved: `off` (deviceRefKey) left the list, `next` is the
+	 * listed device to show in place of one of them, the main device first. For what a
+	 * page holds itself; the shared selection and follow are the layout's to drop.
+	 */
+	export let onhide: ((off: Set<string>, next: DeviceRef | null) => void) | null = null;
 	/** A row click picks its device here instead of following it (Replay). */
 	export let onpick: ((ref: DeviceRef) => void) | null = null;
 	/**
@@ -177,6 +181,29 @@
 		} catch {
 			/* not saved: the star stays as it is */
 		}
+	}
+
+	// The prefs', and the box's own until the save is through.
+	let hide = false;
+	$: takeHide(prefs.hideDisabledDevices);
+	function takeHide(on: boolean): void {
+		hide = on;
+	}
+	async function saveHide() {
+		const want = hide;
+		// Read before the save: its reload takes the disabled ones out of `devices`.
+		const listed = grouped(devices, serverNames).flatMap((g) => g.devices);
+		const off = new Set(listed.filter((d) => d.disabled).map((d) => deviceRefKey(getDeviceRef(d))));
+		const left = listed.filter((d) => !d.disabled).map(getDeviceRef);
+		const next = left.find((r) => deviceRefKey(r) === mainKey) ?? left[0] ?? null;
+		let ok = false;
+		try {
+			({ ok } = await apiFetch('PUT', '/api/user/prefs', { hideDisabledDevices: want }));
+		} catch {
+			/* not saved */
+		}
+		if (!ok) hide = !want;
+		else if (want) onhide?.(off, next);
 	}
 
 	/** Follows the row's own (server, id): the same id on two servers is two devices. */
@@ -339,11 +366,9 @@
 		hidden={open === false}
 	>
 		{#if disabledCount > 0}
-			<!-- Session-only peek past the hideDisabledDevices pref; the pref itself
-			     lives in /settings/preferences and stays untouched. -->
-			<label class="show-disabled">
-				<span>Show all devices ({disabledCount} disabled)</span>
-				<input type="checkbox" bind:checked={$showDisabledDevices} />
+			<label class="hide-disabled">
+				<span>Hide disabled devices ({disabledCount})</span>
+				<input type="checkbox" bind:checked={hide} on:change={saveHide} />
 			</label>
 		{/if}
 		{#if q && shown.length === 0}
@@ -650,7 +675,7 @@
 		border-bottom: 1px solid var(--km-line-faint);
 	}
 
-	.show-disabled {
+	.hide-disabled {
 		display: flex;
 		align-items: center;
 		justify-content: flex-end;
@@ -664,7 +689,7 @@
 		user-select: none;
 	}
 
-	.show-disabled input {
+	.hide-disabled input {
 		accent-color: var(--km-accent);
 	}
 

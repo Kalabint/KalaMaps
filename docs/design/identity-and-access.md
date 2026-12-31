@@ -34,6 +34,7 @@ All identity data lives in `kalamaps_db` (see the
 | `km_devices`         | device registry: from Traccar unique id, last fix time and details (device poller, Sync, OIDC login); phones and import devices; KalaMaps-owned coverage, consent and changed details      | `tc_devices`        |
 | `km_device_access`   | user↔device grants                                                                                                                                                                        | `tc_user_device`    |
 | `km_deleted_devices` | deleted-device markers: `(server_id, device_id)` the sync skips, with `unique_id`, `deleted_at`, `deleted_by`, `purged_at` (NULL while the loader's purge of the device's rows is pending) | (none)              |
+| `km_deleted_users`   | deleted-account markers: `(oidc_issuer, oidc_sub)` the automatic round skips, with `deleted_at`, `deleted_by`                                                                              | (none)              |
 | `km_audit`           | append-only log of auth + admin actions, actor denormalised                                                                                                                                | `LogAction`         |
 
 **Device details** (name, category, model, phone, contact, note) are KalaMaps'
@@ -59,6 +60,10 @@ cookie of another KalaMaps at the same host is only a string unknown to this dat
 Logout ends every session those cookies hold here and leaves the other cookies. The
 live socket of an ended session closes at its next re-check (`KM_WS_RECHECK_S`, 60 s);
 a page that already says "session expired" closes it at once.
+
+**Shared account** (`KM_SHARED_ACCOUNT`). One account, many people, as on the public
+demo: what one sets must not change what the others see, so its preferences are kept per
+browser (`sharedPrefs.ts`) and the account's are not written.
 
 **Throttling.** `security/rateLimiter.ts`, in memory (single process;
 a restart forgets, which only forgives). Failed password checks (login form and the
@@ -108,10 +113,41 @@ wins): name, email, device grants (added only, see
 `zoom` into `prefs.mapDefault`; Traccar's 0,0 clears it, pages fall back to
 the `webservice.map_*` settings) and `deviceSecondary` when KalaMaps can show
 that field. An OIDC user's KalaMaps edit of a synced pref is overwritten at
-their next login. Never synced: `is_admin` and `disabled`; an IdP must not
-promote an account without a KalaMaps admin knowing.
+their next login or Sync. Never synced: `is_admin` and `disabled`; an IdP must not
+promote an account without a KalaMaps admin knowing. An account disabled or expired
+in Traccar arrives disabled, also with auto-enable; Traccar's temporary accounts
+(device share links) and the service token's own are not people and are not added.
+Accounts deleted in Traccar stay here.
 Local accounts sync nothing. They are the way in when OIDC is off, so a
 person who uses both has two accounts.
+
+**The automatic round** (device poller, after each connection's devices) only adds:
+
+- A new account gets its grants and prefs once, at creation; a known one only its
+  name and email. A full sync every round would give back a device an administrator
+  has taken away and overwrite a start view just set. As no later round gives them,
+  an account is added only once Traccar has told its devices; grants go to the
+  devices that exist here.
+- The round needs to know the service token's account, else it adds nobody:
+  unattended, it must not make a person of that account. The token names it; the
+  static service account token does not, and `/session?token=` is asked (Traccar
+  answers no user to a Bearer header alone).
+- A username `traccar-<id>` already taken leaves that person out, and Settings >
+  Users says so. No second name is made up: after a changed issuer that would double
+  every account.
+- Not added: a person whose email is the "Traccar login" of a local account, and
+  anything while there is no account, so that the first person still makes the
+  administrator.
+- A deleted account is marked (`km_deleted_users`), else it would be back a round
+  later. Only this round respects the mark; a Sync or a sign-in through Traccar is
+  deliberate, brings the account back and lifts it.
+
+**Without an issuer** a connection's accounts are keyed by Traccar's own address
+(origin of `api_url` + `/api/oidc`); `'traccar'` under the `.env` provider takes that
+issuer, where its logins are keyed. They cannot sign in until the connection has an
+issuer or an administrator sets a password. A first issuer, with the address
+unchanged, takes the accounts and marks along; a changed issuer or address moves
+nothing, as it may be another Traccar whose ids mean other people.
 
 **Deleting a device** (admin, `DELETE /api/devices/[id]`). The dialog offers the
 device's positions as a GPX download first (`GET /api/devices/[id]/export`), all
@@ -185,6 +221,11 @@ A program sends `Authorization: Bearer kmk_...`; the hooks then use the key and 
 - **The MCP tools call the endpoints** with the caller's header, so scope and rules are in one place.
 - **Reads of stored observations count apart**, 20 a minute and one open answer per key, and nothing caps rows or time: the data is the owner's to take whole, and the server has others to serve.
 
+**One user, one page** (Settings > Users > a user), as for a device: account,
+access and devices behind one Save, where Traccar writes permissions as they
+are ticked. The devices are sent only when changed, under a `devices` marker:
+a save without it never touches the grants.
+
 ## Traccar patterns: adopted and rejected
 
 Adopted (verified against Traccar source, not docs): account expiration
@@ -202,8 +243,8 @@ uses Node scrypt), password-reset-by-email, the manager tier
 A person with a local password changes it under Preferences → Account
 (`PUT /api/user/password`, current password required, minimum 8 characters).
 On success every other session of the account ends; the one used stays, and
-`password-change` is audited. The administrator's switch is the Users row
-editor's "Password change" (unticked = `km_users.readonly`; new accounts are
+`password-change` is audited. The administrator's switch is "May change the
+password" on the user's page (unticked = `km_users.readonly`; new accounts are
 allowed). As in Traccar, `readonly` never binds an administrator. The rule is
 read from the account's row on each request and repeated in the `UPDATE`, so
 an administrator's change applies at once. An account without a local

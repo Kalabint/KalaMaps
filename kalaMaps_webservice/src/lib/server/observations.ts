@@ -155,12 +155,14 @@ function windowSql(q: ObservationQuery, where: string, n: number, notes: boolean
 			: ` AND (fixtime, id) ${src > q.after.src ? '>=' : '>'} ($${n + 1}::timestamp, $${n + 2}::bigint)`;
 	const noted = notes ? NOTES : 'NULL::text';
 
+	// The joined table is bounded by the window too: the planner otherwise reads the device's
+	// whole history once for every row. No cursor there, the copy of a row may lie before it.
 	const raw = `SELECT r.fixtime, r.id, 0 AS src, CASE WHEN p.id IS NULL
 			THEN ${line(shared('r', 'r.lon', 'r.lat', RAW), rawOnly)}
 			ELSE ${line(shared('r', 'r.lon', 'r.lat', BOTH), rawOnly, prunedOnly)} END AS line,
 			${noted} AS notes
 		FROM (SELECT * FROM km_positions WHERE ${where}${past(0)}) r
-		LEFT JOIN km_pruned p ON ${SAME}`;
+		LEFT JOIN (SELECT * FROM km_pruned WHERE ${where}) p ON ${SAME}`;
 
 	const archived = (storedIn: string) => shared('p', 'ST_X(p.geom)', 'ST_Y(p.geom)', storedIn);
 	const pruned = `SELECT p.fixtime, p.id, 1 AS src, CASE WHEN r.id IS NULL
@@ -168,7 +170,7 @@ function windowSql(q: ObservationQuery, where: string, n: number, notes: boolean
 			ELSE ${line(archived(BOTH), rawOnly, prunedOnly)} END AS line,
 			${noted} AS notes
 		FROM (SELECT * FROM km_pruned WHERE ${where}${past(1)}) p
-		LEFT JOIN km_positions r ON ${SAME}`;
+		LEFT JOIN (SELECT * FROM km_positions WHERE ${where}) r ON ${SAME}`;
 
 	// Together, the raw branch has the line of a row both tables hold alike.
 	const from =

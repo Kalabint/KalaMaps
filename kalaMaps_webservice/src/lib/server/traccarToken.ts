@@ -94,6 +94,36 @@ export async function probeTraccar(address: string): Promise<TraccarProbe> {
 }
 
 /**
+ * Who `token` logs in as at the Traccar at `base`. Only the query parameter is answered:
+ * to a Bearer header alone /session gives no user. The token is in the address, so no
+ * caller puts that, or the error of this request, into a log or a message.
+ */
+function askSession(base: string, token: string): Promise<Response> {
+	return fetch(`${base}/api/session?token=${encodeURIComponent(token)}`, {
+		headers: { Accept: 'application/json' },
+		signal: AbortSignal.timeout(TIMEOUT_MS)
+	});
+}
+
+/**
+ * The Traccar user a service token belongs to: what the token says, else what Traccar
+ * answers (the static `web.serviceAccountToken` says nothing; its account has an id
+ * no stored user has). null when neither tells.
+ */
+export async function traccarTokenUser(apiUrl: string, token: string): Promise<number | null> {
+	const own = readTraccarToken(token)?.userId;
+	if (own != null) return own;
+	try {
+		const r = await askSession(traccarBase(apiUrl), token);
+		if (!r.ok) return null;
+		const id = ((await r.json()) as { id?: unknown }).id;
+		return typeof id === 'number' ? id : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
  * Ask the Traccar at `apiUrl` whether it accepts `token`: its version, the user
  * the token logs in as, and how many devices that user reads. Reads only.
  */
@@ -110,7 +140,7 @@ export async function testTraccarToken(apiUrl: string, token: string): Promise<T
 		});
 
 	try {
-		const who = await get(`/session?token=${encodeURIComponent(token)}`);
+		const who = await askSession(base, token);
 		if (!who.ok) {
 			const expired = info?.expiresAt && info.expiresAt.getTime() < Date.now();
 			return {

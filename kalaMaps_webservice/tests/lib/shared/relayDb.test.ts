@@ -8,6 +8,7 @@ type Conn = {
 	internal_base: string | null;
 	service_token: string | null;
 	enabled: boolean;
+	oidc_issuer?: string | null;
 };
 let conns: Conn[] = [];
 
@@ -35,6 +36,7 @@ vi.mock('pg', () => ({
 import {
 	resolveShareRelay,
 	resolveServerRelay,
+	resolveTraccarRelay,
 	enabledRelayServerIds
 } from '../../../src/lib/shared/relayDb';
 
@@ -91,5 +93,19 @@ describe('share link upstream (resolveShareRelay)', () => {
 	it('lists the connections that could serve a link, in order', async () => {
 		conns = [conn('beta'), conn('alpha'), conn('gamma', { enabled: false })];
 		expect(await enabledRelayServerIds()).toEqual(['alpha', 'beta']);
+	});
+});
+
+describe("an account's live upstream (resolveTraccarRelay)", () => {
+	it('takes the row with its issuer, else the row without one at that address', async () => {
+		conns = [
+			conn('alpha', { oidc_issuer: 'https://login.example.org' }),
+			conn('beta', { oidc_issuer: null, internal_base: 'http://traccar:8082' })
+		];
+		expect((await resolveTraccarRelay('https://login.example.org'))?.serverId).toBe('alpha');
+		// keyed by api_url, not by the internal base the socket uses
+		expect((await resolveTraccarRelay('https://beta.example.org/api/oidc'))?.serverId).toBe('beta');
+		// a row that names an issuer is not matched by its address
+		expect(await resolveTraccarRelay('https://alpha.example.org/api/oidc')).toBeNull();
 	});
 });

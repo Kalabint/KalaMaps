@@ -348,12 +348,21 @@ def test_waits_are_cut_and_ways_are_kept():
     assert length == 310_000
 
 
-def test_a_taxi_has_three_days_of_history_and_the_people_their_days():
+def test_a_taxi_has_one_ring_of_history_and_the_people_their_days():
     monday, today = date(2026, 7, 6), date(2026, 12, 30)
     early, taxi = cars.PEOPLE[0], cars.TAXIS[1]
-    assert cars.history_from(early, monday, today, 182) == monday
-    assert cars.history_from(taxi, monday, today, 182) == date(2026, 12, 27)
-    assert cars.history_from(taxi, monday, today, 1) == date(2026, 12, 29)
+    now = ms_of(2026, 12, 30, 12)
+    assert cars.history_from(early, monday, now, 182) == ms_of(2026, 7, 6) - 1
+    assert cars.history_from(taxi, monday, now, 182) == now - demo_people.TAXI_RING_MS
+    assert cars.history_from(taxi, monday, now, 1) == ms_of(today.year, 12, 29) - 1
+
+
+def test_the_webservice_turns_the_same_rings():
+    ts = (ROOT / "kalaMaps_webservice/src/lib/server/demoRing.ts").read_text()
+    rounds = int(re.search(r"TAXI_RING: Ring = \{ ms: (\d+) \* DEMO_LOOP_MS", ts)[1])
+    assert rounds * demo_people.LOOP_MS == demo_people.TAXI_RING_MS
+    days = int(re.search(r"PEOPLE_RING: Ring = \{ ms: (\d+) \* 86_400_000", ts)[1])
+    assert days == demo_people.DAYS
 
 
 def fix(s, north, speed, course=0):
@@ -410,3 +419,92 @@ def test_the_loop_in_the_repository_has_no_jump():
     # the seam included
     ring = rows + [(t + demo_people.LOOP_MS, *rest) for t, *rest in rows[:20]]
     assert not [i for i in range(1, len(ring)) if make_loop.jump(ring, i)]
+
+
+class Users:
+    """Settings > Users as the feeder sees it: the page's data and its form actions."""
+
+    def __init__(self, users):
+        self.users, self.posted = users, []
+
+    def call(self, method, path, body=None, ok=()):
+        assert (method, path) == ("GET", "/settings/users/__data.json")
+        values = []
+
+        def flat(value):
+            at = len(values)
+            values.append(None)
+            if isinstance(value, dict):
+                values[at] = {k: flat(v) for k, v in value.items()}
+            elif isinstance(value, list):
+                values[at] = [flat(v) for v in value]
+            else:
+                values[at] = value
+            return at
+
+        flat({"users": self.users})
+        return {"type": "data", "nodes": [None, {"type": "data", "data": values}]}
+
+    def request(self, method, path, body=None, form=None):
+        assert method == "POST" and path.endswith("?/save")
+        user = path.removeprefix("/settings/users/").removesuffix("?/save")
+        self.posted.append((user, form))
+        return 200, {}, b""
+
+
+def account(**fields):
+    return {
+        "id": 4,
+        "username": "demo",
+        "isAdmin": False,
+        "disabled": False,
+        "expiresAt": None,
+        "readonly": True,
+        "deviceKeys": ["osmand:1", "osmand:2"],
+        **fields,
+    }
+
+
+OWN = {"early": {"serverId": "osmand", "id": 2}, "office": {"serverId": "osmand", "id": 1}}
+
+
+def test_a_missing_visitor_is_made_without_rights_and_with_the_demo_devices():
+    km = Users([account(id=1, username="boss", isAdmin=True)])
+    assert cars.keep_visitor(km, "demo", "kalamaps-demo", OWN, reset=False)
+    ((user, form),) = km.posted
+    assert user == "new" and form["username"] == "demo" and form["active"] == "on"
+    assert "isAdmin" not in form and "passwordChange" not in form
+    assert form["devices"] == "on" and form["deviceIds"] == ["osmand:1", "osmand:2"]
+
+
+def test_a_visitor_as_wanted_is_left_alone():
+    km = Users([account()])
+    assert not cars.keep_visitor(km, "demo", "kalamaps-demo", OWN, reset=False)
+    assert km.posted == []
+
+
+@pytest.mark.parametrize(
+    "fields, sent",
+    [
+        ({"isAdmin": True}, {"name", "active", "password"}),
+        ({"disabled": True}, {"name", "active", "password"}),
+        ({"readonly": False}, {"name", "active", "password"}),
+        ({"deviceKeys": ["osmand:1", "osmand:2", "osmand:9"]}, {"devices", "deviceIds"}),
+    ],
+)
+def test_rights_the_visitor_should_not_have_are_taken_back(fields, sent):
+    km = Users([account(**fields)])
+    cars.keep_visitor(km, "demo", "kalamaps-demo", OWN, reset=False)
+    assert [(user, set(form)) for user, form in km.posted] == [("4", sent)]
+
+
+def test_the_visitor_never_shares_the_administrators_name():
+    env = {"DEMO_VISITOR": "demo", "DEMO_VISITOR_PASSWORD": "kalamaps-demo", "DEMO_USER": "demo"}
+    km = Users([])
+    with pytest.raises(RuntimeError):
+        cars.open_to_public(km, OWN, env)
+    assert km.posted == []
+
+
+def test_the_plain_demo_makes_no_account():
+    cars.open_to_public(None, OWN, {"DEMO_USER": "demo"})

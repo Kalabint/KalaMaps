@@ -17,7 +17,8 @@ service, table and container as live.
   `deviceId+from+to`. One answer holds at most `report.maxPositions` rows
   (50000); `loader.py` `fetch_window` continues a cut answer.
 - **`km_pruned` is the archive** — never truncate, drop, or auto-delete from
-  it. Once `km_positions` rolls, it is the only full record.
+  it. Once `km_positions` rolls, it is the only full record. A simulated device's
+  rows alone are moved in time (`demoRing`, webservice `demoRing.ts`).
 - Backups are **local-only by design** (`backup_tool/`).
 
 ## Conventions

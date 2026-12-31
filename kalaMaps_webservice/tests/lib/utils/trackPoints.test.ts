@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { buildTrackPointsConfig, getColorForSpeed, type MvtFeature } from '$lib/utils/trackPoints';
 import { deviceRgb } from '$lib/utils/deviceColor';
+import { DataFilterExtension } from '@deck.gl/extensions';
+import { PointOrderExtension } from '$lib/utils/pointOrder';
+import { TileFadeExtension } from '$lib/utils/tileFade';
 
 const pt = (server_id: string, deviceid: number, speed = 20): MvtFeature => ({
 	properties: { server_id, deviceid, speed }
@@ -48,9 +51,12 @@ describe('buildTrackPointsConfig', () => {
 		const under = buildTrackPointsConfig({ ...opts, under3d: true });
 		expect([flat.depthTest, flat.extensions.length]).toEqual([true, 3]);
 		expect([under.depthTest, under.extensions.length]).toEqual([false, 2]);
-		// With the order a tile fades by size; a see-through one would change its depth.
-		expect(flat.extensions[1].opts).toEqual({ bySize: true });
-		expect(under.extensions[1].opts).toBeUndefined();
+		// The order before the fade: the depth goes by the disc's own alpha, not the faded one.
+		expect(flat.extensions.map((e: object) => e.constructor)).toEqual([
+			DataFilterExtension,
+			PointOrderExtension,
+			TileFadeExtension
+		]);
 	});
 });
 

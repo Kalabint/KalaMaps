@@ -5,7 +5,11 @@
 	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import DriveList, { type Drive } from '$lib/components/insights/DriveList.svelte';
-	import DriveChart, { driveSeries } from '$lib/components/insights/DriveChart.svelte';
+	import DriveChart, {
+		driveFailText,
+		driveSeries
+	} from '$lib/components/insights/DriveChart.svelte';
+	import RetryNotice from '$lib/components/insights/RetryNotice.svelte';
 	import type { DriveSeries } from '$lib/shared/engineAttrs';
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import PlaceEnds from '$lib/components/PlaceEnds.svelte';
@@ -26,7 +30,6 @@
 	import { goneDevices } from '$lib/stores/devices';
 	import { shownDevices } from '$lib/utils/deviceLooks';
 	import { stillListed } from '$lib/utils/live/deviceList';
-	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
 
 	let {
@@ -67,7 +70,7 @@
 	let selected = $state<string | null>(null);
 	const devices = $derived(stillListed(known, data.authorizedDevices, $goneDevices));
 	const prefs = $derived(data.user?.prefs ?? USER_PREFS_DEFAULTS);
-	const listing = $derived(listDevices(data.authorizedDevices ?? [], prefs, $showDisabledDevices));
+	const listing = $derived(listDevices(data.authorizedDevices ?? [], prefs));
 	let devicesOpen = $state(false);
 	/** The range the list shows: the DevicePanel's dates and the timeline's. */
 	let t_start = $state.raw(new Date());
@@ -94,6 +97,8 @@
 	let openDrive = $state<Drive | null>(null);
 	const open = $derived(openDrive?.startedAt ?? null);
 	let series = $state(new Map<number, DriveSeries>());
+	/** The line of each drive whose values did not load, by start. */
+	let failed = $state(new Map<number, string>());
 	/** The value the open drive shows alone, kept from drive to drive; null = all rows. */
 	let driveRow = $state<string | null>(null);
 	/** Whether the chart shows one value alone now. */
@@ -179,6 +184,15 @@
 		tripUrl.write({ from: null, to: null });
 	}
 
+	/** The device shown was disabled and is hidden: another, else none. */
+	function dropHidden(off: Set<string>, next: DeviceRef | null): void {
+		if (!selected || !off.has(selected)) return;
+		selected = next ? deviceRefKey(next) : null;
+		marks = [];
+		setOpen(null);
+		if (!selected) tripUrl.write({ device: null });
+	}
+
 	/** The marks shrink to the open row alone (none without one). */
 	function resetMarks(): void {
 		marks = openDrive ? [markOf(openDrive)] : [];
@@ -199,13 +213,21 @@
 		const t = { ...selectedRef, from: d.startedAt, to: d.endedAt };
 		// Each as it arrives: the chart does not wait for the earlier passes.
 		await Promise.all([
-			driveSeries(t).then((s) => {
-				if (s) series = new Map(series).set(d.startedAt, s);
-			}),
+			loadSeries(t),
 			fetch(tripHref('/api/drives/compare', t)).then(async (cmp) => {
 				if (cmp.ok) compare = new Map(compare).set(d.startedAt, await cmp.json());
 			})
 		]);
+	}
+
+	async function loadSeries(t: DeviceRef & { from: number; to: number }): Promise<void> {
+		failed = new Map([...failed].filter(([from]) => from !== t.from));
+		try {
+			const s = await driveSeries(t);
+			series = new Map(series).set(t.from, s);
+		} catch (error) {
+			failed = new Map(failed).set(t.from, driveFailText(error));
+		}
 	}
 
 	/** A row's tap, as on Replay: see tapMarks. Clicking the open row again closes it. */
@@ -260,6 +282,7 @@
 				bind:t_end
 				picked={selected}
 				onpick={pickDevice}
+				onhide={dropHidden}
 				bind:open={devicesOpen}
 			/>
 		</div>
@@ -317,6 +340,8 @@
 								bind:openRow={driveRow}
 								offerNav={(nav) => (valueLarge = !!nav)}
 							/>
+						{:else if t && failed.has(d.startedAt)}
+							<RetryNotice message={failed.get(d.startedAt)} onretry={() => void loadSeries(t)} />
 						{:else}
 							<p class="muted">Loading…</p>
 						{/if}

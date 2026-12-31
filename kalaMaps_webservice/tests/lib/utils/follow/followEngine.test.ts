@@ -201,7 +201,8 @@ describe('a followed vehicle stands where it is now', () => {
 			[8, corner],
 			[east, corner]
 		]);
-		expect(on.latitude).toBeCloseTo(corner, 6);
+		// The corner itself is read rounded.
+		expect(on.latitude).toBeCloseTo(corner, 5);
 		expect(on.longitude).toBeGreaterThan(8.00005);
 		expect(on.course).toBeCloseTo(90, 0);
 		expect(run([]).longitude).toBe(8);
@@ -217,6 +218,230 @@ describe('a followed vehicle stands where it is now', () => {
 		let crossed = 0;
 		for (let ms = 3000; ms <= 6000; ms += FRAME) crossed += engine.step(T0 + ms)!.crossed;
 		expect(crossed).toBe(2);
+	});
+});
+
+// Roads in the plane: metres east and north of an invented origin.
+type Road = (d: number) => [number, number];
+const K = Math.cos((47 * Math.PI) / 180);
+const lngLat = ([x, y]: [number, number]): [number, number] => [8 + x / M / K, 47 + y / M];
+
+/** A bend to the right of radius `r`, entered northwards after `lead` metres. */
+const bend =
+	(r: number, lead: number): Road =>
+	(d) => {
+		const a = Math.max(0, d - lead) / r;
+		return d < lead ? [0, d] : [r * (1 - Math.cos(a)), lead + r * Math.sin(a)];
+	};
+
+/** How far `p` lies beside `road`. */
+const beside = (road: Road, [x, y]: [number, number]) => {
+	let best = Infinity;
+	for (let d = -100; d < 4000; d += 0.5) {
+		const [a, b] = road(d);
+		best = Math.min(best, Math.hypot(a - x, b - y));
+	}
+	return best;
+};
+
+/**
+ * A car at `v` m/s on `road`, a fix every `every` s, 0.3 s late; `way(s)` is the
+ * forecast's at second `s`. Returns how far beside the road each frame stands.
+ */
+function across(road: Road, v: number, every: number, to: number, way?: (s: number) => number[][]) {
+	const engine = new FollowEngine();
+	const frames: { s: number; off: number }[] = [];
+	let sent = 0;
+	for (let ms = 0; ms <= to * 1000; ms += FRAME) {
+		while (sent * every * 1000 + 300 <= ms) {
+			const s = sent++ * every;
+			const [from, ahead] = [road(v * s), road(v * s + 1)];
+			const course = (Math.atan2(ahead[0] - from[0], ahead[1] - from[1]) * 180) / Math.PI;
+			const [lng, lat] = lngLat(from);
+			engine.push(
+				{ ts: T0 + s * 1000, lat, lng, speed: v * 3.6, course: ((course + 359.999) % 360) + 0.001 },
+				T0 + ms
+			);
+		}
+		if (way) engine.setWay(way(ms / 1000) as [number, number][]);
+		const sample = engine.step(T0 + ms)?.sample;
+		if (!sample) continue;
+		const x = (sample.longitude - 8) * M * K;
+		frames.push({ s: ms / 1000, off: beside(road, [x, north(sample.latitude)]) });
+	}
+	return frames;
+}
+
+const worst = (frames: { s: number; off: number }[], after = 0) =>
+	Math.max(...frames.filter((f) => f.s >= after).map((f) => f.off));
+
+/** The forecast's way from where the car is at second `s`; past `exit` m it may turn off. */
+const wayOf = (road: Road, v: number, s: number, exit = Infinity) =>
+	Array.from({ length: 30 }, (_, i) => {
+		const d = v * Math.floor(s) + 10 * i;
+		if (d <= exit) return lngLat(road(d));
+		const [x, y] = road(exit);
+		return lngLat([x + (d - exit) * 0.6, y + (d - exit) * 0.8]);
+	});
+
+describe('across the road', () => {
+	const long = bend(300, 100);
+
+	it('keeps to a long bend without a forecast', () => {
+		expect(worst(across(long, 17, 1, 30), 3)).toBeLessThan(2);
+	});
+
+	it('is back on the road within a moment after a corner missed at 15 km/h', () => {
+		const corner: Road = (d) => (d < 25 ? [0, d] : [d - 25, 25]);
+		const frames = across(corner, 4.2, 5, 30);
+		// The fix past the corner is taken at 10 s and arrives 0.3 s later.
+		expect(worst(frames.filter((f) => f.s < 10.3))).toBeGreaterThan(4);
+		expect(worst(frames, 11.5)).toBeLessThan(4);
+	});
+
+	it('swings no further than the fixes scatter, on a straight with a noisy course', () => {
+		const engine = new FollowEngine();
+		// Even between -1 and 1, the same in every run.
+		const noise = (i: number, k: number) => ((Math.sin(i * 12.9898 + k) * 43758.5453) % 1) || 0;
+		const v = 60 / 3.6;
+		const xs: number[] = [];
+		let sent = 0;
+		for (let ms = 0; ms <= 90_000; ms += FRAME) {
+			while (sent * 1000 + 5000 <= ms) {
+				const [lng, lat] = lngLat([3 * noise(sent, 1), v * sent + 3 * noise(sent, 2)]);
+				const course = (360 + 2 * noise(sent, 3)) % 360 || 360;
+				engine.push({ ts: T0 + sent * 1000, lat, lng, speed: 60, course }, T0 + ms);
+				sent++;
+			}
+			const sample = engine.step(T0 + ms)?.sample;
+			if (sample && ms > 20_000) xs.push((sample.longitude - 8) * M * K);
+		}
+		// The largest sideways way between two turns.
+		let from = xs[0];
+		let far = xs[0];
+		let swing = 0;
+		for (const x of xs) {
+			if (Math.abs(x - from) >= Math.abs(far - from)) far = x;
+			else if (Math.abs(x - far) > 0.1) [from, far] = [far, x];
+			swing = Math.max(swing, Math.abs(far - from));
+		}
+		expect(swing).toBeLessThan(6);
+	});
+
+	it('does not swing between two exits that take turns', () => {
+		const road: Road = (d) => [0, d];
+		const way = (s: number) => wayOf(road, 17, s, Math.floor(s / 2) % 2 ? 300 : Infinity);
+		expect(worst(across(road, 17, 1, 16, way))).toBeLessThan(1);
+	});
+
+	it('stays on the road where the way is lost and found again', () => {
+		const tight = bend(80, 50);
+		const way = (s: number) => (Math.floor(s / 2) % 4 === 3 ? [] : wayOf(tight, 12, s));
+		expect(worst(across(tight, 12, 1, 24, way), 3)).toBeLessThan(1.5);
+	});
+});
+
+describe('after a hidden page', () => {
+	// 20 m/s north, then east round a corner at 1000 m; watched to 40 s, back at 100 s.
+	const road: Road = (d) => (d < 1000 ? [0, d] : [d - 1000, 1000]);
+	const fix = (s: number): FollowFix => {
+		const [lng, lat] = lngLat(road(20 * s));
+		return { ts: T0 + s * 1000, lat, lng, speed: 72, course: 20 * s < 1000 ? 360 : 90 };
+	};
+
+	/** Watched to 40 s, then the page is away; `late` s after it is back the fixes in between come. */
+	function back(late: number | null, seen = 40, to = 100) {
+		const engine = new FollowEngine();
+		const frames: { s: number; off: number; d: number }[] = [];
+		const frame = (s: number) => {
+			const sample = engine.step(T0 + s * 1000)!.sample;
+			const p: [number, number] = [(sample.longitude - 8) * M * K, north(sample.latitude)];
+			frames.push({ s, off: beside(road, p), d: p[0] + p[1] });
+		};
+		for (let s = 0; s < seen; s++) {
+			engine.push(fix(s), T0 + s * 1000 + 300);
+			for (let ms = 300; ms < 1300; ms += FRAME) frame(s + ms / 1000);
+		}
+		engine.expectFill();
+		engine.push(fix(to), T0 + to * 1000 + 300);
+		for (let ms = 300; ms < 6000; ms += FRAME) {
+			if (late !== null && ms - 300 >= late * 1000 && ms - 300 < late * 1000 + FRAME)
+				engine.fill(Array.from({ length: to - seen }, (_, i) => fix(seen + i)));
+			if (ms % 1000 === 300 && ms > 1000) {
+				const s = to + Math.floor(ms / 1000);
+				engine.push(fix(s), T0 + s * 1000 + 300);
+			}
+			frame(to + ms / 1000);
+		}
+		return { after: frames.filter((f) => f.s >= to), newest: 20 * (to + 5) };
+	}
+
+	it.each([0, 1])('runs the way driven, its fixes coming %i s after the newest', (late) => {
+		const { after, newest } = back(late);
+		expect(worst(after)).toBeLessThan(5);
+		expect(after[after.length - 1].d).toBeGreaterThan(newest - 20);
+	});
+
+	it('goes straight after a moment where the fixes in between never come', () => {
+		const { after } = back(null);
+		expect(after.filter((f) => f.s < 101.5).every((f) => f.off < 5)).toBe(true);
+		expect(after[after.length - 1].off).toBeLessThan(5);
+		expect(worst(after)).toBeGreaterThan(100);
+	});
+
+	it('goes straight where the way is too long to be seen going by', () => {
+		const { after } = back(0, 20, 180);
+		expect(worst(after)).toBeGreaterThan(100);
+		expect(after[after.length - 1].off).toBeLessThan(5);
+	});
+});
+
+describe('a feed that arrives in bursts', () => {
+	// A record every second; four of them arrive one after another every 4 s.
+	const bursts = feed(60, 4).flatMap(([s, fixes]): Feed => fixes.map((f) => [s, [f]]));
+	const straight: [number, number][] = [
+		[8, 47],
+		[8, 47 + 3000 / M]
+	];
+
+	/** The speed on screen over the driven one, per half second, after the first bursts. */
+	function halves(way?: [number, number][]) {
+		const engine = new FollowEngine();
+		if (way) engine.setWay(way);
+		const m = from(watch(bursts, 55, engine), 20)
+			.filter((_, i) => i % (500 / FRAME) === 0)
+			.map((f) => f.m);
+		return steps(m.map((m) => ({ s: 0, m, newest: 0 }))).map((step) => step / (V / 2));
+	}
+
+	it('keeps moving in every silence on a way', () => {
+		expect(Math.min(...halves(straight))).toBeGreaterThan(0.5);
+	});
+
+	it('slows in the silence without a way', () => {
+		// The run-on is at rest; only the correction, a fifth of the speed, still moves it.
+		expect(Math.min(...halves())).toBeLessThan(0.25);
+	});
+
+	it('rests as ever where an evenly sending device on a way falls silent', () => {
+		const engine = new FollowEngine();
+		engine.setWay(straight);
+		const frames = watch(feed(20), 60, engine);
+		const end = frames.at(-1)!.m;
+		expect(end).toBeGreaterThan(V * 20);
+		expect(end).toBeLessThan(V * 19 + 2.2 * V);
+		expect(frames.at(-500)!.m).toBeCloseTo(end, 1);
+		expect(engine.step(T0 + 60_000)!.settled).toBe(true);
+	});
+});
+
+describe('a hole in the feed with nothing on its way', () => {
+	it('is crossed at once', () => {
+		const updates = feed(60).filter(([s]) => s < 20 || s > 40);
+		const frames = watch(updates, 45);
+		const at = (s: number) => frames.find((f) => f.s >= s)!.m;
+		// The first fix after the hole arrives at 41.3 s.
+		expect(at(41.8)).toBeGreaterThan(at(41.2) + 20);
 	});
 });
 

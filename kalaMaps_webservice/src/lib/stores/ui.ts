@@ -1,11 +1,14 @@
 import { readable } from 'svelte/store';
 import { browser } from '$app/environment';
 
+/** The phone layout. A range, so that a fractional width (1023.2 px at 125 % scaling) is on one
+ *  side of the desktop's `min-width: 1024px`. */
+export const PHONE_QUERY = '(width < 1024px)';
+
 export const isMobile = readable(false, (set) => {
 	if (!browser) return;
 
-	const query = '(max-width: 1023px)';
-	const mediaQuery = window.matchMedia(query);
+	const mediaQuery = window.matchMedia(PHONE_QUERY);
 
 	function update(e: MediaQueryListEvent) {
 		set(e.matches);
@@ -76,13 +79,6 @@ export const activeMapMode = derived(
 
 /** Whether the fuposta speed-statistics HUD is shown on the map. */
 export const fupostaVisible = writable(true);
-
-/**
- * Session-only override of the hideDisabledDevices preference — the device
- * panel's "Show all devices" checkbox. Deliberately not persisted: the pref is
- * the default view, this is a peek.
- */
-export const showDisabledDevices = writable(false);
 
 /** Active OSRM routing profile. */
 export const routeProfile = writable<'car' | 'bike' | 'foot'>('car');

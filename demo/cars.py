@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from demo_people import (
     DAYS,
     PEOPLE,
-    TAXI_DAYS,
+    TAXI_RING_MS,
     TAXIS,
     TZ,
     first_monday,
@@ -84,7 +84,7 @@ class KalaMaps:
         headers = {"Origin": self.base}
         data = None
         if form is not None:
-            data = urllib.parse.urlencode(form).encode()
+            data = urllib.parse.urlencode(form, doseq=True).encode()
             headers["Content-Type"] = "application/x-www-form-urlencoded"
             # Without this SvelteKit answers a form action with JSON instead of the redirect.
             headers["Accept"] = "text/html"
@@ -115,12 +115,12 @@ class KalaMaps:
                 pass
             time.sleep(3)
 
-    def sign_in(self, user, password):
+    def sign_in(self, user, password, actions=("setup", "login")):
         """Creates the first account, or signs in with it."""
-        for action, form in (
-            ("setup", {"username": user, "password": password, "confirm": password}),
-            ("login", {"username": user, "password": password}),
-        ):
+        for action in actions:
+            form = {"username": user, "password": password}
+            if action == "setup":
+                form["confirm"] = password
             status, headers, _ = self.request("POST", f"/?/{action}", form=form)
             cookie = headers.get("Set-Cookie")
             if status == 303 and cookie:
@@ -207,6 +207,109 @@ def set_up_before(km, devices):
     )
 
 
+# ── a public demo (docker-compose.public.yml) ─────────────────────────────────
+
+WATCH_EVERY_S = 60
+
+
+def unflatten(values, i):
+    """The value at `i` of the flat list a page's __data.json holds (devalue); what is of a
+    type of its own (a date) is left out."""
+    if i < 0:
+        return None
+    value = values[i]
+    if isinstance(value, dict):
+        return {k: unflatten(values, j) for k, j in value.items()}
+    if isinstance(value, list):
+        if value and isinstance(value[0], str):
+            return None
+        return [unflatten(values, j) for j in value]
+    return value
+
+
+def find_user(km, name):
+    """The account of that name as Settings > Users shows it, or None."""
+    for node in km.call("GET", "/settings/users/__data.json")["nodes"]:
+        data = (node or {}).get("data")
+        if data and "users" in data[0]:
+            return next(
+                (u for u in unflatten(data, data[0]["users"]) if u["username"] == name), None
+            )
+    raise RuntimeError("the users page holds no list of users")
+
+
+def save_user(km, user_id, form):
+    """Save on a user's page; `new` makes the account."""
+    status = km.request("POST", f"/settings/users/{user_id}?/save", form=form)[0]
+    if status != 200:
+        raise RuntimeError(f"saving user {user_id}: {status}")
+
+
+def keep_visitor(km, name, password, devices, reset):
+    """The visitor's account: no rights, no change of its own password, the demo's devices
+    and no other. Made where it is missing; `reset` writes the password too. Returns
+    whether it was made or reset."""
+    user = find_user(km, name)
+    wanted = sorted(f"{d['serverId']}:{d['id']}" for d in devices.values())
+    form = {}
+    # `active` ticked keeps it enabled; isAdmin and passwordChange stay unticked.
+    wrong = user is not None and (
+        user["isAdmin"] or user["disabled"] or user["expiresAt"] or not user["readonly"]
+    )
+    if user is None or reset or wrong:
+        form = {"name": name, "active": "on", "password": password}
+    # without `devices` the page's Save leaves them as they are
+    if user is None or sorted(user["deviceKeys"]) != wanted:
+        form |= {"devices": "on", "deviceIds": wanted}
+    if user is None:
+        form["username"] = name
+    if form:
+        save_user(km, "new" if user is None else user["id"], form)
+    return reset or user is None
+
+
+def visitor_places(base, name, password):
+    """Places belong to their user: the visitor gets Home and Work of everybody too."""
+    own = KalaMaps(base)
+    try:
+        own.sign_in(name, password, actions=("login",))
+        name_places(own, add=True)
+    except (RuntimeError, OSError) as e:
+        log.warning("no places for the visitor: %s", e)
+
+
+def watch_visitor(km, admin, name, password, devices):
+    """Makes the account again when it is gone or has other rights."""
+    while True:
+        time.sleep(WATCH_EVERY_S)
+        try:
+            if keep_visitor(km, name, password, devices, reset=False):
+                log.info("the visitor's account was made again")
+                visitor_places(km.base, name, password)
+        except (RuntimeError, OSError, KeyError) as e:
+            log.warning("the visitor's account: %s", e)
+            try:
+                km.sign_in(*admin, actions=("login",))  # its session may have ended
+            except (RuntimeError, OSError) as again:
+                log.warning("%s", again)
+
+
+def open_to_public(km, devices, env):
+    """The visitor's account. Nothing without its variables."""
+    name = env.get("DEMO_VISITOR")
+    if not name:
+        return
+    password = env["DEMO_VISITOR_PASSWORD"]
+    if name == env["DEMO_USER"]:
+        raise RuntimeError("the visitor must not have the administrator's name")
+    keep_visitor(km, name, password, devices, reset=True)
+    visitor_places(km.base, name, password)
+    admin = (env["DEMO_USER"], env["DEMO_PASSWORD"])
+    threading.Thread(
+        target=watch_visitor, args=(km, admin, name, password, devices), daemon=True
+    ).start()
+
+
 def ask(km, path, logged):
     """A GET repeated until it is answered: a busy database fails one now and then."""
     while True:
@@ -273,12 +376,16 @@ def live(km, feeds):
         time.sleep(max(0.1, LIVE_EVERY_S - (time.time() - now)))
 
 
-def history_from(person, monday, today, days):
-    """The day from whose start a device's history is sent. The files' weeks before the
-    Monday do not exist, `days` (DEMO_DAYS) loads less of them, and a taxi has TAXI_DAYS."""
+def history_from(person, monday, now_ms, days):
+    """The epoch ms after which a device's history is sent. The files' weeks before the
+    Monday do not exist and `days` (DEMO_DAYS) loads less of them. A taxi has one ring up to
+    now and no more, so that no row is left standing when the ring turns."""
+    today = datetime.fromtimestamp(now_ms / 1000, TZ).date()
+    since = max(monday, today - timedelta(days=days))
+    midnight = int(datetime(since.year, since.month, since.day, tzinfo=TZ).timestamp() * 1000)
     if person in TAXIS:
-        days = min(days, TAXI_DAYS)
-    return max(monday, today - timedelta(days=days))
+        return max(midnight - 1, now_ms - TAXI_RING_MS)
+    return midnight - 1
 
 
 def main():
@@ -303,11 +410,11 @@ def main():
         ):
             km.call("PUT", f"/api/settings/{key}", {"value": value})
     devices = add_people(km, monday)
+    open_to_public(km, devices, os.environ)
     feeds = {}
     for p in DEVICES:
-        since = history_from(p, monday, today, days)
-        since_ms = int(datetime(since.year, since.month, since.day, tzinfo=TZ).timestamp() * 1000)
-        after = max(iso_ms(devices[p.key].get("lastFixtime")), since_ms - 1)
+        since_ms = history_from(p, monday, now_ms, days)
+        after = max(iso_ms(devices[p.key].get("lastFixtime")), since_ms)
         feeds[p.key] = Feed(devices[p.key], stream(p, monday, after))
     history_long = not set_up_before(km, devices) or any(
         f.next[0] < now_ms - 86_400_000 for f in feeds.values()

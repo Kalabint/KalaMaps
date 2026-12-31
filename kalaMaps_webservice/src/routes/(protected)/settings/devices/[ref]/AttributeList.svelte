@@ -6,7 +6,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import DeviceSearchRow from '$lib/components/DeviceSearchRow.svelte';
-	import Tick from './Tick.svelte';
+	import Tick from '../../form/Tick.svelte';
 	import { togglePositionItem, valueOrder, OWN_KEYS } from '$lib/utils/deviceCardRows';
 	import { valueName } from '$lib/utils/values';
 

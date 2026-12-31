@@ -210,7 +210,9 @@ describe('readPositions', () => {
 		expect(sql).toContain('FROM km_positions WHERE server_id = $1 AND deviceid = $2');
 		expect(sql).toContain('is_spike IS NOT TRUE');
 		expect(sql).toContain('FROM km_pruned p');
-		expect(sql).toContain('NOT EXISTS (SELECT 1 FROM km_positions r');
+		// the kept rows are matched by one read of the window's raw ids, not row by row
+		expect(sql).toContain('p.id NOT IN (SELECT r.id FROM km_positions r WHERE server_id = $1');
+		expect(sql).not.toContain('r.id = p.id');
 		expect(sql).toContain('ORDER BY w.fixtime, w.error, w.id');
 	});
 
@@ -230,6 +232,14 @@ describe('streamDeviceGpx', () => {
 		});
 		return file;
 	};
+
+	it("reads the probes' raw rows in one go", async () => {
+		const ends = { raw: '2026-08-01', first: '2026-08-01', last: '2026-08-02' };
+		await run(true, { rows: [ends] }, { rows: [] }, next(null), { rows: [] });
+		expect(calls[1].sql).toContain('a.id NOT IN (SELECT r.id FROM km_positions r');
+		expect(calls[1].sql).toContain('r.id = ANY(ARRAY(SELECT id FROM a))');
+		expect(calls[1].sql).not.toContain('r.id = a.id');
+	});
 
 	it('says what it holds, and carries the other values', async () => {
 		const file = await run(false, NOTHING_MISSING, next(null), {

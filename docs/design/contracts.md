@@ -376,6 +376,9 @@ loader's archive-gated reap depends on the check of them) and `skipped_idsum`
   scans need all-visible pages. At 29 million rows a vacuum read 6 GB of GiST
   (20 s at autovacuum's pace) plus the new pages (4 s for 600,000 rows on a
   small copy).
+- `autovacuum_analyze_scale_factor = 0.002` and `autovacuum_analyze_threshold
+  = 50000` on `km_pruned` and `km_positions`: at the default 10 % the planner
+  knows nothing of a new device for months and reads a whole device per row.
 
 ### d_log2 / t_log2 semantics (binding)
 

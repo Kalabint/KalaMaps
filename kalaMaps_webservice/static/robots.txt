@@ -1,0 +1,3 @@
+# Every page is behind a login or a private share link.
+User-agent: *
+Disallow: /

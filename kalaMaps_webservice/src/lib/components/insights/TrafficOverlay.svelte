@@ -55,7 +55,7 @@
 		gap: 8px;
 		pointer-events: none;
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.inspector-stack {
 			top: 64px;
 			right: 8px;

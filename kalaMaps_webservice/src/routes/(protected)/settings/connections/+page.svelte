@@ -209,16 +209,11 @@
 			<div class="msg ok">
 				<p>
 					Synced “{form.serverId}”: {form.devices} device{form.devices === 1 ? '' : 's'}
-					({form.newDevices.length} new){#if !form.usersUnavailable && !form.userSyncError}, {form.users}
+					({form.newDevices.length} new){#if !form.userSyncError}, {form.users}
 						user{form.users === 1 ? '' : 's'} ({form.usersCreated} new{form.pendingApproval
 							? ', pending approval'
 							: ''}), {form.grants} device grant{form.grants === 1 ? '' : 's'}{/if}.
 				</p>
-				{#if form.usersUnavailable}
-					<p class="quiet">
-						Users not synced: this connection has no identity provider (OIDC) filled in.
-					</p>
-				{/if}
 				{#if form.usersSkipped > 0 || form.grantErrors > 0}
 					<p class="quiet">
 						{#if form.usersSkipped > 0}{form.usersSkipped} user{form.usersSkipped === 1 ? '' : 's'} skipped
@@ -768,7 +763,7 @@
 		margin-top: 4px;
 	}
 
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		/* Each connection is a block: name and status dot, what it is used for and its
 		   state, then the actions across the width. No sideways scroll. */
 		.conns,

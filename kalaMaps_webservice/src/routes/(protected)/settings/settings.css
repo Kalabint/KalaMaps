@@ -359,6 +359,57 @@
 	text-align: right;
 	font-variant-numeric: tabular-nums;
 }
+/* A line of a list that leads to a page (Devices, Users): the whole line is the link,
+   its tick and buttons lie over it. */
+.dtable .dev-line td {
+	position: relative;
+	padding-inline: 12px;
+}
+.dtable td.none {
+	padding-inline: 12px;
+	color: var(--km-text-muted);
+}
+.dev-line .line {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-height: 40px;
+}
+.dev-line .lead {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+	color: inherit;
+	text-decoration: none;
+}
+.dev-line .lead::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+}
+.dev-line .lead .dev-who {
+	min-width: 0;
+}
+.dev-line .line :is(button, label) {
+	position: relative;
+	z-index: 1;
+	flex: none;
+}
+.dev-line .icon {
+	flex: none;
+}
+/* muted, the line still leads to its page */
+.dev-line.put-away .lead {
+	opacity: 0.55;
+}
+.dev-line .chevron {
+	flex: none;
+	width: 20px;
+	font-size: 20px;
+	color: var(--km-text-faint);
+}
 .cellinput {
 	width: 84px;
 	box-sizing: border-box;
@@ -1092,14 +1143,14 @@
 	gap: 24px;
 }
 
-/* ===== Mobile (≤1023px — the app-wide chrome breakpoint, same as TopBar/BottomMenu) ===== */
+/* ===== Mobile (width < 1024px — the app-wide chrome breakpoint, same as TopBar/BottomMenu) ===== */
 
 /* Phone-only chrome: the bottom bar and the page list sheet above it. */
 .settings-phone-menu {
 	display: none;
 }
 
-@media (max-width: 1023px) {
+@media (width < 1024px) {
 	.settings-layout {
 		flex-direction: column;
 	}

@@ -31,6 +31,8 @@ Env:
     KM_PRUNER_LOOKBACK_S   backward context window (default 21600 = 6 h)
     KM_PRUNER_LOOKBACK_ROWS clean rows of that window a band reads at most (default 21600 =
                            6 h at 1 fix/s); reaches back further to the bead it continues from
+    KM_PRUNER_BAND_ROWS    clean rows a band commits at most (default 100000); it ends before
+                           BACKFILL_DAYS are over where a fast device fills that
     KM_PRUNER_IDLE_S       despiked-front static this long = stream ended, commit its tail (default 900)
     KM_PRUNER_INITIAL_S    first-touch incremental window (default 86400 = 1 d)
     KM_PRUNER_BACKFILL_DAYS backfill chunk size in days (default 14)
@@ -94,6 +96,9 @@ LOOKBACK_S = float(os.environ.get("KM_PRUNER_LOOKBACK_S", 21600))
 LOOKBACK_ROWS = max(1, int(os.environ.get("KM_PRUNER_LOOKBACK_ROWS", 21600)))
 INITIAL_S = float(os.environ.get("KM_PRUNER_INITIAL_S", 86400))
 BACKFILL_DAYS = float(os.environ.get("KM_PRUNER_BACKFILL_DAYS", 14))
+# Second bound on a band: its rows are all held in memory at once, so bounded by time alone it
+# grows with the fix rate. See _band_end and _band_start.
+BAND_ROWS = max(1, int(os.environ.get("KM_PRUNER_BAND_ROWS", 100000)))
 # verify_archive repairs for at most this long per device per slice, so a big device's
 # catch-up spreads over slices.
 GAP_DRAIN_S = float(os.environ.get("KM_PRUNER_GAP_DRAIN_S", 20))
@@ -567,7 +572,7 @@ def load_state(km, server_id, device):
 # the algorithm AND build km_pruned.geom at the kept-row insert; speed feeds the
 # algorithm only.
 _FETCH_COLS = (
-    "id, EXTRACT(EPOCH FROM fixtime) AS epoch, lon AS longitude, lat AS latitude, "
+    "id, EXTRACT(EPOCH FROM fixtime)::float8 AS epoch, lon AS longitude, lat AS latitude, "
     "fixtime, speed, course, altitude, accuracy, attributes"
 )
 
@@ -585,9 +590,12 @@ def _fetch_rows(km, server_id, device, start_epoch, end_epoch):
         + " AND ".join(where)
         + " ORDER BY fixtime, id"
     )
-    with km.cursor() as cur:
+    # a server-side cursor: a client-side one holds the whole result in libpq beside the
+    # tuples built from it
+    with km.cursor(name="band") as cur:
+        cur.itersize = 10000
         cur.execute(sql, params)
-        return cur.fetchall()
+        return list(cur)
 
 
 def _context_start(km, server_id, device, commit_start, commit_end, after=None):
@@ -620,6 +628,39 @@ def _context_start(km, server_id, device, commit_start, commit_end, after=None):
         due = commit_end - bead > RobustConfig().keepalive_sec
         start = bead if due else min(start, bead)
     return start, start > floor
+
+
+def _band_end(km, server_id, device, start, end):
+    """Where the band that starts at `start` ends: `end`, or the fixtime of the first clean row
+    past its BAND_ROWS rows. A band's end is exclusive, so no instant is split."""
+    with km.cursor() as cur:
+        cur.execute(
+            f"SELECT fixtime FROM {SRC_TABLE} WHERE server_id = %s AND deviceid = %s "
+            "AND is_spike = false AND fixtime >= %s AND fixtime < %s "
+            "ORDER BY fixtime OFFSET %s LIMIT 1",
+            (server_id, device, _ts(start), _ts(end), BAND_ROWS),
+        )
+        row = cur.fetchone()
+    km.commit()
+    if row is None:
+        return end
+    # one instant holding more rows than a band: take it whole, the walk has to move
+    return max(_epoch(row[0]), start + FIXTIME_RES_S)
+
+
+def _band_start(km, server_id, device, start, end):
+    """_band_end for a walk that goes newest first: `start`, or the fixtime of the BAND_ROWS-th
+    clean row before `end`."""
+    with km.cursor() as cur:
+        cur.execute(
+            f"SELECT fixtime FROM {SRC_TABLE} WHERE server_id = %s AND deviceid = %s "
+            "AND is_spike = false AND fixtime >= %s AND fixtime < %s "
+            "ORDER BY fixtime DESC OFFSET %s LIMIT 1",
+            (server_id, device, _ts(start), _ts(end), BAND_ROWS - 1),
+        )
+        row = cur.fetchone()
+    km.commit()
+    return start if row is None else min(_epoch(row[0]), end - FIXTIME_RES_S)
 
 
 def _space_beads(kept, raw, after, src_rows):
@@ -819,7 +860,7 @@ def prune_band(
     if commit:
         span = [r for r in src_rows if in_span(r)]
         host_ids = {k.p.id for k in commit}
-        by_idx = band_notes([_sample(r) for r in span], [r[0] in host_ids for r in span], prev)
+        by_idx = band_notes(span, [r[0] in host_ids for r in span], prev, read=_sample)
         notes = {span[i][0]: _note_json(n) for i, n in by_idx.items()}
 
     # 1:1 copy: every value comes straight from the source row; the pruner only appends
@@ -937,7 +978,7 @@ def prune_band(
                 gap_rows = cur.fetchall()
                 if gap_rows and (gap_rows[-1][4], gap_rows[-1][0]) == tuple(closed):
                     flags = [False] * (len(gap_rows) - 1) + [True]
-                    got = band_notes([_sample(r) for r in gap_rows], flags, prev)
+                    got = band_notes(gap_rows, flags, prev, read=_sample)
                     cur.execute(
                         "UPDATE km_pruned SET att_compressed = %s::jsonb "
                         "WHERE (server_id, deviceid, id) = (%s, %s, %s)",
@@ -1051,7 +1092,9 @@ def process_device_incremental(km, server_id, device, tiers, now_ts):
     # whole range is done — a restart lost it all. Per-band commits make progress
     # durable (last_fixtime is GREATEST-merged per band); the pump re-dispatches
     # while front_behind.
-    band_end_cap = min(ceiling, commit_start + BACKFILL_DAYS * 86400)
+    band_end_cap = _band_end(
+        km, server_id, device, commit_start, min(ceiling, commit_start + BACKFILL_DAYS * 86400)
+    )
     # Continue right after the archive's last bead when it is within the lookback: the rows
     # between it and the front were seen by the last run without a bead, and are credited
     # forward to this run's first bead (forward_credit). A bead further back means a gap in
@@ -1365,7 +1408,7 @@ def _device_backfill(args):
             km.commit()
             if not row or row[0] == "cancel_requested":
                 break
-            lo = max(hi - chunk, floor)
+            lo = _band_start(km, server_id, device, max(hi - chunk, floor), hi)
             max_id = None
             if _span_reaped(km, server_id, device, (_ts(lo),), (_ts(hi - FIXTIME_RES_S),)):
                 left += 1
@@ -1562,7 +1605,7 @@ def reprune_span(km, server_id, device, tiers, frm, to, now_ts):
     after, kept = start, 0
     lo = _epoch(start[0]) if start else min(frm, frm if first is None else float(first))
     while lo < ceiling:
-        step_end = min(ceiling, lo + BACKFILL_DAYS * 86400)
+        step_end = _band_end(km, server_id, device, lo, min(ceiling, lo + BACKFILL_DAYS * 86400))
         n, _max_id, _ = prune_band(km, server_id, device, lo, step_end, tiers, after=after)
         km.commit()
         kept += n
@@ -1640,7 +1683,7 @@ def repair_gap(km, server_id, device, tiers, start, end, deadline):
     # epoch bound could round past that row.
     from_start = start is None
     while True:
-        step_end = min(hi, lo + BACKFILL_DAYS * 86400)
+        step_end = _band_end(km, server_id, device, lo, min(hi, lo + BACKFILL_DAYS * 86400))
         closing = step_end >= hi
         n, _max_id, _ = prune_band(
             km,
@@ -1854,7 +1897,10 @@ def _repair_tail(km, server_id, device, tiers, state, now_ts, deadline):
         return 0, True
     kept, after, lo = 0, last, _epoch(last[0])
     while lo < ceiling:
-        step_end = min(ceiling, max(lo, float(first)) + BACKFILL_DAYS * 86400)
+        start = max(lo, float(first))
+        step_end = _band_end(
+            km, server_id, device, start, min(ceiling, start + BACKFILL_DAYS * 86400)
+        )
         n, _max_id, _ = prune_band(km, server_id, device, lo, step_end, tiers, after=after)
         km.commit()
         kept += n

@@ -18,4 +18,6 @@
 python3 -u ingestor.py --schema-only || exit 1
 
 ( python3 -u ingestor.py; rc=$?; echo "[start] ingestor exited (rc=$rc) — stopping container"; kill 1 ) &
+# gunicorn keeps its control socket under HOME, which some users cannot write to.
+[ -w "${HOME:-/}" ] || export HOME=/tmp
 exec gunicorn --bind 0.0.0.0:5000 --workers 4 fuposta:app

@@ -6,6 +6,7 @@ import { getEffectiveSetting } from '$lib/server/settings';
 import { coverageWindowDays } from '$lib/server/devices';
 import { publishListChange, publishPush, type PushEvent } from '$lib/shared/pushBus';
 import { writeDeviceFields } from '$lib/server/deviceDetails';
+import { turnRing } from '$lib/server/demoRing';
 
 /**
  * OsmAnd-protocol ingest: phones and trackers send fixes straight into km_positions.
@@ -658,9 +659,14 @@ async function insertFixes(
  * Store fixes for device uid. 'ok' only after the commit; throws StoreError on any DB
  * failure (nothing committed). The transaction is lookup + insert only:
  * km_devices.last_fixtime is maintained by the loader, so concurrent requests for one
- * device do not serialise on a row lock.
+ * device do not serialise on a row lock. `now` is the clock a simulated device's ring is
+ * turned by.
  */
-export async function ingest(uid: string, fixes: Fix[]): Promise<IngestResult> {
+export async function ingest(
+	uid: string,
+	fixes: Fix[],
+	now: number = Date.now()
+): Promise<IngestResult> {
 	const sid = serverId();
 	await acquireSlot();
 	let stored = null as PushEvent | null; // set inside the transaction, published after the commit
@@ -673,6 +679,7 @@ export async function ingest(uid: string, fixes: Fix[]): Promise<IngestResult> {
 			const rows = fixes.filter(storable);
 			stored = null;
 			if (rows.length) {
+				await turnRing(db, sid, row, uid, rows, now);
 				await insertFixes(db, sid, row.device_id, rows);
 				stored = pushEvent(sid, Number(row.device_id), rows);
 			}

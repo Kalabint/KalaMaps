@@ -35,6 +35,7 @@ Accounts are keyed by issuer. Changing only the connection gives everyone a new 
 BEGIN;
 UPDATE km_connections SET oidc_issuer = '<reported issuer>' WHERE oidc_issuer = '<saved issuer>';
 UPDATE km_users SET oidc_issuer = '<reported issuer>' WHERE oidc_issuer = '<saved issuer>';
+UPDATE km_deleted_users SET oidc_issuer = '<reported issuer>' WHERE oidc_issuer = '<saved issuer>';
 COMMIT;
 ```
 
