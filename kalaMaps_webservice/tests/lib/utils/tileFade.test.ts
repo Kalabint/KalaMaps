@@ -9,6 +9,7 @@ import {
 	type Fade,
 	type View
 } from '$lib/utils/tileFade';
+import { PointOrderExtension } from '$lib/utils/pointOrder';
 import { fogComing, fogFills } from '$lib/utils/trackTiles';
 import { FADE, VIEW_CAP_MS, stackedAlpha } from '$lib/utils/fade';
 
@@ -55,36 +56,7 @@ function settled(): Fade {
 	return fade;
 }
 
-/** One draw by size: what the shader gets, the alpha and the size of the points. */
-function drawBySize(fade: Fade): { alpha: number; size: number } {
-	let got = { alpha: NaN, size: NaN };
-	TileFadeExtension.prototype.draw.call(
-		{
-			props: { tileFade: fade },
-			setNeedsRedraw: () => {},
-			setShaderModuleProps: (p: { tileFade: typeof got }) => (got = p.tileFade)
-		} as never,
-		{} as never,
-		new TileFadeExtension({ bySize: true }) as never
-	);
-	return got;
-}
-
 describe('TileFadeExtension.draw', () => {
-	it('by size, comes and goes with opaque points: only their size moves', () => {
-		const fade = newFade();
-		expect(drawBySize(fade)).toEqual({ alpha: 1, size: 0 });
-		nextFrame();
-		now += FADE.ms / 4;
-		expect(drawBySize(fade)).toEqual({ alpha: 1, size: 0.25 });
-		now += FADE.ms;
-		expect(drawBySize(fade)).toEqual({ alpha: 1, size: 1 });
-		fade.gone = now + FADE.ms / 2;
-		expect(drawBySize(fade)).toEqual({ alpha: 1, size: 0.5 });
-		now += FADE.ms;
-		expect(drawBySize(fade)).toEqual({ alpha: 1, size: 0 });
-	});
-
 	it('fades in from the frame after the first draw, and asks for frames through the tail', () => {
 		const fade = newFade();
 		expect(draw(fade)).toEqual({ alpha: 0, redraw: true });
@@ -381,6 +353,78 @@ describe('FadeMVTLayer loads over loads', () => {
 		expect(frame(tile)).toMatchObject({ A: 1, B: ramp(0.5) });
 		expect(frame(tile, FADE.ms / 2).A).toBe(ramp(0.5));
 		expect(Object.keys(frame(tile, FADE.ms / 2))).toEqual(['C']);
+	});
+
+	/** The drawing order renderLayers gives these tiles, by name. */
+	const drawOrder = (tiles: Tile[], extensions: unknown[] = [new PointOrderExtension()]) => {
+		vi.mocked(MVTLayer.prototype.renderLayers).mockImplementation(
+			() => tiles.map((t) => t.layers) as never
+		);
+		const self = {
+			props: { ...layer, extensions },
+			state: { tileset: { tiles }, fadeTimer: 1 },
+			setNeedsUpdate: () => {},
+			tellLoading: () => {}
+		};
+		const out = FadeMVTLayer.prototype.renderLayers.call(self as never) as unknown[];
+		return (out.flat(3) as Sub[]).map((l) => l.name);
+	};
+
+	it('draws what is opaque first: the old content while the new fades in, then the new', () => {
+		// A neighbour that stays opaque, after the loading tile in the tileset.
+		const tile = showing('A');
+		const neighbour = showing('N');
+		load(tile, 'B');
+		expect(drawOrder([tile, neighbour])).toEqual(['A', 'N', 'B']);
+		frame(tile);
+		frame(tile, FADE.ms / 2);
+		expect(drawOrder([tile, neighbour])).toEqual(['A', 'N', 'B']);
+		frame(tile, FADE.ms / 2);
+		expect(drawOrder([tile, neighbour])).toEqual(['B', 'N', 'A']);
+		frame(tile, FADE.ms / 2);
+		expect(drawOrder([tile, neighbour])).toEqual(['B', 'N', 'A']);
+	});
+
+	it('draws a held placeholder first until it starts to leave', () => {
+		const parent = showing('P');
+		const tile = newTile(parent);
+		load(tile, 'C');
+		parent.isVisible = false;
+		expect(drawOrder([parent, tile])).toEqual(['P', 'C']);
+		frame(tile);
+		frame(tile, FADE.ms);
+		expect(drawOrder([parent, tile])).toEqual(['C', 'P']);
+	});
+
+	it('keeps the old content underneath where the points have no order', () => {
+		const tile = showing('A');
+		load(tile, 'B');
+		frame(tile);
+		frame(tile, FADE.ms);
+		expect(drawOrder([tile], [])).toEqual(['A', 'B']);
+	});
+
+	it('asks for an update once the new content is opaque', () => {
+		vi.useFakeTimers({ toFake: ['setTimeout'] });
+		const askAgain = vi.fn();
+		const self = Object.assign(Object.create(FadeMVTLayer.prototype), { askAgain });
+		Object.defineProperties(self, {
+			state: { value: {} },
+			props: { value: {} }
+		});
+		vi.spyOn(MVTLayer.prototype as unknown as { _onTileLoad(): void }, '_onTileLoad').mockImplementation(
+			() => {}
+		);
+		const tile = newTile() as Tile & { index: object; onFadeStart?: () => void };
+		tile.index = { x: 0, y: 0, z: 0 };
+		self._onTileLoad(tile);
+		load(tile, 'A');
+		frame(tile);
+		vi.advanceTimersByTime(FADE.ms);
+		expect(askAgain).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(10);
+		expect(askAgain).toHaveBeenCalledOnce();
+		vi.useRealTimers();
 	});
 
 	it('gives the content underneath the layer\'s opacity and pickability', () => {

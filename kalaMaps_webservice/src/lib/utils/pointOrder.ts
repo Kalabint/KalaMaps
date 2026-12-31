@@ -24,8 +24,8 @@ export function pointOrder(f: { properties?: { timestamp?: number } }): number {
 /**
  * The window depth of a point's pixels. What is not opaque (a disc's smooth edge, the
  * whole layer while it fades) takes the same order one span behind, so it never cuts a
- * hole into a point drawn after it. A tile comes and goes by the size of its points
- * (tileFade.ts), which leaves their depth alone.
+ * hole into a point drawn after it. A tile's fade (tileFade.ts) comes after and leaves
+ * the depth alone, or a point would change its place when its fade ends.
  */
 export function pointDepth(order: number, opaque = true): number {
 	return SPAN * ((opaque ? 0 : 1) + order);
