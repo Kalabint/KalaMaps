@@ -8,6 +8,7 @@ import { endSharesWithoutRight } from '$lib/server/security/shareToken';
 import { publishShareChange } from '$lib/shared/shareBus';
 import { publishListChange } from '$lib/shared/pushBus';
 import { logger } from '$lib/logger';
+import { traccarTokenUser } from '$lib/server/traccarToken';
 import { audit } from '$lib/server/security/audit';
 
 // The admin user list is identity + access only; UI prefs are the user's own
@@ -383,18 +384,9 @@ export async function syncServerUsers(
 	const headers = { Authorization: `Bearer ${serviceToken}`, Accept: 'application/json' };
 
 	// The service token's OWN Traccar account must not be provisioned as a
-	// person. The Sync goes on without the exclusion where /session does not name
-	// it; the automatic round, which runs unattended, does not.
-	let serviceAccountId: number | null = null;
-	try {
-		const session = await fetch(`${base}/session`, { headers });
-		if (session.ok) {
-			const me = (await session.json()) as { id?: number };
-			if (typeof me?.id === 'number') serviceAccountId = me.id;
-		}
-	} catch {
-		// unreachable /session
-	}
+	// person. The Sync goes on without the exclusion where nothing names it;
+	// the automatic round, which runs unattended, does not.
+	const serviceAccountId = await traccarTokenUser(apiUrl, serviceToken);
 	if (addOnly && serviceAccountId === null) {
 		throw new Error('Traccar did not say whose token this is.');
 	}

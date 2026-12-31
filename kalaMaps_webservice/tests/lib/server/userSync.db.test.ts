@@ -32,7 +32,9 @@ run('users from Traccar', () => {
 				const url = String(input);
 				asked.push(url);
 				const id = /userId=(\d+)$/.exec(url)?.[1];
-				const body = url.endsWith('/session')
+				// as Traccar answers: a user only for the token in the address
+				if (url.endsWith('/session')) return new Response('', { status: 404 });
+				const body = url.includes('/session?token=')
 					? { id: 1 }
 					: url.endsWith('/users')
 						? users
