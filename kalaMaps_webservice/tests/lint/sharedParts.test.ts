@@ -142,8 +142,9 @@ describe('who is let off', () => {
 	});
 
 	it('reads a route folder in an owner path as it is written', async () => {
-		const zoom = code("m.on('moveend', () => fetch('/api/track'));");
-		expect(await hits(zoom, 'src/routes/(protected)/insights/review/+page.svelte')).toEqual([]);
+		const ticks = markup('{#each devices as d}<input type="checkbox" value={d.id} />{/each}');
+		expect(await hits(ticks)).toEqual(['shared/device-list']);
+		expect(await hits(ticks, 'src/routes/(protected)/settings/data/+page.svelte')).toEqual([]);
 	});
 
 	it('leaves a restarted timer to the modules under lib', async () => {

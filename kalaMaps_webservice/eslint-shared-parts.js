@@ -138,7 +138,6 @@ const OWNERS = {
 	'date-panel': ['lib/components/insights/TrackRange.svelte'],
 	// The presets of TrackRange's line and of the date panel it opens.
 	'range-preset': ['lib/utils/trackRangePreset.ts', 'lib/components/map/DatePanel.svelte'],
-	// Review's own zoom code, until improve/review-range is merged.
 	'metres-per-pixel': [
 		// Projection geometry, no level of detail: a picture's ground, the heat grid,
 		// arrow spacing, the camera's dead band and leash, the flow particles' pace.
