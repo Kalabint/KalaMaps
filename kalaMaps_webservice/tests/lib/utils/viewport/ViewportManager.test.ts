@@ -486,6 +486,7 @@ describe('ViewportManager Priority System', () => {
 class ScreenMap {
 	left = 0;
 	width = 1000;
+	height = 600;
 	right = 1000; // the container's, which the window moves ahead of the canvas
 	getContainer = () => ({ getBoundingClientRect: () => ({ right: this.right }) });
 	center = { lng: 0, lat: 0 };
@@ -507,17 +508,17 @@ class ScreenMap {
 	scrollZoom = { isActive: () => false };
 	getCanvas = () => ({
 		clientWidth: this.width,
-		clientHeight: 600,
+		clientHeight: this.height,
 		getBoundingClientRect: () => ({
 			left: this.left,
 			top: 0,
 			right: this.left + this.width,
-			bottom: 600
+			bottom: this.height
 		})
 	});
 	unproject = ([x, y]: [number, number]) => ({
 		lng: this.center.lng + (x - this.width / 2) * 0.001,
-		lat: this.center.lat - (y - 300) * 0.001
+		lat: this.center.lat - (y - this.height / 2) * 0.001
 	});
 }
 
@@ -707,20 +708,41 @@ describe('ViewportManager and a panel over the map', () => {
 		expect(targetX()).toBeCloseTo(720, 6);
 	});
 
-	it('a panel that resizes the map keeps the target where it was', () => {
+	it('a panel beside the canvas hidden: to the new middle; shown again: it stays', () => {
 		panelRight = 0;
-		map.left = 300;
-		map.width = 700;
+		map.left = 400;
+		map.width = 600;
 		follow();
-		expect(targetX()).toBeCloseTo(650, 6);
+		expect(targetX()).toBeCloseTo(700, 6);
 		map.left = 0;
+		frames(1); // the canvas's width lags its left edge
 		map.width = 1000;
-		frames(10);
-		expect(targetX()).toBeCloseTo(650, 6);
-		map.left = 300;
-		map.width = 700;
-		frames(10);
-		expect(targetX()).toBeCloseTo(650, 6);
+		frames(60);
+		expect(targetX()).toBeCloseTo(500, 2);
+		map.left = 400;
+		map.width = 600;
+		frames(20);
+		expect(targetX()).toBeCloseTo(500, 2);
+	});
+
+	it('a panel beside the canvas opening within the margin of the target re-aims', () => {
+		panelRight = 0;
+		follow();
+		map.left = 450;
+		map.width = 550;
+		frames(60);
+		expect(targetX()).toBeCloseTo(725, 2);
+	});
+
+	it("a height change keeps the target in the middle of the canvas's height", () => {
+		panelRight = 0;
+		follow();
+		for (const height of [350, 600]) {
+			map.height = height;
+			frames(10);
+			const y = height / 2 + (map.center.lat - target.latitude) / 0.001;
+			expect(y).toBeCloseTo(height / 2, 6);
+		}
 	});
 
 	it('a held x that ends under the panel eases to the free middle without a jump', () => {

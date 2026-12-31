@@ -59,9 +59,9 @@ function holdIn(held: number, free: number, at: number, stale: boolean): number 
 	return stale || held < margin || held > free - margin ? free * at : held;
 }
 
-/** A cover's size in px, watched for having come to rest smaller by more than
- *  FOLLOW_MARGIN_PX: a card's height changes with its text, and that must not move
- *  the camera. */
+/** A cover's size, or the window x where the free map starts, in px, watched for having
+ *  come to rest smaller by more than FOLLOW_MARGIN_PX: a card's height changes with its
+ *  text, and that must not move the camera. */
 class SettlingCover {
 	private rested = 0;
 	private seen = 0;
@@ -187,7 +187,7 @@ export class ViewportManager {
 	private holdY = 0.5; // wanted, see followY
 	private holdFocus = 0.5; // the focus holdY was chosen for
 	private holdTop = 0; // the covered top holdY was chosen for
-	private leftCover = new SettlingCover();
+	private leftEdge = new SettlingCover(); // canvas left + covered, in window x
 	private bottomCover = new SettlingCover();
 	// The target's x while following, in window px: a panel floating in, or resizing
 	// the map container, does not move it. See followX.
@@ -537,11 +537,10 @@ export class ViewportManager {
 	 * Canvas x for the target in this follow frame. On a resume it is the middle of
 	 * the part of the canvas no panel covers; after that it is held in window px. It
 	 * moves to the free middle again, eased, when the held x is under the panel or
-	 * within FOLLOW_MARGIN_PX of it or of a side, when the covered strip has become
-	 * smaller (the space is free to use).
+	 * within FOLLOW_MARGIN_PX of it or of a side, or when the free part has gained space
+	 * on its left: a panel over the map covers less, or one beside it lets the canvas grow.
 	 *
-	 * The map's right edge moves with the window's width only; a docked panel moves the
-	 * left one. While it moves, and COVER_SETTLE_MS on, the held x follows at once: the
+	 * The map's right edge moves with the window's width only, no panel stands there. While it moves, and COVER_SETTLE_MS on, the held x follows at once: the
 	 * canvas is resized frames after its container, a layout's panel later still.
 	 */
 	private followX(area: FreeArea, resuming: boolean, ease: number): number {
@@ -549,14 +548,14 @@ export class ViewportManager {
 		const from = covered < width ? covered : 0;
 		const now = Date.now();
 		if (resuming) {
-			this.leftCover.reset(covered);
+			this.leftEdge.reset(left + covered);
 			this.rightMovedAt = null;
 		} else if (Math.abs(right - this.holdRight) > 0.5) this.rightMovedAt = now;
 		this.holdRight = right;
 		const resized = this.rightMovedAt !== null;
 		// The frame that finds the edge rested still renews: frames can be far apart.
 		if (resized && now - this.rightMovedAt! >= COVER_SETTLE_MS) this.rightMovedAt = null;
-		const freed = this.leftCover.shrank(covered, now);
+		const freed = this.leftEdge.shrank(left + covered, now);
 		const stale = resuming || resized || freed;
 		this.holdX = left + from + holdIn(this.holdX - left - from, width - from, 0.5, stale);
 		const atOnce = resuming || resized;
