@@ -1,7 +1,7 @@
 <!--
-  Review: a month, a year or the whole record of one device. The ways as a picture fill the first
+  Review: a range of days of one device, the present month unless picked. The ways as a picture fill the first
   screen, under them the figures against the period before, the days, the places
-  and the hours. The address holds device and period.
+  and the hours. The address holds device and range.
 -->
 <script lang="ts">
 	import {
@@ -19,7 +19,6 @@
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import PlaceTimes from '$lib/components/insights/PlaceTimes.svelte';
 	import ReviewMap from '$lib/components/insights/ReviewMap.svelte';
-	import PeriodControl from '$lib/components/insights/PeriodControl.svelte';
 	import {
 		INSIGHTS_TOOLS,
 		rememberInsightsTool,
@@ -31,17 +30,21 @@
 	import {
 		dayAfter,
 		daysBetween,
-		parseReviewPeriod,
-		periodBounds,
+		isWhole,
+		kindOf,
+		monthPeriod,
 		periodKey,
 		periodTitle,
 		shiftPeriod,
 		weekday,
+		yearPeriod,
 		type ReviewData,
 		type ReviewDrive,
 		type ReviewPeriod
 	} from '$lib/shared/review';
+	import { endOfDay, endOfMonth, startOfMonth } from 'date-fns';
 	import {
+		DAYS_MAX,
 		MONTH_KNEE_M,
 		calendarShade,
 		dayShare,
@@ -64,7 +67,7 @@
 	import { stillListed } from '$lib/utils/live/deviceList';
 	import { showDisabledDevices } from '$lib/stores/ui';
 	import { USER_PREFS_DEFAULTS, type UserPrefs } from '$lib/userPrefs';
-	import { tripHref, urlSlice } from '$lib/utils/urlState';
+	import { formatPeriod, parsePeriod, tripHref, urlSlice } from '$lib/utils/urlState';
 
 	let {
 		data
@@ -81,11 +84,10 @@
 	const HREF = '/insights/review';
 	const TOOL = INSIGHTS_TOOLS.find((t) => t.href === HREF)!;
 	const tripUrl = urlSlice('trip');
-	// The `period` key of the range slice, here a month, a year or all (parseReviewPeriod).
+	// The range slice, as route analysis writes it.
 	const periodUrl = urlSlice('range');
 	const tz = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
 	const now = new Date();
-	const thisMonth = { kind: 'month' as const, year: now.getFullYear(), month: now.getMonth() + 1 };
 
 	let menuOpen = $state(false);
 	let isMobile = $state(false);
@@ -112,7 +114,22 @@
 		devicesOpen = false;
 	}
 	let noDevices = $state(false);
-	let period = $state(parseReviewPeriod(periodUrl.read($page.url).period) ?? thisMonth);
+	const linkedRange = parsePeriod(periodUrl.read($page.url).period);
+	/** The range as the date selection holds it; the review is of its local days. */
+	let t_start = $state.raw(linkedRange?.[0] ?? startOfMonth(now));
+	let t_end = $state.raw(linkedRange?.[1] ?? endOfMonth(now));
+	/** The days of the range; a start typed past the end gives the start's day alone. */
+	const period = $derived.by((): ReviewPeriod => {
+		const [first, end] = [isoLocal(t_start), isoLocal(t_end)];
+		return { first, last: end < first ? first : end };
+	});
+	const today = isoLocal(now);
+
+	const midnight = (day: string) => new Date(`${day}T00:00:00`);
+	function setPeriod(p: ReviewPeriod): void {
+		if (gone) return;
+		[t_start, t_end] = [midnight(p.first), endOfDay(midnight(p.last))];
+	}
 	/** An answer and what it was asked for: it stays up until its successor is there. */
 	interface Answer<T> {
 		device: string;
@@ -162,24 +179,20 @@
 		noDevices = !selected;
 	});
 
-	/** The instants a period's local days cover; "all" reaches back past any record. */
-	function windowOf(p: ReviewPeriod): { from: Date; to: Date } {
-		const { first, next } = periodBounds(p, { first: '2000-01-01', last: isoLocal(new Date()) });
-		return {
-			from: new Date(`${first}T00:00:00`),
-			to: new Date(Date.parse(`${next}T00:00:00`) - 1)
-		};
-	}
+	const key = $derived(periodKey(period));
+	// The address keeps the instants picked, so that a preset stays marked.
+	$effect(() => {
+		periodUrl.write({ period: formatPeriod(t_start, t_end) });
+	});
 
 	$effect(() => {
 		const device = selected;
-		const key = periodKey(period);
 		if (!device || gone) return;
+		if (!key) return;
 		untrack(() => {
 			tripUrl.write({ device, from: null, to: null });
-			periodUrl.write({ period: key });
 		});
-		const asked = { device, period, key: `${device}|${key}` };
+		const asked = { device, period: untrack(() => period), key: `${device}|${key}` };
 		// Another device is a first load: nothing of the former one stands in for it.
 		untrack(() => {
 			if (figuresAnswer?.device !== device) figuresAnswer = null;
@@ -190,7 +203,11 @@
 			}
 		});
 		const ctl = new AbortController();
-		const q = new URLSearchParams({ device, period: key, tz });
+		const span = untrack(() => ({
+			from: midnight(period.first),
+			to: endOfDay(midnight(period.last))
+		}));
+		const q = new URLSearchParams({ device, period: formatPeriod(span.from, span.to), tz });
 		const get = async (path: string) => {
 			const res = await fetch(`${path}?${q}`, { signal: ctl.signal });
 			if (!res.ok) throw new Error(`${path} ${res.status}`);
@@ -211,7 +228,7 @@
 		loadReviewTrack({
 			layers: data.layerConfig,
 			ref: parseDeviceRefKey(device)!,
-			...untrack(() => windowOf(asked.period)),
+			...span,
 			signal: ctl.signal,
 			onLines: (lines) => (refined = { key: asked.key, ...lines })
 		}).then((source) => {
@@ -254,20 +271,29 @@
 		const at = review?.usualPlace;
 		return at ? placeAt($places, at[1], at[0])?.name : undefined;
 	});
-	/** The record's days, once an answer about all of it is there. */
-	const span = $derived(
-		review?.period === 'all' ? { first: review.from, last: review.to } : undefined
-	);
-	const title = $derived(periodTitle(period, span));
-	const shownTitle = $derived(periodTitle(shown, span));
+	const onRecord = $derived(review ? { since: review.since, today: review.today } : undefined);
+	const title = $derived(periodTitle(period, onRecord));
+	const shownTitle = $derived(periodTitle(shown, onRecord));
+	/** Nothing lies before or after the whole record. */
+	const whole = $derived(isWhole(period, review?.since ?? null, today));
+	const isFirst = $derived(!!review?.since && period.first <= review.since);
+	const isLast = $derived(period.last >= today);
+	/** A year and its months keep their names; other lengths are "the days before". */
+	const beforeTitle = $derived.by(() => {
+		const then = shiftPeriod(shown, -1);
+		const kind = kindOf(shown);
+		if (kind === 'days') {
+			const length = daysBetween(shown.first, dayAfter(shown.last)).length;
+			return length === 1 ? 'the day before' : `the ${length} days before`;
+		}
+		const name = periodTitle(then);
+		return kind === 'month' && then.first.slice(0, 4) === shown.first.slice(0, 4)
+			? name.slice(0, -5)
+			: name;
+	});
 	/** Dates of a record that runs over several years say which. */
 	const overYears = $derived(!!review && review.from.slice(0, 4) !== review.to.slice(0, 4));
-	const beforeTitle = $derived(
-		periodTitle(shiftPeriod(shown, -1)).replace(
-			shown.kind === 'month' && shown.month > 1 ? ` ${shown.year}` : '',
-			''
-		)
-	);
+
 	const dayName = (day: string) =>
 		(overYears ? weekdayDate : shortWeekdayDate)(Date.parse(`${day}T12:00:00Z`), 'UTC');
 	const driveDay = (d: ReviewDrive) => (overYears ? weekdayDate : shortWeekdayDate)(d.startedAt);
@@ -351,10 +377,14 @@
 
 	// ── Days ─────────────────────────────────────────────────────────────────
 
-	/** The whole record: a row per year, a cell per month. */
-	const record = $derived.by(() => {
-		if (!review || shown.kind !== 'all') return null;
-		const months = monthsOf(review.days, review.from, review.to);
+	/** How many days the figures on screen are of: it picks the calendar's form. */
+	const length = $derived(review ? daysBetween(review.from, dayAfter(review.to)).length : 0);
+
+	/** A long period: a row per year, a cell per month. */
+	const byMonth = $derived.by(() => {
+		if (!review || length <= DAYS_MAX) return null;
+		const start = review.since && review.since > review.from ? review.since : review.from;
+		const months = monthsOf(review.days, start, review.to);
 		const max = Math.max(1000, ...months.map((o) => o.m));
 		const cells = months.map((o) => {
 			const t = o.drove ? calendarShade(dayShare(o.m, max, MONTH_KNEE_M)) : null;
@@ -373,13 +403,8 @@
 		return { years, max };
 	});
 
-	/** A month or a year opened from the days. */
-	function open(kind: 'month' | 'year', year: number, month = 1) {
-		if (!gone) period = { kind, year, month };
-	}
-
 	const calendar = $derived.by(() => {
-		if (!review || shown.kind === 'all') return null;
+		if (!review || length > DAYS_MAX) return null;
 		const days = daysBetween(review.from, dayAfter(review.to));
 		const on = new Map(review.days.map(([day, m, first]) => [day, { m, first }]));
 		const max = longestDayM(review.days);
@@ -401,7 +426,7 @@
 		});
 		const lead = weekday(days[0]);
 		const months =
-			shown.kind === 'year'
+			length > WEEKS_GRID_DAYS
 				? days.flatMap((day, i) =>
 						day.endsWith('-01')
 							? [{ col: Math.floor((lead + i) / 7) + 1, day, label: monthWord(day) }]
@@ -411,6 +436,8 @@
 		return { cells, lead, months, max };
 	});
 	const SCALE_PX = 240;
+	/** Up to this many days the weeks fit under each other, beyond they run across. */
+	const WEEKS_GRID_DAYS = 62;
 	// theme-lint: data colour (Turbo distance scale)
 	const SCALE_COLOURS = `linear-gradient(to right, ${Array.from(
 		{ length: 21 },
@@ -457,16 +484,18 @@
 	const sheet = writable<Parameters<Parameters<ReviewPages['state']['subscribe']>[0]>[0]>(null);
 	const pages: ReviewPages = {
 		state: sheet,
-		pick: (p) => {
-			if (!gone) period = p;
+		setStart: (at) => {
+			if (!gone) t_start = at;
+		},
+		setEnd: (at) => {
+			if (!gone) t_end = at;
 		}
 	};
 	let given: PictureReview | null = null;
 	$effect(() => {
 		given = subject ?? given;
 		if (!given) return;
-		const since = review?.since ?? null;
-		sheet.set({ subject: given, period, title, since, current: !!subject, failed });
+		sheet.set({ subject: given, start: t_start, end: t_end, current: !!subject, failed });
 	});
 
 	function openSheet(as: 'picture' | 'video') {
@@ -478,7 +507,7 @@
 
 	/** Closing the sheet goes back an entry, whose address has the period it was opened on. */
 	function readdress() {
-		periodUrl.write({ period: periodKey(period) });
+		periodUrl.write({ period: formatPeriod(t_start, t_end) });
 		if (selected) tripUrl.write({ device: selected, from: null, to: null });
 	}
 </script>
@@ -528,30 +557,38 @@
 							serverNames={data.serverNames ?? {}}
 							{prefs}
 							disabledCount={listing.disabledCount}
-							showRange={false}
+							bind:t_start
+							bind:t_end
 							picked={selected}
 							onpick={pickDevice}
 							bind:open={devicesOpen}
 						/>
 					</div>
 				</div>
-				<PeriodControl
-					part="kind"
-					{period}
-					{title}
-					since={null}
-					disabled={gone}
-					onpick={(p) => (period = p)}
-				/>
 			</div>
-			<PeriodControl
-				part="step"
-				{period}
-				{title}
-				since={review?.since ?? null}
-				disabled={gone}
-				onpick={(p) => (period = p)}
-			/>
+			<div class="when">
+				<div class="seg step" class:none={whole}>
+					<button
+						type="button"
+						aria-label="The range before"
+						disabled={gone || isFirst}
+						onclick={() => setPeriod(shiftPeriod(period, -1))}
+					>
+						<span class="material-icons">chevron_left</span>
+					</button>
+				</div>
+				<h1 class:long={kindOf(period) === 'days'}>{title}</h1>
+				<div class="seg step" class:none={whole}>
+					<button
+						type="button"
+						aria-label="The range after"
+						disabled={gone || isLast}
+						onclick={() => setPeriod(shiftPeriod(period, 1))}
+					>
+						<span class="material-icons">chevron_right</span>
+					</button>
+				</div>
+			</div>
 		</div>
 		<div class="foot" bind:clientHeight={footH}>
 			<div class="sums" class:stale={oldFigures} aria-busy={oldFigures}>
@@ -568,7 +605,7 @@
 				{:else}
 					<div class="big">
 						{fmtKm(f.distanceM / 1000)}<span>
-							km{#if review.running && shown.kind !== 'all'}<small>so far</small>{/if}
+							km{#if review.running && !review.whole}<small>so far</small>{/if}
 						</span>
 					</div>
 					<p class="sum">
@@ -603,7 +640,7 @@
 				>
 					<span class="material-icons">photo_camera</span>Picture
 				</button>
-				{#if records}
+				{#if records && period.first !== period.last}
 					<button
 						type="button"
 						disabled={!current || !f?.drives}
@@ -628,7 +665,7 @@
 					</svelte:element>
 				{/each}
 			</section>
-			{#if before && review.running}
+			{#if before && review.to > review.today}
 				<p class="quiet">Compared with the first {before.days} days of {beforeTitle}.</p>
 			{/if}
 			{#if review.since && review.since > review.from}
@@ -637,15 +674,17 @@
 				</p>
 			{/if}
 
-			{#if record}
+			{#if byMonth}
 				<section class="card">
 					<h2>Months</h2>
 					<div class="record">
 						<span></span>
 						{#each 'JFMAMJJASOND' as letter, i (i)}<span class="dow">{letter}</span>{/each}
-						{#each record.years as cells (cells[0].month)}
+						{#each byMonth.years as cells (cells[0].month)}
 							{@const year = Number(cells[0].month.slice(0, 4))}
-							<button type="button" class="yr" onclick={() => open('year', year)}>{year}</button>
+							<button type="button" class="yr" onclick={() => setPeriod(yearPeriod(year))}
+								>{year}</button
+							>
 							{#each cells as c, i (c.month)}
 								<button
 									type="button"
@@ -657,12 +696,12 @@
 									disabled={!c.rec}
 									title={c.title}
 									aria-label={c.title}
-									onclick={() => open('month', year, i + 1)}
+									onclick={() => setPeriod(monthPeriod(year, i + 1))}
 								></button>
 							{/each}
 						{/each}
 					</div>
-					{@render scale(record.max, MONTH_KNEE_M)}
+					{@render scale(byMonth.max, MONTH_KNEE_M)}
 				</section>
 			{/if}
 
@@ -671,7 +710,7 @@
 					<h2>Days</h2>
 					<!-- Anew per answer, so a year's strip opens on its own newest weeks. -->
 					{#key figuresAnswer?.key}
-						{#if shown.kind === 'month'}
+						{#if length <= WEEKS_GRID_DAYS}
 							<div class="month">
 								{#each WEEKDAYS as w (w)}<span class="dow">{w}</span>{/each}
 								{#each { length: calendar.lead }, i (i)}<span></span>{/each}
@@ -697,8 +736,10 @@
 										<button
 											type="button"
 											style:grid-column={m.col}
-											onclick={() => open('month', shown.year, Number(m.day.slice(5, 7)))}
-											>{m.label}</button
+											onclick={() =>
+												setPeriod(
+													monthPeriod(Number(m.day.slice(0, 4)), Number(m.day.slice(5, 7)))
+												)}>{m.label}</button
 										>
 									{/each}
 								</div>
@@ -822,7 +863,8 @@
 		position: relative;
 		flex: 1;
 		min-width: 0;
-		height: 40px;
+		/* The range line, its presets and the device line, closed. */
+		height: 118px;
 	}
 	.devices .device-box {
 		position: absolute;
@@ -849,6 +891,30 @@
 		.devices {
 			flex: none;
 		}
+	}
+	.when {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		width: 100%;
+		max-width: 560px;
+		margin: 0 auto;
+	}
+	/* Keeps its room, so the heading stays where it was. */
+	.step.none {
+		visibility: hidden;
+	}
+	h1 {
+		margin: 0;
+		font-size: 24px;
+		font-weight: 700;
+		white-space: nowrap;
+		color: var(--km-text-strong);
+	}
+	/* Two dates: smaller, to stay between the arrows on a phone. */
+	h1.long {
+		font-size: 17px;
 	}
 	.foot {
 		bottom: 0;
@@ -932,6 +998,14 @@
 		font-size: 14px;
 		font-weight: 600;
 		cursor: pointer;
+	}
+	/* Beside the centred pair, so that it comes and goes without moving it. */
+	.acts {
+		position: relative;
+	}
+	.acts .round {
+		position: absolute;
+		right: calc(100% + 8px);
 	}
 	.acts .round.none {
 		visibility: hidden;

@@ -459,7 +459,7 @@ Gated in `src/hooks.server.ts`: a request under `/api/` without a valid session 
 
 ### Review
 
-`GET /api/review?device=serverId:deviceId&period=YYYY-MM|YYYY|all[&tz=]`: the figures of a month, a year or `all` (first fix to today), the period before (`before`, null for `all` and unless the records cover it whole; a running period is compared to the same day and time), every day with data, moving seconds per local hour for weekdays and weekends, the usual place (`usualPlace`), and `stays`: where the device stood between drives (`arrived`, `left`, the arriving `drive`, `until`, `lengthS`, `insideS` for the part inside the period; null where an end is not on record; a `running` stay ends at the newest position, not now).
+`GET /api/review?device=serverId:deviceId&period=start/end[&tz=]` (`start`, `end`: ISO instants as the app writes a range, or days `YYYY-MM-DD`; their local days count): the figures of the range, the range before (`before`: a month before a month, a year before a year, else as many days; null for the whole record and unless the records cover it whole; a running range is compared to the same day and time), `whole` (the range holds the whole record; `from` is then its first day), every day with data, moving seconds per local hour for weekdays and weekends, the usual place (`usualPlace`), and `stays`: where the device stood between drives (`arrived`, `left`, the arriving `drive`, `until`, `lengthS`, `insideS` for the part inside the range; null where an end is not on record; a `running` stay ends at the newest position, not now).
 
 The page reads the ways as Replay does, from `/api/trip-replay/<id>` through `LodTrackLoader`: the skeleton of the period as a box round the world, then patches for what the map or a picture shows.
 

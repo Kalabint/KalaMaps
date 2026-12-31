@@ -11,7 +11,7 @@
 	import { MediaQuery } from 'svelte/reactivity';
 	import { renderSVG } from 'uqr';
 	import Sheet from './Sheet.svelte';
-	import PeriodControl from './insights/PeriodControl.svelte';
+	import TrackRange from './insights/TrackRange.svelte';
 	import ShareShows from './ShareShows.svelte';
 	import ShareEdit from './ShareEdit.svelte';
 	import { loadOwnShares, shareTarget } from '$lib/share/open';
@@ -49,6 +49,14 @@
 	const live = $derived(!!target && !target.drive && !target.period);
 	/** The link that exists, when the sheet is open on one. */
 	const held = $derived(target?.share);
+	const unpaged = readable(null);
+	/** A review's range, as the page behind the sheet holds it. */
+	const paged = $derived(target?.pages?.state ?? unpaged);
+	const shownReview = $derived($paged?.subject ?? target?.period);
+	/** A video goes by days: one day is a picture. */
+	const oneDay = $derived(
+		!!shownReview?.review?.from && shownReview.review.from === shownReview.review.to
+	);
 	/** The ways to hand it over. */
 	const ways = $derived(
 		!target
@@ -56,7 +64,7 @@
 			: live
 				? TABS.filter(([t]) => t === 'link')
 				: TABS.filter(([t]) =>
-						t === 'video' ? recordableType() : t === 'picture' || !!target.drive
+						t === 'video' ? recordableType() && !oneDay : t === 'picture' || !!target.drive
 					)
 	);
 	/** The tab tapped since the sheet opened. */
@@ -72,9 +80,6 @@
 	);
 	const tab = $derived(ways.find(([t]) => t === wanted)?.[0] ?? ways[0]?.[0]);
 	const drawable = $derived(ways.some(([t]) => t === 'picture'));
-	const unpaged = readable(null);
-	/** A review's period, as the page behind the sheet holds it. */
-	const paged = $derived(target?.pages?.state ?? unpaged);
 	const subject = $derived(
 		!target
 			? null
@@ -261,12 +266,13 @@
 		{@const many = ways.length > 1}
 		{#snippet pager()}
 			{#if $paged && target?.pages}
-				<PeriodControl
-					period={$paged.period}
-					title={$paged.title}
-					since={$paged.since}
-					onpick={target.pages.pick}
-				/>
+				{@const pages = target.pages}
+				<div class="range">
+					<TrackRange
+						bind:t_start={() => $paged.start, pages.setStart}
+						bind:t_end={() => $paged.end, pages.setEnd}
+					/>
+				</div>
 			{/if}
 		{/snippet}
 		<div class="frame" class:drawn={drawable}>
@@ -439,6 +445,18 @@
 		display: flex;
 		flex-direction: column;
 		height: 100%;
+	}
+	/* The range as a box, as a page of cards has it. */
+	.range {
+		margin: 0 16px;
+		background: var(--km-surface-sunk);
+		border: 1px solid var(--km-border-field);
+		border-radius: 10px;
+		overflow: hidden;
+		flex: none;
+	}
+	.range :global(.fold-line) {
+		border-top: none;
 	}
 	.body {
 		flex: 1;

@@ -5,7 +5,6 @@ import { render, cleanup, fireEvent } from '@testing-library/svelte';
 import Review from '../../src/routes/(protected)/insights/review/+page.svelte';
 import { get } from 'svelte/store';
 import { openShare } from '../../src/lib/share/open';
-import { parseReviewPeriod } from '../../src/lib/shared/review';
 
 const map = vi.hoisted(() => ({
 	fitBounds: vi.fn(),
@@ -53,7 +52,12 @@ vi.mock('$app/stores', async () => {
 	const { readable } = await import('svelte/store');
 	return {
 		page: readable({
-			url: new URL('http://km.test/insights/review?period=2025-10'),
+			url: new URL(
+				'http://km.test/insights/review?period=' +
+					[new Date(2025, 9, 1), new Date(2025, 9, 31, 23, 59, 59, 999)]
+						.map((d) => d.toISOString())
+						.join('/')
+			),
 			data: {}
 		})
 	};
@@ -70,7 +74,7 @@ const DISTANCE: Record<string, number> = { '2025-10': 111_000, '2025-09': 222_00
 function figures(period: string, drives = 3) {
 	const hours = { days: 1, s: Array(24).fill(0) };
 	return {
-		period,
+		period: `${period}-01/${period}-28`,
 		tz: 'UTC',
 		from: `${period}-01`,
 		to: `${period}-28`,
@@ -108,10 +112,11 @@ const track = (period: string, detail = '128m') => {
 	});
 	return { positions: [at(0), at(1)], metadata: { detail } };
 };
-/** The month a window of the trip endpoint starts in, or "all". */
+/** The month a request is for, or "all": the start of its range. */
 const periodOf = (url: string) => {
-	const from = new Date(new URL(url, 'http://km.test').searchParams.get('from')!);
-	if (from.getFullYear() === 2000) return 'all';
+	const q = new URL(url, 'http://km.test').searchParams;
+	const from = new Date(q.get('from') ?? q.get('period')!.split('/')[0]);
+	if (from.getFullYear() <= 2010) return 'all';
 	return `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, '0')}`;
 };
 
@@ -132,7 +137,7 @@ function server() {
 		})
 	);
 	const request = (period: string) =>
-		open.findLast((r) => r.url.startsWith('/api/review?') && r.url.includes(`period=${period}&`))!;
+		open.findLast((r) => r.url.startsWith('/api/review?') && periodOf(r.url) === period)!;
 	return {
 		figures: async (period: string, drives?: number, more: object = {}) => {
 			request(period).answer({ ...figures(period, drives), ...more });
@@ -182,8 +187,8 @@ async function setup() {
 	return {
 		api,
 		tap,
-		back: () => tap(/month before/),
-		forth: () => tap(/month after/),
+		back: () => tap(/range before/),
+		forth: () => tap(/range after/),
 		foot: () => $('.foot').textContent!,
 		heading: () => $('h1').textContent,
 		dimmed: () => $('.sums').classList.contains('stale'),
@@ -234,7 +239,7 @@ describe('review, from month to month', () => {
 		expect(v.dimmed()).toBe(false);
 		await fireEvent.click(v.picture());
 		const given = vi.mocked(openShare).mock.lastCall![0].period!;
-		expect(given.review.period).toBe('2025-09');
+		expect(given.review.period).toBe('2025-09-01/2025-09-28');
 		expect(given.ways[0][0][0]).toBe(9);
 		expect(given.starts).toEqual([900_000]);
 		expect(vi.mocked(openShare).mock.lastCall![0].as).toBe('picture');
@@ -316,6 +321,9 @@ describe('review of the whole record', () => {
 		await v.api.figures('all', 3, {
 			from: '2024-01-01',
 			to: '2025-10-20',
+			since: '2024-01-01',
+			today: '2025-10-20',
+			whole: true,
 			days: [['2024-03-02', 5000, null]]
 		});
 		expect(v.heading()).toBe('2024 to 2025');
@@ -337,13 +345,16 @@ describe('the period in the sheet of picture and video', () => {
 		const state = () => get(pages!.state)!;
 		const first = state().subject;
 
-		// Two quick steps back: only the last one is shown.
-		pages!.pick(parseReviewPeriod('2025-09')!);
-		await settle();
-		pages!.pick(parseReviewPeriod('2025-08')!);
-		await settle();
+		// Two quick picks: only the last one is shown.
+		const pick = async (month: number) => {
+			pages!.setStart(new Date(2025, month - 1, 1));
+			pages!.setEnd(new Date(2025, month, 0, 23, 59, 59, 999));
+			await settle();
+		};
+		await pick(9);
+		await pick(8);
 		expect(v.heading()).toContain('August');
-		expect([state().title, state().current]).toEqual(['August 2025', false]);
+		expect([state().start.getMonth(), state().current]).toEqual([7, false]);
 		await v.api.figures('2025-09');
 		await v.api.track('2025-09');
 		expect(state().subject).toBe(first);
@@ -352,7 +363,7 @@ describe('the period in the sheet of picture and video', () => {
 		expect(state().current).toBe(false);
 		await v.api.track('2025-08');
 		expect(state().current).toBe(true);
-		expect(state().subject.review.period).toBe('2025-08');
+		expect(state().subject.review.period).toBe('2025-08-01/2025-08-28');
 	});
 });
 

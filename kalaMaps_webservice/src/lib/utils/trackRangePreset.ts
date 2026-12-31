@@ -47,6 +47,7 @@ export const PRESETS: RangePreset[] = [
 	},
 	rolling('7d', '7 days', 7),
 	rolling('30d', 'Month', 30),
+	rolling('365d', 'Year', 365),
 	{
 		key: 'all',
 		label: 'All',

@@ -287,8 +287,8 @@ export const ENDPOINTS: readonly Endpoint[] = [
 	{
 		method: 'GET',
 		route: '/(protected)/api/review',
-		summary: 'A month, a year or all of one device: totals, the period before, days and hours',
-		query: [DEVICE, req('period', 'string', 'YYYY-MM, YYYY or all (the whole record)'), TZ],
+		summary: 'A range of days of one device: totals, the range before, days and hours',
+		query: [DEVICE, req('period', 'string', 'start/end as ISO times or days (YYYY-MM-DD)'), TZ],
 		answer: {
 			from: 'First local day',
 			to: 'Last local day',
@@ -305,7 +305,7 @@ export const ENDPOINTS: readonly Endpoint[] = [
 				busiest: { day: 'Local day', distanceM: 'Metres', drives: 'Count' }
 			},
 			before:
-				'The period before as figures, to the same day and time while running; null for all and unless recorded whole',
+				'The range before as figures, to the same day and time while running; null for the whole record and unless recorded whole',
 			days: '[day, metres, first drive or null] per day with data',
 			hours: 'weekday and weekend: days, and seconds moving per local hour',
 			usualPlace: '[lon, lat] where drives start and end most often; null without drives',

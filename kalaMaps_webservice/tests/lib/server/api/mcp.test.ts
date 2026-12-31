@@ -35,7 +35,7 @@ const ANSWERS: Record<string, unknown> = {
 		devices: [{ byDay: [{ day: '2026-03-01', distanceM: 12345, movingS: 600, trips: 2 }] }]
 	},
 	'/api/review': {
-		period: '2026-03',
+		period: '2026-03-01/2026-03-31',
 		running: false,
 		from: '2026-03-01',
 		to: '2026-03-31',
@@ -291,8 +291,8 @@ describe('tools', () => {
 		drives: { device: 'a:1', ...range },
 		positions: { device: 'a:1' },
 		drive_track: { device: 'a:1', ...range },
-		review: { device: 'a:1', period: '2026-03' },
-		time_at_places: { device: 'a:1', period: '2026-03' },
+		review: { device: 'a:1', period: '2026-03-01/2026-03-31' },
+		time_at_places: { device: 'a:1', period: '2026-03-01/2026-03-31' },
 		passes: { lat: 10, lon: 20, ...range },
 		usual_speed: { lat: 10, lon: 20, heading_deg: 90, hour_utc: 7 },
 		travel_time_area: { lat: 10, lon: 20, minutes: 5 }

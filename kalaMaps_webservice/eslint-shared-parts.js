@@ -127,12 +127,6 @@ export const sharedParts = {
 };
 
 // Who may build a part, by path under src, and why.
-const REVIEW = [
-	'lib/components/insights/ReviewMap.svelte',
-	'lib/picture/reviewTrack.ts',
-	'lib/server/storage/review.ts',
-	'routes/(protected)/insights/review/+page.svelte'
-];
 const OWNERS = {
 	// DevicePanel is the selection itself.
 	'device-list': [
@@ -145,9 +139,7 @@ const OWNERS = {
 	// The presets of TrackRange's line and of the date panel it opens.
 	'range-preset': ['lib/utils/trackRangePreset.ts', 'lib/components/map/DatePanel.svelte'],
 	// Review's own zoom code, until improve/review-range is merged.
-	'zoom-refetch': REVIEW,
 	'metres-per-pixel': [
-		...REVIEW,
 		// Projection geometry, no level of detail: a picture's ground, the heat grid,
 		// arrow spacing, the camera's dead band and leash, the flow particles' pace.
 		'lib/picture/model.ts',
@@ -165,8 +157,8 @@ const OWNERS = {
 	dialog: ['lib/components/Sheet.svelte', 'lib/confirm/ConfirmDialog.svelte']
 };
 
-// The rule for the bulk bar and its ticks in Settings belongs here once that
-// component is in the tree.
+// No rule for the bulk bar of Settings (settings/devices/BulkBar.svelte): a second
+// one would have nothing of its own that a selector could tell from other buttons.
 
 /** The config blocks: every rule over src, then each owner let off its own. */
 export default [

@@ -11,8 +11,8 @@ battery, servers, hidden and disabled devices.
 - **Pulse, Review and Drives are of one device** (`picked`): a row picks it, there are no ticks,
   and the closed line carries the star of the main device. The arrow keys on that line step
   through the list. There are no arrow buttons: with them a name has no room on a phone.
-- **On Review the list lies over the map** and holds one line's room, so that opening it moves
-  nothing.
+- **On Review the panel lies over the map** and holds the room of its closed lines (range,
+  presets, device), so that opening the list or the date panel moves nothing.
 
 Which device a page is of, and what the next one gets:
 
