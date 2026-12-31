@@ -11,7 +11,7 @@ Open `http://<your-host>:27195`, log in as `demo` / `kalamaps-demo`. That login 
 an administrator's: keep this plain form off the internet, and use [the public demo](#public-demo)
 there.
 
-A KalaMaps without any device offers the same without this stack: **Try it with demo data** (administrators) loads the last ten weeks of the four, ready thinned and without their live part, and 3 days of two taxis, which then go on live; **Remove demo data** takes them out.
+A KalaMaps without any device offers the same without this stack: **Try it with demo data** (administrators) loads the last ten weeks of the four, ready thinned and without their live part, and the last six rounds of two taxis, which then go on live; **Remove demo data** takes them out.
 
 ## What you see
 
@@ -29,7 +29,8 @@ The taxis' rides follow the taxi records of Porto (ECML PKDD 2015 data set, UCI 
 drivers' hours the Swiss rules for professional drivers (ARV 2). `people/` holds 26 weeks of each,
 in local time, and the taxis' loop (`demo_people.py` reads them). The first start lays them on the calendar so
 that they end with the current week: what lies behind now arrives first, the rest goes on
-live, each fix at its time. After the last week the files start over, the taxis' loop after each round. The Monday they are
+live, each fix at its time. After the last week the files start over, the taxis' loop after each round, and from a ring on (26 weeks
+for a person, six rounds for a taxi) the database stops growing: the old rows are moved in time. The Monday they are
 laid on is part of each device's identifier, so a restart continues where it stopped. The
 data has tunnels, parking garages, jumps and scatter. A parked car reports only now and
 then, so the device list can show it as last seen a while ago. The four are parked most of
@@ -39,7 +40,7 @@ without the waits of a real taxi, so that something always moves.
 The first start fills in stages (measured on 12 cores with a load above 25 from other work):
 the positions are in after about 3 minutes, tracks and drives are complete after about 13, the
 H3 speed statistics after about 20. Those times are of the four people alone; the taxis,
-with 3 days of history, add 0.7 million fixes, not timed.
+with their history, add 0.7 million fixes, not timed.
 
 Places are added where the four rest and work, when their devices are first added, each named
 after its device ("Home · Apprentice"). A later start gives a place there that is called just

@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from demo_people import (
     DAYS,
     PEOPLE,
-    TAXI_DAYS,
+    TAXI_RING_MS,
     TAXIS,
     TZ,
     first_monday,
@@ -376,12 +376,16 @@ def live(km, feeds):
         time.sleep(max(0.1, LIVE_EVERY_S - (time.time() - now)))
 
 
-def history_from(person, monday, today, days):
-    """The day from whose start a device's history is sent. The files' weeks before the
-    Monday do not exist, `days` (DEMO_DAYS) loads less of them, and a taxi has TAXI_DAYS."""
+def history_from(person, monday, now_ms, days):
+    """The epoch ms after which a device's history is sent. The files' weeks before the
+    Monday do not exist and `days` (DEMO_DAYS) loads less of them. A taxi has one ring up to
+    now and no more, so that no row is left standing when the ring turns."""
+    today = datetime.fromtimestamp(now_ms / 1000, TZ).date()
+    since = max(monday, today - timedelta(days=days))
+    midnight = int(datetime(since.year, since.month, since.day, tzinfo=TZ).timestamp() * 1000)
     if person in TAXIS:
-        days = min(days, TAXI_DAYS)
-    return max(monday, today - timedelta(days=days))
+        return max(midnight - 1, now_ms - TAXI_RING_MS)
+    return midnight - 1
 
 
 def main():
@@ -409,9 +413,8 @@ def main():
     open_to_public(km, devices, os.environ)
     feeds = {}
     for p in DEVICES:
-        since = history_from(p, monday, today, days)
-        since_ms = int(datetime(since.year, since.month, since.day, tzinfo=TZ).timestamp() * 1000)
-        after = max(iso_ms(devices[p.key].get("lastFixtime")), since_ms - 1)
+        since_ms = history_from(p, monday, now_ms, days)
+        after = max(iso_ms(devices[p.key].get("lastFixtime")), since_ms)
         feeds[p.key] = Feed(devices[p.key], stream(p, monday, after))
     history_long = not set_up_before(km, devices) or any(
         f.next[0] < now_ms - 86_400_000 for f in feeds.values()
