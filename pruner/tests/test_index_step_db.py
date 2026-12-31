@@ -79,6 +79,9 @@ def km():
 
 
 SETTING = "autovacuum_vacuum_insert_scale_factor"
+ANALYZE = "autovacuum_analyze_scale_factor"
+THRESHOLD = "autovacuum_analyze_threshold"
+OPTIONS = [f"{SETTING}=0.02", f"{ANALYZE}=0.002", f"{THRESHOLD}=50000"]
 
 
 def table(km):
@@ -108,7 +111,7 @@ def held():
 
 
 def older(km):
-    run(km, f"ALTER TABLE km_pruned RESET ({SETTING})")
+    run(km, f"ALTER TABLE km_pruned RESET ({SETTING}, {ANALYZE}, {THRESHOLD})")
     run(km, f"DROP INDEX km_pruned_d7_i, {', '.join(TILE)}")
     for name, what in GONE.items():
         run(km, f"CREATE INDEX {name} ON km_pruned {what}")
@@ -117,16 +120,18 @@ def older(km):
 def test_older_database_ends_like_a_new_one(km):
     new = indexes(km)
     assert {"km_pruned_d7_i", *TILE} <= new.keys() and not GONE.keys() & new.keys()
-    assert table(km) == ([f"{SETTING}=0.02"], False)
+    assert table(km) == (OPTIONS, False)
     older(km)
     run(km, "CREATE INDEX owners_own ON km_pruned (deviceid)")
     start(km)
     assert indexes(km) == {**new, "owners_own": indexes(km)["owners_own"]}
-    assert table(km) == ([f"{SETTING}=0.02"], True)
+    assert table(km) == (OPTIONS, True)
     # Set once: an owner's own value outlasts the next start.
-    run(km, f"ALTER TABLE km_pruned SET ({SETTING} = 0.1)")
+    run(km, f"ALTER TABLE km_pruned SET ({SETTING} = 0.1, {ANALYZE} = 0.05)")
     assert start(km) is None
-    assert table(km)[0] == [f"{SETTING}=0.1"]
+    assert sorted(table(km)[0]) == sorted(
+        [f"{SETTING}=0.1", f"{ANALYZE}=0.05", f"{THRESHOLD}=50000"]
+    )
 
 
 @pytest.mark.parametrize("both", [False, True])
