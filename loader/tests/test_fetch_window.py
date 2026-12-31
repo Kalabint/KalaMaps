@@ -10,6 +10,7 @@ endpoint: inclusive from/to, ordered by fix time, capped.
 
 import os
 import sys
+import weakref
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -126,3 +127,25 @@ def test_fetch_range_upserts_every_batch(monkeypatch):
     monkeypatch.setattr(loader, "beat", lambda km: None)
     loader.fetch_range(None, CONN, 7, T0, T0 + timedelta(days=18))
     assert seen == {p["id"] for p in stored}
+
+
+def test_one_answer_in_memory_at_a_time(monkeypatch):
+    class Answer(list):  # a list that can be watched
+        pass
+
+    stored = _positions(25)
+    _fake_traccar(monkeypatch, stored, cap=10)
+    monkeypatch.setattr(loader, "FULL_WINDOW_ROWS", 10)
+    served, alive = loader.traccar_get, []
+
+    def get(conn, path, params=None):
+        assert not any(ref() is not None for ref in alive), "an answer outlived its upsert"
+        answer = Answer(served(conn, path, params))
+        alive.append(weakref.ref(answer))
+        return answer
+
+    monkeypatch.setattr(loader, "traccar_get", get)
+    monkeypatch.setattr(loader, "_upsert_batch", lambda km, s, d, batch: len(batch))
+    monkeypatch.setattr(loader, "beat", lambda km: None)
+    total = loader.fetch_range(None, CONN, 7, T0, T0 + timedelta(days=7))
+    assert total >= len(stored) and len(alive) > 2
