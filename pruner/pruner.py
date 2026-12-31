@@ -819,7 +819,7 @@ def prune_band(
     if commit:
         span = [r for r in src_rows if in_span(r)]
         host_ids = {k.p.id for k in commit}
-        by_idx = band_notes([_sample(r) for r in span], [r[0] in host_ids for r in span], prev)
+        by_idx = band_notes(span, [r[0] in host_ids for r in span], prev, read=_sample)
         notes = {span[i][0]: _note_json(n) for i, n in by_idx.items()}
 
     # 1:1 copy: every value comes straight from the source row; the pruner only appends
@@ -937,7 +937,7 @@ def prune_band(
                 gap_rows = cur.fetchall()
                 if gap_rows and (gap_rows[-1][4], gap_rows[-1][0]) == tuple(closed):
                     flags = [False] * (len(gap_rows) - 1) + [True]
-                    got = band_notes([_sample(r) for r in gap_rows], flags, prev)
+                    got = band_notes(gap_rows, flags, prev, read=_sample)
                     cur.execute(
                         "UPDATE km_pruned SET att_compressed = %s::jsonb "
                         "WHERE (server_id, deviceid, id) = (%s, %s, %s)",
