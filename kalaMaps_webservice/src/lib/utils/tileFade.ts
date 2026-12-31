@@ -3,15 +3,15 @@
  * in over what it replaces, and once it is opaque what it replaces fades out. One after the
  * other, so a point in both is covered throughout and a point only in the old content does
  * not vanish in one frame.
- *  - TileFadeExtension: progress = (now - the frame after the load's first draw) / ms,
+ *  - TileFadeExtension: fragment alpha = (now - the frame after the load's first draw) / ms,
  *    times (gone - now) / ms for content that is leaving; one uniform per sublayer draw.
- *    It is the fragment alpha, or with `bySize` the size of the points (pointOrder.ts).
  *  - fadeOnTileLoad (MVTLayer onTileLoad): stamps every load, keeps what the tile replaces drawn
  *    underneath until the newest content is opaque, then for its fade-out:
  *      zoom   -> visible placeholder tiles (ancestors / descendants) get heldUntil
  *      reload -> the previous sublayers join tile.under, each entry with its own end (fade.gone)
  *  - fadeNewTile: the fade-in alone, for the Traffic map's cell tiles (DeckGLOverlay).
  *  - FadeMVTLayer: draws the held placeholders and the under sublayers (filterSubLayer / renderLayers).
+ *    Points with one order by depth (pointOrder.ts) are drawn with what is opaque first.
  *    With `wholeView` it starts the fades of a later query together, once its view is in, as the
  *    fog's heatmap does (sourceSwap.ts); the first one comes tile by tile.
  *
@@ -21,28 +21,17 @@
 import { LayerExtension } from '@deck.gl/core';
 import { MVTLayer } from '@deck.gl/geo-layers';
 import { FADE, VIEW_CAP_MS, fadeAlpha, stackedAlpha } from '$lib/utils/fade';
+import { PointOrderExtension } from '$lib/utils/pointOrder';
 import { fogDraws, fogToShow, tileUrl } from '$lib/utils/trackTiles';
 /** Keep requesting frames this long after alpha hits 1, so the underlay's removal is drawn. */
 const TAIL_MS = 50;
 
-// A field per line: luma.gl reads the block line by line to check it against uniformTypes.
-const tileFadeBlock = `layout(std140) uniform tileFadeUniforms {
-	float alpha;
-	float size;
-} tileFade;`;
-
 const tileFadeModule = {
 	name: 'tileFade',
-	vs: tileFadeBlock,
-	fs: tileFadeBlock,
-	uniformTypes: { alpha: 'f32', size: 'f32' }
+	fs: `layout(std140) uniform tileFadeUniforms { float alpha; } tileFade;`,
+	uniformTypes: { alpha: 'f32' }
 };
 
-/**
- * `bySize`: for points drawn by depth. A see-through one has to lie behind every opaque one,
- * so a fade by alpha ends in all of a tile's points moving to the front in one frame; a disc
- * that grows or shrinks stays opaque and keeps its depth.
- */
 export class TileFadeExtension extends LayerExtension {
 	static override extensionName = 'TileFadeExtension';
 	static override defaultProps = { tileFade: { type: 'object', value: null, compare: false } };
@@ -50,49 +39,41 @@ export class TileFadeExtension extends LayerExtension {
 	override getShaders(): any {
 		return {
 			modules: [tileFadeModule],
+			// A pixel faded to nothing must not hide what is behind it by its depth.
 			inject: {
-				// The quad of a point, after its smallest size in pixels.
-				'vs:DECKGL_FILTER_SIZE': 'size *= tileFade.size;',
-				'fs:DECKGL_FILTER_COLOR': 'color.a *= tileFade.alpha;'
+				'fs:DECKGL_FILTER_COLOR': 'color.a *= tileFade.alpha; if (color.a == 0.0) discard;'
 			}
 		};
 	}
 	// tileFade is a GeoJsonLayer prop (set in renderSubLayers); the base class forwards it to the points.
 	// The fade starts after the load's first draw, not at the load: tiles can arrive well before the first
 	// frame that shows them (style still loading), and that first frame is the long one (buffer upload),
-	// so the fade starts on the frame after it. Until then the tile draws nothing.
-	override draw(this: any, _params?: unknown, extension?: any): void {
+	// so the fade starts on the frame after it. Until then the tile draws at alpha 0.
+	override draw(this: any): void {
 		const fade: Fade | null = this.props.tileFade;
-		const bySize = !!extension?.opts?.bySize;
-		const show = (progress: number) =>
-			this.setShaderModuleProps({
-				tileFade: bySize ? { alpha: 1, size: progress } : { alpha: progress, size: 1 }
-			});
 		// Waiting for the rest of its view: nothing to redraw until that is in.
 		if (fade && !fade.start && fade.wait?.()) {
-			show(0);
+			this.setShaderModuleProps({ tileFade: { alpha: 0 } });
 			return;
 		}
-		let progress = 1;
+		let alpha = 1;
 		if (fade) fade.begin();
 		// This runs before every draw: once the fade is over and nothing is leaving,
-		// it stays 1 without reading the clock, which is slow on some machines.
+		// alpha stays 1 without reading the clock, which is slow on some machines.
 		if (fade && (!fade.settled || fade.gone)) {
 			const now = performance.now();
 			const age = fade.start ? now - fade.start : 0;
 			let moving = !fade.start || age < FADE.ms + TAIL_MS;
-			// A disc's area goes with its size squared: the size is as steep as stackedAlpha as it is.
-			const ramp = (a: number) => (bySize ? a : stackedAlpha(a));
-			progress = ramp(fadeAlpha(age));
+			alpha = stackedAlpha(fadeAlpha(age));
 			fade.settled = !moving;
 			if (fade.gone) {
 				// Leaving: full until FADE.ms before `gone`, then down to 0 at it.
-				progress *= ramp(fadeAlpha(fade.gone - now));
+				alpha *= stackedAlpha(fadeAlpha(fade.gone - now));
 				moving ||= now > fade.gone - FADE.ms - TAIL_MS && now < fade.gone + TAIL_MS;
 			}
 			if (moving) this.setNeedsRedraw();
 		}
-		show(progress);
+		this.setShaderModuleProps({ tileFade: { alpha } });
 	}
 }
 
@@ -169,6 +150,10 @@ interface Under {
 	fade: Fade;
 }
 
+/** Whether a fade's content is on its way in or out at this moment, so not opaque. */
+const changing = (fade: Fade | undefined, gone: number, now: number): boolean =>
+	!!fade && (!fade.start || now - fade.start < FADE.ms || (gone > 0 && now >= gone - FADE.ms));
+
 /** Sets when a fade's content is gone, keeping an earlier end. */
 function leave(fade: Fade, until: number): void {
 	fade.gone = fade.gone ? Math.min(fade.gone, until) : until;
@@ -241,7 +226,9 @@ export function fadeOnTileLoad(tile: any): void {
 	};
 	const fade: Fade = newFade((start) => {
 		// A superseded load releases nothing.
-		if (tile.fade === fade) release(start);
+		if (tile.fade !== fade) return;
+		release(start);
+		tile.onFadeStart?.();
 	});
 	tile.fade = fade;
 	const fog: (() => boolean) | undefined = tile.fogWait;
@@ -313,6 +300,7 @@ function fadeCachedSwap(tiles: readonly any[]): void {
 		fade.restart((start) => {
 			if (tile.fade !== fade) return;
 			for (const t of held) t.heldUntil = start + 2 * FADE.ms;
+			(tile as any).onFadeStart?.();
 		});
 	}
 }
@@ -366,6 +354,9 @@ export class FadeMVTLayer extends MVTLayer<any> {
 	_onTileLoad(tile: any): void {
 		tile.view = (this as any).state.view;
 		tile.fogWait = this.fogWait(tile);
+		// The order of drawing changes where the new content is opaque and the old starts to leave.
+		// A little after it, as a timer can fire early.
+		tile.onFadeStart = () => setTimeout(() => this.askAgain(), FADE.ms + 10);
 		(MVTLayer.prototype as any)._onTileLoad.call(this, tile);
 	}
 
@@ -442,8 +433,8 @@ export class FadeMVTLayer extends MVTLayer<any> {
 		if (!self.state?.tileset) return layers;
 		this.tellLoading();
 		fadeCachedSwap(self.state.tileset.tiles);
-		const under: any[] = [];
-		const { opacity, pickable } = self.props;
+		const under: Under[] = [];
+		const { opacity, pickable, extensions } = self.props;
 		for (const tile of self.state.tileset.tiles) {
 			if (!tile.under) continue;
 			const left: Under[] = tile.under.filter((u: Under) => now < u.fade.gone);
@@ -455,7 +446,7 @@ export class FadeMVTLayer extends MVTLayer<any> {
 				if (shown && (shown.opacity !== opacity || shown.pickable !== pickable)) {
 					u.layers = u.layers.map((l) => l.clone({ opacity, pickable }));
 				}
-				under.push(u.layers);
+				under.push(u);
 			}
 		}
 		if (under.length && !self.state.fadeTimer) {
@@ -465,7 +456,21 @@ export class FadeMVTLayer extends MVTLayer<any> {
 				self.setNeedsUpdate();
 			}, FADE.ms + TAIL_MS);
 		}
-		return [under, layers];
+		const beneath = under.map((u) => u.layers);
+		if (!extensions?.some((e: unknown) => e instanceof PointOrderExtension))
+			return [beneath, layers];
+		// A point on its way in or out writes its depth like any other, and would keep out an opaque
+		// one behind it that is drawn later.
+		const first: any[] = [];
+		const last: any[] = [];
+		const put = (group: any, fade: Fade | undefined, gone: number) =>
+			(changing(fade, gone, now) ? last : first).push(group);
+		for (const u of under) put(u.layers, u.fade, u.fade.gone);
+		// super.renderLayers gives one entry per tile, in the tiles' order.
+		self.state.tileset.tiles.forEach((t: any, i: number) =>
+			put((layers as any[] | null)?.[i], t.fade, t.isVisible ? 0 : (t.heldUntil ?? 0))
+		);
+		return [first, last];
 	}
 	override filterSubLayer(params: any): boolean {
 		const { tile, tileFade } = params.layer.props;
