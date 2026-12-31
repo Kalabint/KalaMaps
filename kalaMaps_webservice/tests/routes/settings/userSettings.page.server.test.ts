@@ -7,11 +7,19 @@ const m = vi.hoisted(() => ({
 	deleteUser: vi.fn(),
 	listDevices: vi.fn(async () => []),
 	setUserDevices: vi.fn(),
-	listConnections: vi.fn(async () => [{ apiUrl: 'http://t.invalid/api', oidcIssuer: 'tc' }])
+	listConnections: vi.fn(async () => [
+		{ serverId: 'a', apiUrl: 'http://a.invalid/api', oidcIssuer: null as string | null },
+		{ serverId: 'b', apiUrl: 'http://b.invalid/api', oidcIssuer: 'https://idp.invalid' }
+	]),
+	resolveOidcConfig: vi.fn(async () => ({ enabled: true, issuer: 'http://a.invalid/api/oidc' }))
 }));
 vi.mock('$lib/server/users', () => m);
 vi.mock('$lib/server/devices', () => m);
-vi.mock('$lib/server/connections', () => m);
+vi.mock('$lib/server/connections', async (original) => ({
+	...(await original<object>()),
+	listConnections: m.listConnections,
+	resolveOidcConfig: m.resolveOidcConfig
+}));
 vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn() }));
 vi.mock('$lib/server/security/password', () => ({
 	hashPassword: async (p: string) => `hash:${p}`
@@ -187,6 +195,16 @@ describe('the page', () => {
 	it('does not delete the own account', async () => {
 		expect(await post('delete', '1')).toMatchObject({ status: 400 });
 		await post('delete', '2');
-		expect(m.deleteUser.mock.calls).toEqual([[2]]);
+		expect(m.deleteUser.mock.calls).toEqual([[2, 1]]);
+	});
+
+	it.each([
+		['http://a.invalid/api/oidc', 'Traccar', true],
+		['https://idp.invalid', 'Traccar', false],
+		['https://other.invalid', 'OIDC', false],
+		[null, '', false]
+	])('says where an account of %s comes from and whether it signs in', async (issuer, source, signIn) => {
+		m.listUsers.mockResolvedValue([stored({ oidcIssuer: issuer, oidcSub: issuer && '5' })]);
+		expect(await open('2')).toMatchObject({ source, signIn });
 	});
 });

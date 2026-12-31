@@ -41,7 +41,24 @@
 			<span class="material-icons">add</span>New user
 		</a>
 	</div>
-	<p class="ch-sub">Tap a user to open their settings.</p>
+	<p class="ch-sub">
+		Tap a user to open their settings.
+		{#if data.userSync}
+			{#each data.userSync.failures as f (f.serverId)}
+				<span class="failed">
+					{f.users === null
+						? 'Traccar users'
+						: `${f.users} Traccar user${f.users === 1 ? '' : 's'}`} of “{f.name}” not added: {f.reason}
+				</span>
+			{:else}
+				New Traccar users are added every {data.userSync.minutes === 1
+					? 'minute'
+					: `${data.userSync.minutes} minutes`}{data.userSync.autoEnable
+					? '.'
+					: ', disabled until you enable them.'}
+			{/each}
+		{/if}
+	</p>
 
 	<DeviceFrame bind:query search={data.users.length > 0} words={WORDS} demo={false}>
 		<table class="dtable">
@@ -102,5 +119,10 @@
 	}
 	.expired {
 		color: var(--km-danger);
+	}
+	.failed {
+		display: block;
+		color: var(--km-danger);
+		overflow-wrap: anywhere;
 	}
 </style>

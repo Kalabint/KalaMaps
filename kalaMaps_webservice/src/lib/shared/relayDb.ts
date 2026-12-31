@@ -133,9 +133,19 @@ export interface RelayTarget {
 }
 
 /**
+ * The address Traccar itself signs in under, from its API address: what keys the
+ * accounts of a connection that names no issuer. null without a usable address.
+ */
+export function traccarOwnIssuer(apiUrl: string | null): string | null {
+	const url = apiUrl ? URL.parse(apiUrl) : null;
+	return url ? `${url.origin}/api/oidc` : null;
+}
+
+/**
  * The Traccar data source whose live feed the relay forwards, bound to the
  * viewer's login provenance: the km_connections row whose oidc_issuer matches
- * the IdP the user was provisioned by. Local accounts have no remote IdP and
+ * the IdP the user was provisioned by, else the row without an issuer whose
+ * own address (traccarOwnIssuer) keys the account. Local accounts have no remote IdP and
  * therefore no live upstream (idle socket) — same for an issuer whose row is
  * disabled or missing data-source creds. The live WS plane is single-upstream;
  * the multi-server key only spans the DB archive, not the realtime socket (the
@@ -148,17 +158,18 @@ export interface RelayTarget {
  */
 export async function resolveTraccarRelay(oidcIssuer: string): Promise<RelayTarget | null> {
 	const r = await pool().query(
-		`SELECT server_id, api_url, internal_base, service_token
+		`SELECT server_id, api_url, internal_base, service_token, oidc_issuer
 		   FROM km_connections
-		  WHERE oidc_issuer = $1
+		  WHERE (oidc_issuer = $1 OR COALESCE(oidc_issuer, '') = '')
 		    AND enabled AND service_token IS NOT NULL AND service_token <> ''
 		    AND COALESCE(internal_base, api_url) IS NOT NULL
-		  ORDER BY server_id
-		  LIMIT 1`,
+		  ORDER BY server_id`,
 		[oidcIssuer]
 	);
-	if (r.rowCount === 0) return null;
-	return toRelayTarget(r.rows[0]);
+	const row =
+		r.rows.find((c) => c.oidc_issuer === oidcIssuer) ??
+		r.rows.find((c) => !c.oidc_issuer && traccarOwnIssuer(c.api_url) === oidcIssuer);
+	return row ? toRelayTarget(row) : null;
 }
 
 /**

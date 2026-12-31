@@ -280,7 +280,8 @@ export async function upsertDevices(
  * upsertDevices) AND record the user's access grants. The grant write is this function's
  * distinct responsibility; the km_devices upsert is shared with the admin sync.
  * serverId is the login-provenance connection (the IdP's km_connections row) — devices
- * and grants land under the server the user logged in via.
+ * and grants land under the server the user logged in via. Grants are taken from
+ * km_devices: a device deleted here has no row, and naming it would fail them all.
  */
 export async function importDevicesForUser(
 	serverId: string,
@@ -291,7 +292,9 @@ export async function importDevicesForUser(
 	await upsertDevices(serverId, devices);
 	await kmQuery(
 		`INSERT INTO km_device_access (server_id, user_id, device_id, kind)
-		 SELECT $1, $2, unnest($3::bigint[]), 'allow' ON CONFLICT DO NOTHING`,
+		 SELECT d.server_id, $2::bigint, d.device_id, 'allow'
+		 FROM km_devices d WHERE d.server_id = $1 AND d.device_id = ANY($3::bigint[])
+		 ON CONFLICT DO NOTHING`,
 		[serverId, userId, devices.map((d) => d.id)]
 	);
 	publishListChange();

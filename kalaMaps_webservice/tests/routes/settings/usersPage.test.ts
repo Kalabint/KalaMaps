@@ -48,4 +48,17 @@ describe('Users page: the list', () => {
 		]);
 		expect(lines.map((l) => l.classList.contains('put-away'))).toEqual([false, true]);
 	});
+
+	it('says what the sync does, or why it did not', () => {
+		const sync = { minutes: 5, autoEnable: false, failures: [] as unknown[] };
+		const line = (userSync: unknown) =>
+			render(UsersPage, { data: { users: [], userSync } as never })
+				.container.querySelector('.ch-sub')!
+				.textContent!.replace(/\s+/g, ' ')
+				.trim();
+		expect(line(sync)).toContain('added every 5 minutes, disabled until you enable them.');
+		const failures = [{ serverId: 'a', name: 'Home', users: 2, reason: 'no.' }];
+		expect(line({ ...sync, failures })).toContain('2 Traccar users of “Home” not added: no.');
+		expect(line({ ...sync, failures })).not.toContain('added every');
+	});
 });

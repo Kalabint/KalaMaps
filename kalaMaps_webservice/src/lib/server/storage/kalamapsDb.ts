@@ -197,6 +197,17 @@ CREATE TABLE IF NOT EXISTS km_deleted_devices (
 	purged_at timestamptz,
 	PRIMARY KEY (server_id, device_id)
 );
+-- Deleted-account markers: the automatic round of the user sync skips these, so an
+-- account deleted here does not come back while Traccar still has it. A Sync or a
+-- sign-in through Traccar brings it back and lifts the marker (users.ts).
+CREATE TABLE IF NOT EXISTS km_deleted_users (
+	oidc_issuer text NOT NULL,
+	oidc_sub text NOT NULL,
+	deleted_at timestamptz NOT NULL DEFAULT now(),
+	deleted_by bigint REFERENCES km_users(id) ON DELETE SET NULL,
+	PRIMARY KEY (oidc_issuer, oidc_sub)
+);
+
 -- Monotonic device_id source for OsmAnd phones: a dismissed id is never handed to another
 -- phone (allocation is GREATEST(max+1, nextval), under the register lock).
 CREATE SEQUENCE IF NOT EXISTS km_osmand_device_seq;

@@ -76,9 +76,9 @@
 			? 'At least 8 characters.'
 			: user.hasPassword
 				? 'set'
-				: data.source
+				: data.signIn
 					? `none, signs in through ${data.source}`
-					: 'none'
+					: 'none, so this user cannot sign in yet'
 	);
 
 	// ── Save, Cancel and Delete ──
@@ -229,7 +229,10 @@
 				use:enhance={confirmSubmit(
 					{
 						title: `Delete user “${user.username}”?`,
-						body: 'This cannot be undone.',
+						body:
+							data.source === 'Traccar'
+								? 'This cannot be undone. The account in Traccar stays. It is not added here again by itself.'
+								: 'This cannot be undone.',
 						confirm: 'Delete',
 						danger: true
 					},

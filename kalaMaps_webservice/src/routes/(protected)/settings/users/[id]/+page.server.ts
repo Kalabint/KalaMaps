@@ -7,6 +7,7 @@ import { listDevices, setUserDevices } from '$lib/server/devices';
 import { hashPassword } from '$lib/server/security/password';
 import { audit } from '$lib/server/security/audit';
 import { requireAdmin } from '$lib/server/security/permissions';
+import { resolveOidcConfig } from '$lib/server/connections';
 import { deviceRefKey, parseDeviceRefKey, type DeviceRef } from '$lib/deviceRef';
 import type { SessionUser } from '$lib/types';
 import { accountSources } from '../accountSource.server';
@@ -22,8 +23,11 @@ async function userOf(id: string) {
 export const load: PageServerLoad = async ({ locals, params }) => {
 	const admin = requireAdmin(locals);
 	const user = await userOf(params.id);
+	const oidc = await resolveOidcConfig();
 	return {
 		user,
+		// The sign-in in use is this account's only where the issuers are one.
+		signIn: !!user?.oidcSub && oidc.enabled && user.oidcIssuer === oidc.issuer,
 		source: user ? (await accountSources())(user) : ('' as const),
 		own: user?.id === admin.id,
 		devices: await listDevices()
@@ -166,7 +170,7 @@ export const actions: Actions = {
 		if (user.id === admin.id) {
 			return fail(400, { error: 'You cannot delete your own account.' });
 		}
-		await deleteUser(user.id);
+		await deleteUser(user.id, admin.id);
 		logger.info('User deleted', { id: user.id, by: admin.id });
 		await audit(admin, 'user-delete', `user:${user.id}`);
 		return { deleted: user.id };
