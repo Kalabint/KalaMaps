@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { cssColour, themeVersion } from '$lib/theme';
+	import { brightMode, cssColour, themeVersion } from '$lib/theme';
 	import { onMount, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
 	import { get } from 'svelte/store';
@@ -79,8 +79,10 @@
 	import DriveNav, { type RowNav } from '$lib/components/insights/DriveNav.svelte';
 	import DriveChart, {
 		driveSeries,
+		driveFailText,
 		hasDriveRows
 	} from '$lib/components/insights/DriveChart.svelte';
+	import RetryNotice from '$lib/components/insights/RetryNotice.svelte';
 	import InsightsPanel from '$lib/components/insights/InsightsPanel.svelte';
 	import { clockAt, clockSecAt, dateText, minuteStamp, shortDate } from '$lib/utils/dateLabels';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
@@ -715,12 +717,12 @@
 	// The smoothing toggle applies to the corridor's grid (speedStrip).
 	// Columns here are DEFAULT_COL_M (20 m) rather than routeKm/600, so sigmaCol=1
 	// is a slightly tighter blur in metres than it was; the shape is unchanged.
-	// Baked once per corridor and setting: every live fix sets the corridor again.
+	// Baked once per corridor, setting and mode: every live fix sets the corridor again.
 	let strip: HTMLCanvasElement | null = null;
 	let baked: unknown[] = [];
-	$: if (corridor !== baked[0] || smooth !== baked[1]) {
-		baked = [corridor, smooth];
-		strip = corridor ? speedStrip(corridor, smooth) : null;
+	$: if (corridor !== baked[0] || smooth !== baked[1] || $brightMode !== baked[2]) {
+		baked = [corridor, smooth, $brightMode];
+		strip = corridor ? speedStrip(corridor, $brightMode, smooth) : null;
 	}
 	$: sections =
 		source === 'live'
@@ -857,15 +859,18 @@
 		$pointRouteStats.to - $pointRouteStats.from <= DRIVE_MAX_MS
 			? $pointRouteStats
 			: null;
-	/** The drive's columns: undefined while loading, null when the request failed. */
+	/** The drive's columns, undefined until they are here. */
 	let series: Awaited<ReturnType<typeof driveSeries>> | undefined;
+	/** Why they did not load; it stays while Try again asks, so the Drive view does too. */
+	let seriesFail: string | null = null;
+	let seriesRetrying = false;
 	let seriesTrip: PointRouteStats | null = null;
 	let seriesCtl: AbortController | null = null;
 	// Asked for once per recorded trip of 24 h or less as it loads: whether it has value
 	// rows decides the Drive button, and the view reuses these columns.
 	$: loadSeries(driveTrip);
 	/** The Drive view exists only for a trip with a value besides speed: speed alone repeats the speed chart. */
-	$: driveView = driveTrip && hasDriveRows(series) ? driveTrip : null;
+	$: driveView = driveTrip && (seriesFail !== null || hasDriveRows(series)) ? driveTrip : null;
 	// A planned route, a followed device, a trip over 24 h or one with speed alone has no drive view.
 	$: noDriveView = source !== null && (!driveTrip || series !== undefined) && !driveView;
 	$: if (mode === 'drive' && noDriveView) mode = 'speed';
@@ -875,16 +880,30 @@
 		seriesTrip = t;
 		seriesCtl?.abort();
 		series = undefined;
-		if (!t) return;
+		seriesFail = null;
+		seriesRetrying = false;
+		if (t) askSeries(t);
+	}
+	function askSeries(t: PointRouteStats): void {
 		const ctl = (seriesCtl = new AbortController());
 		driveSeries(t, ctl.signal).then(
 			(s) => {
-				if (!ctl.signal.aborted) series = s;
+				if (ctl.signal.aborted) return;
+				series = s;
+				seriesFail = null;
+				seriesRetrying = false;
 			},
-			() => {
-				if (!ctl.signal.aborted) series = null;
+			(error) => {
+				if (ctl.signal.aborted) return;
+				seriesFail = driveFailText(error);
+				seriesRetrying = false;
 			}
 		);
+	}
+	function retrySeries(): void {
+		if (!seriesTrip) return;
+		seriesRetrying = true;
+		askSeries(seriesTrip);
 	}
 	const kmAtMs = (ms: number) => (trip ? kmAtTs(trip.timeline, ms) : null);
 	/** The instant the drive view marks: the hovered km, else the marker's. */
@@ -953,7 +972,8 @@
 			panelTrail,
 			clockOf,
 			chartView,
-			$themeVersion);
+			$themeVersion,
+			$brightMode);
 		drawChart();
 	}
 
@@ -1038,10 +1058,10 @@
 	}
 	$: if ($themeVersion !== undefined) colours.clear();
 
-	/** The fold's grid, baked once per data, smoothing and length. */
+	/** The fold's grid, baked once per data, smoothing, length and mode. */
 	let foldBaked: { of: unknown[]; strip: HTMLCanvasElement; grid: Grid } | null = null;
 	function foldStrip(data: FoldResponse, smoothed: boolean, km: number) {
-		const of = [data, smoothed, km];
+		const of = [data, smoothed, km, $brightMode];
 		if (!foldBaked?.of.every((v, i) => v === of[i])) {
 			const columns = foldColumns(
 				data.positions.map((p) => p.cum_km),
@@ -1050,7 +1070,7 @@
 			const raw = buildFoldGrid(data.positions, data.n_bins, km, columns);
 			const grid = smoothed ? gaussianSmoothMasked(raw, 1, 1, true) : raw;
 			// The bake (row flip, turbo, background for an empty bin) is the fly-by's.
-			foldBaked = { of, strip: bakeStrip(grid), grid };
+			foldBaked = { of, strip: bakeStrip(grid, $brightMode), grid };
 		}
 		return foldBaked;
 	}
@@ -1522,8 +1542,10 @@
 					onhover={(ms) => (hoverKm = ms === null ? null : kmAtMs(ms))}
 					onpick={drivePick}
 				/>
+			{:else if seriesFail && !seriesRetrying}
+				<RetryNotice message={seriesFail} onretry={retrySeries} />
 			{:else}
-				<p class="muted">{series === null ? 'No rows for this drive.' : 'Loading the drive…'}</p>
+				<p class="muted">Loading the drive…</p>
 			{/if}
 		</div>
 	{/if}

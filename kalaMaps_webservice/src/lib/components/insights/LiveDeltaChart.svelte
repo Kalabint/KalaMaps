@@ -68,7 +68,7 @@
 		type TrailFix
 	} from '$lib/utils/liveDelta';
 	import { wheelPixels } from '$lib/utils/wheel';
-	import { cssColour, themeVersion } from '$lib/theme';
+	import { brightMode, cssColour, themeVersion } from '$lib/theme';
 	import type { Playback } from '$lib/utils/flybyPlayback';
 
 	let {
@@ -212,7 +212,7 @@
 
 	/** By identity: a fix that leaves the corridor alone bakes nothing again. */
 	const heat = $derived(corridor);
-	const strip = $derived(heat ? speedStrip(heat) : null);
+	const strip = $derived(heat ? speedStrip(heat, $brightMode) : null);
 	let heatEl: HTMLCanvasElement | undefined = $state();
 	/** The heat over `lo` to `hi`, drawn once; a frame only moves the canvas. */
 	$effect(() => {

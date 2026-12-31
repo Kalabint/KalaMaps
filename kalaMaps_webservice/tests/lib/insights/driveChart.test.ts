@@ -3,6 +3,9 @@ import { render, fireEvent, waitFor } from '@testing-library/svelte';
 import DriveChart, {
 	nearestIndex,
 	hasDriveRows,
+	driveSeries,
+	driveFailText,
+	DriveSeriesError,
 	rowShare,
 	valueTicks
 } from '$lib/components/insights/DriveChart.svelte';
@@ -49,7 +52,7 @@ describe('nearestIndex: the trip point for a chart time', () => {
 });
 
 describe('hasDriveRows: a drive view needs a value besides speed', () => {
-	it('speed alone, or a failed request, has none', () => {
+	it('speed alone, or nothing loaded yet, has none', () => {
 		expect(hasDriveRows({ t: [1, 2], kmh: [10, 20] })).toBe(false);
 		expect(hasDriveRows(null)).toBe(false);
 		expect(hasDriveRows(undefined)).toBe(false);
@@ -66,6 +69,39 @@ describe('hasDriveRows: a drive view needs a value besides speed', () => {
 		expect(hasDriveRows({ t: [1, 2], height: [410, 411] })).toBe(true);
 		// ignition is served but not drawn
 		expect(hasDriveRows({ t: [1, 2], ignition: [1, 0] })).toBe(false);
+	});
+});
+
+describe('driveSeries: a failure is not an empty drive', () => {
+	afterAll(() => vi.unstubAllGlobals());
+	const trip = { serverId: 's', deviceId: 1, from: T0, to: T0 + 1000 };
+	const failure = async (answer: () => Promise<unknown>, signal?: AbortSignal) => {
+		vi.stubGlobal('fetch', vi.fn(answer));
+		return driveSeries(trip, signal).then(
+			() => null,
+			(e: unknown) => e
+		);
+	};
+
+	it('rejects with the status of the answer', async () => {
+		const e = await failure(async () => ({ ok: false, status: 502 }));
+		expect(e).toBeInstanceOf(DriveSeriesError);
+		expect((e as DriveSeriesError).status).toBe(502);
+		expect(driveFailText(e)).toContain('(HTTP 502)');
+	});
+
+	it('rejects without one where there was no connection', async () => {
+		const e = await failure(() => Promise.reject(new TypeError('Failed to fetch')));
+		expect(e).toBeInstanceOf(DriveSeriesError);
+		expect((e as DriveSeriesError).status).toBeUndefined();
+		expect(driveFailText(e)).toContain('(no connection)');
+	});
+
+	it('passes an abort on as it is', async () => {
+		const ctl = new AbortController();
+		ctl.abort();
+		const abort = new DOMException('aborted', 'AbortError');
+		expect(await failure(() => Promise.reject(abort), ctl.signal)).toBe(abort);
 	});
 });
 

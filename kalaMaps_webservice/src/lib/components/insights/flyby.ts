@@ -220,6 +220,19 @@ export function buildCorridor(
 	};
 }
 
+// Turbo starts near black: opaque, a rare speed makes a hard dark fringe on the
+// bright ground, and a thinly driven stretch a black block.
+const BRIGHT_FAINTEST_ALPHA = 0.2;
+const BRIGHT_FULL_FROM = 0.15;
+
+/** A cell's alpha (0 to 255) by its value; an empty one is clear. */
+export function heatAlpha(v: number, bright: boolean): number {
+	if (!(v > 0)) return 0;
+	if (!bright) return 255;
+	const rise = ((1 - BRIGHT_FAINTEST_ALPHA) * v) / BRIGHT_FULL_FROM;
+	return Math.round(255 * Math.min(1, BRIGHT_FAINTEST_ALPHA + rise));
+}
+
 /**
  * Grid → an offscreen strip, turbo applied once. A frame is then one drawImage
  * of a source rect rather than per-frame ImageData work, which is what keeps the
@@ -233,7 +246,7 @@ export function buildCorridor(
  * emitted upside down. Empty columns stay transparent, so the panel shows through and
  * a corridor with no history stays a hole.
  */
-export function bakeStrip(grid: Grid): HTMLCanvasElement {
+export function bakeStrip(grid: Grid, bright: boolean): HTMLCanvasElement {
 	const { values, nCols, nRows } = grid;
 	const canvas = document.createElement('canvas');
 	canvas.width = nCols;
@@ -251,7 +264,7 @@ export function bakeStrip(grid: Grid): HTMLCanvasElement {
 				img.data[o] = cr;
 				img.data[o + 1] = cg;
 				img.data[o + 2] = cb;
-				img.data[o + 3] = 255;
+				img.data[o + 3] = heatAlpha(v, bright);
 			}
 		}
 	}
@@ -264,8 +277,9 @@ export function bakeStrip(grid: Grid): HTMLCanvasElement {
  * by half a speed bucket and one column, then baked. drawStripWindow draws it,
  * with 0 km/h at the plot's foot and `topKmh` at its head.
  */
-export function speedStrip(corridor: Corridor, smooth = true): HTMLCanvasElement {
-	return bakeStrip(smooth ? gaussianSmoothMasked(corridor.grid, 0.5, 1.0) : corridor.grid);
+export function speedStrip(corridor: Corridor, bright: boolean, smooth = true): HTMLCanvasElement {
+	const grid = smooth ? gaussianSmoothMasked(corridor.grid, 0.5, 1.0) : corridor.grid;
+	return bakeStrip(grid, bright);
 }
 
 /**

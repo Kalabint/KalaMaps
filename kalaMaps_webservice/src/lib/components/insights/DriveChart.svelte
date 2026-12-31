@@ -163,15 +163,40 @@
 		return lo;
 	}
 
-	/** One drive's columns (/api/drives/series, at most 24 h); null when the request fails. */
+	/** A drive's columns that did not load; `status` is missing where no answer came. */
+	export class DriveSeriesError extends Error {
+		readonly status: number | undefined;
+		constructor(status?: number) {
+			super(`drive series: ${status ?? 'no connection'}`);
+			this.status = status;
+		}
+	}
+
+	/** The line a page shows for a failed driveSeries. */
+	export function driveFailText(error: unknown): string {
+		const status = error instanceof DriveSeriesError ? error.status : undefined;
+		const why = status === undefined ? 'no connection' : `HTTP ${status}`;
+		return `The drive's values did not load (${why}).`;
+	}
+
+	/**
+	 * One drive's columns (/api/drives/series, at most 24 h). Rejects with a
+	 * DriveSeriesError, or as fetch does where `signal` aborted it.
+	 */
 	export async function driveSeries(
 		trip: Pick<PointRouteStats, 'serverId' | 'deviceId' | 'from' | 'to'>,
 		signal?: AbortSignal,
 		more = false
-	): Promise<DriveSeries | null> {
+	): Promise<DriveSeries> {
 		const href = tripHref('/api/drives/series', trip) + (more ? '&more=1' : '');
-		const res = await fetch(href, { signal });
-		return res.ok ? res.json() : null;
+		let res: Response | undefined;
+		try {
+			res = await fetch(href, { signal });
+			if (res.ok) return await res.json();
+		} catch (error) {
+			if (signal?.aborted) throw error;
+		}
+		throw new DriveSeriesError(res?.status);
 	}
 </script>
 

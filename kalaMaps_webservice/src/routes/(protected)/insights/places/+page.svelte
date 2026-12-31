@@ -11,6 +11,7 @@
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import PlacesOverview from '$lib/components/insights/PlacesOverview.svelte';
+	import RetryNotice from '$lib/components/insights/RetryNotice.svelte';
 	import {
 		INSIGHTS_TOOLS,
 		rememberInsightsTool,
@@ -431,9 +432,7 @@
 				<p class="quiet" role="alert">{names.get(key)} could not be read.</p>
 			{/each}
 			{#if broken.length}
-				<button type="button" class="retry" onclick={retry}>
-					<span class="material-icons">refresh</span>Try again
-				</button>
+				<RetryNotice onretry={retry} />
 			{/if}
 			{#if suggesting}
 				<p class="quiet">Names in italics are suggestions.</p>
@@ -743,7 +742,6 @@
 	.more a {
 		color: var(--km-accent);
 	}
-	.retry,
 	.fold {
 		display: flex;
 		align-items: center;

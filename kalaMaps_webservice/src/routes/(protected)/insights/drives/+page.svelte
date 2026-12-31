@@ -5,7 +5,11 @@
 	import InsightsFrame from '$lib/components/insights/InsightsFrame.svelte';
 	import DevicePanel, { listDevices } from '$lib/components/map/DevicePanel.svelte';
 	import DriveList, { type Drive } from '$lib/components/insights/DriveList.svelte';
-	import DriveChart, { driveSeries } from '$lib/components/insights/DriveChart.svelte';
+	import DriveChart, {
+		driveFailText,
+		driveSeries
+	} from '$lib/components/insights/DriveChart.svelte';
+	import RetryNotice from '$lib/components/insights/RetryNotice.svelte';
 	import type { DriveSeries } from '$lib/shared/engineAttrs';
 	import TripLinks from '$lib/components/TripLinks.svelte';
 	import PlaceEnds from '$lib/components/PlaceEnds.svelte';
@@ -93,6 +97,8 @@
 	let openDrive = $state<Drive | null>(null);
 	const open = $derived(openDrive?.startedAt ?? null);
 	let series = $state(new Map<number, DriveSeries>());
+	/** The line of each drive whose values did not load, by start. */
+	let failed = $state(new Map<number, string>());
 	/** The value the open drive shows alone, kept from drive to drive; null = all rows. */
 	let driveRow = $state<string | null>(null);
 	/** Whether the chart shows one value alone now. */
@@ -207,13 +213,21 @@
 		const t = { ...selectedRef, from: d.startedAt, to: d.endedAt };
 		// Each as it arrives: the chart does not wait for the earlier passes.
 		await Promise.all([
-			driveSeries(t).then((s) => {
-				if (s) series = new Map(series).set(d.startedAt, s);
-			}),
+			loadSeries(t),
 			fetch(tripHref('/api/drives/compare', t)).then(async (cmp) => {
 				if (cmp.ok) compare = new Map(compare).set(d.startedAt, await cmp.json());
 			})
 		]);
+	}
+
+	async function loadSeries(t: DeviceRef & { from: number; to: number }): Promise<void> {
+		failed = new Map([...failed].filter(([from]) => from !== t.from));
+		try {
+			const s = await driveSeries(t);
+			series = new Map(series).set(t.from, s);
+		} catch (error) {
+			failed = new Map(failed).set(t.from, driveFailText(error));
+		}
 	}
 
 	/** A row's tap, as on Replay: see tapMarks. Clicking the open row again closes it. */
@@ -326,6 +340,8 @@
 								bind:openRow={driveRow}
 								offerNav={(nav) => (valueLarge = !!nav)}
 							/>
+						{:else if t && failed.has(d.startedAt)}
+							<RetryNotice message={failed.get(d.startedAt)} onretry={() => void loadSeries(t)} />
 						{:else}
 							<p class="muted">Loading…</p>
 						{/if}

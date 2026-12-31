@@ -82,6 +82,12 @@ export const themeVersion = readable(version, (set) => {
 	};
 });
 
+/** Whether the app is drawn bright, for canvas pixels that differ by more than a token. */
+export const brightMode = derived(
+	themeVersion,
+	() => typeof document !== 'undefined' && resolvedMode(window.matchMedia(SYSTEM_DARK)) === 'bright'
+);
+
 /**
  * A `--km-*` token as `rgb(...)`, as it applies at `el`. getPropertyValue returns the
  * unresolved `light-dark(...)` text, so a probe element's computed `color` resolves it.
