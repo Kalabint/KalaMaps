@@ -509,7 +509,7 @@
 	.none {
 		color: var(--km-text-muted);
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.tick {
 			margin: -12px;
 			padding: 12px;

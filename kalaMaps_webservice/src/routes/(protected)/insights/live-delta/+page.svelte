@@ -854,7 +854,7 @@
 		font-size: 12px;
 		color: var(--km-text-muted);
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.cp-head {
 			padding: 0 0 10px;
 		}
@@ -947,7 +947,7 @@
 	.err {
 		color: var(--km-danger);
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.ld-nums {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 		}

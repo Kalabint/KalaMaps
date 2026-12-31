@@ -103,7 +103,7 @@
 		user-select: none;
 	}
 
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		/* Mobile gauge is 150px wide */
 		.eta-overlay {
 			bottom: 72px;

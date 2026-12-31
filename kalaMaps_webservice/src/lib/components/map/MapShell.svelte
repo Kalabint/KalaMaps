@@ -266,9 +266,9 @@
 		background: var(--km-surface-deep);
 	}
 
-	/* ≤1023px the TopBar/BottomMenu span the full width (56px each) — shift the
+	/* Below 1024px the TopBar/BottomMenu span the full width (56px each) — shift the
 	   maplibre control containers clear of them. */
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.map-container :global(.maplibregl-ctrl-top-left),
 		.map-container :global(.maplibregl-ctrl-top-right) {
 			top: 56px;
@@ -317,13 +317,13 @@
 	}
 	/* No room on that line for card, scale and gauges: the top beside the panel, its top edge
 	   level with the panel's (30px, 8px in a low window), its left with the card's. */
-	@media (min-width: 1024px) and (max-width: 1109px) {
+	@media (min-width: 1024px) and (width < 1110px) {
 		.map-container:has(> :global(.gauges.live)) :global(.maplibregl-ctrl-bottom-left) {
 			left: var(--km-column, 0px);
 			bottom: calc(100% - 62px);
 		}
 	}
-	@media (min-width: 1024px) and (max-width: 1109px) and (max-height: 500px) {
+	@media (min-width: 1024px) and (width < 1110px) and (max-height: 500px) {
 		.map-container:has(> :global(.gauges.live)) :global(.maplibregl-ctrl-bottom-left) {
 			bottom: calc(100% - 40px);
 		}

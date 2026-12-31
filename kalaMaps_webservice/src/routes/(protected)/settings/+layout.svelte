@@ -13,7 +13,7 @@
 	export let data;
 
 	// Desktop: the rail, collapsible to its icons as in Insights. Phone
-	// (max-width 1023px, settings.css): the bottom bar, whose Settings item opens
+	// (width < 1024px, settings.css): the bottom bar, whose Settings item opens
 	// the page list as a sheet (settingsMenuRequest).
 	const MINI_KEY = 'km_settings_rail_mini';
 	let mini = false;

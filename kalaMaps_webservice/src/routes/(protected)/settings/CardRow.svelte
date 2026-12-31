@@ -39,7 +39,7 @@
 		width: calc(100cqw - 2px);
 		padding: 0 12px 14px;
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		:global(.dtable tbody) tr.km-card-row {
 			display: block;
 			padding: 0;

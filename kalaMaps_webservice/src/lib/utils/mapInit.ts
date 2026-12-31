@@ -1,5 +1,6 @@
 import * as maplibregl from 'maplibre-gl';
 import '$lib/utils/mapWorker';
+import { PHONE_QUERY } from '$lib/stores/ui';
 import { MAP_STYLE_URL, DATA_CREDIT } from '$lib/publicConfig';
 import { mountMapPalette } from '$lib/utils/mapPalette';
 
@@ -61,14 +62,14 @@ export function createKalaMap(container: HTMLElement, vs: ViewInit): maplibregl.
 	mountMapPalette(map, MAP_STYLE_URL);
 
 	// MUST match the layout chrome's breakpoint (SidebarLayout/TopBar/BottomMenu
-	// flip at 1023px) — the old 767px cutoff left desktop control placement under
+	// flip below 1024px) — the old 767px cutoff left desktop control placement under
 	// full-width mobile chrome in the 768–1023 band. MapShell CSS shifts the
-	// control containers clear of the 56px bars on ≤1023px.
+	// control containers clear of the 56px bars below 1024px.
 	// One placement set for every width — MapShell CSS handles the chrome offsets
-	// (56px bars <=1023px; beside the sidebar column for the scale >=1024px):
+	// (56px bars below 1024px; beside the sidebar column for the scale >=1024px):
 	// nav top-right, scale (distance) bottom-left, attribution bottom-right
 	// (collapsed to the (i) pill on mobile).
-	const isMobile = window.matchMedia('(max-width: 1023px)').matches;
+	const isMobile = window.matchMedia(PHONE_QUERY).matches;
 	const dataCredit = `<a href="https://github.com/Kalabint/KalaMaps" target="_blank" rel="noopener">${DATA_CREDIT}</a>`;
 	map.addControl(new maplibregl.NavigationControl(), 'top-right');
 	addScaleControl(map);

@@ -11,6 +11,7 @@
 	import InsightsMenuSheet from './InsightsMenuSheet.svelte';
 	import NavRail, { RAIL_MINI_W, RAIL_W } from '../NavRail.svelte';
 	import { visibleInsightsTools } from './tools';
+	import { PHONE_QUERY } from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
 
 	const TOOL_GROUPS = $derived([
@@ -118,7 +119,7 @@
 		storedMini = localStorage.getItem(MINI_KEY) === '1';
 		storedDriveWide = localStorage.getItem(DRIVE_WIDE_KEY) === '1';
 		panelHidden = localStorage.getItem(PANEL_HIDDEN_KEY) === '1';
-		const mq = window.matchMedia('(max-width: 1023px)');
+		const mq = window.matchMedia(PHONE_QUERY);
 		const update = () => (isMobile = mq.matches);
 		update();
 		sized = true;
@@ -357,7 +358,7 @@
 
 	/* The server's markup is the desktop's: until the script has read the window,
 	   a narrow one hides those parts by itself. */
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.ins-rail,
 		.ins-panel,
 		.ins-panel-handle {

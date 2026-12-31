@@ -1710,7 +1710,7 @@
 	.cp-head .fhint {
 		padding: 0;
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.cp-head {
 			padding: 0 0 10px;
 		}

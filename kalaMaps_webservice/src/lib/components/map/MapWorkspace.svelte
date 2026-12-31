@@ -125,7 +125,8 @@
 		pointRouteMode,
 		activeMapMode,
 		mapClickHeld,
-		setMapMode
+		setMapMode,
+		PHONE_QUERY
 	} from '$lib/stores/ui';
 	import { statsAccess } from '$lib/stores/statsAccess';
 	import { layerSet, tripHref, urlSlice, type ToolUrl } from '$lib/utils/urlState';
@@ -1181,7 +1182,7 @@
 			// missed while away. Best-effort, trail only.
 			stopBackfill = startLiveBackfill();
 		}
-		const mq = window.matchMedia('(max-width: 1023px)');
+		const mq = window.matchMedia(PHONE_QUERY);
 		const update = () => {
 			const wasMobile = isMobileView;
 			isMobileView = mq.matches;

@@ -5,6 +5,7 @@
  * Where the reader asks for reduced motion, one moment of it stands and no frame is asked for.
  */
 import type * as maplibregl from 'maplibre-gl';
+import { PHONE_QUERY } from '$lib/stores/ui';
 import { mountStrokes, TRAIL_S, type Strokes, type StrokesMap } from './strokes';
 import type { FlowLoad, FromWorker, ToWorker } from './engine';
 import {
@@ -47,7 +48,7 @@ const MOVED_MS = 150;
 const MOVING_MS = 250;
 
 export function mountFlow(map: FlowMap, onstate: (s: FlowState) => void): Flow {
-	const phone = window.matchMedia('(max-width: 1023px)').matches;
+	const phone = window.matchMedia(PHONE_QUERY).matches;
 	const frameMs = phone ? 1000 / 30 : 1000 / 60;
 	const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 

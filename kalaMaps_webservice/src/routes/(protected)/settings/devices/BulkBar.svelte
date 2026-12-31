@@ -66,7 +66,7 @@
 		padding-block: 0;
 		column-gap: 0.75rem;
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		/* tap targets */
 		.bulk :global(button) {
 			min-height: 44px;

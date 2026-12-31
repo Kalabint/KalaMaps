@@ -1,11 +1,14 @@
 import { readable } from 'svelte/store';
 import { browser } from '$app/environment';
 
+/** The phone layout. A range, so that a fractional width (1023.2 px at 125 % scaling) is on one
+ *  side of the desktop's `min-width: 1024px`. */
+export const PHONE_QUERY = '(width < 1024px)';
+
 export const isMobile = readable(false, (set) => {
 	if (!browser) return;
 
-	const query = '(max-width: 1023px)';
-	const mediaQuery = window.matchMedia(query);
+	const mediaQuery = window.matchMedia(PHONE_QUERY);
 
 	function update(e: MediaQueryListEvent) {
 		set(e.matches);

@@ -259,7 +259,7 @@
 	.acts .form-error {
 		margin: 0 0 0 4px;
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.grid {
 			grid-template-columns: 1fr 1fr;
 		}

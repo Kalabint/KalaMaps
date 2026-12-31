@@ -768,7 +768,7 @@
 		margin-top: 4px;
 	}
 
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		/* Each connection is a block: name and status dot, what it is used for and its
 		   state, then the actions across the width. No sideways scroll. */
 		.conns,

@@ -52,7 +52,7 @@
 		padding: 5px;
 		cursor: pointer;
 	}
-	@media (max-width: 1023px) {
+	@media (width < 1024px) {
 		.dev-frame :global(.search-row) {
 			height: 48px;
 		}
