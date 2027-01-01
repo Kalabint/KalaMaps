@@ -97,7 +97,7 @@ Open `http://<your-host>:27155` and log in as `admin` with the `KM_ADMIN_PASSWOR
 
 ## Documentation
 
-[kalabint.github.io/KalaMaps](https://kalabint.github.io/KalaMaps/)
+[kalamaps.app](https://kalamaps.app/)
 
 ## Development
 
