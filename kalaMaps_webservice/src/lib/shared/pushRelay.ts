@@ -55,7 +55,7 @@ export const PUSH_OFFLINE_CHECK_MS = 60_000;
  */
 export const PUSH_OTHERS_INTERVAL_MS = 1000;
 
-/** A follow message longer than this many bytes is ignored. */
+/** The largest frame a client may send, the follow message: ws closes on more (1009). */
 export const PUSH_FOLLOW_MAX_BYTES = 256;
 
 /**
