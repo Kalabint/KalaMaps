@@ -166,7 +166,8 @@
 		CORE_WIDTH,
 		drivenHead,
 		predictionLayers,
-		trackLineLayers
+		trackLineLayers,
+		withHead
 	} from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import { alarmLayer, alarmsAt, createAlarmPopup, placed } from '$lib/utils/alarmMarks';
@@ -719,11 +720,20 @@
 			? followedTrail.findLastIndex((f) => f.t <= followedAt.passedTs) + 1
 			: (followedTrail?.length ?? 0)
 	);
-	let passedTrail = $derived(
-		followedTrail && passedCount < followedTrail.length
-			? followedTrail.slice(0, passedCount)
-			: followedTrail
+	// Which fixes those are, as a string: a fix the car has yet to reach changes the trail
+	// and not them, and so builds no line. A late one among them changes the count, a
+	// cut at the old end the first time.
+	let passedKey = $derived(
+		followedTrail && passedCount
+			? `${$followDevice} ${followedTrail[0].t} ${followedTrail[passedCount - 1].t} ${passedCount}`
+			: ''
 	);
+	let passedTrail = $derived.by(() => {
+		if (!passedKey) return undefined;
+		return untrack(() =>
+			passedCount < followedTrail!.length ? followedTrail!.slice(0, passedCount) : followedTrail
+		);
+	});
 	let trailLayers = $derived(
 		g.live
 			? liveTrailLayers($liveTrails, $followDevice, g.live === 'others' ? undefined : passedTrail)
@@ -802,9 +812,7 @@
 					}
 				]
 			: []),
-		...layerConfigs,
-		// Last: deck draws in array order, and the live trail goes over every other layer.
-		...trailLayers
+		...layerConfigs
 	]);
 	// Flow particles out from a clicked point while its trip loads (clickPulse.ts):
 	// white over a black casing, so it reads on the light basemap and on a track.
@@ -893,7 +901,8 @@
 		...lowerLayers,
 		...forecastLayers,
 		...upperLayers,
-		...trailHead,
+		// Deck draws in array order: the live trail goes over every other layer.
+		...withHead(trailLayers, trailHead),
 		...pulseLineLayers,
 		...pulseLayer
 	]);

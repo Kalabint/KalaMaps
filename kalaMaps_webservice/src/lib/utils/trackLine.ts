@@ -286,6 +286,16 @@ export function drivenHead(
 	return drivenLineLayers(idPrefix, [{ idx: 0, path, speed: from.kmh }]);
 }
 
+/**
+ * A driven line's layers with its head around them: the head's casing under them, its
+ * core over them, so that no casing lies across the line where the head begins.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function withHead(line: any[], head: any[]): any[] {
+	const [casing, ...core] = head;
+	return casing ? [casing, ...line, ...core] : line;
+}
+
 /** Dashes along the whole path, not begun again at every vertex. */
 const DASHES = [new PathStyleExtension({ dash: true, dashMode: 'path' })];
 

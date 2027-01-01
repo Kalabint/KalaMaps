@@ -47,7 +47,7 @@
 		tripViews,
 		type LayerTier
 	} from '$lib/utils/tripRefine';
-	import { drivenHead, drivenSegments, drivenTrailLayers } from '$lib/utils/trackLine';
+	import { drivenHead, drivenSegments, drivenTrailLayers, withHead } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import TrackProgress from '$lib/components/insights/TrackProgress.svelte';
 	import { NO_TRACK, NOT_MOVING, OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
@@ -1357,8 +1357,10 @@
 	$: deckLayerConfigs = [
 		// The live trail in the track line's own speed colours, from the device's own
 		// fixes, so it needs no corridor. The part ahead is the map's prediction layer.
-		...drivenTrailLayers('flyby-trail', flySegments),
-		...drivenHead('flyby-head', passedTrail.at(-1), vehicle),
+		...withHead(
+			drivenTrailLayers('flyby-trail', flySegments),
+			drivenHead('flyby-head', passedTrail.at(-1), vehicle)
+		),
 		...(cursorPoint ? [markerLayer('route-cursor-marker', cursorPoint, 'cursor')] : []),
 		...(hoverPoint ? [markerLayer('route-hover-marker', hoverPoint, 'hover')] : [])
 	];
