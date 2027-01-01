@@ -13,8 +13,7 @@ vi.mock('$app/navigation', () => ({
 vi.mock('$app/environment', () => ({
 	browser: true,
 	dev: true,
-	building: false,
-	version: 'test'
+	building: false
 }));
 
 // Mock SvelteKit's stores

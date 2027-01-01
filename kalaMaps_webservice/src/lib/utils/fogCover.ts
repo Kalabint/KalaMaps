@@ -105,7 +105,6 @@ uniform float u_down;
 uniform float u_thick;
 uniform float u_eased;
 uniform float u_edge;
-uniform float u_cell;
 uniform float u_lift;
 uniform float u_pass;
 // Per octave: where the view's middle lies in its cells (whole and rest), then how px turn into cells, and its share.
@@ -132,17 +131,6 @@ float swell(vec2 whole, vec2 rest) {
 vec2 turned(vec3 t, vec2 at) {
 	return vec2(t.x * at.x - t.y * at.y, t.y * at.x + t.x * at.y);
 }
-float first(vec2 at) {
-	float sum = 0.0;
-	for (int i = 0; i < ${OCTAVES}; i++) sum += u_turn[i].z * swell(u_first[i].xy, u_first[i].zw + turned(u_turn[i], at));
-	return sum;
-}
-float second(vec2 at) {
-	float sum = 0.0;
-	for (int i = 0; i < ${OCTAVES}; i++) sum += u_turn[i].z * swell(u_second[i].xy, u_second[i].zw + turned(u_turn[i], at));
-	return sum;
-}
-
 void main() {
 	// The lift alone, under the fog with depth: no swells to work out.
 	if (u_pass < -0.5) {
@@ -151,9 +139,16 @@ void main() {
 		gl_FragColor = vec4(vec3(u_lift * u_seen * smoothstep(0.0, 1.0, t)), 1.0);
 		return;
 	}
-	// Two sheets of swells drift over each other.
-	float far = first(v_at);
-	float n = second(1.7 * v_at + 1.5 * u_cell * far);
+	// Two sheets of swells drift over each other. Each octave of the second is bent by the same one of
+	// the first, in cells: a bend in screen px slides over the ground while zooming.
+	float far = 0.0;
+	float n = 0.0;
+	for (int i = 0; i < ${OCTAVES}; i++) {
+		vec3 t = u_turn[i];
+		float a = swell(u_first[i].xy, u_first[i].zw + turned(t, v_at));
+		far += t.z * a;
+		n += t.z * swell(u_second[i].xy, u_second[i].zw + turned(t, 1.7 * v_at) + 1.1 * a);
+	}
 	// The edge follows the swells.
 	vec2 uv = (gl_FragCoord.xy + u_edge * u_ratio * vec2(far - 0.5, n - 0.5)) / u_size;
 	float t = texture2D(u_density, uv).r;
@@ -714,7 +709,6 @@ export function mountCover(
 			gl.uniformMatrix4fv(u('u_matrix'), false, local);
 			gl.uniform1f(u('u_reach'), reach());
 			tell(u, o, { down: down * 1.34 * (above ? under : 1), drift: drifted, fine: 1.7 });
-			gl.uniform1f(u('u_cell'), look.swell);
 			ground();
 			gl.enable(gl.BLEND);
 			if (initial.ground.onDark && look.lift > 0 && seen > 0) {
