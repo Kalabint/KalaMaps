@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import type * as maplibregl from 'maplibre-gl';
 import { cells, followed, localMatrix, mountCover, radiusAt, turns } from '$lib/utils/fogCover';
 import { FOG_DEFAULTS } from '$lib/utils/fogLayer';
+import { JUDGED, WINDOWS } from '$lib/utils/fogPace';
 
 const SWELL = 260;
 
@@ -130,88 +131,93 @@ describe('followed', () => {
 	});
 });
 
+/** A cover on a card with or without half float; `ks` holds the step of each eased picture. */
+function mount({ half = true, reduced = false } = {}) {
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+	const motion = new EventTarget() as EventTarget & { matches: boolean };
+	motion.matches = reduced;
+	vi.stubGlobal('matchMedia', () => motion);
+	const ks: number[] = [];
+	const eased: number[] = [];
+	const laid: number[] = [];
+	const made: object[] = [];
+	const gone: object[] = [];
+	const known: Record<string, unknown> = {
+		getShaderParameter: () => true,
+		getUniformLocation: (_: unknown, name: string) => name,
+		uniform1f: (name: string, v: number) => {
+			if (name === 'u_k') ks.push(v);
+			if (name === 'u_eased') eased.push(v);
+			if (name === 'u_opacity') laid.push(v);
+		},
+		createTexture: () => {
+			const t = {};
+			made.push(t);
+			return t;
+		},
+		deleteTexture: (t: object) => gone.push(t),
+		getExtension: () => (half ? { HALF_FLOAT_OES: 1 } : null),
+		FRAMEBUFFER_COMPLETE: 1,
+		checkFramebufferStatus: () => 1
+	};
+	const gl = new Proxy(known, {
+		get: (t, k) => t[k as string] ?? (() => ({}))
+	}) as unknown as WebGL2RenderingContext;
+	let layer: maplibregl.CustomLayerInterface | null = null;
+	let filled = true;
+	let moving = false;
+	const events = new Map<string, (e?: unknown) => void>();
+	const canvas = { width: 800, height: 600, clientWidth: 800, clientHeight: 600 };
+	const map = {
+		addLayer: (l: maplibregl.CustomLayerInterface) => {
+			layer = l;
+			l.onAdd!(map as never, gl);
+		},
+		getLayer: (id: string) =>
+			id === 'fog-cover'
+				? (layer ?? undefined)
+				: {
+						heatmapFbos: new Map(
+							filled ? [['big-fb', { colorAttachment: { get: () => ({}) } }]] : []
+						)
+					},
+		removeLayer: () => {
+			layer!.onRemove!(map as never, gl);
+			layer = null;
+		},
+		getZoom: () => 12,
+		getCenter: () => ({ lng: 8, lat: 47 }),
+		getPitch: () => 0,
+		getCanvas: () => canvas,
+		isMoving: () => moving,
+		loaded: () => true,
+		triggerRepaint: vi.fn(),
+		on: (ev: string, fn: () => void) => events.set(ev, fn),
+		off: (ev: string) => events.delete(ev)
+	};
+	const cover = mountCover(map as never, 'fog-cover', {
+		look: FOG_DEFAULTS,
+		ground: { onDark: false },
+		atOnce: true
+	});
+	cover.open('fog-1');
+	/** MapLibre drawing one picture, ms after the last. */
+	const picture = (ms: number, matrix = new Array(16).fill(0)) => {
+		vi.advanceTimersByTime(ms);
+		map.triggerRepaint.mockClear();
+		layer!.prerender!(gl, args(matrix));
+		layer!.render(gl, args(matrix));
+	};
+	const fill = (v: boolean) => (filled = v);
+	const move = (v: boolean) => (moving = v);
+	return { map, cover, canvas, events, ks, eased, laid, made, gone, picture, fill, move };
+}
+
 describe('the eased opening', () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.unstubAllGlobals();
 	});
-
-	/** A cover on a card with or without half float; `ks` holds the step of each eased picture. */
-	function mount({ half = true, reduced = false } = {}) {
-		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
-		const motion = new EventTarget() as EventTarget & { matches: boolean };
-		motion.matches = reduced;
-		vi.stubGlobal('matchMedia', () => motion);
-		const ks: number[] = [];
-		const eased: number[] = [];
-		const made: object[] = [];
-		const gone: object[] = [];
-		const known: Record<string, unknown> = {
-			getShaderParameter: () => true,
-			getUniformLocation: (_: unknown, name: string) => name,
-			uniform1f: (name: string, v: number) => {
-				if (name === 'u_k') ks.push(v);
-				if (name === 'u_eased') eased.push(v);
-			},
-			createTexture: () => {
-				const t = {};
-				made.push(t);
-				return t;
-			},
-			deleteTexture: (t: object) => gone.push(t),
-			getExtension: () => (half ? { HALF_FLOAT_OES: 1 } : null),
-			FRAMEBUFFER_COMPLETE: 1,
-			checkFramebufferStatus: () => 1
-		};
-		const gl = new Proxy(known, {
-			get: (t, k) => t[k as string] ?? (() => ({}))
-		}) as unknown as WebGL2RenderingContext;
-		let layer: maplibregl.CustomLayerInterface | null = null;
-		let filled = true;
-		const events = new Map<string, (e?: unknown) => void>();
-		const canvas = { width: 800, height: 600, clientWidth: 800, clientHeight: 600 };
-		const map = {
-			addLayer: (l: maplibregl.CustomLayerInterface) => {
-				layer = l;
-				l.onAdd!(map as never, gl);
-			},
-			getLayer: (id: string) =>
-				id === 'fog-cover'
-					? (layer ?? undefined)
-					: {
-							heatmapFbos: new Map(
-								filled ? [['big-fb', { colorAttachment: { get: () => ({}) } }]] : []
-							)
-						},
-			removeLayer: () => {
-				layer!.onRemove!(map as never, gl);
-				layer = null;
-			},
-			getZoom: () => 12,
-			getCenter: () => ({ lng: 8, lat: 47 }),
-			getCanvas: () => canvas,
-			isMoving: () => false,
-			loaded: () => true,
-			triggerRepaint: vi.fn(),
-			on: (ev: string, fn: () => void) => events.set(ev, fn),
-			off: (ev: string) => events.delete(ev)
-		};
-		const cover = mountCover(map as never, 'fog-cover', {
-			look: FOG_DEFAULTS,
-			ground: { onDark: false },
-			atOnce: true
-		});
-		cover.open('fog-1');
-		/** MapLibre drawing one picture, ms after the last. */
-		const picture = (ms: number, matrix = new Array(16).fill(0)) => {
-			vi.advanceTimersByTime(ms);
-			map.triggerRepaint.mockClear();
-			layer!.prerender!(gl, args(matrix));
-			layer!.render(gl, args(matrix));
-		};
-		const fill = (v: boolean) => (filled = v);
-		return { map, cover, canvas, events, ks, eased, made, gone, picture, fill };
-	}
 
 	it('takes the first picture at once, then follows by the time passed', () => {
 		const f = mount();
@@ -264,15 +270,52 @@ describe('the eased opening', () => {
 		f.picture(16);
 		f.canvas.width = 1200;
 		f.picture(16);
-		expect(f.made).toHaveLength(4);
+		// Two eased pictures and the rays' one, each time.
+		expect(f.made).toHaveLength(6);
 		expect(f.ks).toEqual([1, 1]);
 		f.events.get('webglcontextlost')!();
-		expect(f.gone).toHaveLength(4);
+		// The rays' picture goes with the context itself.
+		expect(f.gone).toHaveLength(5);
 		f.events.get('webglcontextrestored')!();
 		f.picture(16);
 		f.cover.destroy();
-		expect(f.gone).toHaveLength(f.made.length);
+		// All but the rays' one of the lost context.
+		expect(f.gone).toHaveLength(f.made.length - 1);
 		expect(f.events.size).toBe(0);
+	});
+});
+
+describe('a device too slow for the fog with depth', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+		localStorage.clear();
+	});
+
+	it('changes to the flat fog as the movement ends, and starts with it the next time', () => {
+		const f = mount();
+		f.move(true);
+		for (let i = 0; i <= WINDOWS * JUDGED; i++) f.picture(35);
+		expect(f.gone).toEqual([]);
+		f.move(false);
+		f.events.get('moveend')!();
+		// The flat one comes up under it first, at full strength of the other.
+		f.picture(350);
+		f.picture(350);
+		expect(f.laid.slice(-2)).toEqual([1, 1]);
+		// Then that one fades, and is freed only when out.
+		f.picture(350);
+		expect(f.laid.at(-1)).toBeCloseTo(0.5);
+		expect(f.gone).toEqual([]);
+		f.picture(350);
+		expect(f.laid.at(-1)).toBe(0);
+		expect(f.gone).toHaveLength(1);
+		expect(f.made).toHaveLength(3);
+		f.cover.destroy();
+
+		const next = mount();
+		next.picture(16);
+		expect(next.made).toHaveLength(2);
 	});
 });
 

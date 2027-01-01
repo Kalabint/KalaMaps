@@ -1,5 +1,4 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { migrationsSql } from '../../../../src/lib/server/storage/migrations';
 
 const kmQuery = vi.fn();
 vi.mock('$lib/server/storage/kalamapsDb', () => ({ kmQuery: (...a: unknown[]) => kmQuery(...a) }));
@@ -20,12 +19,6 @@ describe('share link secret: storage', () => {
 	beforeEach(() => {
 		kmQuery.mockReset();
 		kmQuery.mockResolvedValue({ rowCount: 1, rows: [] });
-	});
-
-	it('adds the column idempotently, in the guarded column list', () => {
-		const sql = migrationsSql('before-schema');
-		expect(sql).toMatch(/\['km_share_tokens', 'secret_hash', 'text'\]/);
-		expect(sql).toContain('NOT EXISTS (SELECT 1 FROM pg_attribute');
 	});
 
 	it('stores only a hash of the secret on create', async () => {

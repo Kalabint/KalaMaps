@@ -138,7 +138,6 @@ BUSY_SLEEP_S = float(os.environ.get("KM_PRUNER_BUSY_SLEEP_S", 1.0))
 SLICE_STALL_S = float(os.environ.get("KM_PRUNER_SLICE_STALL_S", 1800))
 
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "schema.sql")
-MIGRATIONS_FILE = os.path.join(os.path.dirname(__file__), "migrations.sql")
 SPEED_FACTOR = 1.852 if SRC_KNOTS else 1.0
 
 # (log2_m, distance_m, time_min, min_zoom). Keyed by the threshold's exponent so
@@ -338,8 +337,8 @@ def connect_with_retry():
 SCHEMA_LOCK_TIMEOUT = "5s"
 
 
-def _apply_sql(conn, texts):
-    """Run the schema texts in one transaction under a lock timeout; on a busy lock or a
+def _apply_sql(conn, text):
+    """Run the schema text in one transaction under a lock timeout; on a busy lock or a
     deadlock (a crashed predecessor's query may still run), roll back and retry."""
     attempt = 0
     while True:
@@ -347,9 +346,7 @@ def _apply_sql(conn, texts):
         try:
             with conn.cursor() as cur:
                 cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
-                # One query: a migrations file without a step is only comments, which
-                # alone is an empty query and an error.
-                cur.execute("\n;\n".join(texts))
+                cur.execute(text)
             conn.commit()
             return
         except (psycopg2.errors.LockNotAvailable, psycopg2.errors.DeadlockDetected) as e:
@@ -358,89 +355,9 @@ def _apply_sql(conn, texts):
             time.sleep(5)
 
 
-def _vacuum_unset(km):
-    """Whether km_pruned lacks the insert-vacuum setting; None without the table."""
-    with km.cursor() as cur:
-        cur.execute(
-            "SELECT NOT coalesce(reloptions::text LIKE '%autovacuum_vacuum_insert%', false) "
-            "FROM pg_class WHERE oid = to_regclass('km_pruned')"
-        )
-        row = cur.fetchone()
-    km.commit()
-    return row and row[0]
-
-
-def _first_vacuum(km):
-    """Mark the pages of a converted database all-visible, so that its tiles read the index
-    alone from this start on. Autovacuum does it later where this one fails."""
-    log.info("Vacuuming km_pruned")
-    km.autocommit = True
-    try:
-        with km.cursor() as cur:
-            cur.execute("VACUUM km_pruned")
-    except psycopg2.Error as e:
-        log.warning(f"VACUUM km_pruned left to autovacuum: {e}")
-    finally:
-        km.autocommit = False
-
-
-# Indexes of km_pruned that steps 4 and 5 of migrations.sql have built replacements for.
-REPLACED_INDEXES = [
-    "km_pruned_d_idx",
-    "km_pruned_t_idx",
-    "km_pruned_d7_idx",
-    *(f"km_pruned_geom_d{n}" for n in range(6, 16)),
-    *(f"km_pruned_geom_d{n}_c" for n in (6, 7, 8, 10, 12)),
-]
-
-
-def _replaced_present(km):
-    with km.cursor() as cur:
-        cur.execute(
-            "SELECT n FROM unnest(%s) AS n WHERE to_regclass(n) IS NOT NULL", (REPLACED_INDEXES,)
-        )
-        names = [r[0] for r in cur.fetchall()]
-    km.commit()
-    return names
-
-
-def _drop_replaced(names):
-    """Drop them CONCURRENTLY, on a connection of its own: it waits for the transactions that
-    hold km_pruned while readers and writers go on. A plain DROP queues every later reader
-    behind that wait. One that fails stays, maybe marked invalid, until the next start."""
-    log.info(f"Dropping replaced indexes of km_pruned: {', '.join(names)}")
-    km = None
-    try:
-        km = connect()
-        km.autocommit = True
-        with km.cursor() as cur:
-            cur.execute("SET lock_timeout = 0")
-            # A pruner that is killed leaves no backend behind, waiting with the table's
-            # lock in the way of the next start's schema.
-            cur.execute("SET client_connection_check_interval = '10s'")
-            for name in names:
-                # migrations-lint: allow (CONCURRENTLY cannot run in the migration's transaction)
-                cur.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
-        log.info("Replaced indexes of km_pruned dropped")
-    except psycopg2.Error as e:
-        log.warning(f"Replaced indexes of km_pruned left for the next start: {e}")
-    finally:
-        if km is not None:
-            km.close()
-
-
 def bootstrap(km):
-    """Migrations first (an older database to the current shape), then the schema, in one
-    transaction under one lock timeout. Returns the thread that drops replaced indexes,
-    None when there are none."""
-    texts = []
-    for path in (MIGRATIONS_FILE, SCHEMA_FILE):
-        with open(path) as f:
-            texts.append(f.read())
-    unset = _vacuum_unset(km)
-    _apply_sql(km, texts)
-    if unset and _vacuum_unset(km) is False:
-        _first_vacuum(km)
+    with open(SCHEMA_FILE) as f:
+        _apply_sql(km, f.read())
     with km.cursor() as cur:
         cur.execute("SELECT count(*) FROM km_tiers")
         if cur.fetchone()[0] == 0:
@@ -451,13 +368,7 @@ def bootstrap(km):
             )
             log.info("Seeded km_tiers (13-tier pyramid)")
     km.commit()
-    drop = None
-    names = _replaced_present(km)
-    if names:
-        drop = threading.Thread(target=_drop_replaced, args=(names,), daemon=True)
-        drop.start()
     log.info("Bootstrap complete")
-    return drop
 
 
 def wait_for_source_table(km):

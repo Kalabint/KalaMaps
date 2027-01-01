@@ -9,7 +9,9 @@
 import { PathStyleExtension } from '@deck.gl/extensions';
 import type { TrackSegment } from '$lib/utils/follow/pathClick';
 import { speedColorKmh } from '$lib/utils/colormap';
-import { decimateIdx } from '$lib/utils/flybyCorridor';
+import { roundBends, shapeIdx } from '$lib/utils/drivenShape';
+import { chevronConfig } from '$lib/utils/chevronLayer';
+import { TRIP_GAP_S } from '$lib/shared/trips';
 
 /**
  * Casing 8 px, core 5 px: the outline the eye sees is the MARGIN either side of
@@ -200,27 +202,48 @@ export function coreLayer(
 		id,
 		data: segments,
 		getPath: (d: TrackSegment) => d.path,
-		getColor: getColor ?? ((d: TrackSegment) => speedColorKmh(d.speed)),
+		getColor:
+			getColor ??
+			// A fix without a speed has no place on the scale.
+			((d: TrackSegment) => (Number.isFinite(d.speed) ? speedColorKmh(d.speed) : NO_DATA_COLOR)),
 		getWidth: CORE_WIDTH
 	};
 }
 
 /**
- * A driven line's segments from the device's own fixes, oldest first: thinned to
- * COORD_STEP_M, ending at the newest fix, no zero-length segment. Each carries
- * the speed of the fix it ends at.
+ * A driven line's segments from the device's own fixes, oldest first: through the
+ * fixes its shape needs, bends rounded, ending at the newest fix, no zero-length
+ * segment. Each carries the speed of the fix its hop ends at. Fixes with a time
+ * more than TRIP_GAP_S apart are not joined, and `idx` skips there, so that the
+ * chevrons break too.
  */
 export function drivenSegments(
-	fixes: readonly { lon: number; lat: number; kmh: number }[]
+	fixes: readonly { lon: number; lat: number; kmh: number; t?: number }[]
 ): TrackSegment[] {
-	const coords = fixes.map((f): [number, number] => [f.lon, f.lat]);
 	const out: TrackSegment[] = [];
-	let from: [number, number] | null = null;
-	for (const i of decimateIdx(coords)) {
-		const to = coords[i];
-		if (from && (from[0] !== to[0] || from[1] !== to[1]))
-			out.push({ idx: out.length, path: [from, to], speed: fixes[i].kmh });
-		from = to;
+	let idx = 0;
+	let start = 0;
+	for (let end = 1; end <= fixes.length; end++) {
+		const t0 = fixes[end - 1].t;
+		const t1 = fixes[end]?.t;
+		const silent = t0 !== undefined && t1 !== undefined && t1 - t0 > TRIP_GAP_S * 1000;
+		if (end < fixes.length && !silent) continue;
+		const run = fixes.slice(start, end);
+		const coords = run.map((f): [number, number] => [f.lon, f.lat]);
+		const kept = shapeIdx(
+			coords,
+			run.map((f) => f.kmh)
+		).filter(
+			(i, k, all) =>
+				!k || coords[i][0] !== coords[all[k - 1]][0] || coords[i][1] !== coords[all[k - 1]][1]
+		);
+		roundBends(kept.map((i) => coords[i])).forEach((line, hop) => {
+			const speed = run[kept[hop + 1]].kmh;
+			for (let p = 1; p < line.length; p++)
+				out.push({ idx: idx++, path: [line[p - 1], line[p]], speed });
+		});
+		idx++;
+		start = end;
 	}
 	return out;
 }
@@ -239,6 +262,44 @@ export function drivenLineLayers(
 		casingLayer(`${idPrefix}-casing`, segments),
 		coreLayer(`${idPrefix}-core`, segments, getColor)
 	];
+}
+
+/**
+ * A driven line with its chevrons. No end marks: the drive is not over, and the
+ * line starts where what is held of it does.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function drivenTrailLayers(idPrefix: string, segments: TrackSegment[]): any[] {
+	if (!segments.length) return [];
+	return [
+		...drivenLineLayers(idPrefix, segments),
+		chevronConfig(`${idPrefix}-chevrons`, { data: segments, ends: false })
+	];
+}
+
+/** The head of a driven line: from the newest fix the vehicle has passed to where it is drawn. */
+export function drivenHead(
+	idPrefix: string,
+	from: { lon: number; lat: number; kmh: number } | undefined,
+	to: { lng: number; lat: number } | null
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+): any[] {
+	if (!from || !to) return [];
+	const path = [
+		[from.lon, from.lat],
+		[to.lng, to.lat]
+	];
+	return drivenLineLayers(idPrefix, [{ idx: 0, path, speed: from.kmh }]);
+}
+
+/**
+ * A driven line's layers with its head around them: the head's casing under them, its
+ * core over them, so that no casing lies across the line where the head begins.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function withHead(line: any[], head: any[]): any[] {
+	const [casing, ...core] = head;
+	return casing ? [casing, ...line, ...core] : line;
 }
 
 /** Dashes along the whole path, not begun again at every vertex. */

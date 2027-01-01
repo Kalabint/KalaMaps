@@ -3,7 +3,6 @@ import { env } from '$env/dynamic/private';
 import { dbConfig } from '$lib/server/config';
 import { logger } from '$lib/logger';
 import { hashPassword } from '$lib/server/security/password';
-import { migrationsSql } from '$lib/server/storage/migrations';
 import { fetchTraccarWindow, type RelayTarget, type TraccarPosition } from '$lib/shared/relayDb';
 import { addWayPoints } from '$lib/server/storage/wayPoints';
 import { movingGap } from '$lib/server/storage/movingGap';
@@ -472,7 +471,7 @@ async function bootstrap(): Promise<pg.Pool> {
 	// fatal Unhandled 'error' event (crashed the whole webservice on DB restart).
 	pool.on('error', (err) => logger.error('kalamapsDb pool error', { error: err.message }));
 	// One query: the multi-statement simple protocol runs it as a single transaction
-	await pool.query(migrationsSql('before-schema') + SCHEMA_SQL + migrationsSql('after-schema'));
+	await pool.query(SCHEMA_SQL);
 	await seedAdmin(pool);
 	await seedTiers(pool);
 	logger.info(`kalamapsDb: ready (${APP_DB_NAME})`);

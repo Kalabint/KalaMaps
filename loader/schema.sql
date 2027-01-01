@@ -2,8 +2,6 @@
 -- Idempotent: bootstrapped on every start. The loader owns km_positions and
 -- km_loader_state; km_connections / km_devices / km_settings / km_jobs /
 -- km_workers belong to the webservice, km_pruned / km_pruner_state to the pruner.
--- This file is the current shape only; what converts an older database is migrations.sql,
--- applied just before it.
 
 CREATE EXTENSION IF NOT EXISTS postgis;  -- kalamaps_db needs geometry for geom
 -- A rebuilt postgis image brings new PostGIS files, but the database keeps the version it

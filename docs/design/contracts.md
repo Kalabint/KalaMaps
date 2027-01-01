@@ -469,9 +469,8 @@ of values and no extra full rows.
   `close_next` recomputes the note of the bead it re-credits together with its claim.
   Fixes after a span's last bead are the next bead's, in claim and note alike.
   `_move_credit` (old archives without an id sum) moves counts only and leaves notes.
-- **Older archives.** The column comes with the update (`pruner/migrations.sql`) and notes are
-  written from then on; older points get theirs by `pruner.backfill`, as far back as
-  `km_positions` reaches.
+- **Points without notes.** `pruner.backfill` writes them, as far back as `km_positions`
+  reaches.
 
 ### Size of the stored positions
 

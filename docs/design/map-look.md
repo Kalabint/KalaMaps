@@ -49,9 +49,22 @@ own, day or night by the same `mapDark`.
 - **Fog of war is a light fog, not a dark veil** (`fogCover.ts`): a dark one cannot be told from
   the dark map. Only there the ground in its opening is brighter, in its own colours; the bright
   map needs no lift.
+  - Where the device keeps up, the fog has depth (`fogVolume.ts`): rays march through a low layer of
+    swells at half the canvas' size, and nothing drifts or is drawn at rest. The app chooses, with
+    no setting (`fogPace.ts`): three windows in a row of 40 intervals between pictures of the moving
+    map, each with a median under 45 pictures a second, change to the flat, drifting fog as the
+    movement ends; one window that keeps up ends the judging for the page. A page's first window is
+    its worst, as everything loads. The flat one comes up under the other first, which then fades
+    out, so no closed ground shows. The browser remembers the verdict for a day: a phone in battery
+    saving or a hot one gets another try. While judging, every picture is asked for, or a slow drag
+    would pass for a slow device. At 1305 x 640 on a desktop card both have a median of 16.7 ms,
+    panning and zooming; zooming, the 95th percentile is 33.3 ms with depth and 16.8 ms flat.
+  - Each octave of the flat fog's second sheet is bent by the same octave of the first, in cells of
+    the ground. A bend of so many screen px does not grow with the ground, and the fog slid over it
+    while zooming.
   - The opening follows the logarithm of the heatmap's density, so its edge stays soft however
     many drives lie on a road.
-  - The drift draws 15 pictures a second past MapLibre's own loop (asked through
+  - The flat fog's drift draws 15 pictures a second past MapLibre's own loop (asked through
     `triggerRepaint` it gave 54, as MapLibre answers a picture within 300 ms of a label placement
     with full speed), without counting the density again. It stops on a hidden page and with
     reduced motion.

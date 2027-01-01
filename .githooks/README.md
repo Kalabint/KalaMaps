@@ -4,8 +4,9 @@ These hooks live in the repo so they're shared, not hidden in each clone's `.git
 
 - **pre-commit**: runs the lint gate (`lint.sh`): `prettier --check`, `eslint` and
   `svelte-check` (warnings block too) over the webservice, the viewport-height check, `ruff`
-  over the Python code, `lint_migrations.py` (no conversion step outside a migrations file)
-  and `lint_theme.py` (no interface colour outside `theme.css`). Format fixes:
+  over the Python code, `lint_updates.py` (no update code in the services' source),
+  `lint_theme.py` (no interface colour outside `theme.css`) and `lint_shots.py` (every picture
+  of the docs in both looks). Format fixes:
   `cd kalaMaps_webservice && npm run format` and
   `.venv/bin/ruff format loader pruner future_position_stats demo`.
 - **commit-msg**: strips tool-generated trailer lines from the message.

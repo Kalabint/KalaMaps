@@ -128,6 +128,12 @@ describe('VehicleGauges drawing', () => {
 });
 
 describe('VehicleGauges visibility', () => {
+	it('puts the speed last, so that the corner is its own', async () => {
+		const { container } = await replay(50, 1500);
+		const order = [...container.querySelectorAll('.gauge')].map((g) => g.id);
+		expect(order).toEqual(['rpm-gauge', 'speed-gauge']);
+	});
+
 	it('shows rpm only with a wide screen, the ignition on and a reading', async () => {
 		const { container, rerender } = await replay(50, 2400);
 		expect(shown(container, 'rpm-gauge')).toBe(true);
