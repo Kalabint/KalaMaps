@@ -194,7 +194,8 @@
 </script>
 
 <!-- --------------------------- MARKUP ------------------------------------- -->
-<!-- `live` (the followed vehicle's gauges are up): the card makes room by it. -->
+<!-- `live` (the followed vehicle's gauges are up): the card makes room by it.
+     The speed gauge comes last: it keeps the corner, whether or not the other one is up. -->
 <div
 	class="gauges"
 	class:live={speed === null && $followedLive}
@@ -206,6 +207,11 @@
 >
 	<!-- A box that belongs to the gauges: left of them in a row, on top where stacked. -->
 	<slot />
+	<div id="rpm-gauge" class="gauge" class:away={!canShowRpm}>
+		{#if rpmShown !== null}
+			<Dial value={rpmShown} max={6000} text={rpmShown.toFixed(0)} sectors={rpmSectors} />
+		{/if}
+	</div>
 	<div id="speed-gauge" class="gauge">
 		{#if speedShown !== null}
 			<Dial
@@ -216,11 +222,6 @@
 				sectors={speedSectors}
 				percents
 			/>
-		{/if}
-	</div>
-	<div id="rpm-gauge" class="gauge" class:away={!canShowRpm}>
-		{#if rpmShown !== null}
-			<Dial value={rpmShown} max={6000} text={rpmShown.toFixed(0)} sectors={rpmSectors} />
 		{/if}
 	</div>
 </div>
