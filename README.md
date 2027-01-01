@@ -24,8 +24,6 @@ Yes, if you want to see all your tracks at once, however many years they go back
 
 No, if you want a travel diary with countries, cities and photos.
 
-KalaMaps is under heavy development.
-
 ## Features
 
 Comparing drives takes a few weeks of data, unless you bring your history along.
