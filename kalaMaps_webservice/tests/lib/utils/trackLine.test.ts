@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { drivenHead, withHead, drivenLineLayers, drivenSegments, predictionLayers, CASING_COLOR_DARK_MAP, onDarkMap, trackLineLayers, EDGE_COLOR_DARK_MAP } from '$lib/utils/trackLine';
-import { COORD_STEP_M, haversineM } from '$lib/utils/flybyCorridor';
+import { haversineM } from '$lib/utils/flybyCorridor';
 import { speedColorKmh } from '$lib/utils/colormap';
 import { TRIP_GAP_S } from '$lib/shared/trips';
 
@@ -109,7 +109,7 @@ describe('drivenSegments', () => {
 		for (const s of segs) for (const v of s.path) expect(positions).toContainEqual(v);
 		expect(segs[0].path[0]).toEqual(positions[0]);
 		expect(segs[segs.length - 1].path[1]).toEqual(positions[3]);
-		expect(segs.map((s) => s.idx)).toEqual([0, 1, 2]);
+		expect(segs.map((s) => s.idx)).toEqual([0]);
 	});
 
 	it('gives a parked car no zero-length segment, at the end or in the middle', () => {
@@ -125,19 +125,19 @@ describe('drivenSegments', () => {
 		expect(near[1].path[1]).toEqual([fix(25).lon, fix(25).lat]);
 	});
 
-	it('thins to COORD_STEP_M, apart from the last segment', () => {
+	it('needs two points for a straight at one speed', () => {
 		const segs = drivenSegments(Array.from({ length: 101 }, (_, i) => fix(i * 4)));
-		expect(segs.length).toBeGreaterThan(1);
-		for (const s of segs.slice(0, -1)) {
-			expect(lengthM(s)).toBeGreaterThanOrEqual(COORD_STEP_M);
-			expect(lengthM(s)).toBeLessThan(COORD_STEP_M + 4);
-		}
-		expect(segs[segs.length - 1].path[1]).toEqual([fix(400).lon, fix(400).lat]);
+		expect(segs.map((s) => s.path)).toEqual([
+			[
+				[fix(0).lon, fix(0).lat],
+				[fix(400).lon, fix(400).lat]
+			]
+		]);
 	});
 
 	it('gives each segment the speed of the fix it ends at', () => {
 		const segs = drivenSegments([fix(0, 10), fix(20, 20), fix(25, 25), fix(40, 30)]);
-		expect(segs.map((s) => s.speed)).toEqual([20, 30]);
+		expect(segs.map((s) => s.speed)).toEqual([20, 25, 30]);
 	});
 
 	it('gives nothing for fewer than two distinct points', () => {
