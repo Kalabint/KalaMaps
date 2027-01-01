@@ -397,7 +397,7 @@ export function mountCover(
 	let wanted = !rememberedSlow();
 	/** Whether its rays are in this picture. */
 	let rayed = false;
-	/** Since when the flat fog comes up under it, to take its place; null: it does not. */
+	/** Since when the flat fog takes its place: it comes up under it, then it fades; null: it does not. */
 	let leaving: number | null = null;
 	const pace = createPace();
 
@@ -428,7 +428,7 @@ export function mountCover(
 		deep = null;
 		if (wanted) {
 			try {
-				deep = createDeep(gl!, OCTAVES, LEVEL);
+				deep = createDeep(gl!, OCTAVES, LEVEL, { link, u });
 			} catch (e) {
 				console.warn(e);
 				wanted = false;
@@ -697,8 +697,9 @@ export function mountCover(
 			const dt = still.matches ? 0 : Math.min(0.25, (now - last) / 1000);
 			last = now;
 			const above = rayed ? deep : null;
-			/** How far the flat fog has come under the one with depth, 0..1. */
-			const under = above && leaving !== null ? Math.min(1, (now - leaving) / DOWN_MS) : 0;
+			/** The change to the flat fog: 0..1 as that comes up underneath, 1..2 as the other fades. */
+			const gone = above && leaving !== null ? Math.min(2, (now - leaving) / DOWN_MS) : 0;
+			const under = Math.min(1, gone);
 			const flat = !above || under > 0;
 			if (flat)
 				for (const k of [0, 1]) for (const i of [0, 1]) drifted[k][i] += (DRIFT[k][i] * dt) / world;
@@ -728,10 +729,10 @@ export function mountCover(
 				gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 				gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 			}
-			above?.lay();
-			// The flat fog is all down: the one with depth goes, and the next picture is without it.
+			above?.lay(1 - Math.max(0, gone - 1));
+			// Faded out: it is freed, and the next picture is without it.
 			const changing = above !== null && leaving !== null;
-			if (under === 1) dropDeep();
+			if (gone === 2) dropDeep();
 
 			// A fade runs at full speed, also with reduced motion: that asks for no drift. The easing too,
 			// while the opening can still move.

@@ -53,7 +53,7 @@ own, day or night by the same `mapDark`.
     swells at half the canvas' size, and nothing drifts or is drawn at rest. The app chooses, with no
     setting (`fogPace.ts`): over 40 intervals between pictures of the moving map, a median under 45
     pictures a second changes to the flat, drifting fog as the movement ends. The flat one comes up
-    under the other first, so no closed ground shows. The browser remembers the verdict until the next
+    under the other first, which then fades out, so no closed ground shows. The browser remembers the verdict until the next
     app version. While judging, every picture is asked for, or a slow drag would pass for a slow
     device. At 1305 x 640 on a desktop card both have a median of 16.7 ms, panning and zooming;
     zooming, the 95th percentile is 33.3 ms with depth and 16.8 ms flat.

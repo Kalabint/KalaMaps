@@ -139,9 +139,10 @@ void main() {
 const LAY = `
 precision highp float;
 uniform sampler2D u_fog;
+uniform float u_opacity;
 varying vec2 v_ndc;
 void main() {
-	gl_FragColor = texture2D(u_fog, v_ndc * 0.5 + 0.5);
+	gl_FragColor = texture2D(u_fog, v_ndc * 0.5 + 0.5) * u_opacity;
 }`;
 
 /** The inverse of a 4 x 4 matrix, column major; null where it has none. */
@@ -176,33 +177,28 @@ export interface Frame {
 
 export type Deep = ReturnType<typeof createDeep>;
 
+/** The caller's shader helpers: `link` binds a_at, `u` looks a uniform up once. */
+export interface Shaders {
+	link(vertex: string, fragment: string): WebGLProgram;
+	u(name: string, of: WebGLProgram): Uniform;
+}
+
 /** Throws where the card does not take the shaders. The quad's buffer is the caller's. */
-export function createDeep(gl: WebGLRenderingContext, octaves: number, level: string) {
-	const compile = (type: number, source: string) => {
-		const s = gl.createShader(type)!;
-		gl.shaderSource(s, source);
-		gl.compileShader(s);
-		if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
-			throw new Error(`fog: ${gl.getShaderInfoLog(s)}`);
-		return s;
-	};
-	const link = (source: string) => {
-		const p = gl.createProgram()!;
-		gl.attachShader(p, compile(gl.VERTEX_SHADER, SCREEN_VERTEX));
-		gl.attachShader(p, compile(gl.FRAGMENT_SHADER, source));
-		gl.bindAttribLocation(p, 0, 'a_at');
-		gl.linkProgram(p);
+export function createDeep(
+	gl: WebGLRenderingContext,
+	octaves: number,
+	level: string,
+	{ link, u }: Shaders
+) {
+	const program = (source: string) => {
+		const p = link(SCREEN_VERTEX, source);
+		// Unlinked, it would draw nothing: the flat fog is to take over then.
 		if (!gl.getProgramParameter(p, gl.LINK_STATUS))
 			throw new Error(`fog: ${gl.getProgramInfoLog(p)}`);
-		const at = new Map<string, Uniform>();
-		const u = (name: string): Uniform => {
-			if (!at.has(name)) at.set(name, gl.getUniformLocation(p, name));
-			return at.get(name)!;
-		};
-		return { p, u };
+		return { p, u: (name: string) => u(name, p) };
 	};
-	const march = link(fragment(octaves, level));
-	const lay = link(LAY);
+	const march = program(fragment(octaves, level));
+	const lay = program(LAY);
 	let half: { texture: WebGLTexture; buffer: WebGLFramebuffer; w: number; h: number } | null = null;
 
 	const dropHalf = () => {
@@ -262,13 +258,14 @@ export function createDeep(gl: WebGLRenderingContext, octaves: number, level: st
 			return true;
 		},
 		/** The rays' picture over the map's. */
-		lay() {
+		lay(opacity: number) {
 			if (!half) return;
 			gl.useProgram(lay.p);
 			gl.activeTexture(gl.TEXTURE1);
 			gl.bindTexture(gl.TEXTURE_2D, half.texture);
 			gl.activeTexture(gl.TEXTURE0);
 			gl.uniform1i(lay.u('u_fog'), 1);
+			gl.uniform1f(lay.u('u_opacity'), opacity);
 			gl.enable(gl.BLEND);
 			gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 			quad();

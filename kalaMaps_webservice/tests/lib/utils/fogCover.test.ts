@@ -139,6 +139,7 @@ function mount({ half = true, reduced = false } = {}) {
 	vi.stubGlobal('matchMedia', () => motion);
 	const ks: number[] = [];
 	const eased: number[] = [];
+	const laid: number[] = [];
 	const made: object[] = [];
 	const gone: object[] = [];
 	const known: Record<string, unknown> = {
@@ -147,6 +148,7 @@ function mount({ half = true, reduced = false } = {}) {
 		uniform1f: (name: string, v: number) => {
 			if (name === 'u_k') ks.push(v);
 			if (name === 'u_eased') eased.push(v);
+			if (name === 'u_opacity') laid.push(v);
 		},
 		createTexture: () => {
 			const t = {};
@@ -208,7 +210,7 @@ function mount({ half = true, reduced = false } = {}) {
 	};
 	const fill = (v: boolean) => (filled = v);
 	const move = (v: boolean) => (moving = v);
-	return { map, cover, canvas, events, ks, eased, made, gone, picture, fill, move };
+	return { map, cover, canvas, events, ks, eased, laid, made, gone, picture, fill, move };
 }
 
 describe('the eased opening', () => {
@@ -297,10 +299,16 @@ describe('a device too slow for the fog with depth', () => {
 		expect(f.gone).toEqual([]);
 		f.move(false);
 		f.events.get('moveend')!();
-		// The flat one comes up under it first.
-		f.picture(100);
+		// The flat one comes up under it first, at full strength of the other.
+		f.picture(350);
+		f.picture(350);
+		expect(f.laid.slice(-2)).toEqual([1, 1]);
+		// Then that one fades, and is freed only when out.
+		f.picture(350);
+		expect(f.laid.at(-1)).toBeCloseTo(0.5);
 		expect(f.gone).toEqual([]);
-		f.picture(800);
+		f.picture(350);
+		expect(f.laid.at(-1)).toBe(0);
 		expect(f.gone).toHaveLength(1);
 		expect(f.made).toHaveLength(3);
 		f.cover.destroy();
