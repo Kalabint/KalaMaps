@@ -1,4 +1,4 @@
-"""lint_migrations.py: what it flags, what it lets through, and which files it scans."""
+"""lint_updates.py: what it flags, what it lets through, and which files it scans."""
 
 import sys
 from pathlib import Path
@@ -6,14 +6,14 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import lint_migrations as lm  # noqa: E402
+import lint_updates as lu  # noqa: E402
 
 
 def scan(tmp_path, rel, body):
     path = tmp_path / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body)
-    return lm.run(tmp_path, [rel])
+    return lu.run(tmp_path, [rel])
 
 
 def hits(tmp_path, rel, body):
@@ -51,11 +51,9 @@ def test_flagged_form_reports_file_and_line(tmp_path, stmt):
     assert hits(tmp_path, SQL, f"CREATE TABLE t (a int);\n\n{stmt}\n") == [f"{SQL}:3"]
 
 
-def test_report_names_the_migrations_file(tmp_path):
+def test_report_says_what_the_line_does(tmp_path):
     out = scan(tmp_path, "pruner/schema.sql", "DROP TABLE t;\n")
-    assert out == ["pruner/schema.sql:1: DROP TABLE t;  -> pruner/migrations.sql (DROP TABLE)"]
-    out = scan(tmp_path, "kalaMaps_webservice/src/a.ts", "const s = `ALTER TABLE t ADD x int`;\n")
-    assert "-> kalaMaps_webservice/src/lib/server/storage/migrations.ts" in out[0]
+    assert out == ["pruner/schema.sql:1: DROP TABLE t;  (DROP TABLE)"]
 
 
 def test_python_and_ts_strings_are_scanned(tmp_path):
@@ -159,28 +157,28 @@ def test_comments_are_ignored(tmp_path):
 
 
 def test_marker_with_reason_skips_its_line_and_the_next(tmp_path):
-    same = "DROP TABLE t; -- migrations-lint: allow (scratch table of a prototype)\n"
-    above = "-- migrations-lint: allow (run-time check)\nDROP TABLE t;\n"
+    same = "DROP TABLE t; -- updates-lint: allow (scratch table of a prototype)\n"
+    above = "-- updates-lint: allow (run-time check)\nDROP TABLE t;\n"
     assert hits(tmp_path, SQL, same) == []
     assert hits(tmp_path, SQL, above) == []
     py = (
-        "x(\n    # migrations-lint: allow (run-time check)\n"
+        "x(\n    # updates-lint: allow (run-time check)\n"
         '    "SELECT 1 FROM information_schema.columns"\n)\n'
     )
     assert hits(tmp_path, "pruner/p.py", py) == []
 
 
 def test_marker_covers_only_the_line_below_it(tmp_path):
-    body = "-- migrations-lint: allow (reason)\nSELECT 1;\nDROP TABLE t;\n"
+    body = "-- updates-lint: allow (reason)\nSELECT 1;\nDROP TABLE t;\n"
     assert hits(tmp_path, SQL, body) == [f"{SQL}:3"]
 
 
 @pytest.mark.parametrize(
     "marker",
     [
-        "-- migrations-lint: allow ()",
-        "-- migrations-lint: allow (   )",
-        "-- migrations-lint: allow",
+        "-- updates-lint: allow ()",
+        "-- updates-lint: allow (   )",
+        "-- updates-lint: allow",
     ],
 )
 def test_marker_without_reason_is_a_finding_and_skips_nothing(tmp_path, marker):
@@ -189,13 +187,11 @@ def test_marker_without_reason_is_a_finding_and_skips_nothing(tmp_path, marker):
     assert "marker without a reason" in out[0]
 
 
-def test_migrations_files_tests_and_docs_are_excluded(tmp_path):
+def test_updates_tests_and_docs_are_excluded(tmp_path):
     stmt = "ALTER TABLE t ADD x int;\n"
     rels = [
-        "loader/migrations.sql",
-        "pruner/migrations.sql",
-        "future_position_stats/migrations.sql",
-        "kalaMaps_webservice/src/lib/server/storage/migrations.ts",
+        "updates/3.5.sql",
+        "updates/3.5.py",
         "loader/tests/test_a.py",
         "loader/tests/helper.sql",
         "kalaMaps_webservice/src/lib/x.test.ts",
@@ -207,25 +203,26 @@ def test_migrations_files_tests_and_docs_are_excluded(tmp_path):
         "loader/schema.txt",
     ]
     for rel in rels:
-        assert not lm.in_scope(rel), rel
+        assert not lu.in_scope(rel), rel
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(stmt)
-    assert lm.run(tmp_path, rels) == []
-    assert lm.in_scope("loader/schema.sql") and lm.in_scope("kalaMaps_webservice/src/a.ts")
+    assert lu.run(tmp_path, rels) == []
+    assert lu.in_scope("loader/schema.sql") and lu.in_scope("kalaMaps_webservice/src/a.ts")
+    assert lu.in_scope("loader/updates.sql") and lu.in_scope("kalaMaps_webservice/src/updates/a.ts")
 
 
 def test_files_tracked_but_absent_are_skipped(tmp_path):
-    assert lm.run(tmp_path, ["loader/gone.sql"]) == []
+    assert lu.run(tmp_path, ["loader/gone.sql"]) == []
 
 
 def test_main_exit_codes(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(lm, "tracked_files", lambda root: ["loader/schema.sql"])
+    monkeypatch.setattr(lu, "tracked_files", lambda root: ["loader/schema.sql"])
     (tmp_path / "loader").mkdir()
     (tmp_path / "loader/schema.sql").write_text("CREATE TABLE t (a int);\n")
-    assert lm.main(["x", str(tmp_path)]) == 0
+    assert lu.main(["x", str(tmp_path)]) == 0
     assert capsys.readouterr().out == ""
     (tmp_path / "loader/schema.sql").write_text("ALTER TABLE t ADD b int;\n")
-    assert lm.main(["x", str(tmp_path)]) == 1
+    assert lu.main(["x", str(tmp_path)]) == 1
     cap = capsys.readouterr()
     assert "loader/schema.sql:1: ALTER TABLE t ADD b int;" in cap.out
-    assert "migrations" in cap.err
+    assert "under updates/" in cap.err

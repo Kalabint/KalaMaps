@@ -12,7 +12,6 @@ vi.mock('$lib/server/security/audit', () => ({ audit: vi.fn() }));
 import { kmQuery } from '$lib/server/storage/kalamapsDb';
 import { listDevices, upsertDevices } from '$lib/server/devices';
 import { DEVICE_FIELDS } from '$lib/shared/deviceFields';
-import { MIGRATIONS } from '$lib/server/storage/migrations';
 import { PATCH } from '../../../src/routes/(protected)/api/devices/[id]/details/+server';
 
 const kmQueryMock = vi.mocked(kmQuery);
@@ -39,16 +38,13 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('the storage', () => {
-	it('is one column, in the schema of new installations and in the step', async () => {
+	it('is one column of the schema', async () => {
 		const { readFileSync } = await import('node:fs');
 		const schema = readFileSync('src/lib/server/storage/kalamapsDb.ts', 'utf8');
 		const table = schema.split('CREATE TABLE IF NOT EXISTS km_devices (')[1].split('PRIMARY KEY')[0];
 		expect(table).toMatch(/^\tattributes jsonb NOT NULL DEFAULT '\{\}'/m);
 		for (const { key } of DEVICE_FIELDS)
 			if (key !== 'name') expect(table, key).not.toMatch(new RegExp(`^\\t${key} `, 'm'));
-		const step = MIGRATIONS.find((m) => m.id === 'device-attributes')!.sql;
-		expect(step).toContain('ADD COLUMN attributes jsonb');
-		expect(step).toContain('DROP COLUMN');
 	});
 
 	it('never leaves as a whole: the lists read the listed keys, one by one', async () => {

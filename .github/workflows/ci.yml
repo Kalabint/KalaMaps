@@ -68,13 +68,13 @@ jobs:
       - name: ruff
         run: |
           mapfile -t PY_FILES < <(git ls-files -- 'loader/*.py' 'pruner/*.py' 'future_position_stats/*.py' 'demo/*.py' \
-            lint_migrations.py tests/test_lint_migrations.py lint_theme.py tests/test_lint_theme.py \
+            lint_updates.py tests/test_lint_updates.py lint_theme.py tests/test_lint_theme.py \
             lint_shots.py tests/test_lint_shots.py tests/test_demo_people.py)
           ruff check --force-exclude "${PY_FILES[@]}"
           ruff format --check --force-exclude "${PY_FILES[@]}"
-      # lint.sh part 4: conversion steps only in the migrations files (keep in step with lint.sh)
-      - name: migrations lint
-        run: python lint_migrations.py
+      # lint.sh part 4: no update code in the services' source
+      - name: updates lint
+        run: python lint_updates.py
       # lint.sh part 5: interface colours only in theme.css
       - name: theme lint
         run: python lint_theme.py

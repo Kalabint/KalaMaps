@@ -142,7 +142,6 @@ RULES_VERSION = "3"
 MODES = ("light", "heavy")
 
 _SQL_FILES = [  # applied in order at startup; all idempotent
-    "migrations.sql",  # an older database to the current shape; first, so the files below find it current
     "ingestor_schema.sql",  # v1 tables (v2 tables are LIKE them) + shared cursor/settings DDL
     "ingestor_prerolls.sql",  # coarse pre-roll tables + full-build function
     "ingestor.sql",  # v2 tables + chunk engine + rebuild driver
@@ -206,8 +205,6 @@ def _apply_sql(conn, texts):
         try:
             with conn.cursor() as cur:
                 cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
-                # One query: a migrations file without a step is only comments, which
-                # alone is an empty query and an error.
                 cur.execute("\n;\n".join(texts))
             conn.commit()
             return

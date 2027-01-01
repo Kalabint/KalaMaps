@@ -182,7 +182,6 @@ HEALTH_STALE_S = float(os.environ.get("LOADER_HEALTH_STALE_S", max(180.0, 3 * DE
 KNOTS_TO_KMH = 1.852
 
 SCHEMA_FILE = os.path.join(os.path.dirname(__file__), "schema.sql")
-MIGRATIONS_FILE = os.path.join(os.path.dirname(__file__), "migrations.sql")
 
 _stop = False
 _last_tick = time.time()  # in-memory liveness; updated each loop + per device
@@ -350,8 +349,8 @@ def note_auth(km, server_id, ok):
 SCHEMA_LOCK_TIMEOUT = "5s"
 
 
-def _apply_sql(conn, texts):
-    """Run the schema texts in one transaction under a lock timeout; on a busy lock or a
+def _apply_sql(conn, text):
+    """Run the schema text in one transaction under a lock timeout; on a busy lock or a
     deadlock (a crashed predecessor's query may still run), roll back and retry."""
     attempt = 0
     while True:
@@ -359,9 +358,7 @@ def _apply_sql(conn, texts):
         try:
             with conn.cursor() as cur:
                 cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
-                # One query: a migrations file without a step is only comments, which
-                # alone is an empty query and an error.
-                cur.execute("\n;\n".join(texts))
+                cur.execute(text)
             conn.commit()
             return
         except (psycopg2.errors.LockNotAvailable, psycopg2.errors.DeadlockDetected) as e:
@@ -371,13 +368,8 @@ def _apply_sql(conn, texts):
 
 
 def bootstrap(km):
-    """Migrations first (an older database to the current shape), then the schema, in one
-    transaction under one lock timeout."""
-    texts = []
-    for path in (MIGRATIONS_FILE, SCHEMA_FILE):
-        with open(path) as f:
-            texts.append(f.read())
-    _apply_sql(km, texts)
+    with open(SCHEMA_FILE) as f:
+        _apply_sql(km, f.read())
     log.info("Bootstrap complete")
 
 

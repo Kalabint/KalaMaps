@@ -1,7 +1,7 @@
 {
 	"name": "kalamaps-webservice",
 	"private": true,
-	"version": "0.0.1",
+	"version": "3.4.1",
 	"license": "Apache-2.0",
 	"type": "module",
 	"scripts": {
