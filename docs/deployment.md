@@ -112,7 +112,7 @@ headers.
 
 ## Updating
 
-Take a [backup](backups.md) first: each service converts the database when it starts.
+Take a [backup](backups.md) first.
 
 ```bash
 git pull
@@ -122,12 +122,10 @@ docker compose up -d
 
 This rebuilds every image, Postgres included, on the newest base images (`--pull`: security fixes of Python, Node and Postgres come with those), and each service brings the database up to its code at start:
 
-- Its tables, columns, indexes and functions. A column is added only when the catalog lacks it (a plain `ADD COLUMN IF NOT EXISTS` takes an `ACCESS EXCLUSIVE` lock even when the column exists, and every reader of the table queues behind it while it waits). In the loader, pruner and fuposta the schema step waits at most 5 s for a lock, rolls back and tries again, so a restart during a long read does not hold up the map.
+- Its tables and indexes, created where missing, and its functions. In the loader, pruner and fuposta the schema step waits at most 5 s for a lock, rolls back and tries again, so a restart during a long read does not hold up the map.
 - The extensions: a rebuilt Postgres image brings new extension files, but the database keeps the version it was created with until `ALTER EXTENSION ... UPDATE`. fuposta updates `h3` and `tdigest`, the loader PostGIS (`postgis_extensions_upgrade()`), each a no-op when current. If the image is too old for the code, fuposta stops with `h3 x in the database, 4.2.3 needed: rebuild the postgis image` instead of a missing-function error.
 
-Each service keeps the steps that convert an older database in one file: `kalaMaps_webservice/src/lib/server/storage/migrations.ts`, `loader/migrations.sql`, `pruner/migrations.sql`, `future_position_stats/migrations.sql`. It runs before that service's schema, which describes only the current shape. A step is deleted once every deployment has started on a build that contains it and no backup older than that build is still to be restored.
-
-An update that replaces indexes of `km_pruned` builds the new ones before it drops the old: it needs free disk for both (the five tile indexes: 3.4 GB at 29 million kept rows), and the pruner's writes wait while they build. The old ones go after that with `DROP INDEX CONCURRENTLY`, beside the running pruner: it waits for long reads without holding anybody up (a plain drop would queue every new read behind the longest one), and one that did not finish is taken up at the next start. A tile reads the index alone only on pages a vacuum has seen, so after the indexes the pruner vacuums `km_pruned` once, and `km_pruned` is set to be autovacuumed after 2 % inserts instead of 20 %.
+What an update needs beyond a rebuild comes as a file of its own under `updates/`, named here; v3.4 needs none.
 
 The image's `tdigest` 2.0.0-dev-packed stores the hexagon statistics in about a third of the space ([why and how](design/h3-light-heavy-mode.md#digest-storage-postgisbuildtdigest-packedpatch)). Nothing is converted at start: old rows stay readable, and each is packed when something is next counted into it, which does not shrink the file. To get the space back at once, rewrite the tables with fuposta stopped. Each statement locks its table until it is done (Traffic map and forecasts wait), and needs free disk for the new copy beside the old one:
 

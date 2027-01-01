@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Fail when a step that converts an older database sits outside its service's migrations file.
+"""Fail when update code sits in the services' source.
 
-Schema files hold only the current shape; every conversion step lives in the service's
-migrations file (see the header of loader/migrations.sql). This scans tracked source for the
-statements that make a conversion step and reports each with the file it belongs in.
+The services' source describes the database as it is. What an existing one needs beyond that
+is a file of its own under updates/, the one place this does not scan.
 
 Flagged (case-insensitive):
   1. ALTER TABLE|INDEX|SEQUENCE|VIEW|MATERIALIZED VIEW|FUNCTION|TYPE
@@ -14,7 +13,7 @@ Flagged (case-insensitive):
      that name with the same argument types (the drop only lets a changed return type replace it)
   4. column-existence probes: information_schema.columns, pg_attribute
 
-Escape hatch: `migrations-lint: allow (<reason>)` on the line or the line above. An empty or
+Escape hatch: `updates-lint: allow (<reason>)` on the line or the line above. An empty or
 missing reason is itself a finding.
 
 Exit 0 and no output when clean; exit 1 with the findings otherwise.
@@ -29,16 +28,8 @@ from pathlib import Path
 
 SERVICE_DIRS = ("loader", "pruner", "future_position_stats")
 WEB_SRC = "kalaMaps_webservice/src"
-WEB_MIGRATIONS = "kalaMaps_webservice/src/lib/server/storage/migrations.ts"
 
-# Excluded from the scan: the four migrations files themselves.
-MIGRATIONS_FILES = frozenset([f"{d}/migrations.sql" for d in SERVICE_DIRS] + [WEB_MIGRATIONS])
-
-# DROP FUNCTION lines that match no CREATE in their file and are tolerated for now. Each entry
-# is (file, line text stripped). Empty: every DROP FUNCTION on the tree has a matching create.
-KNOWN_UNMATCHED_DROPS: frozenset[tuple[str, str]] = frozenset()
-
-MARKER_RE = re.compile(r"migrations-lint:\s*allow\b(?:\s*\((.*?)\))?", re.IGNORECASE)
+MARKER_RE = re.compile(r"updates-lint:\s*allow\b(?:\s*\((.*?)\))?", re.IGNORECASE)
 
 NAME = r'(?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))?'
 
@@ -160,18 +151,10 @@ def _balanced(text: str, open_idx: int) -> str | None:
     return None
 
 
-def migrations_file_for(rel: str) -> str:
-    if rel.startswith(WEB_SRC + "/"):
-        return WEB_MIGRATIONS
-    return rel.split("/", 1)[0] + "/migrations.sql"
-
-
 def in_scope(rel: str) -> bool:
     """Whether a repo-relative path is scanned."""
     parts = rel.split("/")
     name = parts[-1]
-    if rel in MIGRATIONS_FILES:
-        return False
     if "tests" in parts[:-1] or name.startswith("test_") or name.endswith(".test.ts"):
         return False
     if parts[0] in SERVICE_DIRS:
@@ -247,8 +230,6 @@ def scan_text(rel: str, raw: str) -> list[tuple[int, str, str]]:
     findings: list[tuple[int, str, str]] = []
     for ln, why in sorted(set(raw_found)):
         line_text = raw_lines[ln - 1].strip()
-        if (rel, line_text) in KNOWN_UNMATCHED_DROPS and why.startswith("DROP FUNCTION"):
-            continue
         near = raw_lines[ln - 1] + "\n" + (raw_lines[ln - 2] if ln >= 2 else "")
         m = MARKER_RE.search(near)
         if m and (m.group(1) or "").strip():
@@ -259,7 +240,7 @@ def scan_text(rel: str, raw: str) -> list[tuple[int, str, str]]:
     for i, line in enumerate(raw_lines, 1):
         m = MARKER_RE.search(line)
         if m and not (m.group(1) or "").strip():
-            findings.append((i, line.strip(), "migrations-lint marker without a reason"))
+            findings.append((i, line.strip(), "updates-lint marker without a reason"))
     return sorted(findings)
 
 
@@ -280,7 +261,7 @@ def run(root: Path, rels: list[str]) -> list[str]:
         if not path.is_file():  # sparse checkout: tracked but absent on disk
             continue
         for ln, text, why in scan_text(rel, path.read_text(encoding="utf-8", errors="replace")):
-            lines.append(f"{rel}:{ln}: {text}  -> {migrations_file_for(rel)} ({why})")
+            lines.append(f"{rel}:{ln}: {text}  ({why})")
     return lines
 
 
@@ -291,9 +272,8 @@ def main(argv: list[str]) -> int:
         return 0
     print("\n".join(found))
     print(
-        "lint_migrations: a step that converts an older database lives only in its service's "
-        "migrations file; move it there, or mark a line that is not a step with "
-        "`migrations-lint: allow (reason)`.",
+        "lint_updates: update code belongs in a file of its own under updates/; mark a line "
+        "that is run-time work with `updates-lint: allow (reason)`.",
         file=sys.stderr,
     )
     return 1

@@ -1,6 +1,5 @@
 -- kalamaps_pruner owned tables (kalamaps_db). Idempotent: bootstrapped on every
--- start. km_positions belongs to the loader, not here. This file is the current shape
--- only; what converts an older database is migrations.sql, applied just before it.
+-- start. km_positions belongs to the loader, not here.
 
 CREATE EXTENSION IF NOT EXISTS postgis;
 -- btree_gist lets the composite tile indexes below carry deviceid/fixtime
