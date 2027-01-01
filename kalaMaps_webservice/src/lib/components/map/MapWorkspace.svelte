@@ -164,6 +164,7 @@
 		CASING_COLOR,
 		CASING_WIDTH,
 		CORE_WIDTH,
+		drivenHead,
 		predictionLayers,
 		trackLineLayers
 	} from '$lib/utils/trackLine';
@@ -172,8 +173,8 @@
 	import { buildTrackSegments } from '$lib/utils/follow/pathClick';
 	import { pointRoutePath, type TrackPoint } from '$lib/stores/pointRoute';
 	import { chevronConfig } from '$lib/utils/chevronLayer';
+	import { liveTrailLayers } from '$lib/utils/live/trailLayers';
 	import { browser } from '$app/environment';
-	import { DataFilterExtension } from '@deck.gl/extensions';
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
@@ -181,12 +182,9 @@
 		routeLayerData,
 		futurePathData,
 		futurePathForecast,
-		scatterplot_data,
-		pendingTrail_data,
+		liveTrails,
 		followPoint,
-		trailSeconds,
-		type PathHop,
-		type ScatterEntry
+		type PathHop
 	} from '$lib/stores/shared';
 	import {
 		LiveData,
@@ -298,7 +296,8 @@
 			pointRoute?: boolean;
 			plannedRoute?: boolean;
 			prediction?: boolean;
-			live?: boolean;
+			/** 'others': the page draws the followed device's line itself. */
+			live?: boolean | 'others';
 		};
 		/**
 		 * Whether deck should pick. Undefined means "only while point-route mode is
@@ -672,10 +671,6 @@
 		});
 	});
 
-	// Deck's filter keeps the trail's points up to the followed vehicle (trailSeconds).
-	const TRAIL_WHOLE = 1e9;
-	const TRAIL_FILTER = [new DataFilterExtension({ filterSize: 1 })];
-
 	// ── Shared layer groups ──────────────────────────────────────────────────────
 	const baseUrl = browser ? `${window.location.protocol}//${window.location.host}` : '';
 	let pointsLoading = $state(false);
@@ -716,9 +711,30 @@
 	let followedAt = $derived(
 		$followPoint && $followPoint.key === $followDevice ? $followPoint : null
 	);
-	// The live trail's points of that device end there. A number, so that the layers
-	// change as a fix is passed, not with every frame.
-	let trailEnd = $derived(followedAt ? trailSeconds(followedAt.passedTs) : TRAIL_WHOLE);
+	// That device's live trail ends there. The count is a number, so that the line is
+	// built again as a fix is passed, not with every frame.
+	let followedTrail = $derived($followDevice === null ? undefined : $liveTrails[$followDevice]);
+	let passedCount = $derived(
+		followedTrail && followedAt
+			? followedTrail.findLastIndex((f) => f.t <= followedAt.passedTs) + 1
+			: (followedTrail?.length ?? 0)
+	);
+	let passedTrail = $derived(
+		followedTrail && passedCount < followedTrail.length
+			? followedTrail.slice(0, passedCount)
+			: followedTrail
+	);
+	let trailLayers = $derived(
+		g.live
+			? liveTrailLayers($liveTrails, $followDevice, g.live === 'others' ? undefined : passedTrail)
+			: []
+	);
+	// From the last of those fixes to the car. A list of its own, like the forecast's.
+	let trailHead = $derived(
+		g.live === true && followedAt
+			? drivenHead('live-trail-head', passedTrail?.at(-1), followedAt)
+			: []
+	);
 
 	// What is held reaches further than the line is drawn.
 	let drawnWay = $derived(mapLine($futurePathData, $futurePathForecast?.branches ?? []));
@@ -743,11 +759,6 @@
 				})
 			: []
 	);
-	const trailProps = (followed: string | null, end: number) => ({
-		getFilterValue: (d: ScatterEntry) =>
-			d.key === followed && d.t !== undefined ? d.t : -TRAIL_WHOLE,
-		filterRange: [-2 * TRAIL_WHOLE, end]
-	});
 	// 'off' builds no layer: deck's TileLayer fetches the viewport's tiles in
 	// updateState whether or not it is visible, so a hidden cloud still loaded.
 	let lowerLayers = $derived([
@@ -793,40 +804,7 @@
 			: []),
 		...layerConfigs,
 		// Last: deck draws in array order, and the live trail goes over every other layer.
-		...(g.live
-			? [
-					{
-						id: 'live-track-scatterplot-layer',
-						type: 'ScatterplotLayer',
-						pickable: false,
-						extensions: TRAIL_FILTER,
-						updateTriggers: { getFilterValue: [$followDevice] },
-						props: {
-							...trailProps($followDevice, trailEnd),
-							data: $scatterplot_data,
-							getPosition: (d: ScatterEntry) => d.position,
-							getRadius: (d: ScatterEntry) => d.size ?? 1,
-							getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],
-							radiusMinPixels: 2
-						}
-					},
-					{
-						id: 'live-track-pending-scatterplot-layer',
-						type: 'ScatterplotLayer',
-						pickable: false,
-						extensions: TRAIL_FILTER,
-						updateTriggers: { getFilterValue: [$followDevice] },
-						props: {
-							...trailProps($followDevice, trailEnd),
-							data: $pendingTrail_data,
-							getPosition: (d: ScatterEntry) => d.position,
-							getRadius: (d: ScatterEntry) => d.size ?? 1,
-							getFillColor: (d: ScatterEntry) => d.color ?? [255, 0, 0, 255],
-							radiusMinPixels: 2
-						}
-					}
-				]
-			: [])
+		...trailLayers
 	]);
 	// Flow particles out from a clicked point while its trip loads (clickPulse.ts):
 	// white over a black casing, so it reads on the light basemap and on a track.
@@ -915,6 +893,7 @@
 		...lowerLayers,
 		...forecastLayers,
 		...upperLayers,
+		...trailHead,
 		...pulseLineLayers,
 		...pulseLayer
 	]);

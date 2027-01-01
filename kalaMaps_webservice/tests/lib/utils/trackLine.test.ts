@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { drivenLineLayers, drivenSegments, predictionLayers, CASING_COLOR_DARK_MAP, onDarkMap, trackLineLayers, EDGE_COLOR_DARK_MAP } from '$lib/utils/trackLine';
 import { COORD_STEP_M, haversineM } from '$lib/utils/flybyCorridor';
 import { speedColorKmh } from '$lib/utils/colormap';
+import { TRIP_GAP_S } from '$lib/shared/trips';
 
 // /map's prediction and live delta's stretch ahead are both drawn through here.
 describe('predictionLayers', () => {
@@ -74,6 +75,19 @@ const lengthM = (s: { path: number[][] }) =>
 	haversineM(s.path[0][0], s.path[0][1], s.path[1][0], s.path[1][1]);
 
 describe('drivenSegments', () => {
+	it('joins no two fixes a trip gap apart, and the chevrons break there', () => {
+		const at = (m: number, s: number) => ({ ...fix(m), t: s * 1000 });
+		const gap = TRIP_GAP_S + 1;
+		const segs = drivenSegments([at(0, 0), at(20, 1), at(500, 1 + gap), at(520, 2 + gap)]);
+		expect(segs.map((s) => s.path[0])).toEqual([
+			[fix(0).lon, fix(0).lat],
+			[fix(500).lon, fix(500).lat]
+		]);
+		expect(segs[1].idx).toBeGreaterThan(segs[0].idx + 1);
+		// A silence of exactly the gap is the same trip.
+		expect(drivenSegments([at(0, 0), at(20, TRIP_GAP_S)])).toHaveLength(1);
+	});
+
 	it('ends at the newest fix and uses only fix positions', () => {
 		const fixes = [0, 20, 40, 45].map((m) => fix(m));
 		const segs = drivenSegments(fixes);
