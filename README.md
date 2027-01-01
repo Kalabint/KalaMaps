@@ -183,7 +183,7 @@ From trackers that read the car (OBD or CAN), through Traccar:
 See the [documentation site](https://kalabint.github.io/KalaMaps/) (source in [`docs/`](./docs/)):
 
 - [Installation](docs/installation.md), with what it needs in memory and disk
-- [Setup by an AI assistant](docs/agent-setup.md), with the pitfalls and the files behind them
+- [Setup by an AI assistant](docs/agent-setup.md)
 - [Deployment](docs/deployment.md): HTTPS, environment, updating
 - [Import tracks](docs/import.md)
 - [Backups](docs/backups.md)
