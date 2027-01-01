@@ -111,7 +111,7 @@ void main() {
 	float behind = cleared(opened(v_ndc * 0.5 + 0.5));
 	if (behind > 0.995) discard;
 	float path = (leave - enter) * length(ray) / u_steps;
-	// A closed column is as thick as today's fog.
+	// The depth of a closed column, whatever its height: 1 % of the ground comes through.
 	float thin = 4.6 / u_height;
 	vec4 sum = vec4(0.0);
 	for (int i = 0; i < 12; i++) {
@@ -121,7 +121,8 @@ void main() {
 		vec2 at = p.xy + p.z * vec2(1.1, 0.8);
 		float t = top(at);
 		float z = p.z / u_height;
-		float d = smoothstep(t, t * 0.45, z);
+		// Over its own height, 0.725 of the top: a low swell hides the map as well as a high one.
+		float d = smoothstep(t, t * 0.45, z) / (0.725 * t);
 		if (d <= 0.0) continue;
 		vec2 torn = u_edge * u_ratio * vec2(t - 0.65, z - 0.3) / u_size;
 		d *= (1.0 - cleared(opened(onScreen(p.xy) + torn))) * (1.0 - behind);
