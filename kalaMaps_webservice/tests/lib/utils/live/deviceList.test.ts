@@ -54,15 +54,8 @@ describe('takeList', () => {
 			positions: { 's:1': fix(1), 's:2': fix(2) },
 			events: []
 		});
-		shared.scatterplot_data.set(
-			['s:1', 's:2'].map((key) => ({
-				key,
-				position: [8, 47],
-				size: 5,
-				color: [],
-				timestamp: undefined
-			}))
-		);
+		const trail = [{ lon: 8, lat: 47, kmh: 0, t: 0 }];
+		shared.liveTrails.set({ 's:1': trail, 's:2': trail });
 	});
 
 	it('takes a gone device out of the selection, the follow, the positions and the trail', () => {
@@ -73,7 +66,7 @@ describe('takeList', () => {
 		expect(get(shared.followDevice)).toBeNull();
 		expect(Object.keys(get(shared.LiveData).positions)).toEqual(['s:2']);
 		expect(Object.keys(get(shared.LiveData).devices)).toEqual(['s:2']);
-		expect(get(shared.scatterplot_data).map((p) => p.key)).toEqual(['s:2']);
+		expect(Object.keys(get(shared.liveTrails))).toEqual(['s:2']);
 		devices.selectedDevices.toggle(ref(1), true);
 		devices.selectedDevices.setAll([ref(1), ref(2)]);
 		expect(get(devices.selectedDevices)).toEqual([ref(2)]);

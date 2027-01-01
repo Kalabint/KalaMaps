@@ -5,10 +5,11 @@
 // bearing from its URL. Each row is photographed in both looks, page and map alike:
 // <id>.png dark, <id>-bright.png bright.
 // For the photograph only, the map's credit line starts with a mark and FICTIONAL.
-// Usage: NODE_PATH=<dir holding puppeteer-core> node tests/ui/doc_shots.cjs [base] [picture ...]
-// A picture is its file name without .png: map, map-bright.
+// Usage: NODE_PATH=<dir holding puppeteer-core> node tests/ui/doc_shots.cjs [base] [row ...]
+// A row is named as its pictures are (map, live); none named means all. lint_shots.py
+// refuses a commit with one look of a row alone.
 // `live` follows a device that is driving at that moment (LIVE): give it a base whose
-// stack has one, `doc_shots.cjs http://localhost:<port> live live-bright`.
+// stack has one, `doc_shots.cjs http://localhost:<port> live`.
 // (mints a km_sessions row; puppeteer-core is not a webservice dependency)
 const crypto = require('crypto');
 const path = require('path');
@@ -54,6 +55,13 @@ const SHOTS = [
 	['review', '/insights/review', 47.5, 8.7, 11, 0, 0, MONTH, month, { height: 800, crop: 746 }],
 	['live', '/map', 47.5, 8.72, 14, 55, 0, {}, follow(LIVE), { live: true }]
 ];
+
+const ROWS = SHOTS.map((row) => row[0]);
+const unknown = ONLY.filter((a) => !ROWS.includes(a));
+if (unknown.length) {
+	console.error(`no such row: ${unknown.join(', ')}. The rows: ${ROWS.join(', ')}`);
+	process.exit(1);
+}
 
 /** Map: the device panel's All range, so every stored point shows; then the panel closed. */
 async function everyPoint(page) {
@@ -277,11 +285,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 		const cdp = await page.createCDPSession();
 		await cdp.send('Network.enable');
 		await page.setCookie({ name: 'km_session', value: token, url: BASE });
-		const pictures = SHOTS.flatMap((row) =>
-			['dark', 'bright'].map((look) => [look === 'dark' ? row[0] : `${row[0]}-${look}`, look, ...row.slice(1)])
-		);
+		const pictures = SHOTS.filter((row) => !ONLY.length || ONLY.includes(row[0])).flatMap((row) => [
+			[row[0], 'dark', ...row.slice(1)],
+			[`${row[0]}-bright`, 'bright', ...row.slice(1)]
+		]);
 		for (const [name, look, route, lat, lng, zoom, pitch, bearing, query = {}, then, opts = {}] of pictures) {
-			if (ONLY.length && !ONLY.includes(name)) continue;
 			// Stored data only, but for a live row: no live feed (the /api/live-bridge
 			// trail, and a WebSocket that never opens), so the images do not depend on
 			// where each device is now.

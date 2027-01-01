@@ -194,7 +194,8 @@
 </script>
 
 <!-- --------------------------- MARKUP ------------------------------------- -->
-<!-- `live` (the followed vehicle's gauges are up): the card makes room by it. -->
+<!-- `live` (the followed vehicle's gauges are up): the card makes room by it.
+     The speed gauge comes last: it keeps the corner, whether or not the other one is up. -->
 <div
 	class="gauges"
 	class:live={speed === null && $followedLive}
@@ -206,6 +207,11 @@
 >
 	<!-- A box that belongs to the gauges: left of them in a row, on top where stacked. -->
 	<slot />
+	<div id="rpm-gauge" class="gauge" class:away={!canShowRpm}>
+		{#if rpmShown !== null}
+			<Dial value={rpmShown} max={6000} text={rpmShown.toFixed(0)} sectors={rpmSectors} />
+		{/if}
+	</div>
 	<div id="speed-gauge" class="gauge">
 		{#if speedShown !== null}
 			<Dial
@@ -216,11 +222,6 @@
 				sectors={speedSectors}
 				percents
 			/>
-		{/if}
-	</div>
-	<div id="rpm-gauge" class="gauge" class:away={!canShowRpm}>
-		{#if rpmShown !== null}
-			<Dial value={rpmShown} max={6000} text={rpmShown.toFixed(0)} sectors={rpmSectors} />
 		{/if}
 	</div>
 </div>
@@ -261,35 +262,37 @@
 	/* A low window (a phone held sideways): small, and left of the map's buttons. */
 	@media (max-height: 500px) {
 		.gauges {
-			right: 56px;
+			--edge: 56px;
+			right: var(--edge);
 		}
 		.gauge {
+			--dial-max: 130px;
 			width: 130px;
 			height: 130px;
 		}
 	}
 
-	/* Beside the column and the device card there is no room for two side by side. By
-	   the width alone, so nothing that opens rearranges them. */
-	@media (min-width: 1024px) and (max-width: 1365px) {
+	/* Two dials beside the column and the device card, which ends at 810px: 8px to it,
+	   8px between them and the edge leave this much for each. By the width alone, so
+	   nothing that opens resizes them. */
+	@media (1024px <= width < 1366px) {
 		:global(.page-container:has(> .sidebar)) .gauges {
-			flex-direction: column;
 			gap: 0.5rem;
 		}
 		:global(.page-container:has(> .sidebar)) .gauge {
-			width: 160px;
-			height: 160px;
+			--side: min(var(--dial-max, 160px), (100vw - 826px - var(--edge, 20px)) / 2);
+			width: var(--side);
+			height: var(--side);
+		}
+		/* No room for the box beside the card: it stands on the dials. */
+		:global(.page-container:has(> .sidebar)) .gauges:not(.hidden) > :global(:not(.gauge)) {
+			position: absolute;
+			right: 0;
+			bottom: calc(100% + 0.5rem);
 		}
 	}
-	@media (min-width: 1024px) and (max-width: 1365px) and (max-height: 500px) {
-		:global(.page-container:has(> .sidebar)) .gauge {
-			width: 130px;
-			height: 130px;
-		}
-	}
-
-	/* Two dials in a row leave no width for the box beside the card: it stands on them. */
-	@media (min-width: 1366px) and (max-width: 1479px) {
+	/* Nor here, once the second dial is up. */
+	@media (1366px <= width < 1480px) {
 		:global(.page-container:has(> .sidebar))
 			.gauges:has(> #rpm-gauge:not(.away))
 			> :global(:not(.gauge)) {

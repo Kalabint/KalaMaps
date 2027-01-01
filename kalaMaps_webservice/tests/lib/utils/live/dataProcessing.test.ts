@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 
-// The trail's dedupe state lives in the module: a fresh copy (and fresh stores) per test.
+// The trail's state lives in the module: a fresh copy (and fresh stores) per test.
 let dp: typeof import('$lib/utils/live/dataProcessing');
 let stores: typeof import('$lib/stores/shared');
 
@@ -16,11 +16,8 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-/** The trail after the flush interval has passed: appends are queued until then. */
-function trail() {
-	vi.advanceTimersByTime(1000);
-	return get(stores.scatterplot_data);
-}
+/** Every device's fixes on the trail. */
+const trail = () => Object.values(get(stores.liveTrails)).flat();
 
 /** Fixes of one device, `s` seconds before the test's clock. */
 function fixesOf(deviceId: number, now: number, ...s: number[]) {
@@ -37,9 +34,10 @@ function fixesOn(serverId: string, deviceId: number, now: number, ...s: number[]
 	}));
 }
 
+const times = (...fixes: { fixTime: string }[]) => fixes.map((p) => Date.parse(p.fixTime)).sort();
 const trailTimes = () =>
 	trail()
-		.map((p) => p.timestamp)
+		.map((p) => p.t)
 		.sort();
 
 describe('seedTrail', () => {
@@ -52,9 +50,7 @@ describe('seedTrail', () => {
 		expect(trail()).toHaveLength(3);
 		dp.seedTrail([a2, a3, a4, b]);
 		expect(trail()).toHaveLength(5);
-		expect(trailTimes()).toEqual(
-			[a1, a2, b, a3, a4].map((p) => p.fixTime).sort()
-		);
+		expect(trailTimes()).toEqual(times(a1, a2, b, a3, a4));
 	});
 
 	it('the socket does not re-append a batch fix, nor a batch the socket fix', () => {
@@ -86,70 +82,53 @@ describe('seedTrail', () => {
 	});
 });
 
-describe('trail writes', () => {
-	it('N appends inside one second make one scatterplot_data write, with every point', () => {
+describe('the trails by device', () => {
+	it('a late fix goes to its place by time', () => {
 		const now = Date.now();
-		let writes = 0;
-		const stop = stores.scatterplot_data.subscribe(() => writes++);
-		const base = writes;
-		for (let i = 0; i < 20; i++) dp.seedTrail(fixesOf(1, now, 100 - i));
-		vi.advanceTimersByTime(999);
-		expect(writes - base).toBe(0);
-		vi.advanceTimersByTime(1);
-		expect(writes - base).toBe(1);
-		expect(get(stores.scatterplot_data)).toHaveLength(20);
-		stop();
+		const [a, b, c, d] = fixesOf(1, now, 40, 30, 20, 10);
+		stores.LiveData.update((data) => ({ ...data, positions: { 'srv:1': d } }));
+		dp.processData();
+		dp.seedTrail([c, a, b]);
+		expect(get(stores.liveTrails)['srv:1'].map((f) => f.t)).toEqual(
+			[a, b, c, d].map((p) => Date.parse(p.fixTime))
+		);
 	});
 
-	it('socket fixes are queued the same way and deduped against the queue', () => {
+	it('only a device whose fixes changed gets a new array', () => {
 		const now = Date.now();
-		let writes = 0;
-		const stop = stores.scatterplot_data.subscribe(() => writes++);
-		const base = writes;
-		const [a, b] = fixesOf(1, now, 20, 10);
-		for (const f of [a, b]) {
+		const [a1, a2] = fixesOf(1, now, 20, 10);
+		const [b] = fixesOf(2, now, 20);
+		dp.seedTrail([a1, b]);
+		const held = get(stores.liveTrails);
+		dp.seedTrail([a2, b]);
+		expect(get(stores.liveTrails)['srv:1']).not.toBe(held['srv:1']);
+		expect(get(stores.liveTrails)['srv:2']).toBe(held['srv:2']);
+	});
+
+	it('keeps a fix dated in the future and leaves a missing speed missing', () => {
+		const now = Date.now();
+		const [ahead] = fixesOf(1, now, -3600);
+		dp.seedTrail([ahead]);
+		expect(trail()).toEqual([
+			{ lon: ahead.longitude, lat: ahead.latitude, kmh: NaN, t: now + 3600_000 }
+		]);
+	});
+
+	it('cuts the old end only once a sixth of the age limit has passed', () => {
+		const now = Date.now();
+		const [old, a, b, c] = fixesOf(1, now, 59 * 60, 30, 20, 10);
+		const socket = (f: typeof old) => {
 			stores.LiveData.update((d) => ({ ...d, positions: { 'srv:1': f } }));
 			dp.processData();
-		}
-		dp.seedTrail([a, b]);
-		vi.advanceTimersByTime(1000);
-		expect(writes - base).toBe(1);
-		expect(get(stores.scatterplot_data)).toHaveLength(2);
-		stop();
-	});
-});
-
-describe('pending trail', () => {
-	it('an append is in the pending store at once and not yet in scatterplot_data', () => {
-		const now = Date.now();
-		dp.seedTrail(fixesOf(1, now, 20, 10));
-		expect(get(stores.pendingTrail_data)).toHaveLength(2);
-		expect(get(stores.scatterplot_data)).toHaveLength(0);
-	});
-
-	it('the flush empties pending into scatterplot_data, no point in both', () => {
-		const now = Date.now();
-		dp.seedTrail(fixesOf(1, now, 20, 10));
-		vi.advanceTimersByTime(1000);
-		expect(get(stores.pendingTrail_data)).toHaveLength(0);
-		expect(get(stores.scatterplot_data)).toHaveLength(2);
-		dp.seedTrail(fixesOf(1, now, 5));
-		const inMain = get(stores.scatterplot_data).map((p) => p.timestamp);
-		const inPending = get(stores.pendingTrail_data).map((p) => p.timestamp);
-		expect(inPending).toHaveLength(1);
-		expect(inMain.filter((t) => inPending.includes(t))).toEqual([]);
-	});
-
-	it('fixes already on the trail do not appear in pending', () => {
-		const now = Date.now();
-		const [a, b] = fixesOf(1, now, 20, 10);
-		dp.seedTrail([a]);
-		vi.advanceTimersByTime(1000);
-		dp.seedTrail([a, b]);
-		const pending = get(stores.pendingTrail_data);
-		expect(pending.map((p) => p.timestamp)).toEqual([b.fixTime]);
-		dp.seedTrail([a, b]);
-		expect(get(stores.pendingTrail_data)).toHaveLength(1);
+		};
+		socket(old);
+		socket(a);
+		vi.advanceTimersByTime(9 * 60_000);
+		socket(b);
+		expect(trailTimes()).toEqual(times(old, a, b));
+		vi.advanceTimersByTime(60_000);
+		socket(c);
+		expect(trailTimes()).toEqual(times(a, b, c));
 	});
 });
 
@@ -196,7 +175,7 @@ describe('trail length against the number of moving devices', () => {
 		}));
 	/** A standing device's fix, `ago` seconds old: a point to look for, not one that counts. */
 	const probe = (ago: number) => ({ ...fixesOf(1, Date.now(), ago)[0], speed: 0 });
-	const has = (p: { fixTime: string }) => trailTimes().includes(p.fixTime);
+	const has = (p: { fixTime: string }) => trailTimes().includes(Date.parse(p.fixTime));
 	/** What the socket delivers. */
 	function live(...fixes: ReturnType<typeof probe>[]) {
 		stores.LiveData.update((d) => ({
@@ -250,7 +229,6 @@ describe('trail length against the number of moving devices', () => {
 
 	it('the length grows again 2 minutes after the devices stop', () => {
 		live(...fleet(25, 0));
-		trail();
 		vi.advanceTimersByTime(60_000);
 		const early = probe(180);
 		live(early);
@@ -264,16 +242,15 @@ describe('trail length against the number of moving devices', () => {
 		expect(has(late)).toBe(true);
 	});
 
-	it('a backfill batch is cut in its own flush and brings no duplicates', () => {
+	it('a backfill batch is cut at once and brings no duplicates', () => {
 		const [old, recent] = [probe(50 * 60), probe(100)];
 		dp.seedTrail([old, recent]);
 		expect(trail()).toHaveLength(2);
-		// Inside the prune interval: only the batch can bring the prune forward.
+		// Inside the prune interval: only the batch can bring the cut forward.
 		vi.advanceTimersByTime(5000);
 		const gone = probe(30 * 60);
 		const batch = [old, gone, recent, ...fleet(25, 10)];
 		dp.seedTrail(batch);
-		expect(get(stores.pendingTrail_data)).toHaveLength(25);
 		expect(trail()).toHaveLength(26);
 		expect(has(old)).toBe(false);
 		expect(has(recent)).toBe(true);
