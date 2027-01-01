@@ -9,7 +9,7 @@
 import { PathStyleExtension } from '@deck.gl/extensions';
 import type { TrackSegment } from '$lib/utils/follow/pathClick';
 import { speedColorKmh } from '$lib/utils/colormap';
-import { decimateIdx } from '$lib/utils/flybyCorridor';
+import { roundBends, shapeIdx } from '$lib/utils/drivenShape';
 import { chevronConfig } from '$lib/utils/chevronLayer';
 import { TRIP_GAP_S } from '$lib/shared/trips';
 
@@ -211,10 +211,11 @@ export function coreLayer(
 }
 
 /**
- * A driven line's segments from the device's own fixes, oldest first: thinned to
- * COORD_STEP_M, ending at the newest fix, no zero-length segment. Each carries
- * the speed of the fix it ends at. Fixes with a time more than TRIP_GAP_S apart
- * are not joined, and `idx` skips there, so that the chevrons break too.
+ * A driven line's segments from the device's own fixes, oldest first: through the
+ * fixes its shape needs, bends rounded, ending at the newest fix, no zero-length
+ * segment. Each carries the speed of the fix its hop ends at. Fixes with a time
+ * more than TRIP_GAP_S apart are not joined, and `idx` skips there, so that the
+ * chevrons break too.
  */
 export function drivenSegments(
 	fixes: readonly { lon: number; lat: number; kmh: number; t?: number }[]
@@ -229,13 +230,18 @@ export function drivenSegments(
 		if (end < fixes.length && !silent) continue;
 		const run = fixes.slice(start, end);
 		const coords = run.map((f): [number, number] => [f.lon, f.lat]);
-		let from: [number, number] | null = null;
-		for (const i of decimateIdx(coords)) {
-			const to = coords[i];
-			if (from && (from[0] !== to[0] || from[1] !== to[1]))
-				out.push({ idx: idx++, path: [from, to], speed: run[i].kmh });
-			from = to;
-		}
+		const kept = shapeIdx(
+			coords,
+			run.map((f) => f.kmh)
+		).filter(
+			(i, k, all) =>
+				!k || coords[i][0] !== coords[all[k - 1]][0] || coords[i][1] !== coords[all[k - 1]][1]
+		);
+		roundBends(kept.map((i) => coords[i])).forEach((line, hop) => {
+			const speed = run[kept[hop + 1]].kmh;
+			for (let p = 1; p < line.length; p++)
+				out.push({ idx: idx++, path: [line[p - 1], line[p]], speed });
+		});
 		idx++;
 		start = end;
 	}

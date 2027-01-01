@@ -19,6 +19,9 @@ only.
 - The heading is read over a stretch; standing scatter gets none; where a road
   doubles back or is driven twice, chevrons stay 30 px apart, so one direction
   wins at a given place.
+- The live trail goes through the fixes its shape and its colours need, bends rounded
+  (`utils/drivenShape.ts`): thinned by a fixed step, a turn showed as a few straight
+  pieces.
 - The live trail is cut at its old end in larger pieces, not with every fix:
   chevrons are counted from where a line starts, so a cut moves them.
 - A very long drive doubles the spacing instead of exceeding 20,000.
