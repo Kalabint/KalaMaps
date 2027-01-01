@@ -1,6 +1,7 @@
 /**
- * The fog itself: a light, soft cover over the ground whose large swells drift,
- * open where the density of the fog's heatmap says that somebody has been.
+ * The fog itself: a light, soft cover over the ground, open where the density of the fog's heatmap
+ * says that somebody has been. It has depth and lies still (fogVolume.ts) where the device draws that
+ * smoothly (fogPace.ts); else it is flat and its large swells drift.
  *
  * A MapLibre custom layer. It lies on the ground (pan, zoom, turn and tilt move it
  * with the map), and reads the heatmap's own density picture, which MapLibre keeps
@@ -12,6 +13,8 @@
  */
 import type * as maplibregl from 'maplibre-gl';
 import { FADE, type SelfFading } from '$lib/utils/fade';
+import { createPace, rememberedSlow } from '$lib/utils/fogPace';
+import { createDeep, FINE, type Deep, type Frame } from '$lib/utils/fogVolume';
 
 export interface CoverLook {
 	/** [zoom, radius px] stops of the brush, interpolated exponentially (base 2) between them. */
@@ -141,6 +144,13 @@ float second(vec2 at) {
 }
 
 void main() {
+	// The lift alone, under the fog with depth: no swells to work out.
+	if (u_pass < -0.5) {
+		float t = texture2D(u_density, gl_FragCoord.xy / u_size).r;
+		if (u_eased < 0.5) t = level(t);
+		gl_FragColor = vec4(vec3(u_lift * u_seen * smoothstep(0.0, 1.0, t)), 1.0);
+		return;
+	}
 	// Two sheets of swells drift over each other.
 	float far = first(v_at);
 	float n = second(1.7 * v_at + 1.5 * u_cell * far);
@@ -381,6 +391,15 @@ export function mountCover(
 		[0, 0]
 	];
 	const still = matchMedia('(prefers-reduced-motion: reduce)');
+	/** The fog with depth; null where the flat one is drawn alone. */
+	let deep: Deep | null = null;
+	/** Whether it is wanted: not where the device is too slow for it or the card cannot. */
+	let wanted = !rememberedSlow();
+	/** Whether its rays are in this picture. */
+	let rayed = false;
+	/** Since when the flat fog takes its place: it comes up under it, then it fades; null: it does not. */
+	let leaving: number | null = null;
+	const pace = createPace();
 
 	const u = (name: string, of: WebGLProgram = program!): Uniform => {
 		let names = at.get(of);
@@ -406,6 +425,15 @@ export function mountCover(
 	};
 	const build = () => {
 		program = link(VERTEX, FRAGMENT);
+		deep = null;
+		if (wanted) {
+			try {
+				deep = createDeep(gl!, OCTAVES, LEVEL, { link, u });
+			} catch (e) {
+				console.warn(e);
+				wanted = false;
+			}
+		}
 		format = halfFloat(gl!);
 		easing = format ? link(EASE_VERTEX, EASE_FRAGMENT) : null;
 		quad = gl!.createBuffer();
@@ -551,6 +579,87 @@ export function mountCover(
 		timer = null;
 	};
 
+	const dropDeep = () => {
+		deep?.destroy();
+		deep = null;
+		wanted = false;
+		rayed = false;
+		leaving = null;
+	};
+	/** What opens this picture, and how far it has: the eased density, else the heatmap's own. */
+	function opening(now: number) {
+		const today = density();
+		const eased = was ? pictures[latest].texture : null;
+		const shown = eased ?? today;
+		if (today && !openedAt) openedAt = now;
+		const seen = shown && openedAt ? ease(Math.min(1, (now - openedAt) / OPEN_MS)) : 0;
+		return { eased, shown, seen };
+	}
+	/** What both fogs are told of a picture. */
+	function tell(
+		u: (name: string) => Uniform,
+		{ eased, shown, seen }: ReturnType<typeof opening>,
+		{ down, drift, fine }: { down: number; drift: number[][]; fine: number }
+	): void {
+		const canvas = map.getCanvas();
+		const zoom = map.getZoom();
+		const { middle } = view();
+		gl!.uniform2f(u('u_size'), canvas.width, canvas.height);
+		gl!.uniform1f(u('u_ratio'), canvas.width / canvas.clientWidth);
+		gl!.uniform1f(u('u_seen'), seen);
+		gl!.uniform1f(u('u_down'), down);
+		gl!.uniform1f(u('u_thick'), look.thick);
+		gl!.uniform1f(u('u_clear'), look.clearAt);
+		gl!.uniform1f(u('u_eased'), eased ? 1 : 0);
+		const edge = Math.min(look.edge, EDGE_OF_RADIUS * radiusAt(look.radius, zoom));
+		gl!.uniform1f(u('u_edge'), edge);
+		gl!.uniform4fv(u('u_first'), cells(middle, zoom, look.swell, 1, drift[0]));
+		gl!.uniform4fv(u('u_second'), cells(middle, zoom, look.swell, fine, drift[1]));
+		gl!.uniform3fv(u('u_turn'), turns(zoom, look.swell));
+		gl!.activeTexture(gl!.TEXTURE0);
+		gl!.bindTexture(gl!.TEXTURE_2D, shown);
+		gl!.uniform1i(u('u_density'), 0);
+	}
+	/** The rays of this picture, and what it says of the device's pace. */
+	function march(matrix: ArrayLike<number>): void {
+		rayed = false;
+		if (!gl || !deep) return;
+		const now = performance.now();
+		if (!map.isMoving()) pace.rest();
+		else {
+			if (pace.picture(now) === false) wanted = false;
+			// MapLibre draws as the camera moves, so a slow drag would pass for a slow device: ask for
+			// every picture until judged.
+			if (pace.judging()) map.triggerRepaint();
+		}
+		const { middle, world } = view();
+		const o = opening(now);
+		const frame: Frame = {
+			matrix: localMatrix(Array.from(matrix), middle, world),
+			pitch: map.getPitch(),
+			set: (u) =>
+				tell(u, o, {
+					down: fallen(now),
+					drift: [
+						[0, 0],
+						[0, 0]
+					],
+					fine: FINE
+				})
+		};
+		ground();
+		const { width, height } = map.getCanvas();
+		rayed = deep.prepare(frame, width, height);
+		if (!rayed) dropDeep();
+	}
+	/** A device too slow changes to the flat fog once, as a movement ends. */
+	const ended = () => {
+		pace.rest();
+		if (wanted || !deep || leaving !== null) return;
+		leaving = performance.now();
+		map.triggerRepaint();
+	};
+
 	const layer: SelfFading = {
 		id,
 		type: 'custom',
@@ -569,6 +678,8 @@ export function mountCover(
 			stop();
 			unwatch();
 			dropPictures();
+			deep?.destroy();
+			deep = null;
 			gl?.deleteProgram(program);
 			gl?.deleteProgram(easing);
 			gl?.deleteBuffer(quad);
@@ -577,65 +688,58 @@ export function mountCover(
 		},
 		prerender(_gl: WebGLRenderingContext, args: maplibregl.CustomRenderMethodInput) {
 			follow(args.defaultProjectionData.mainMatrix);
+			march(args.defaultProjectionData.mainMatrix);
 		},
 		render(_gl: WebGLRenderingContext, args: maplibregl.CustomRenderMethodInput) {
 			if (!gl || !program) return;
 			const now = performance.now();
-			const zoom = map.getZoom();
-			const world = WORLD * 2 ** zoom;
+			const world = WORLD * 2 ** map.getZoom();
 			const dt = still.matches ? 0 : Math.min(0.25, (now - last) / 1000);
 			last = now;
-			for (const k of [0, 1]) for (const i of [0, 1]) drifted[k][i] += (DRIFT[k][i] * dt) / world;
+			const above = rayed ? deep : null;
+			/** The change to the flat fog: 0..1 as that comes up underneath, 1..2 as the other fades. */
+			const gone = above && leaving !== null ? Math.min(2, (now - leaving) / DOWN_MS) : 0;
+			const under = Math.min(1, gone);
+			const flat = !above || under > 0;
+			if (flat)
+				for (const k of [0, 1]) for (const i of [0, 1]) drifted[k][i] += (DRIFT[k][i] * dt) / world;
 
 			const { middle } = view();
 			const local = localMatrix(Array.from(args.defaultProjectionData.mainMatrix), middle, world);
-
-			const canvas = map.getCanvas();
-			const ratio = canvas.width / canvas.clientWidth;
-			const today = density();
-			const eased = was ? pictures[latest].texture : null;
-			const shown = eased ?? today;
-			if (today && !openedAt) openedAt = now;
-			const seen = shown && openedAt ? ease(Math.min(1, (now - openedAt) / OPEN_MS)) : 0;
+			const o = opening(now);
+			const { eased, shown, seen } = o;
 			const down = fallen(now);
 
 			gl.useProgram(program);
 			gl.uniformMatrix4fv(u('u_matrix'), false, local);
 			gl.uniform1f(u('u_reach'), reach());
-			gl.uniform2f(u('u_size'), canvas.width, canvas.height);
-			gl.uniform1f(u('u_ratio'), ratio);
-			gl.uniform1f(u('u_seen'), seen);
-			gl.uniform1f(u('u_down'), down * 1.34);
-			gl.uniform1f(u('u_thick'), look.thick);
-			gl.uniform1f(u('u_clear'), look.clearAt);
-			gl.uniform1f(u('u_eased'), eased ? 1 : 0);
-			const edge = Math.min(look.edge, EDGE_OF_RADIUS * radiusAt(look.radius, zoom));
-			gl.uniform1f(u('u_edge'), edge);
+			tell(u, o, { down: down * 1.34 * (above ? under : 1), drift: drifted, fine: 1.7 });
 			gl.uniform1f(u('u_cell'), look.swell);
-			gl.uniform4fv(u('u_first'), cells(middle, zoom, look.swell, 1, drifted[0]));
-			gl.uniform4fv(u('u_second'), cells(middle, zoom, look.swell, 1.7, drifted[1]));
-			gl.uniform3fv(u('u_turn'), turns(zoom, look.swell));
-			gl.activeTexture(gl.TEXTURE0);
-			gl.bindTexture(gl.TEXTURE_2D, shown);
-			gl.uniform1i(u('u_density'), 0);
 			ground();
 			gl.enable(gl.BLEND);
 			if (initial.ground.onDark && look.lift > 0 && seen > 0) {
 				// Ground times (1 + lift): brighter in its own colours.
-				gl.uniform1f(u('u_pass'), 0);
+				gl.uniform1f(u('u_pass'), above ? -1 : 0);
 				gl.uniform1f(u('u_lift'), look.lift * down);
 				gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE, gl.ZERO, gl.ONE);
 				gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 			}
-			gl.uniform1f(u('u_pass'), 1);
-			gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-			gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+			if (flat) {
+				gl.uniform1f(u('u_pass'), 1);
+				gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+				gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+			}
+			above?.lay(1 - Math.max(0, gone - 1));
+			// Faded out: it is freed, and the next picture is without it.
+			const changing = above !== null && leaving !== null;
+			if (gone === 2) dropDeep();
 
 			// A fade runs at full speed, also with reduced motion: that asks for no drift. The easing too,
 			// while the opening can still move.
 			const settling = eased !== null && now - changed < SETTLE_MS;
-			if (now - fall.at < fall.ms || (shown && seen < 1) || settling) map.triggerRepaint();
-			else if (!timer && down > 0 && !still.matches && !document.hidden)
+			if (changing || now - fall.at < fall.ms || (shown && seen < 1) || settling)
+				map.triggerRepaint();
+			else if (!timer && !above && down > 0 && !still.matches && !document.hidden)
 				timer = setTimeout(drift, FRAME_MS);
 		}
 	};
@@ -647,6 +751,7 @@ export function mountCover(
 	document.addEventListener('visibilitychange', wake);
 	still.addEventListener('change', wake);
 	map.on('sourcedata', data);
+	map.on('moveend', ended);
 	map.on('webglcontextlost', lost);
 	map.on('webglcontextrestored', restored);
 	map.addLayer(layer, initial.ground.before);
@@ -670,6 +775,7 @@ export function mountCover(
 			document.removeEventListener('visibilitychange', wake);
 			still.removeEventListener('change', wake);
 			map.off('sourcedata', data);
+			map.off('moveend', ended);
 			map.off('webglcontextlost', lost);
 			map.off('webglcontextrestored', restored);
 			if (map.getLayer(id)) map.removeLayer(id);
