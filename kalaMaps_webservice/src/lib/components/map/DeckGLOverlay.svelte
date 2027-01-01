@@ -11,7 +11,6 @@
 	// Extensions that might be used in configs
 	import { MapLibreOverlay } from '@deck.gl/maplibre';
 	import type { Layer } from '@deck.gl/core';
-	import type { ScatterEntry } from '$lib/stores/shared';
 
 	// deck.gl draws a layer at opacity ** (1 / 2.2) (its layer uniforms): a fade's alpha is
 	// raised by this, so the alpha drawn is the one fade.ts gives.
@@ -217,25 +216,7 @@
 				return new H3HexagonLayer({ ...commonProps, ...config, ...pickOverride });
 
 			case 'ScatterplotLayer':
-				return new ScatterplotLayer({
-					...config,
-					...commonProps,
-					// config.props first, then the top level, then the default. PathLayer
-					// spreads `...config` LAST, so a config written with its styling at the
-					// top level works there; the lines below must not overwrite it with the
-					// default.
-					getPosition:
-						commonProps.getPosition ?? config.getPosition ?? ((d: ScatterEntry) => d.position),
-					getRadius:
-						commonProps.getRadius ?? config.getRadius ?? ((d: ScatterEntry) => d.size ?? 5),
-					getFillColor:
-						commonProps.getFillColor ??
-						config.getFillColor ??
-						((d: ScatterEntry) => d.color ?? [255, 0, 0, 255]),
-					radiusMinPixels: commonProps.radiusMinPixels ?? config.radiusMinPixels ?? 2,
-					radiusMaxPixels: commonProps.radiusMaxPixels ?? config.radiusMaxPixels ?? 5,
-					...pickOverride
-				});
+				return new ScatterplotLayer({ ...config, ...commonProps, ...pickOverride });
 
 			case 'PathLayer':
 				return new PathLayer({ ...commonProps, ...config, ...pickOverride });

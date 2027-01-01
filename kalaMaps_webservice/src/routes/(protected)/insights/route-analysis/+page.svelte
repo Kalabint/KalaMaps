@@ -47,8 +47,7 @@
 		tripViews,
 		type LayerTier
 	} from '$lib/utils/tripRefine';
-	import { drivenLineLayers, drivenSegments } from '$lib/utils/trackLine';
-	import { chevronConfig } from '$lib/utils/chevronLayer';
+	import { drivenHead, drivenSegments, drivenTrailLayers, withHead } from '$lib/utils/trackLine';
 	import { markerLayer } from '$lib/utils/mapMarker';
 	import TrackProgress from '$lib/components/insights/TrackProgress.svelte';
 	import { NO_TRACK, NOT_MOVING, OFF_CORRIDOR_M, piecewiseLinear } from '$lib/utils/flybyCorridor';
@@ -1355,26 +1354,13 @@
 	$: passedTs = vehicle ? vehicle.passedTs : Infinity;
 	$: passedTrail = passedTs === Infinity ? $fly.trail : $fly.trail.filter((f) => f.t <= passedTs);
 	$: flySegments = source === 'live' ? drivenSegments(passedTrail) : [];
-	$: flyHead = vehicle && passedTrail.length ? [passedTrail[passedTrail.length - 1]] : [];
 	$: deckLayerConfigs = [
 		// The live trail in the track line's own speed colours, from the device's own
 		// fixes, so it needs no corridor. The part ahead is the map's prediction layer.
-		...drivenLineLayers('flyby-trail', flySegments),
-		...drivenLineLayers(
-			'flyby-head',
-			flyHead.map((f) => ({
-				idx: 0,
-				path: [
-					[f.lon, f.lat],
-					[vehicle!.lng, vehicle!.lat]
-				],
-				speed: f.kmh
-			}))
+		...withHead(
+			drivenTrailLayers('flyby-trail', flySegments),
+			drivenHead('flyby-head', passedTrail.at(-1), vehicle)
 		),
-		// No end marks: the drive is not over, and the device's own marker is at its end.
-		...(flySegments.length
-			? [chevronConfig('flyby-trail-chevrons', { data: flySegments, ends: false })]
-			: []),
 		...(cursorPoint ? [markerLayer('route-cursor-marker', cursorPoint, 'cursor')] : []),
 		...(hoverPoint ? [markerLayer('route-hover-marker', hoverPoint, 'hover')] : [])
 	];
@@ -1393,7 +1379,12 @@
 	bind:t_end
 	{initialViewState}
 	layerConfigs={deckLayerConfigs}
-	layers={{ tracks: 'auto', plannedRoute: src === 'route', pointRoute: src === 'device' }}
+	layers={{
+		tracks: 'auto',
+		plannedRoute: src === 'route',
+		pointRoute: src === 'device',
+		live: source === 'live' ? 'others' : true
+	}}
 	trackColor="device"
 	insightsMenuHref={TOOL.href}
 	bind:insightsMenuOpen={menuOpen}

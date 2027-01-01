@@ -83,24 +83,16 @@ export const followPoint = writable<FollowPoint | null>(null);
 
 // --- Deck.gl Layer Data Stores ---
 
-// Data formatted for ScatterplotLayer (produced by live/dataProcessing.ts)
-export interface ScatterEntry {
-	position: number[];
-	size: number;
-	color: number[];
-	timestamp: string | undefined;
-	/** deviceRefKey, so a gone device's points can leave. */
-	key?: string;
-	/** The fix time as trailSeconds, for the trail to end at the followed vehicle. */
-	t?: number;
+/** A fix on a device's live trail: `t` epoch ms, `kmh` NaN where the fix has no speed. */
+export interface TrailFix {
+	lon: number;
+	lat: number;
+	kmh: number;
+	t: number;
 }
-const TRAIL_EPOCH_MS = Date.now();
-/** Fix time as the trail's GPU filter takes it: small enough for its 32-bit floats. */
-export const trailSeconds = (ms: number): number => (ms - TRAIL_EPOCH_MS) / 1000;
-export const scatterplot_data = writable<ScatterEntry[]>([]);
-// Trail points queued but not yet flushed into scatterplot_data (about one second of
-// points): drawn by their own small layer so the trail still advances per fix.
-export const pendingTrail_data = writable<ScatterEntry[]>([]);
+/** The live trails by deviceRefKey, each sorted by time (live/dataProcessing.ts). A device's
+ *  array is replaced only when its fixes change: what is drawn from it is held by array. */
+export const liveTrails = writable<Readonly<Record<string, readonly TrailFix[]>>>({});
 
 // Data formatted for IconLayer (produced by live/dataProcessing.ts)
 export interface IconEntry {

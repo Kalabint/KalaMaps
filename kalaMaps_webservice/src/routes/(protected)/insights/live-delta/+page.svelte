@@ -657,7 +657,13 @@
 	bind:t_end
 	{initialViewState}
 	layerConfigs={deckLayerConfigs}
-	layers={{ tracks: 'off', plannedRoute: false, pointRoute: false, prediction: false }}
+	layers={{
+		tracks: 'off',
+		plannedRoute: false,
+		pointRoute: false,
+		prediction: false,
+		live: 'others'
+	}}
 	insightsMenuHref={TOOL.href}
 	bind:insightsMenuOpen={menuOpen}
 	insightsBusy={$followDevice !== null}
