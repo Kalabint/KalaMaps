@@ -5,6 +5,15 @@ nav_order: 9
 
 # Roadmap
 
+## Next
+
+- Stabilise, fix bugs and simplify the code
+
+## Not planned
+
+- Photo integration
+- Social features beyond sharing
+
 ## Completed
 
 - Authentication & user management, KalaMaps-owned local accounts, optional

@@ -11,7 +11,14 @@ To look around first, [the demo stack](https://github.com/Kalabint/KalaMaps/blob
 
 - Docker Compose 2.24 or newer
 - Something that delivers positions: a Traccar server (KalaMaps talks to it over its HTTP API), phones and trackers that send over the [OsmAnd protocol](design/osmand-ingest.md), or [track files](import.md)
-- **Resources:** Light. A small setup, 4 devices pinging every 5 minutes for a couple of years, about a million positions, runs comfortably on **~2 GB of RAM and 2 cores**, with under a gigabyte of database. It fills the map but not the traffic statistics, which only count positions at most 30 seconds apart. A heavier install (several devices, frequent pings, years of history, into the low millions of points) still sits around **~8 GB of RAM** and a few gigabytes of disk. Raw positions cost about 0.5 GB per million (measured), and the H3 statistics grow with how much ground you cover, not how often you ping. The CPU mostly idles, with short spikes while the pipeline services work through a backlog, and it scales well past personal use.
+- **Resources**, measured with 6 devices while pages were opened (memory without the file cache, and not while a history is loading):
+
+  | Points on the map | Memory | Database |
+  | ----------------- | ------ | -------- |
+  | 1 million         | 1.6 GB | 1.6 GB   |
+  | 29 million        | 2.1 GB | 31 GB    |
+
+  Raw positions cost about 0.5 GB per million (measured). The H3 statistics grow with how much ground you cover, not how often you ping, and only count positions at most 30 seconds apart.
 
 ## 1. Clone the repository
 
@@ -34,6 +41,7 @@ Edit the copy:
 - `KM_REGISTRATION`: allow self-registration of non-admin accounts on the login page (default `false`). The Self-registration setting overrides it once saved.
 - `POSTGRES_PASSWORD` (and the other `POSTGRES_*` vars): change from the template default before the first start, which writes them into the database. Changed later in `.env` alone, they lock the services out.
 - `TRACCAR_URL`: the Traccar REST base, used only for the device import at a login through environment-configured `OIDC_*`; a connection registered in step 5 carries its own address. The template default `http://traccar_server:8082` resolves only when a Traccar container of that name shares the `kalamaps_backend` network; otherwise set your own Traccar's host and port.
+- `PUBLIC_OSRM_BASE_URL`: your own OSRM server, for directions and for Route analysis along them. The browser calls it; it serves `/routed-car`, `/routed-bike` and `/routed-foot`.
 - `NODE_ENV`: cookies do not depend on it (plain-HTTP access works with either value); see the [environment rule](deployment.md#environment).
 - `OIDC_*`: **optional**, only needed if you want Traccar as an OIDC identity provider next to local login. See [Identity & Access](design/identity-and-access.md).
 

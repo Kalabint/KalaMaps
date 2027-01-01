@@ -112,12 +112,15 @@ headers.
 
 ## Updating
 
+Take a [backup](backups.md) first: each service converts the database when it starts.
+
 ```bash
 git pull
-docker compose up -d --build
+docker compose build --pull
+docker compose up -d
 ```
 
-This rebuilds every image, Postgres included, and each service brings the database up to its code at start:
+This rebuilds every image, Postgres included, on the newest base images (`--pull`: security fixes of Python, Node and Postgres come with those), and each service brings the database up to its code at start:
 
 - Its tables, columns, indexes and functions. A column is added only when the catalog lacks it (a plain `ADD COLUMN IF NOT EXISTS` takes an `ACCESS EXCLUSIVE` lock even when the column exists, and every reader of the table queues behind it while it waits). In the loader, pruner and fuposta the schema step waits at most 5 s for a lock, rolls back and tries again, so a restart during a long read does not hold up the map.
 - The extensions: a rebuilt Postgres image brings new extension files, but the database keeps the version it was created with until `ALTER EXTENSION ... UPDATE`. fuposta updates `h3` and `tdigest`, the loader PostGIS (`postgis_extensions_upgrade()`), each a no-op when current. If the image is too old for the code, fuposta stops with `h3 x in the database, 4.2.3 needed: rebuild the postgis image` instead of a missing-function error.
