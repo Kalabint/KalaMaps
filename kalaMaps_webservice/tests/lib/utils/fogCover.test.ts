@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import type * as maplibregl from 'maplibre-gl';
 import { cells, followed, localMatrix, mountCover, radiusAt, turns } from '$lib/utils/fogCover';
 import { FOG_DEFAULTS } from '$lib/utils/fogLayer';
-import { JUDGED } from '$lib/utils/fogPace';
+import { JUDGED, WINDOWS } from '$lib/utils/fogPace';
 
 const SWELL = 260;
 
@@ -295,7 +295,7 @@ describe('a device too slow for the fog with depth', () => {
 	it('changes to the flat fog as the movement ends, and starts with it the next time', () => {
 		const f = mount();
 		f.move(true);
-		for (let i = 0; i <= JUDGED; i++) f.picture(35);
+		for (let i = 0; i <= WINDOWS * JUDGED; i++) f.picture(35);
 		expect(f.gone).toEqual([]);
 		f.move(false);
 		f.events.get('moveend')!();
