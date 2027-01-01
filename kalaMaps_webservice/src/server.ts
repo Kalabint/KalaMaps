@@ -96,7 +96,7 @@ const server: http.Server | https.Server = useHttps
 	: http.createServer(serve);
 
 // --- Create WebSocket Server (without attaching it yet) ---
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, maxPayload: PUSH_FOLLOW_MAX_BYTES });
 
 // --- Cookie parsing (raw node, no SvelteKit) ---
 function parseCookies(header: string | undefined): Record<string, string> {
@@ -383,6 +383,18 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		// link can end while the socket is open.
 		let scope = initial;
 		const target = initial.target;
+		let backendWs: WebSocket | null = null;
+		// Before any branch: a frame over maxPayload is an 'error' here, on every path.
+		clientWs.on('error', (error) => {
+			console.error(`WSS: Client connection error (${clientIp}):`, error.message);
+			if (
+				backendWs &&
+				backendWs.readyState !== WebSocket.CLOSED &&
+				backendWs.readyState !== WebSocket.CLOSING
+			) {
+				backendWs.close();
+			}
+		});
 		// Its first frames place every device at its newest stored fix, with or without an
 		// upstream. Push devices (OsmAnd receiver) have none: their fixes arrive over the
 		// in-process bus, authorised per event against km_device_access. This runs with or
@@ -406,7 +418,7 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		// rate only). Handled here and never forwarded to the Traccar backend socket,
 		// which no client frame ever reaches. Binary frames are not follow messages.
 		clientWs.on('message', (data: unknown, isBinary: boolean) => {
-			if (isBinary || !Buffer.isBuffer(data) || data.length > PUSH_FOLLOW_MAX_BYTES) return;
+			if (isBinary || !Buffer.isBuffer(data)) return;
 			push.onClientMessage(data.toString('utf8'));
 		});
 		push
@@ -437,16 +449,12 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 			console.log(
 				`WSS: no upstream for this session — socket open, no relay (client: ${clientIp})`
 			);
-			clientWs.on('error', (err) =>
-				console.error(`WSS: idle client WS error (${clientIp}):`, err.message)
-			);
 			return;
 		}
 
 		console.log(
 			`WSS: session ok — relaying '${target.serverId}' (admin=${initial.isAdmin}) for client ${clientIp}`
 		);
-		let backendWs: WebSocket | null = null;
 		try {
 			// Traccar WebSocket authenticates the connection's SERVICE token via query
 			// param (AsyncSocketServlet.java:63-67 - loginService.login(token)); the
@@ -472,16 +480,6 @@ server.on('upgrade', async (req: IncomingMessage, socket: Socket, head: Buffer) 
 		});
 
 		// --- Error Handling ---
-		clientWs.on('error', (error) => {
-			console.error(`WSS: Client connection error (${clientIp}):`, error.message);
-			if (
-				backendWs &&
-				backendWs.readyState !== WebSocket.CLOSED &&
-				backendWs.readyState !== WebSocket.CLOSING
-			) {
-				backendWs.close();
-			}
-		});
 		backendWs.on('error', (error) => {
 			console.error(`WSS: Backend connection error (client: ${clientIp}):`, error.message);
 			if (clientWs.readyState !== WebSocket.CLOSED && clientWs.readyState !== WebSocket.CLOSING) {
